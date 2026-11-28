@@ -178,9 +178,13 @@ if has_phase pr && [ -n "$prs" ]; then
     # submitted review on the current head, nothing unhandled) while the
     # activity check above stays silent, and the run would never report it.
     # Wake the run for a matching in-progress issue; the PR phase verifies
-    # the full criteria and either reports or keeps working. A lookup that
-    # fails also wakes the run, so that a broken call cannot silently skip
-    # the final report.
+    # the full criteria and either reports or keeps working.
+    # A reported PR (agent-done) regresses when its head changes after the
+    # final report ("Rechecking reported PRs" in issue-to-pr.md), even with
+    # no new post. The report must quote the full head SHA, so wake the run
+    # when no agent PR comment mentions the current head.
+    # A lookup that fails also wakes the run, so that a broken call cannot
+    # silently skip the work.
     if [ -n "$issue" ]; then
       if ! issue_labels="$(gh api "repos/$repo/issues/$issue" \
         --jq '[.labels[].name] | join(",")' 2>/dev/null)"; then
@@ -188,15 +192,30 @@ if has_phase pr && [ -n "$prs" ]; then
         continue
       fi
       case ",$issue_labels," in
-        *,agent-in-progress,*)
-          head_sha="$(gh api "repos/$repo/pulls/$number" --jq '.head.sha' 2>/dev/null)"
-          if ! [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            pr_candidate "$number" "$issue" "PR #$number: the head SHA could not be read"
+        *,agent-in-progress,*|*,agent-done,*) ;;
+        *) continue ;;
+      esac
+      head_sha="$(gh api "repos/$repo/pulls/$number" --jq '.head.sha' 2>/dev/null)"
+      if ! [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+        pr_candidate "$number" "$issue" "PR #$number: the head SHA could not be read"
+        continue
+      fi
+      # gh api --jq takes only the filter, so the SHA (checked to be hex
+      # above) goes into the expressions below. --paginate applies the
+      # filter to every page; any printed ID means a match.
+      case ",$issue_labels," in
+        *,agent-done,*)
+          if ! report_ids="$(gh api --paginate "repos/$repo/issues/$number/comments?per_page=100" \
+            --jq ".[] | select((.body // \"\") | startswith(\"<!-- agent-workflow\") and contains(\"$head_sha\")) | .id" \
+            2>/dev/null)"; then
+            pr_candidate "$number" "$issue" "PR #$number: the comments could not be read to recheck the report"
             continue
           fi
-          # gh api --jq takes only the filter, so the SHA (checked to be hex
-          # above) goes into the expression. --paginate applies the filter to
-          # every page; any printed ID means a review on the current head.
+          if [ -z "$report_ids" ]; then
+            pr_candidate "$number" "$issue" "PR #$number was reported, but no agent comment mentions its current head $head_sha"
+          fi
+          ;;
+        *)
           if ! review_ids="$(gh api --paginate "repos/$repo/pulls/$number/reviews?per_page=100" \
             --jq ".[] | select(.commit_id == \"$head_sha\" and .state != \"PENDING\" and .state != \"DISMISSED\") | .id" \
             2>/dev/null)"; then
