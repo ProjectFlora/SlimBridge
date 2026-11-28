@@ -170,6 +170,33 @@ if has_phase pr && [ -n "$prs" ]; then
     last_other="$(newest_post "$number" false)"
     if [ -n "$last_other" ] && [[ "$last_other" > "$last_agent" ]]; then
       pr_candidate "$number" "$issue" "PR #$number has activity after the last agent post"
+      continue
+    fi
+    # The final report may be due even when the agent's own reply is the
+    # newest post: after the last feedback is handled and the thread is
+    # resolved, the PR can meet step 7 in phase-pr.md (green checks, a
+    # submitted review on the current head, nothing unhandled) while the
+    # activity check above stays silent, and the run would never report it.
+    # Wake the run for a matching in-progress issue; the PR phase verifies
+    # the full criteria and either reports or keeps working.
+    if [ -n "$issue" ]; then
+      issue_labels="$(gh api "repos/$repo/issues/$issue" \
+        --jq '[.labels[].name] | join(",")' 2>/dev/null || true)"
+      case ",$issue_labels," in
+        *agent-in-progress*)
+          head_sha="$(gh api "repos/$repo/pulls/$number" \
+            --jq '.head.sha' 2>/dev/null || true)"
+          if [ -n "$head_sha" ]; then
+            review_count="$(gh api "repos/$repo/pulls/$number/reviews?per_page=100" \
+              --jq --arg sha "$head_sha" \
+              '[.[] | select((.commit_id // "") == $sha and .state != "PENDING" and .state != "DISMISSED")] | length' \
+              2>/dev/null || true)"
+            if [ -n "$review_count" ] && [ "$review_count" -gt 0 ]; then
+              pr_candidate "$number" "$issue" "PR #$number may be ready for the final report (a submitted review exists on the current head)"
+            fi
+          fi
+          ;;
+      esac
     fi
   done <<< "$prs"
 fi
