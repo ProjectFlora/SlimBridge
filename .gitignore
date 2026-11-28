@@ -1,0 +1,32 @@
+# Swift / Xcode
+.build/
+.swiftpm/
+xcuserdata/
+DerivedData/
+*.xcuserstate
+
+# Gradle / Android
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+
+# .NET / Windows
+bin/
+obj/
+*.user
+.vs/
+
+# Node / JavaScript
+node_modules/
+**/dist/
+npm-debug.log*
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
