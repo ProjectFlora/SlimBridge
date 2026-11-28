@@ -141,20 +141,20 @@ pr_issues="$(awk '{ if ($3 != "") print $3 }' <<< "$prs")"
 # newest <path> <time field> <agent: true|false>: the newest time of agent
 # posts (true) or of other posts (false) across every page of a list.
 # --paginate applies the filter per page, so take the maximum of the pages.
+# Fails when any page cannot be read (pipefail keeps gh's status).
 newest() {
   gh api --paginate "repos/$repo/$1?per_page=100" \
     --jq "[.[] | select($is_agent == $3) | .$2] | max // empty" | sort | tail -n 1
 }
 
 # Newest agent post (true) or other post (false) on a PR: issue comments,
-# review comments, and reviews.
+# review comments, and reviews. Fails when any of them cannot be read.
 newest_post() {
-  local number="$1" agent="$2"
-  {
-    newest "issues/$number/comments" created_at "$agent"
-    newest "pulls/$number/comments" created_at "$agent"
-    newest "pulls/$number/reviews" submitted_at "$agent"
-  } | sort | tail -n 1
+  local number="$1" agent="$2" issue_comments review_comments reviews
+  issue_comments="$(newest "issues/$number/comments" created_at "$agent")" || return 1
+  review_comments="$(newest "pulls/$number/comments" created_at "$agent")" || return 1
+  reviews="$(newest "pulls/$number/reviews" submitted_at "$agent")" || return 1
+  printf '%s\n' "$issue_comments" "$review_comments" "$reviews" | sort | tail -n 1
 }
 
 # The PR filters use the linked issue; a PR without one cannot be filtered.
@@ -178,8 +178,12 @@ if has_phase pr && [ -n "$prs" ]; then
       pr_candidate "$number" "$issue" "PR #$number has failing checks"
       continue
     fi
-    last_agent="$(newest_post "$number" true)"
-    last_other="$(newest_post "$number" false)"
+    # An incomplete read could hide feedback, so it wakes the run.
+    if ! last_agent="$(newest_post "$number" true)" ||
+      ! last_other="$(newest_post "$number" false)"; then
+      pr_candidate "$number" "$issue" "PR #$number: the activity could not be read"
+      continue
+    fi
     if [ -n "$last_other" ] && [[ "$last_other" > "$last_agent" ]]; then
       pr_candidate "$number" "$issue" "PR #$number has activity after the last agent post"
       continue
@@ -251,8 +255,11 @@ fi
 # pause): a comment on the issue newer than the last agent comment there.
 if has_phase pr && [ -n "$pr_issues" ]; then
   for number in $pr_issues; do
-    last_agent="$(newest "issues/$number/comments" created_at true)"
-    last_other="$(newest "issues/$number/comments" created_at false)"
+    if ! last_agent="$(newest "issues/$number/comments" created_at true)" ||
+      ! last_other="$(newest "issues/$number/comments" created_at false)"; then
+      candidate "$number" efforts "issue #$number: the comments could not be read"
+      continue
+    fi
     if [ -n "$last_other" ] && [[ "$last_other" > "$last_agent" ]]; then
       candidate "$number" efforts "issue #$number has a comment after the last agent comment"
     fi
