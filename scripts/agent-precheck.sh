@@ -111,31 +111,42 @@ candidate() {
   work_found "$reason (Priority $priority, Effort $effort)"
 }
 
+# Open issues with a label. A list that cannot be read starts the run, so
+# that a failed read cannot hide waiting work.
 list_issues() {
-  gh issue list -R "$repo" --state open --label "$1" --limit 100 --json number --jq '.[].number'
+  issues="$(gh issue list -R "$repo" --state open --label "$1" --limit 100 \
+    --json number --jq '.[].number')" ||
+    work_found "the open $1 issues could not be read; the run will report it"
 }
 
 # Issues waiting to be started or resumed.
 if has_phase plan; then
-  for number in $(list_issues agent-plan); do
+  list_issues agent-plan
+  for number in $issues; do
     candidate "$number" efforts "agent-plan issue #$number"
   done
 fi
 if has_phase implement; then
-  for number in $(list_issues agent-implement); do
+  list_issues agent-implement
+  for number in $issues; do
     candidate "$number" implement "agent-implement issue #$number"
   done
 fi
 if has_phase plan && has_phase implement; then
-  for number in $(list_issues agent-ready); do
+  list_issues agent-ready
+  for number in $issues; do
     candidate "$number" efforts "agent-ready issue #$number"
   done
 fi
 
 # Open agent PRs with the issue each one closes.
-prs="$(gh pr list -R "$repo" --state open --label agent-pr --limit 100 \
+# Without it, the PR loops would be skipped and issues with a PR could look
+# stalled, so a failed read starts the run.
+if ! prs="$(gh pr list -R "$repo" --state open --label agent-pr --limit 100 \
   --json number,mergeable,closingIssuesReferences \
-  --jq '.[] | "\(.number) \(.mergeable) \(.closingIssuesReferences[0].number // "")"')"
+  --jq '.[] | "\(.number) \(.mergeable) \(.closingIssuesReferences[0].number // "")"')"; then
+  work_found "the open agent PRs could not be read; the run will report it"
+fi
 pr_issues="$(awk '{ if ($3 != "") print $3 }' <<< "$prs")"
 
 # newest <path> <time field> <agent: true|false>: the newest time of agent
@@ -294,9 +305,11 @@ fi
 # updates for 2 hours. It may resume the plan or the implement phase, so
 # either Effort filter may apply.
 if has_phase plan || has_phase implement; then
-  stalled="$(gh issue list -R "$repo" --state open --label agent-in-progress --limit 100 \
+  if ! stalled="$(gh issue list -R "$repo" --state open --label agent-in-progress --limit 100 \
     --json number,updatedAt \
-    --jq '.[] | select((now - (.updatedAt | fromdateiso8601)) > 7200) | .number')"
+    --jq '.[] | select((now - (.updatedAt | fromdateiso8601)) > 7200) | .number')"; then
+    work_found "the open agent-in-progress issues could not be read; the run will report it"
+  fi
   for number in $stalled; do
     if ! grep -qx "$number" <<< "$pr_issues"; then
       candidate "$number" either "issue #$number looks stalled"
