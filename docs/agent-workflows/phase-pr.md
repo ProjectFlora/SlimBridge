@@ -51,6 +51,7 @@ A report without this evidence, or with evidence for an older SHA, is not a vali
 Where to report:
 - Manual mode: in this session
 - Scheduled mode: as a PR comment starting with the final-report marker (see "Markers you write" in [common-rules.md](common-rules.md)), and change the issue label from `agent-in-progress` to `agent-done`
+  - Then retrieve the feedback once more. Feedback posted after your evidence was read but before the report is older than the report, so the precheck (`scripts/agent-precheck.sh`) does not wake a later run for it. If any feedback is now unhandled, the report no longer holds: follow "If the PR regressed" in "Rechecking reported PRs" ([issue-to-pr.md](issue-to-pr.md)) in the same run. Feedback posted after this check is newer than the report, and the precheck wakes a later run for it
 
 ---
 
