@@ -1,0 +1,16 @@
+# Documentation
+
+SlimBridge is an independent project by ProjectFlora.
+
+| Document | Contents |
+| --- | --- |
+| [agent-workflows/issue-to-pr.md](agent-workflows/issue-to-pr.md) | Entry point for the agent-driven issue → PR workflow: execution modes, phases, and how scheduled runs choose work |
+| [agent-workflows/common-rules.md](agent-workflows/common-rules.md) | The rules that apply to every phase: post markers, verification, and prohibited actions |
+| [agent-workflows/phase-plan.md](agent-workflows/phase-plan.md) | Plan phase (steps 1–2): understand the issue, post the plan |
+| [agent-workflows/phase-implement.md](agent-workflows/phase-implement.md) | Implement phase (steps 3–5): implement, self-review, open the PR |
+| [agent-workflows/phase-pr.md](agent-workflows/phase-pr.md) | PR phase (steps 6–7): handle CI and reviews, final report |
+| [../CONTRIBUTING.md](../CONTRIBUTING.md) | Conventions for humans and agents: branches, commits, PR rules |
+
+The workflow docs are adapted from [ProjectFlora/NativeOIDC](https://github.com/ProjectFlora/NativeOIDC)
+and carry no NativeOIDC-specific content: they reference only `gh` commands
+and this repository's labels.
