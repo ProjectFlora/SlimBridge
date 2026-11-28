@@ -198,8 +198,10 @@ if has_phase pr && [ -n "$prs" ]; then
       pr_candidate "$number" "$issue" "PR #$number conflicts with the base branch"
       continue
     fi
+    # 0: all passed, 1: a check failed (or the read failed), 8: pending.
     gh pr checks "$number" -R "$repo" >/dev/null 2>&1
-    if [ $? -eq 1 ]; then
+    checks_status=$?
+    if [ "$checks_status" -eq 1 ]; then
       pr_candidate "$number" "$issue" "PR #$number has failing checks"
       continue
     fi
@@ -271,14 +273,21 @@ if has_phase pr && [ -n "$prs" ]; then
           fi
           ;;
         *)
+          # Step 7 needs passing checks and a review from Copilot or Orca
+          # Bot (agent account plus orca-bot marker) on the current head.
+          # Until both hold there is nothing to report; new feedback still
+          # wakes the run through the activity check above.
+          [ "$checks_status" -eq 0 ] || continue
           if ! review_ids="$(gh api --paginate "repos/$repo/pulls/$number/reviews?per_page=100" \
-            --jq ".[] | select(.commit_id == \"$head_sha\" and .state != \"PENDING\" and .state != \"DISMISSED\") | .id" \
+            --jq ".[] | select(.commit_id == \"$head_sha\" and .state != \"PENDING\" and .state != \"DISMISSED\")
+              | select((.user.type == \"Bot\" and (.user.login | ascii_downcase | startswith(\"copilot\")))
+                or (.user.login == \"$agent_login\" and ((.body // \"\") | startswith(\"<!-- orca-bot -->\")))) | .id" \
             2>/dev/null)"; then
             pr_candidate "$number" "$issue" "PR #$number: the reviews could not be read"
             continue
           fi
           if [ -n "$review_ids" ]; then
-            pr_candidate "$number" "$issue" "PR #$number may be ready for the final report (a submitted review exists on the current head)"
+            pr_candidate "$number" "$issue" "PR #$number may be ready for the final report (checks passed and a reviewer reviewed the current head)"
           fi
           ;;
       esac
