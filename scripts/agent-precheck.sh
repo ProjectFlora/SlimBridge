@@ -199,14 +199,30 @@ pr_candidate() {
 if has_phase pr && [ -n "$prs" ]; then
   while read -r number mergeable issue; do
     [ -z "$number" ] && continue
+    # A PR whose issue is agent-in-progress is in the PR phase: CI, feedback,
+    # a resumed pause, or the final report may need the run, and telling
+    # which one applies takes the full workflow rules. Always start the run
+    # for it; a run that finds nothing to do is acceptable.
+    issue_labels=""
+    if [ -n "$issue" ]; then
+      if ! issue_labels="$(gh api "repos/$repo/issues/$issue" \
+        --jq '[.labels[].name] | join(",")' 2>/dev/null)"; then
+        pr_candidate "$number" "$issue" "PR #$number: the labels of issue #$issue could not be read"
+        continue
+      fi
+      case ",$issue_labels," in
+        *,agent-in-progress,*)
+          pr_candidate "$number" "$issue" "PR #$number is in the PR phase (issue #$issue is agent-in-progress)"
+          continue
+          ;;
+      esac
+    fi
     if [ "$mergeable" = "CONFLICTING" ]; then
       pr_candidate "$number" "$issue" "PR #$number conflicts with the base branch"
       continue
     fi
-    # 0: all passed, 1: a check failed (or the read failed), 8: pending.
     gh pr checks "$number" -R "$repo" >/dev/null 2>&1
-    checks_status=$?
-    if [ "$checks_status" -eq 1 ]; then
+    if [ $? -eq 1 ]; then
       pr_candidate "$number" "$issue" "PR #$number has failing checks"
       continue
     fi
@@ -220,108 +236,39 @@ if has_phase pr && [ -n "$prs" ]; then
       pr_candidate "$number" "$issue" "PR #$number has activity after the last agent post"
       continue
     fi
-    # The final report may be due even when the agent's own reply is the
-    # newest post: after the last feedback is handled and the thread is
-    # resolved, the PR can meet step 7 in phase-pr.md (green checks, a
-    # submitted review on the current head, nothing unhandled) while the
-    # activity check above stays silent, and the run would never report it.
-    # Wake the run for a matching in-progress issue; the PR phase verifies
-    # the full criteria and either reports or keeps working.
-    # A reported PR (agent-done) regresses when its head changes after the
-    # final report ("Rechecking reported PRs" in issue-to-pr.md), even with
-    # no new post. Compare the head recorded by the latest final-report
-    # marker (common-rules.md) with the current head, and wake the run when
-    # they differ or no report can be found.
-    # A lookup that fails also wakes the run, so that a broken call cannot
-    # silently skip the work.
-    if [ -n "$issue" ]; then
-      if ! issue_labels="$(gh api "repos/$repo/issues/$issue" \
-        --jq '[.labels[].name] | join(",")' 2>/dev/null)"; then
-        pr_candidate "$number" "$issue" "PR #$number: the labels of issue #$issue could not be read"
-        continue
-      fi
-      case ",$issue_labels," in
-        *,agent-in-progress,*|*,agent-done,*) ;;
-        *) continue ;;
-      esac
-      # Resuming a PR-phase pause: I may set the label back to
-      # agent-in-progress without a comment ("continue as is"), so the pause
-      # marker stays the newest agent post on the issue and the activity
-      # check stays silent. Wake the run while that marker is the latest
-      # agent post on the issue and newer than the agent's last post on the
-      # PR (once the resumed run posts on the PR, this stops).
-      case ",$issue_labels," in
-        *,agent-in-progress,*)
-          if ! last_marker="$(gh api --paginate "repos/$repo/issues/$issue/comments?per_page=100" \
-            --jq "[.[] | select($is_agent)] | max_by(.created_at) // empty
-              | \"\\(.created_at) \\(.body | split(\"\\n\")[0])\"" 2>/dev/null)"; then
-            pr_candidate "$number" "$issue" "PR #$number: the comments of issue #$issue could not be read"
-            continue
-          fi
-          last_marker="$(sort <<< "$last_marker" | tail -n 1)"
-          marker_time="${last_marker%% *}"
-          case "${last_marker#* }" in
-            "<!-- agent-workflow:needs-input"*" phase=pr "*|"<!-- agent-workflow:needs-input"*" pr=$number "*)
-              if [[ "$marker_time" > "$last_agent" ]]; then
-                pr_candidate "$number" "$issue" "PR #$number: issue #$issue was set back to agent-in-progress after a PR-phase pause"
-                continue
-              fi
-              ;;
-          esac
-          ;;
-      esac
-      head_sha="$(gh api "repos/$repo/pulls/$number" --jq '.head.sha' 2>/dev/null)"
-      if ! [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
-        pr_candidate "$number" "$issue" "PR #$number: the head SHA could not be read"
-        continue
-      fi
-      # gh api --jq takes only the filter, so the SHA (checked to be hex
-      # above) goes into the review filter below. --paginate applies each
-      # filter to every page.
-      case ",$issue_labels," in
-        *,agent-done,*)
-          # One "created_at head" line per final report, across all pages.
-          if ! reports="$(gh api --paginate "repos/$repo/issues/$number/comments?per_page=100" \
-            --jq ".[] | select($is_agent)"' | select(.body | startswith("<!-- agent-workflow:final-report "))
-              | "\(.created_at) \((.body | capture("^<!-- agent-workflow:final-report head=(?<h>[0-9a-f]{40}) -->") | .h) // "unreadable")"' \
-            2>/dev/null)"; then
-            pr_candidate "$number" "$issue" "PR #$number: the comments could not be read to recheck the report"
-            continue
-          fi
-          reported_head="$(sort <<< "$reports" | tail -n 1 | awk '{ print $2 }')"
-          if [ "$reported_head" != "$head_sha" ]; then
-            pr_candidate "$number" "$issue" "PR #$number: the head $head_sha differs from the latest final report (${reported_head:-none found})"
-            continue
-          fi
-          # An unresolved Orca Bot thread is a regression too, and reopening
-          # a thread adds no post for the activity check to see.
-          if ! orca_threads="$(orca_open_threads "$number")"; then
-            pr_candidate "$number" "$issue" "PR #$number: the review threads could not be read"
-            continue
-          fi
-          if [ -n "$orca_threads" ]; then
-            pr_candidate "$number" "$issue" "PR #$number was reported, but has an unresolved Orca Bot thread"
-          fi
-          ;;
-        *)
-          # Step 7 needs passing checks and a review from Copilot or Orca
-          # Bot (agent account plus orca-bot marker) on the current head.
-          # Until both hold there is nothing to report; new feedback still
-          # wakes the run through the activity check above.
-          [ "$checks_status" -eq 0 ] || continue
-          if ! review_ids="$(gh api --paginate "repos/$repo/pulls/$number/reviews?per_page=100" \
-            --jq ".[] | select(.commit_id == \"$head_sha\" and .state != \"PENDING\" and .state != \"DISMISSED\")
-              | select((.user.type == \"Bot\" and (.user.login | ascii_downcase | startswith(\"copilot\")))
-                or (.user.login == \"$agent_login\" and ((.body // \"\") | startswith(\"<!-- orca-bot -->\")))) | .id" \
-            2>/dev/null)"; then
-            pr_candidate "$number" "$issue" "PR #$number: the reviews could not be read"
-            continue
-          fi
-          if [ -n "$review_ids" ]; then
-            pr_candidate "$number" "$issue" "PR #$number may be ready for the final report (checks passed and a reviewer reviewed the current head)"
-          fi
-          ;;
-      esac
+    # A reported PR (agent-done) also regresses without a new post
+    # ("Rechecking reported PRs" in issue-to-pr.md): its head changed after
+    # the final report, or an Orca Bot thread was reopened. A lookup that
+    # fails wakes the run, so that a broken call cannot skip the recheck.
+    case ",$issue_labels," in
+      *,agent-done,*) ;;
+      *) continue ;;
+    esac
+    head_sha="$(gh api "repos/$repo/pulls/$number" --jq '.head.sha' 2>/dev/null)"
+    if ! [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+      pr_candidate "$number" "$issue" "PR #$number: the head SHA could not be read"
+      continue
+    fi
+    # One "created_at head" line per final report (common-rules.md), across
+    # all pages; the newest one is the latest final report.
+    if ! reports="$(gh api --paginate "repos/$repo/issues/$number/comments?per_page=100" \
+      --jq ".[] | select($is_agent)"' | select(.body | startswith("<!-- agent-workflow:final-report "))
+        | "\(.created_at) \((.body | capture("^<!-- agent-workflow:final-report head=(?<h>[0-9a-f]{40}) -->") | .h) // "unreadable")"' \
+      2>/dev/null)"; then
+      pr_candidate "$number" "$issue" "PR #$number: the comments could not be read to recheck the report"
+      continue
+    fi
+    reported_head="$(sort <<< "$reports" | tail -n 1 | awk '{ print $2 }')"
+    if [ "$reported_head" != "$head_sha" ]; then
+      pr_candidate "$number" "$issue" "PR #$number: the head $head_sha differs from the latest final report (${reported_head:-none found})"
+      continue
+    fi
+    if ! orca_threads="$(orca_open_threads "$number")"; then
+      pr_candidate "$number" "$issue" "PR #$number: the review threads could not be read"
+      continue
+    fi
+    if [ -n "$orca_threads" ]; then
+      pr_candidate "$number" "$issue" "PR #$number was reported, but has an unresolved Orca Bot thread"
     fi
   done <<< "$prs"
 fi
