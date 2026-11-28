@@ -1,0 +1,7 @@
+# Shell scripts: always LF
+*.sh text eol=lf
+
+# Batch and PowerShell scripts: always CRLF (for the Windows adapter)
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
