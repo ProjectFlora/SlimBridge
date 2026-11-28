@@ -1,0 +1,67 @@
+name: Feature request
+description: A new feature, improvement, or addition to SlimBridge
+title: "enhancement: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the suggestion!
+        Describe what you want to happen and why — the maintainer
+        decides the approach and records it in the plan.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of the repository does this belong to?
+      options:
+        - "apple (Swift adapter, WKWebView)"
+        - "android (adapter)"
+        - "windows (adapter, WebView2)"
+        - "linux (adapter, WebKitGTK)"
+        - "js (JavaScript package)"
+        - "spec (protocol specification)"
+        - "conformance (cross-platform tests)"
+        - "ci"
+        - "other / not sure"
+    validations:
+      required: true
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: Platforms affected
+      description: Select every platform this feature should cover
+      options:
+        - label: "iOS / iPadOS"
+        - label: "macOS"
+        - label: "Android"
+        - label: "Windows"
+        - label: "Linux"
+        - label: "All platforms (cross-platform)"
+        - label: "Other / not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: A short description of the feature or improvement
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation
+      description: Why is this needed? What use case does it enable?
+    validations:
+      required: true
+  - type: textarea
+    id: proposed
+    attributes:
+      label: Proposed solution
+      description: A sketch of how it could work, if you have one (optional)
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches you have thought about (optional)
