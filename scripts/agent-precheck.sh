@@ -202,7 +202,10 @@ if has_phase pr && [ -n "$prs" ]; then
     # A PR whose issue is agent-in-progress is in the PR phase: CI, feedback,
     # a resumed pause, or the final report may need the run, and telling
     # which one applies takes the full workflow rules. Always start the run
-    # for it; a run that finds nothing to do is acceptable.
+    # for it; a run that finds nothing to do is acceptable. agent-ready
+    # counts too: a PR-only run takes over a legacy PR-phase pause resumed
+    # with that label ("Pauses posted before the phase split" in
+    # issue-to-pr.md), and the run decides whether the marker applies.
     issue_labels=""
     if [ -n "$issue" ]; then
       if ! issue_labels="$(gh api "repos/$repo/issues/$issue" \
@@ -211,8 +214,8 @@ if has_phase pr && [ -n "$prs" ]; then
         continue
       fi
       case ",$issue_labels," in
-        *,agent-in-progress,*)
-          pr_candidate "$number" "$issue" "PR #$number is in the PR phase (issue #$issue is agent-in-progress)"
+        *,agent-in-progress,*|*,agent-ready,*)
+          pr_candidate "$number" "$issue" "PR #$number may be in the PR phase (issue #$issue: $issue_labels)"
           continue
           ;;
       esac
