@@ -70,6 +70,14 @@ repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" || {
   exit 1
 }
 
+# Agent posts need both the agent's account and the marker ("Telling
+# posters apart" in common-rules.md). The agent posts as the gh account.
+agent_login="$(gh api user --jq .login 2>/dev/null)"
+if ! [[ "$agent_login" =~ ^[A-Za-z0-9-]+$ ]]; then
+  work_found "the gh account name could not be read; the run will report it"
+fi
+is_agent="((.user.login // \"\") == \"$agent_login\" and ((.body // \"\") | startswith(\"<!-- agent-workflow\")))"
+
 filters_set=0
 [ -n "$priorities$efforts$implement_efforts" ] && filters_set=1
 
@@ -130,18 +138,22 @@ prs="$(gh pr list -R "$repo" --state open --label agent-pr --limit 100 \
   --jq '.[] | "\(.number) \(.mergeable) \(.closingIssuesReferences[0].number // "")"')"
 pr_issues="$(awk '{ if ($3 != "") print $3 }' <<< "$prs")"
 
-# Newest creation time of agent posts (marker = true) or of other posts
-# (marker = false) on a PR: issue comments, review comments, and reviews.
+# newest <path> <time field> <agent: true|false>: the newest time of agent
+# posts (true) or of other posts (false) across every page of a list.
+# --paginate applies the filter per page, so take the maximum of the pages.
+newest() {
+  gh api --paginate "repos/$repo/$1?per_page=100" \
+    --jq "[.[] | select($is_agent == $3) | .$2] | max // empty" | sort | tail -n 1
+}
+
+# Newest agent post (true) or other post (false) on a PR: issue comments,
+# review comments, and reviews.
 newest_post() {
-  local number="$1" marker="$2" filter
-  filter="[.[] | select(((.body // \"\") | startswith(\"<!-- agent-workflow\")) == $marker)"
+  local number="$1" agent="$2"
   {
-    gh api "repos/$repo/issues/$number/comments?per_page=100" \
-      --jq "$filter | .created_at] | max // empty"
-    gh api "repos/$repo/pulls/$number/comments?per_page=100" \
-      --jq "$filter | .created_at] | max // empty"
-    gh api "repos/$repo/pulls/$number/reviews?per_page=100" \
-      --jq "$filter | .submitted_at] | max // empty"
+    newest "issues/$number/comments" created_at "$agent"
+    newest "pulls/$number/comments" created_at "$agent"
+    newest "pulls/$number/reviews" submitted_at "$agent"
   } | sort | tail -n 1
 }
 
@@ -208,7 +220,7 @@ if has_phase pr && [ -n "$prs" ]; then
         *,agent-done,*)
           # One "created_at head" line per final report, across all pages.
           if ! reports="$(gh api --paginate "repos/$repo/issues/$number/comments?per_page=100" \
-            --jq '.[] | select((.body // "") | startswith("<!-- agent-workflow:final-report "))
+            --jq ".[] | select($is_agent)"' | select(.body | startswith("<!-- agent-workflow:final-report "))
               | "\(.created_at) \((.body | capture("^<!-- agent-workflow:final-report head=(?<h>[0-9a-f]{40}) -->") | .h) // "unreadable")"' \
             2>/dev/null)"; then
             pr_candidate "$number" "$issue" "PR #$number: the comments could not be read to recheck the report"
@@ -239,10 +251,8 @@ fi
 # pause): a comment on the issue newer than the last agent comment there.
 if has_phase pr && [ -n "$pr_issues" ]; then
   for number in $pr_issues; do
-    last_agent="$(gh api "repos/$repo/issues/$number/comments?per_page=100" \
-      --jq '[.[] | select((.body // "") | startswith("<!-- agent-workflow")) | .created_at] | max // empty')"
-    last_other="$(gh api "repos/$repo/issues/$number/comments?per_page=100" \
-      --jq '[.[] | select(((.body // "") | startswith("<!-- agent-workflow")) | not) | .created_at] | max // empty')"
+    last_agent="$(newest "issues/$number/comments" created_at true)"
+    last_other="$(newest "issues/$number/comments" created_at false)"
     if [ -n "$last_other" ] && [[ "$last_other" > "$last_agent" ]]; then
       candidate "$number" efforts "issue #$number has a comment after the last agent comment"
     fi
