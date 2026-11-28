@@ -12,6 +12,11 @@
 # or "none" for an unset field; omitted filters accept every value. The check
 # stays broad: when in doubt (for example, the issue fields cannot be read) it
 # lets the run start, and the agent decides with the workflow rules.
+#
+# A run that starts and finds nothing to do is acceptable; a run skipped while
+# work is waiting is not. The precheck only skips what is clearly idle, and it
+# does not try to apply every rule of the workflow (handled feedback IDs, the
+# full final-report criteria): the run does that.
 
 set -uo pipefail
 
@@ -238,6 +243,32 @@ if has_phase pr && [ -n "$prs" ]; then
       case ",$issue_labels," in
         *,agent-in-progress,*|*,agent-done,*) ;;
         *) continue ;;
+      esac
+      # Resuming a PR-phase pause: I may set the label back to
+      # agent-in-progress without a comment ("continue as is"), so the pause
+      # marker stays the newest agent post on the issue and the activity
+      # check stays silent. Wake the run while that marker is the latest
+      # agent post on the issue and newer than the agent's last post on the
+      # PR (once the resumed run posts on the PR, this stops).
+      case ",$issue_labels," in
+        *,agent-in-progress,*)
+          if ! last_marker="$(gh api --paginate "repos/$repo/issues/$issue/comments?per_page=100" \
+            --jq "[.[] | select($is_agent)] | max_by(.created_at) // empty
+              | \"\\(.created_at) \\(.body | split(\"\\n\")[0])\"" 2>/dev/null)"; then
+            pr_candidate "$number" "$issue" "PR #$number: the comments of issue #$issue could not be read"
+            continue
+          fi
+          last_marker="$(sort <<< "$last_marker" | tail -n 1)"
+          marker_time="${last_marker%% *}"
+          case "${last_marker#* }" in
+            "<!-- agent-workflow:needs-input"*" phase=pr "*|"<!-- agent-workflow:needs-input"*" pr=$number "*)
+              if [[ "$marker_time" > "$last_agent" ]]; then
+                pr_candidate "$number" "$issue" "PR #$number: issue #$issue was set back to agent-in-progress after a PR-phase pause"
+                continue
+              fi
+              ;;
+          esac
+          ;;
       esac
       head_sha="$(gh api "repos/$repo/pulls/$number" --jq '.head.sha' 2>/dev/null)"
       if ! [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then

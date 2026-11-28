@@ -95,6 +95,8 @@ Example: Claude takes Urgent and High work and every issue with Very High effort
 
 Set the automation's precheck to `scripts/agent-precheck.sh` with the same phases and filters as its prompt. It skips the run when there is clearly no matching work: no issue to start, no agent PR with failing checks, conflicts, or new activity, and no stalled issue, among the issues whose Priority and Effort pass the filters.
 
+The precheck errs toward starting the run: a run that finds nothing to do is acceptable, but a run must never be skipped while work is waiting. It checks only what is cheap to read, and leaves the full rules (handled feedback IDs, the final-report criteria) to the run.
+
 | Prompt | Precheck option |
 |---|---|
 | `Phases: plan, pr` | `--phases plan,pr` (omit for all phases) |
