@@ -286,7 +286,14 @@ if has_phase pr && [ -n "$prs" ]; then
             pr_candidate "$number" "$issue" "PR #$number: the reviews could not be read"
             continue
           fi
-          if [ -n "$review_ids" ]; then
+          [ -n "$review_ids" ] || continue
+          # An open Orca Bot thread blocks step 7 until Orca Bot resolves it
+          # or replies; its reply wakes the run through the activity check.
+          if ! orca_threads="$(orca_open_threads "$number")"; then
+            pr_candidate "$number" "$issue" "PR #$number: the review threads could not be read"
+            continue
+          fi
+          if [ -z "$orca_threads" ]; then
             pr_candidate "$number" "$issue" "PR #$number may be ready for the final report (checks passed and a reviewer reviewed the current head)"
           fi
           ;;
