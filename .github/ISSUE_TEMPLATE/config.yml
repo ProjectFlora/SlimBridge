@@ -1,0 +1,2 @@
+# Keep blank issues allowed for the maintainer, alongside the issue forms.
+blank_issues_enabled: true

@@ -1,0 +1,53 @@
+name: Design decision
+description: A design, policy, or protocol decision that needs to be made
+title: "decision: "
+labels: [decision]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to record a decision that needs to be made —
+        a protocol detail, a supported-version range, a release policy, and so on.
+        List the candidate options; the maintainer makes the call and
+        records the outcome in the issue.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of the repository does the decision concern?
+      options:
+        - "apple (Swift adapter, WKWebView)"
+        - "android (adapter)"
+        - "windows (adapter, WebView2)"
+        - "linux (adapter, WebKitGTK)"
+        - "js (JavaScript package)"
+        - "spec (protocol specification)"
+        - "conformance (cross-platform tests)"
+        - "ci"
+        - "other / not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: decision
+    attributes:
+      label: Decision needed
+      description: State the decision that needs to be made, in one or two sentences
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: Options
+      description: The candidate options, one per line, each with its pros and cons
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context and constraints
+      description: Background, constraints, or related work that inform the decision (optional)
+  - type: textarea
+    id: recommendation
+    attributes:
+      label: Recommendation
+      description: Your recommended option and why (optional)
