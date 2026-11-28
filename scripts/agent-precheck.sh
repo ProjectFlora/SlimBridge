@@ -157,6 +157,20 @@ newest_post() {
   printf '%s\n' "$issue_comments" "$review_comments" "$reviews" | sort | tail -n 1
 }
 
+# Prints one line per unresolved review thread that Orca Bot opened (agent
+# account, orca-bot marker) on a PR, across every page. Fails on a read error.
+orca_open_threads() {
+  gh api graphql --paginate -F owner="${repo%%/*}" -F name="${repo#*/}" -F number="$1" \
+    -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+      repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+        reviewThreads(first: 100, after: $endCursor) {
+          nodes { isResolved comments(first: 1) { nodes { author { login } body } } }
+          pageInfo { hasNextPage endCursor } } } } }' \
+    --jq ".data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not)
+      | select(.comments.nodes[0] | (.author.login // \"\") == \"$agent_login\"
+        and ((.body // \"\") | startswith(\"<!-- orca-bot -->\"))) | \"open\""
+}
+
 # The PR filters use the linked issue; a PR without one cannot be filtered.
 pr_candidate() {
   local pr="$1" issue="$2" reason="$3"
@@ -233,6 +247,16 @@ if has_phase pr && [ -n "$prs" ]; then
           reported_head="$(sort <<< "$reports" | tail -n 1 | awk '{ print $2 }')"
           if [ "$reported_head" != "$head_sha" ]; then
             pr_candidate "$number" "$issue" "PR #$number: the head $head_sha differs from the latest final report (${reported_head:-none found})"
+            continue
+          fi
+          # An unresolved Orca Bot thread is a regression too, and reopening
+          # a thread adds no post for the activity check to see.
+          if ! orca_threads="$(orca_open_threads "$number")"; then
+            pr_candidate "$number" "$issue" "PR #$number: the review threads could not be read"
+            continue
+          fi
+          if [ -n "$orca_threads" ]; then
+            pr_candidate "$number" "$issue" "PR #$number was reported, but has an unresolved Orca Bot thread"
           fi
           ;;
         *)
