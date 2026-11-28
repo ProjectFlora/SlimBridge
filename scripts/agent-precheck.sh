@@ -178,22 +178,33 @@ if has_phase pr && [ -n "$prs" ]; then
     # submitted review on the current head, nothing unhandled) while the
     # activity check above stays silent, and the run would never report it.
     # Wake the run for a matching in-progress issue; the PR phase verifies
-    # the full criteria and either reports or keeps working.
+    # the full criteria and either reports or keeps working. A lookup that
+    # fails also wakes the run, so that a broken call cannot silently skip
+    # the final report.
     if [ -n "$issue" ]; then
-      issue_labels="$(gh api "repos/$repo/issues/$issue" \
-        --jq '[.labels[].name] | join(",")' 2>/dev/null || true)"
+      if ! issue_labels="$(gh api "repos/$repo/issues/$issue" \
+        --jq '[.labels[].name] | join(",")' 2>/dev/null)"; then
+        pr_candidate "$number" "$issue" "PR #$number: the labels of issue #$issue could not be read"
+        continue
+      fi
       case ",$issue_labels," in
-        *agent-in-progress*)
-          head_sha="$(gh api "repos/$repo/pulls/$number" \
-            --jq '.head.sha' 2>/dev/null || true)"
-          if [ -n "$head_sha" ]; then
-            review_count="$(gh api "repos/$repo/pulls/$number/reviews?per_page=100" \
-              --jq --arg sha "$head_sha" \
-              '[.[] | select((.commit_id // "") == $sha and .state != "PENDING" and .state != "DISMISSED")] | length' \
-              2>/dev/null || true)"
-            if [ -n "$review_count" ] && [ "$review_count" -gt 0 ]; then
-              pr_candidate "$number" "$issue" "PR #$number may be ready for the final report (a submitted review exists on the current head)"
-            fi
+        *,agent-in-progress,*)
+          head_sha="$(gh api "repos/$repo/pulls/$number" --jq '.head.sha' 2>/dev/null)"
+          if ! [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            pr_candidate "$number" "$issue" "PR #$number: the head SHA could not be read"
+            continue
+          fi
+          # gh api --jq takes only the filter, so the SHA (checked to be hex
+          # above) goes into the expression. --paginate applies the filter to
+          # every page; any printed ID means a review on the current head.
+          if ! review_ids="$(gh api --paginate "repos/$repo/pulls/$number/reviews?per_page=100" \
+            --jq ".[] | select(.commit_id == \"$head_sha\" and .state != \"PENDING\" and .state != \"DISMISSED\") | .id" \
+            2>/dev/null)"; then
+            pr_candidate "$number" "$issue" "PR #$number: the reviews could not be read"
+            continue
+          fi
+          if [ -n "$review_ids" ]; then
+            pr_candidate "$number" "$issue" "PR #$number may be ready for the final report (a submitted review exists on the current head)"
           fi
           ;;
       esac
