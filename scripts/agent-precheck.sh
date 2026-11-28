@@ -261,9 +261,18 @@ if has_phase pr && [ -n "$prs" ]; then
       pr_candidate "$number" "$issue" "PR #$number: the comments could not be read to recheck the report"
       continue
     fi
-    reported_head="$(sort <<< "$reports" | tail -n 1 | awk '{ print $2 }')"
+    latest_report="$(sort <<< "$reports" | tail -n 1)"
+    report_time="$(awk '{ print $1 }' <<< "$latest_report")"
+    reported_head="$(awk '{ print $2 }' <<< "$latest_report")"
     if [ "$reported_head" != "$head_sha" ]; then
       pr_candidate "$number" "$issue" "PR #$number: the head $head_sha differs from the latest final report (${reported_head:-none found})"
+      continue
+    fi
+    # Feedback that arrived after the report may still be unhandled even when
+    # a later agent post (such as a "could not confirm" note) hides it from
+    # the activity check above; the run checks the Handled: lines.
+    if [ -n "$last_other" ] && [[ "$last_other" > "$report_time" ]]; then
+      pr_candidate "$number" "$issue" "PR #$number has a post newer than its latest final report"
       continue
     fi
     if ! orca_threads="$(orca_open_threads "$number")"; then
