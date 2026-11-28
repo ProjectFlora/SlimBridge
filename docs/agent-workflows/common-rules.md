@@ -48,6 +48,9 @@ Only posts identified as "Me" count as my instructions or answers. This also app
   - `run`: an id unique to this run, such as the start time plus a few random characters
   - A claim you lose is edited to start with `<!-- agent-workflow:claim-withdrawn -->` instead
   - A claim whose phase ended is edited to start with `<!-- agent-workflow:claim-released next-label={label} -->` instead, where `next-label` is the issue label the run is about to set
+- When you post a final report as a PR comment (scheduled mode, step 7 in [phase-pr.md](phase-pr.md)), start the comment with this line instead:
+  `<!-- agent-workflow:final-report head={PR head SHA, all 40 characters} -->`
+  - `head`: the PR head SHA in the report's evidence. The **latest final report** is the final-report comment with the newest creation time; "Rechecking reported PRs" in [issue-to-pr.md](issue-to-pr.md) compares its `head` with the current head
 
 ### Reading plan comments
 - A **plan comment** is an agent post (see "Telling posters apart") whose first line starts with `<!-- agent-workflow:plan`. Both forms count: the current `<!-- agent-workflow:plan flow=… -->` and the older `<!-- agent-workflow:plan -->` without `flow`

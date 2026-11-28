@@ -193,7 +193,7 @@ A final report can stop being true before I merge: a review arrives late, CI sta
   - A check on the current head failed
   - There is unhandled feedback, or an unresolved Orca Bot thread
   - It conflicts with the base branch
-  - The head SHA differs from the one in your last final report (the PR changed after the report)
+  - The head SHA differs from the `head` of the latest final report (see "Markers you write" in [common-rules.md](common-rules.md)), or no final-report comment can be found (the PR changed after the report)
 - Checks still pending are not a regression. Leave the PR for a later run
 - If the PR regressed:
   1. Post a PR comment (with an agent marker) listing what no longer holds, with the retrieved evidence

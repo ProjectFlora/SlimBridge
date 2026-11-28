@@ -50,7 +50,7 @@ A report without this evidence, or with evidence for an older SHA, is not a vali
 
 Where to report:
 - Manual mode: in this session
-- Scheduled mode: as a PR comment (with an agent marker), and change the issue label from `agent-in-progress` to `agent-done`
+- Scheduled mode: as a PR comment starting with the final-report marker (see "Markers you write" in [common-rules.md](common-rules.md)), and change the issue label from `agent-in-progress` to `agent-done`
 
 ---
 

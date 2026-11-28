@@ -181,8 +181,9 @@ if has_phase pr && [ -n "$prs" ]; then
     # the full criteria and either reports or keeps working.
     # A reported PR (agent-done) regresses when its head changes after the
     # final report ("Rechecking reported PRs" in issue-to-pr.md), even with
-    # no new post. The report must quote the full head SHA, so wake the run
-    # when no agent PR comment mentions the current head.
+    # no new post. Compare the head recorded by the latest final-report
+    # marker (common-rules.md) with the current head, and wake the run when
+    # they differ or no report can be found.
     # A lookup that fails also wakes the run, so that a broken call cannot
     # silently skip the work.
     if [ -n "$issue" ]; then
@@ -201,18 +202,21 @@ if has_phase pr && [ -n "$prs" ]; then
         continue
       fi
       # gh api --jq takes only the filter, so the SHA (checked to be hex
-      # above) goes into the expressions below. --paginate applies the
-      # filter to every page; any printed ID means a match.
+      # above) goes into the review filter below. --paginate applies each
+      # filter to every page.
       case ",$issue_labels," in
         *,agent-done,*)
-          if ! report_ids="$(gh api --paginate "repos/$repo/issues/$number/comments?per_page=100" \
-            --jq ".[] | select((.body // \"\") | startswith(\"<!-- agent-workflow\") and contains(\"$head_sha\")) | .id" \
+          # One "created_at head" line per final report, across all pages.
+          if ! reports="$(gh api --paginate "repos/$repo/issues/$number/comments?per_page=100" \
+            --jq '.[] | select((.body // "") | startswith("<!-- agent-workflow:final-report "))
+              | "\(.created_at) \((.body | capture("^<!-- agent-workflow:final-report head=(?<h>[0-9a-f]{40}) -->") | .h) // "unreadable")"' \
             2>/dev/null)"; then
             pr_candidate "$number" "$issue" "PR #$number: the comments could not be read to recheck the report"
             continue
           fi
-          if [ -z "$report_ids" ]; then
-            pr_candidate "$number" "$issue" "PR #$number was reported, but no agent comment mentions its current head $head_sha"
+          reported_head="$(sort <<< "$reports" | tail -n 1 | awk '{ print $2 }')"
+          if [ "$reported_head" != "$head_sha" ]; then
+            pr_candidate "$number" "$issue" "PR #$number: the head $head_sha differs from the latest final report (${reported_head:-none found})"
           fi
           ;;
         *)
