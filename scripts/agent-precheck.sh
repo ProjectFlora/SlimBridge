@@ -116,12 +116,20 @@ candidate() {
   work_found "$reason (Priority $priority, Effort $effort)"
 }
 
+# Lists stop at list_limit items. A list that reaches it prints "CAPPED"
+# instead, and the run starts: the items past the limit cannot be checked.
+list_limit=100
+capped() {
+  [ "$1" = CAPPED ] && work_found "$2 reached the list limit ($list_limit); the run will check the rest"
+}
+
 # Open issues with a label. A list that cannot be read starts the run, so
 # that a failed read cannot hide waiting work.
 list_issues() {
-  issues="$(gh issue list -R "$repo" --state open --label "$1" --limit 100 \
-    --json number --jq '.[].number')" ||
+  issues="$(gh issue list -R "$repo" --state open --label "$1" --limit "$list_limit" \
+    --json number --jq "if length >= $list_limit then \"CAPPED\" else .[].number end")" ||
     work_found "the open $1 issues could not be read; the run will report it"
+  capped "$issues" "the open $1 issues"
 }
 
 # Issues waiting to be started or resumed.
@@ -147,11 +155,12 @@ fi
 # Open agent PRs with the issue each one closes.
 # Without it, the PR loops would be skipped and issues with a PR could look
 # stalled, so a failed read starts the run.
-if ! prs="$(gh pr list -R "$repo" --state open --label agent-pr --limit 100 \
+if ! prs="$(gh pr list -R "$repo" --state open --label agent-pr --limit "$list_limit" \
   --json number,mergeable,closingIssuesReferences \
-  --jq '.[] | "\(.number) \(.mergeable) \(.closingIssuesReferences[0].number // "")"')"; then
+  --jq "if length >= $list_limit then \"CAPPED\" else"' .[] | "\(.number) \(.mergeable) \(.closingIssuesReferences[0].number // "")" end')"; then
   work_found "the open agent PRs could not be read; the run will report it"
 fi
+capped "$prs" "the open agent PRs"
 pr_issues="$(awk '{ if ($3 != "") print $3 }' <<< "$prs")"
 
 # newest <path> <time field> <agent: true|false>: the newest time of agent
@@ -270,9 +279,10 @@ if has_phase pr && [ -n "$prs" ]; then
     fi
     # Feedback that arrived after the report may still be unhandled even when
     # a later agent post (such as a "could not confirm" note) hides it from
-    # the activity check above; the run checks the Handled: lines.
-    if [ -n "$last_other" ] && [[ "$last_other" > "$report_time" ]]; then
-      pr_candidate "$number" "$issue" "PR #$number has a post newer than its latest final report"
+    # the activity check above; the run checks the Handled: lines. A post in
+    # the same second as the report counts too (timestamps have 1 s steps).
+    if [ -n "$last_other" ] && ! [[ "$last_other" < "$report_time" ]]; then
+      pr_candidate "$number" "$issue" "PR #$number has a post at or after its latest final report"
       continue
     fi
     if ! orca_threads="$(orca_open_threads "$number")"; then
@@ -304,11 +314,12 @@ fi
 # updates for 2 hours. It may resume the plan or the implement phase, so
 # either Effort filter may apply.
 if has_phase plan || has_phase implement; then
-  if ! stalled="$(gh issue list -R "$repo" --state open --label agent-in-progress --limit 100 \
+  if ! stalled="$(gh issue list -R "$repo" --state open --label agent-in-progress --limit "$list_limit" \
     --json number,updatedAt \
-    --jq '.[] | select((now - (.updatedAt | fromdateiso8601)) > 7200) | .number')"; then
+    --jq "if length >= $list_limit then \"CAPPED\" else"' .[] | select((now - (.updatedAt | fromdateiso8601)) > 7200) | .number end')"; then
     work_found "the open agent-in-progress issues could not be read; the run will report it"
   fi
+  capped "$stalled" "the open agent-in-progress issues"
   for number in $stalled; do
     if ! grep -qx "$number" <<< "$pr_issues"; then
       candidate "$number" either "issue #$number looks stalled"
