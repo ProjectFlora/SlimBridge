@@ -1,0 +1,500 @@
+/**
+ * The bridge core: calls, events, JS handlers, and request correlation over a
+ * message-only transport (spec/protocol.md).
+ */
+
+import { BridgeError, ErrorCode, toErrorObject, type ErrorObject } from './errors.ts';
+import { exceedsUtf8Limit, parseMessageText } from './json.ts';
+import { classifyMessage, isJsonObject, isReservedName, isValidName, type JsonObject } from './protocol.ts';
+
+/**
+ * Carries the JSON text of messages between the page and the native side.
+ *
+ * A transport only moves strings; the bridge builds and checks every message.
+ * Each call of `send` and each delivery to the listener carries exactly one
+ * message (spec §2).
+ */
+export interface Transport {
+  /** Sends one message to the native side. May throw if the message cannot be sent. */
+  send(message: string): void;
+  /**
+   * Starts delivering messages from the native side to `listener`.
+   *
+   * @returns a function that stops the delivery
+   */
+  onMessage(listener: (message: string) => void): () => void;
+}
+
+/** What a {@link Diagnostic} reports. */
+export type DiagnosticKind =
+  /** A received message is not valid JSON (or not a string). */
+  | 'parseError'
+  /** A received message has duplicate member names in some object. */
+  | 'duplicateMember'
+  /** A received message's top-level value is not an object. */
+  | 'notAnObject'
+  /** A received message, or an event the page tried to emit, is over the size limit. */
+  | 'messageTooLarge'
+  /** A received request has a missing or invalid `id`, so it cannot be answered. */
+  | 'requestWithoutId'
+  /** A received message matches no message kind. */
+  | 'invalidMessage'
+  /** A received response matches no outstanding request (unknown, already answered, or cancelled). */
+  | 'unknownResponse'
+  /** An event listener threw. */
+  | 'listenerError'
+  /** A JS method handler threw something other than a `BridgeError`, or returned a result that is not JSON. */
+  | 'handlerError'
+  /** The transport threw while sending a response. */
+  | 'sendError';
+
+/** A protocol problem, reported locally to `onDiagnostic` and never sent to the other side. */
+export interface Diagnostic {
+  kind: DiagnosticKind;
+  /** A human-readable description. */
+  message: string;
+  /** The reserved error code that matches the problem, if there is one (such as -32700). */
+  code?: number;
+  /** The thrown value, for `listenerError`, `handlerError`, and `sendError`. */
+  error?: unknown;
+}
+
+/** Options for {@link createBridge}. */
+export interface BridgeOptions {
+  /** How messages reach the native side. */
+  transport: Transport;
+  /**
+   * The prefix of the IDs of requests this bridge sends (spec §7). Default `"js-"`.
+   * At most 48 visible ASCII characters, so every ID stays within 64.
+   */
+  idPrefix?: string;
+  /**
+   * The size limit in UTF-8 bytes for messages in both directions (spec §10).
+   * Default and minimum 1 MiB (1,048,576). Configure the native side with the same limit.
+   */
+  maxMessageSize?: number;
+  /** Receives protocol problems, such as malformed messages. Exceptions it throws are ignored. */
+  onDiagnostic?: (diagnostic: Diagnostic) => void;
+}
+
+/**
+ * Receives an event's payload. `data` is `undefined` when the event carries no
+ * payload, and `null` when the payload is `null`.
+ */
+export type EventListener = (data: unknown) => void;
+
+/**
+ * Runs a JS method that the native side calls. `params` is `{}` when the
+ * request has none. The return value (or the value of a returned Promise) is
+ * the result; `undefined` is sent as `null`. Throw a `BridgeError` to answer
+ * with that error; anything else thrown is answered with -32603 (Internal
+ * error), without its details.
+ */
+export type MethodHandler = (params: JsonObject) => unknown;
+
+/** A bridge between the page and the native side. Create one with {@link createBridge}. */
+export interface Bridge {
+  /**
+   * Calls a native method and resolves with its result.
+   *
+   * Rejects with a `BridgeError` for an error response, for a request over
+   * the size limit (-32003), and when the bridge is closed (-32002). Rejects
+   * with a `TypeError` for an invalid method name or `params` that are not a
+   * JSON object, and with the transport's error if it cannot send.
+   *
+   * @param method a method name such as `camera.takePhoto`
+   * @param params named parameters: an object that serializes to a JSON object
+   */
+  call<T = unknown>(method: string, params?: object): Promise<T>;
+
+  /**
+   * Listens for an event from the native side. Adding the same listener for
+   * the same event again has no effect.
+   *
+   * @returns a function that removes the listener. It removes only this
+   *   registration: after the listener is removed and added again, calling an
+   *   earlier function has no effect.
+   */
+  on(event: string, listener: EventListener): () => void;
+
+  /**
+   * Registers a JS method that the native side can call. One handler per method.
+   *
+   * @returns a function that unregisters the handler. It removes only this
+   *   registration: after the handler is unregistered and registered again,
+   *   calling an earlier function has no effect.
+   */
+  handle(method: string, handler: MethodHandler): () => void;
+
+  /**
+   * Sends an event to the native side. Omit `data` (or pass `undefined`) to
+   * send no payload.
+   *
+   * Throws a `BridgeError` if the event is over the size limit (-32003) or the
+   * bridge is closed (-32002), and a `TypeError` for an invalid name or `data`
+   * that is not JSON.
+   */
+  emit(event: string, data?: unknown): void;
+
+  /**
+   * Stops the bridge: stops listening to the transport, rejects outstanding
+   * calls with -32002 (Cancelled), and removes every listener and handler.
+   * Calling it again has no effect.
+   */
+  close(): void;
+
+  /** Whether `close()` was called. */
+  readonly closed: boolean;
+}
+
+/** The minimum and default size limit: 1 MiB (spec §10). */
+export const DEFAULT_MAX_MESSAGE_SIZE = 1_048_576;
+
+const MAX_ID_PREFIX_LENGTH = 48;
+const ID_PREFIX_PATTERN = /^[!-~]*$/;
+
+interface PendingCall {
+  resolve: (result: unknown) => void;
+  reject: (error: unknown) => void;
+}
+
+/** Creates a bridge that sends and receives messages through `options.transport`. */
+export function createBridge(options: BridgeOptions): Bridge {
+  const { transport, onDiagnostic } = options;
+  const idPrefix = options.idPrefix ?? 'js-';
+  const maxMessageSize = options.maxMessageSize ?? DEFAULT_MAX_MESSAGE_SIZE;
+
+  if (typeof idPrefix !== 'string' || idPrefix.length > MAX_ID_PREFIX_LENGTH || !ID_PREFIX_PATTERN.test(idPrefix)) {
+    throw new TypeError(`idPrefix must be at most ${MAX_ID_PREFIX_LENGTH} visible ASCII characters (U+0021 to U+007E)`);
+  }
+  if (!Number.isSafeInteger(maxMessageSize) || maxMessageSize < DEFAULT_MAX_MESSAGE_SIZE) {
+    throw new RangeError(`maxMessageSize must be an integer of at least ${DEFAULT_MAX_MESSAGE_SIZE} bytes`);
+  }
+
+  let nextId = 1;
+  let closed = false;
+  const pending = new Map<string, PendingCall>();
+  // Each registration gets its own token object, so a cleanup function removes
+  // only the registration it was returned for, never a later one of the same function.
+  const listeners = new Map<string, Map<EventListener, object>>();
+  const handlers = new Map<string, { handler: MethodHandler }>();
+
+  function report(diagnostic: Diagnostic): void {
+    if (!onDiagnostic) return;
+    try {
+      onDiagnostic(diagnostic);
+    } catch {
+      // A failing diagnostics hook must not affect message handling.
+    }
+  }
+
+  function checkName(name: unknown, what: 'method' | 'event'): asserts name is string {
+    if (!isValidName(name)) {
+      throw new TypeError(`Invalid ${what} name: ${String(name)} (expected lowerCamelCase segments such as module.member)`);
+    }
+    if (isReservedName(name)) {
+      throw new TypeError(`The ${what} name ${name} is in the reserved slimbridge module`);
+    }
+  }
+
+  function closedError(): BridgeError {
+    return new BridgeError(ErrorCode.Cancelled, 'Cancelled: the bridge is closed');
+  }
+
+  // ---- Sending ----------------------------------------------------------
+
+  /** Serializes `value` as JSON, or returns undefined if it has no JSON form. */
+  function toJsonText(value: unknown): string | undefined {
+    try {
+      return JSON.stringify(value) as string | undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function errorResponseText(id: string, error: ErrorObject): string {
+    const text = toJsonText({ id, error });
+    if (text !== undefined) return text;
+    // The error's data cannot be serialized: answer without it.
+    return JSON.stringify({ id, error: { code: error.code, message: error.message } });
+  }
+
+  function internalErrorText(id: string): string {
+    return errorResponseText(id, { code: ErrorCode.InternalError, message: 'Internal error' });
+  }
+
+  /** Builds the response to send, applying the size rules of spec §10.1. */
+  function responseText(id: string, outcome: { result: unknown } | { error: ErrorObject }): string {
+    if ('error' in outcome) {
+      const text = errorResponseText(id, outcome.error);
+      if (!exceedsUtf8Limit(text, maxMessageSize)) return text;
+      return errorResponseText(id, {
+        code: ErrorCode.MessageTooLarge,
+        message: `Message too large: the error response exceeds ${maxMessageSize} bytes`,
+      });
+    }
+    const resultText = toJsonText(outcome.result === undefined ? null : outcome.result);
+    if (resultText === undefined) {
+      report({ kind: 'handlerError', message: 'A handler returned a result that cannot be serialized as JSON' });
+      return internalErrorText(id);
+    }
+    const text = `{"id":${JSON.stringify(id)},"result":${resultText}}`;
+    if (!exceedsUtf8Limit(text, maxMessageSize)) return text;
+    return errorResponseText(id, {
+      code: ErrorCode.MessageTooLarge,
+      message: `Message too large: the result exceeds ${maxMessageSize} bytes`,
+    });
+  }
+
+  function sendResponse(text: string): void {
+    if (closed) return;
+    try {
+      transport.send(text);
+    } catch (error) {
+      report({ kind: 'sendError', message: 'The transport failed to send a response', error });
+    }
+  }
+
+  function respondWithError(id: string, code: number, message: string): void {
+    sendResponse(responseText(id, { error: { code, message } }));
+  }
+
+  // ---- Receiving --------------------------------------------------------
+
+  async function runHandler(id: string, handler: MethodHandler, params: JsonObject): Promise<void> {
+    let outcome: { result: unknown } | { error: ErrorObject };
+    try {
+      outcome = { result: await handler(params) };
+    } catch (error) {
+      if (error instanceof BridgeError) {
+        outcome = { error: toErrorObject(error) };
+      } else {
+        report({ kind: 'handlerError', message: 'A handler threw an error', error });
+        outcome = { error: { code: ErrorCode.InternalError, message: 'Internal error' } };
+      }
+    }
+    sendResponse(responseText(id, outcome));
+  }
+
+  function deliverEvent(event: string, data: unknown): void {
+    const registered = listeners.get(event);
+    if (!registered) return; // No listener: drop silently (spec §6).
+    for (const listener of [...registered.keys()]) {
+      // A listener may close the bridge; the rest of the snapshot must not run then.
+      if (closed) return;
+      try {
+        listener(data);
+      } catch (error) {
+        report({ kind: 'listenerError', message: `A listener for ${event} threw an error`, error });
+      }
+    }
+  }
+
+  function settle(id: string, outcome: { result: unknown } | { error: ErrorObject; hasData: boolean }): void {
+    const call = pending.get(id);
+    if (!call) {
+      report({ kind: 'unknownResponse', message: `Dropped a response that matches no outstanding request: ${id}` });
+      return;
+    }
+    pending.delete(id);
+    if ('result' in outcome) {
+      call.resolve(outcome.result);
+    } else {
+      const { code, message, data } = outcome.error;
+      call.reject(new BridgeError(code, message, outcome.hasData ? { data } : undefined));
+    }
+  }
+
+  /** Handles one received message by the rows of the spec §11 table, in order. */
+  function handleMessage(text: unknown): void {
+    if (typeof text !== 'string') {
+      report({ kind: 'parseError', code: ErrorCode.ParseError, message: 'Dropped a message that is not a string' });
+      return;
+    }
+    if (exceedsUtf8Limit(text, maxMessageSize)) {
+      report({
+        kind: 'messageTooLarge',
+        code: ErrorCode.MessageTooLarge,
+        message: `Dropped a message over the size limit of ${maxMessageSize} bytes`,
+      });
+      return;
+    }
+    const parsed = parseMessageText(text);
+    if (parsed.kind === 'invalidJson') {
+      report({ kind: 'parseError', code: ErrorCode.ParseError, message: 'Dropped a message that is not valid JSON' });
+      return;
+    }
+    if (parsed.kind === 'duplicateMember') {
+      report({ kind: 'duplicateMember', message: `Dropped a message with a duplicate member name: ${parsed.name}` });
+      return;
+    }
+    if (!isJsonObject(parsed.value)) {
+      report({ kind: 'notAnObject', message: 'Dropped a message whose top-level value is not an object' });
+      return;
+    }
+
+    const message = classifyMessage(parsed.value);
+    switch (message.kind) {
+      case 'invalidMessage':
+        respondWithError(message.id, ErrorCode.InvalidMessage, 'Invalid message: not a valid request');
+        return;
+      case 'invalidParams':
+        respondWithError(message.id, ErrorCode.InvalidParams, 'Invalid params: params must be an object');
+        return;
+      case 'requestWithoutId':
+        report({ kind: 'requestWithoutId', message: 'Dropped a request with a missing or invalid id' });
+        return;
+      case 'request': {
+        const handler = handlers.get(message.method)?.handler;
+        if (!handler) {
+          respondWithError(message.id, ErrorCode.MethodNotFound, `Method not found: ${message.method}`);
+          return;
+        }
+        runHandler(message.id, handler, message.params ?? {}).catch((error: unknown) => {
+          report({ kind: 'handlerError', message: 'Failed to answer a request', error });
+        });
+        return;
+      }
+      case 'invalid':
+        report({ kind: 'invalidMessage', message: 'Dropped a message that matches no message kind' });
+        return;
+      case 'result':
+        settle(message.id, { result: message.result });
+        return;
+      case 'error':
+        settle(message.id, { error: message.error, hasData: message.hasData });
+        return;
+      case 'event':
+        deliverEvent(message.event, message.data);
+        return;
+    }
+  }
+
+  const stopListening = transport.onMessage((text) => {
+    if (closed) return;
+    try {
+      handleMessage(text);
+    } catch (error) {
+      // Not expected; a bad message must never stop later messages (spec §11).
+      report({ kind: 'invalidMessage', message: 'Dropped a message that could not be handled', error });
+    }
+  });
+
+  // ---- Public API -------------------------------------------------------
+
+  return {
+    call<T = unknown>(method: string, params?: object): Promise<T> {
+      if (closed) return Promise.reject(closedError());
+      try {
+        checkName(method, 'method');
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      let paramsText: string | undefined;
+      if (params !== undefined) {
+        paramsText =
+          typeof params === 'object' && params !== null && !Array.isArray(params) ? toJsonText(params) : undefined;
+        if (paramsText === undefined || !paramsText.startsWith('{')) {
+          return Promise.reject(new TypeError('params must be an object that serializes to a JSON object'));
+        }
+        // A getter or toJSON() hook may have closed the bridge during serialization.
+        if (closed) return Promise.reject(closedError());
+      }
+
+      const id = `${idPrefix}${nextId++}`;
+      const head = `{"id":${JSON.stringify(id)},"method":${JSON.stringify(method)}`;
+      const text = paramsText === undefined ? `${head}}` : `${head},"params":${paramsText}}`;
+      if (exceedsUtf8Limit(text, maxMessageSize)) {
+        return Promise.reject(
+          new BridgeError(ErrorCode.MessageTooLarge, `Message too large: the request exceeds ${maxMessageSize} bytes`),
+        );
+      }
+
+      return new Promise<T>((resolve, reject) => {
+        pending.set(id, { resolve: resolve as (result: unknown) => void, reject });
+        try {
+          transport.send(text);
+        } catch (error) {
+          pending.delete(id);
+          reject(error);
+        }
+      });
+    },
+
+    on(event: string, listener: EventListener): () => void {
+      checkName(event, 'event');
+      if (typeof listener !== 'function') throw new TypeError('listener must be a function');
+      if (closed) return () => {};
+      let registered = listeners.get(event);
+      if (!registered) {
+        registered = new Map();
+        listeners.set(event, registered);
+      }
+      // Adding a listener that is already registered keeps its registration
+      // (re-setting an existing key keeps its place in the delivery order).
+      const token = registered.get(listener) ?? {};
+      registered.set(listener, token);
+      return () => {
+        const current = listeners.get(event);
+        if (!current || current.get(listener) !== token) return;
+        current.delete(listener);
+        if (current.size === 0) listeners.delete(event);
+      };
+    },
+
+    handle(method: string, handler: MethodHandler): () => void {
+      checkName(method, 'method');
+      if (typeof handler !== 'function') throw new TypeError('handler must be a function');
+      if (closed) return () => {};
+      if (handlers.has(method)) throw new Error(`A handler is already registered for ${method}`);
+      const registration = { handler };
+      handlers.set(method, registration);
+      return () => {
+        if (handlers.get(method) === registration) handlers.delete(method);
+      };
+    },
+
+    emit(event: string, data?: unknown): void {
+      if (closed) throw closedError();
+      checkName(event, 'event');
+      let text: string;
+      if (data === undefined) {
+        text = `{"event":${JSON.stringify(event)}}`;
+      } else {
+        const dataText = toJsonText(data);
+        if (dataText === undefined) throw new TypeError('data cannot be serialized as JSON');
+        // A getter or toJSON() hook may have closed the bridge during serialization.
+        if (closed) throw closedError();
+        text = `{"event":${JSON.stringify(event)},"data":${dataText}}`;
+      }
+      if (exceedsUtf8Limit(text, maxMessageSize)) {
+        report({
+          kind: 'messageTooLarge',
+          code: ErrorCode.MessageTooLarge,
+          message: `Did not send the event ${event}: it exceeds ${maxMessageSize} bytes`,
+        });
+        throw new BridgeError(ErrorCode.MessageTooLarge, `Message too large: the event exceeds ${maxMessageSize} bytes`);
+      }
+      transport.send(text);
+    },
+
+    close(): void {
+      if (closed) return;
+      closed = true;
+      try {
+        stopListening();
+      } catch {
+        // The bridge is closed either way.
+      }
+      const calls = [...pending.values()];
+      pending.clear();
+      listeners.clear();
+      handlers.clear();
+      for (const call of calls) call.reject(closedError());
+    },
+
+    get closed(): boolean {
+      return closed;
+    },
+  };
+}

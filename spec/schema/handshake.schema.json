@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ProjectFlora/SlimBridge/main/spec/schema/handshake.schema.json",
+  "title": "SlimBridge handshake message",
+  "description": "A handshake message: the slimbridge.hello request, its success response, its Unsupported protocol version (-32005) error response, or the slimbridge.ready event. Their shapes are the same in every protocol version. A message must also validate against message.schema.json. Whether a response answers a hello request depends on its id, which a schema cannot check. See spec/protocol.md.",
+  "oneOf": [
+    { "$ref": "#/$defs/helloRequest" },
+    { "$ref": "#/$defs/helloResult" },
+    { "$ref": "#/$defs/helloVersionMismatch" },
+    { "$ref": "#/$defs/ready" }
+  ],
+  "$defs": {
+    "version": {
+      "description": "A protocol version: a positive integer.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "versions": {
+      "description": "The protocol versions a side supports: a non-empty list of unique versions, in any order.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/version" }
+    },
+    "helloRequest": {
+      "description": "The slimbridge.hello request, sent by the JS side.",
+      "$ref": "request.schema.json",
+      "required": ["params"],
+      "properties": {
+        "method": { "const": "slimbridge.hello" },
+        "params": {
+          "type": "object",
+          "required": ["versions"],
+          "properties": {
+            "versions": { "$ref": "#/$defs/versions" }
+          }
+        }
+      }
+    },
+    "helloResult": {
+      "description": "The success response to slimbridge.hello: the version the native side chose.",
+      "$ref": "response.schema.json",
+      "required": ["result"],
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["version"],
+          "properties": {
+            "version": { "$ref": "#/$defs/version" }
+          }
+        }
+      }
+    },
+    "helloVersionMismatch": {
+      "description": "The error response to slimbridge.hello when the two sides have no version in common. data.versions lists the versions the native side supports.",
+      "$ref": "response.schema.json",
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "object",
+          "required": ["code", "data"],
+          "properties": {
+            "code": { "const": -32005 },
+            "data": {
+              "type": "object",
+              "required": ["versions"],
+              "properties": {
+                "versions": { "$ref": "#/$defs/versions" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ready": {
+      "description": "The slimbridge.ready event, sent by the native side when it can receive a hello. v1 sends it without data.",
+      "$ref": "event.schema.json",
+      "properties": {
+        "event": { "const": "slimbridge.ready" }
+      }
+    }
+  }
+}

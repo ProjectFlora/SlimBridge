@@ -1,0 +1,782 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+
+import {
+  BridgeError,
+  createBridge,
+  DEFAULT_MAX_MESSAGE_SIZE,
+  ErrorCode,
+  type Bridge,
+  type BridgeOptions,
+  type Diagnostic,
+} from '../src/index.ts';
+import { flush, MockTransport } from './mock-transport.ts';
+
+interface Setup {
+  bridge: Bridge;
+  transport: MockTransport;
+  diagnostics: Diagnostic[];
+}
+
+function setup(options: Partial<BridgeOptions> = {}): Setup {
+  const transport = new MockTransport();
+  const diagnostics: Diagnostic[] = [];
+  const bridge = createBridge({ transport, onDiagnostic: (d) => diagnostics.push(d), ...options });
+  return { bridge, transport, diagnostics };
+}
+
+function kinds(diagnostics: Diagnostic[]): string[] {
+  return diagnostics.map((d) => d.kind);
+}
+
+async function rejection(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  assert.fail('Expected the promise to reject');
+}
+
+describe('createBridge options', () => {
+  test('rejects an invalid idPrefix', () => {
+    const transport = new MockTransport();
+    for (const idPrefix of ['js 1-', 'x'.repeat(49), 'js-\n']) {
+      assert.throws(() => createBridge({ transport, idPrefix }), TypeError, JSON.stringify(idPrefix));
+    }
+  });
+
+  test('rejects a size limit below 1 MiB', () => {
+    const transport = new MockTransport();
+    for (const maxMessageSize of [0, DEFAULT_MAX_MESSAGE_SIZE - 1, 1.5e6 + 0.5, Number.NaN]) {
+      assert.throws(() => createBridge({ transport, maxMessageSize }), RangeError, String(maxMessageSize));
+    }
+    createBridge({ transport, maxMessageSize: 2 * DEFAULT_MAX_MESSAGE_SIZE });
+  });
+});
+
+describe('call', () => {
+  test('sends a request and resolves with the result', async () => {
+    const { bridge, transport } = setup();
+    const promise = bridge.call('camera.takePhoto', { quality: 0.8 });
+    assert.deepEqual(transport.lastSent(), { id: 'js-1', method: 'camera.takePhoto', params: { quality: 0.8 } });
+    transport.deliverJson({ id: 'js-1', result: { uri: 'file:///tmp/photo.jpg' } });
+    assert.deepEqual(await promise, { uri: 'file:///tmp/photo.jpg' });
+  });
+
+  test('omits params when none are given', async () => {
+    const { bridge, transport } = setup();
+    const promise = bridge.call('device.getInfo');
+    assert.equal(transport.sent[0], '{"id":"js-1","method":"device.getInfo"}');
+    transport.deliverJson({ id: 'js-1', result: null });
+    assert.equal(await promise, null);
+  });
+
+  test('rejects with a BridgeError for an error response', async () => {
+    const { bridge, transport } = setup();
+    const promise = bridge.call('camera.takePhoto');
+    transport.deliverJson({
+      id: 'js-1',
+      error: { code: 1001, message: 'Camera permission denied', data: { permission: 'camera' } },
+    });
+    const error = await rejection(promise);
+    assert.ok(error instanceof BridgeError);
+    assert.ok(error instanceof Error);
+    assert.equal(error.name, 'BridgeError');
+    assert.equal(error.code, 1001);
+    assert.equal(error.message, 'Camera permission denied');
+    assert.equal(error.hasData, true);
+    assert.deepEqual(error.data, { permission: 'camera' });
+  });
+
+  test('keeps the difference between absent and null error data', async () => {
+    const { bridge, transport } = setup();
+    const withoutData = bridge.call('a.b');
+    const withNull = bridge.call('a.b');
+    transport.deliverJson({ id: 'js-1', error: { code: -32601, message: 'Method not found: a.b' } });
+    transport.deliverJson({ id: 'js-2', error: { code: 7, message: 'x', data: null } });
+    const first = (await rejection(withoutData)) as BridgeError;
+    const second = (await rejection(withNull)) as BridgeError;
+    assert.equal(first.code, ErrorCode.MethodNotFound);
+    assert.equal(first.hasData, false);
+    assert.equal(first.data, undefined);
+    assert.equal(second.hasData, true);
+    assert.equal(second.data, null);
+  });
+
+  test('passes unknown reserved codes through unchanged', async () => {
+    const { bridge, transport } = setup();
+    const promise = bridge.call('a.b');
+    transport.deliverJson({ id: 'js-1', error: { code: -32050, message: 'Future error' } });
+    assert.equal(((await rejection(promise)) as BridgeError).code, -32050);
+  });
+
+  test('correlates responses that arrive out of order', async () => {
+    const { bridge, transport } = setup();
+    const calls = [bridge.call('a.one'), bridge.call('a.two'), bridge.call('a.three')];
+    const ids = transport.sentMessages().map((m) => m['id']);
+    assert.deepEqual(ids, ['js-1', 'js-2', 'js-3']);
+    transport.deliverJson({ id: 'js-3', result: 3 });
+    transport.deliverJson({ id: 'js-1', result: 1 });
+    transport.deliverJson({ id: 'js-2', result: 2 });
+    assert.deepEqual(await Promise.all(calls), [1, 2, 3]);
+  });
+
+  test('never reuses an ID, even after a call settles', async () => {
+    const { bridge, transport } = setup({ idPrefix: 'page-' });
+    for (let i = 0; i < 5; i++) {
+      const promise = bridge.call('a.b');
+      transport.deliverJson({ id: transport.lastSent()['id'], result: i });
+      assert.equal(await promise, i);
+    }
+    const ids = transport.sentMessages().map((m) => m['id']);
+    assert.deepEqual(ids, ['page-1', 'page-2', 'page-3', 'page-4', 'page-5']);
+  });
+
+  test('ignores unknown, duplicate, and late responses, and keeps handling later messages', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    const first = bridge.call('a.b');
+    transport.deliverJson({ id: 'js-99', result: 'unknown' });
+    transport.deliverJson({ id: 'native-1', result: 'other side' });
+    transport.deliverJson({ id: 'js-1', result: 'first' });
+    transport.deliverJson({ id: 'js-1', result: 'duplicate' });
+    transport.deliverJson({ id: 'js-1', error: { code: 1, message: 'late error' } });
+    assert.equal(await first, 'first');
+
+    const second = bridge.call('a.b');
+    transport.deliverJson({ id: 'js-2', result: 'second' });
+    assert.equal(await second, 'second');
+    assert.deepEqual(kinds(diagnostics), ['unknownResponse', 'unknownResponse', 'unknownResponse', 'unknownResponse']);
+  });
+
+  test('rejects invalid method names with a TypeError and sends nothing', async () => {
+    const { bridge, transport } = setup();
+    for (const method of ['getInfo', 'Device.getInfo', 'a.b\n', '', 'slimbridge.hello']) {
+      assert.ok((await rejection(bridge.call(method))) instanceof TypeError, method);
+    }
+    assert.ok((await rejection(bridge.call(5 as unknown as string))) instanceof TypeError);
+    assert.deepEqual(transport.sent, []);
+  });
+
+  test('rejects params that are not a JSON object with a TypeError', async () => {
+    const { bridge, transport } = setup();
+    const invalid: unknown[] = [null, [1], 'x', 5, new Date(0), { toJSON: () => [1] }, { n: 1n }];
+    for (const params of invalid) {
+      assert.ok((await rejection(bridge.call('a.b', params as object))) instanceof TypeError, String(params));
+    }
+    assert.deepEqual(transport.sent, []);
+  });
+
+  test('accepts class instances and null-prototype objects that serialize to objects', async () => {
+    class Point {
+      x = 1;
+      y = 2;
+    }
+    const { bridge, transport } = setup();
+    bridge.call('a.b', new Point()).catch(() => {});
+    bridge.call('a.b', Object.assign(Object.create(null) as object, { z: 3 })).catch(() => {});
+    assert.deepEqual(
+      transport.sentMessages().map((m) => m['params']),
+      [{ x: 1, y: 2 }, { z: 3 }],
+    );
+    bridge.close();
+  });
+
+  test('rejects with the transport error when send throws, and forgets the call', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    const failure = new Error('transport down');
+    transport.failNextSend = failure;
+    assert.equal(await rejection(bridge.call('a.b')), failure);
+    transport.deliverJson({ id: 'js-1', result: 1 });
+    assert.deepEqual(kinds(diagnostics), ['unknownResponse']);
+  });
+
+  test('rejects an oversized request locally with -32003 and sends nothing', async () => {
+    const { bridge, transport } = setup();
+    const error = await rejection(bridge.call('a.b', { blob: 'x'.repeat(DEFAULT_MAX_MESSAGE_SIZE) }));
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error.code, ErrorCode.MessageTooLarge);
+    assert.deepEqual(transport.sent, []);
+  });
+
+  test('accepts a request of exactly the size limit', async () => {
+    const { bridge, transport } = setup();
+    const overhead = '{"id":"js-1","method":"a.b","params":{"s":""}}'.length;
+    bridge.call('a.b', { s: 'x'.repeat(DEFAULT_MAX_MESSAGE_SIZE - overhead) }).catch(() => {});
+    assert.equal(transport.sent[0]?.length, DEFAULT_MAX_MESSAGE_SIZE);
+    bridge.close();
+  });
+
+  test('measures the size in UTF-8 bytes', async () => {
+    const { bridge, transport } = setup();
+    // About 0.4 Mi code units, but 3 bytes each in UTF-8: over 1 MiB.
+    const error = await rejection(bridge.call('a.b', { s: '€'.repeat(400_000) }));
+    assert.equal((error as BridgeError).code, ErrorCode.MessageTooLarge);
+    assert.deepEqual(transport.sent, []);
+  });
+});
+
+describe('on (events from the native side)', () => {
+  test('delivers events to every listener, in order', () => {
+    const { bridge, transport } = setup();
+    const received: unknown[] = [];
+    bridge.on('network.statusChanged', (data) => received.push(['first', data]));
+    bridge.on('network.statusChanged', (data) => received.push(['second', data]));
+    transport.deliverJson({ event: 'network.statusChanged', data: { online: false } });
+    transport.deliverJson({ event: 'network.statusChanged', data: { online: true } });
+    assert.deepEqual(received, [
+      ['first', { online: false }],
+      ['second', { online: false }],
+      ['first', { online: true }],
+      ['second', { online: true }],
+    ]);
+  });
+
+  test('passes undefined for absent data and null for null data', () => {
+    const { bridge, transport } = setup();
+    const received: unknown[] = [];
+    bridge.on('app.didBecomeActive', (data) => received.push(data));
+    transport.deliverJson({ event: 'app.didBecomeActive' });
+    transport.deliverJson({ event: 'app.didBecomeActive', data: null });
+    assert.deepEqual(received, [undefined, null]);
+    assert.equal(received.length, 2);
+  });
+
+  test('drops events without a listener silently', () => {
+    const { transport, diagnostics } = setup();
+    transport.deliverJson({ event: 'nobody.listens' });
+    assert.deepEqual(diagnostics, []);
+    assert.deepEqual(transport.sent, []);
+  });
+
+  test('stops delivering after unsubscribe, and unsubscribing twice is harmless', () => {
+    const { bridge, transport } = setup();
+    const received: unknown[] = [];
+    const off = bridge.on('a.b', (data) => received.push(data));
+    transport.deliverJson({ event: 'a.b', data: 1 });
+    off();
+    off();
+    transport.deliverJson({ event: 'a.b', data: 2 });
+    assert.deepEqual(received, [1]);
+  });
+
+  test('an old unsubscribe does not remove a later registration of the same listener', () => {
+    const { bridge, transport } = setup();
+    const received: unknown[] = [];
+    const listener = (data: unknown) => received.push(data);
+    const off = bridge.on('a.b', listener);
+    off();
+    const offAgain = bridge.on('a.b', listener);
+    off(); // The old unsubscribe must not remove the new registration.
+    transport.deliverJson({ event: 'a.b', data: 1 });
+    offAgain();
+    transport.deliverJson({ event: 'a.b', data: 2 });
+    assert.deepEqual(received, [1]);
+  });
+
+  test('adds the same listener only once', () => {
+    const { bridge, transport } = setup();
+    const received: unknown[] = [];
+    const listener = (data: unknown) => received.push(data);
+    bridge.on('a.b', listener);
+    bridge.on('a.b', listener);
+    transport.deliverJson({ event: 'a.b', data: 1 });
+    assert.deepEqual(received, [1]);
+  });
+
+  test('a throwing listener does not stop the others or later messages', () => {
+    const { bridge, transport, diagnostics } = setup();
+    const received: unknown[] = [];
+    bridge.on('a.b', () => {
+      throw new Error('listener failed');
+    });
+    bridge.on('a.b', (data) => received.push(data));
+    transport.deliverJson({ event: 'a.b', data: 1 });
+    transport.deliverJson({ event: 'a.b', data: 2 });
+    assert.deepEqual(received, [1, 2]);
+    assert.deepEqual(kinds(diagnostics), ['listenerError', 'listenerError']);
+  });
+
+  test('a listener added during delivery gets the next event, not the current one', () => {
+    const { bridge, transport } = setup();
+    const received: unknown[] = [];
+    bridge.on('a.b', () => {
+      bridge.on('a.b', (data) => received.push(data));
+    });
+    transport.deliverJson({ event: 'a.b', data: 1 });
+    transport.deliverJson({ event: 'a.b', data: 2 });
+    assert.deepEqual(received, [2]);
+  });
+
+  test('rejects invalid and reserved event names', () => {
+    const { bridge } = setup();
+    for (const event of ['changed', 'A.b', 'slimbridge.ready']) {
+      assert.throws(() => bridge.on(event, () => {}), TypeError, event);
+    }
+  });
+});
+
+describe('emit (events to the native side)', () => {
+  test('sends an event with or without data', () => {
+    const { bridge, transport } = setup();
+    bridge.emit('page.visibilityChanged', { visible: true });
+    bridge.emit('page.loaded');
+    bridge.emit('page.loaded', undefined);
+    bridge.emit('page.cleared', null);
+    assert.deepEqual(transport.sent, [
+      '{"event":"page.visibilityChanged","data":{"visible":true}}',
+      '{"event":"page.loaded"}',
+      '{"event":"page.loaded"}',
+      '{"event":"page.cleared","data":null}',
+    ]);
+  });
+
+  test('throws a BridgeError for an oversized event and reports it', () => {
+    const { bridge, transport, diagnostics } = setup();
+    assert.throws(
+      () => bridge.emit('page.dump', 'x'.repeat(DEFAULT_MAX_MESSAGE_SIZE)),
+      (error: unknown) => error instanceof BridgeError && error.code === ErrorCode.MessageTooLarge,
+    );
+    assert.deepEqual(transport.sent, []);
+    assert.deepEqual(kinds(diagnostics), ['messageTooLarge']);
+  });
+
+  test('throws a TypeError for invalid names and data that is not JSON', () => {
+    const { bridge, transport } = setup();
+    assert.throws(() => bridge.emit('loaded'), TypeError);
+    assert.throws(() => bridge.emit('slimbridge.ready'), TypeError);
+    assert.throws(() => bridge.emit('a.b', () => {}), TypeError);
+    assert.throws(() => bridge.emit('a.b', 1n), TypeError);
+    assert.deepEqual(transport.sent, []);
+  });
+});
+
+describe('handle (calls from the native side)', () => {
+  test('answers with the handler result', async () => {
+    const { bridge, transport } = setup();
+    bridge.handle('page.getScrollPosition', () => ({ x: 0, y: 480 }));
+    transport.deliverJson({ id: 'native-1', method: 'page.getScrollPosition' });
+    await flush();
+    assert.deepEqual(transport.sentMessages(), [{ id: 'native-1', result: { x: 0, y: 480 } }]);
+  });
+
+  test('passes params, and {} when params are absent', async () => {
+    const { bridge, transport } = setup();
+    const received: unknown[] = [];
+    bridge.handle('page.scrollTo', (params) => {
+      received.push(params);
+    });
+    transport.deliverJson({ id: 'native-1', method: 'page.scrollTo', params: { y: 10 } });
+    transport.deliverJson({ id: 'native-2', method: 'page.scrollTo' });
+    transport.deliverJson({ id: 'native-3', method: 'page.scrollTo', params: {} });
+    await flush();
+    assert.deepEqual(received, [{ y: 10 }, {}, {}]);
+  });
+
+  test('sends null for a handler that returns nothing', async () => {
+    const { bridge, transport } = setup();
+    bridge.handle('page.reset', () => {});
+    transport.deliverJson({ id: 'native-1', method: 'page.reset' });
+    await flush();
+    assert.equal(transport.sent[0], '{"id":"native-1","result":null}');
+  });
+
+  test('waits for an async handler, and answers requests in completion order', async () => {
+    const { bridge, transport } = setup();
+    let release: (value: string) => void = () => {};
+    bridge.handle('a.slow', () => new Promise<string>((resolve) => (release = resolve)));
+    bridge.handle('a.fast', async () => 'fast');
+    transport.deliverJson({ id: 'native-1', method: 'a.slow' });
+    transport.deliverJson({ id: 'native-2', method: 'a.fast' });
+    await flush();
+    assert.deepEqual(transport.sentMessages(), [{ id: 'native-2', result: 'fast' }]);
+    release('slow');
+    await flush();
+    assert.deepEqual(transport.sentMessages()[1], { id: 'native-1', result: 'slow' });
+  });
+
+  test('answers with the error object of a thrown BridgeError', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    bridge.handle('a.fail', () => {
+      throw new BridgeError(1001, 'Denied', { data: { reason: 'user' } });
+    });
+    bridge.handle('a.failAsync', async () => {
+      throw new BridgeError(ErrorCode.InvalidParams, 'Invalid params: y must be a number');
+    });
+    transport.deliverJson({ id: 'native-1', method: 'a.fail' });
+    transport.deliverJson({ id: 'native-2', method: 'a.failAsync' });
+    await flush();
+    assert.deepEqual(transport.sentMessages(), [
+      { id: 'native-1', error: { code: 1001, message: 'Denied', data: { reason: 'user' } } },
+      { id: 'native-2', error: { code: -32602, message: 'Invalid params: y must be a number' } },
+    ]);
+    assert.deepEqual(diagnostics, []);
+  });
+
+  test('answers other exceptions with -32603 without their details', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    bridge.handle('a.crash', () => {
+      throw new Error('secret token abc');
+    });
+    bridge.handle('a.reject', () => Promise.reject(new Error('secret')));
+    transport.deliverJson({ id: 'native-1', method: 'a.crash' });
+    transport.deliverJson({ id: 'native-2', method: 'a.reject' });
+    await flush();
+    assert.deepEqual(transport.sentMessages(), [
+      { id: 'native-1', error: { code: -32603, message: 'Internal error' } },
+      { id: 'native-2', error: { code: -32603, message: 'Internal error' } },
+    ]);
+    assert.ok(!transport.sent.join('').includes('secret'));
+    assert.deepEqual(kinds(diagnostics), ['handlerError', 'handlerError']);
+  });
+
+  test('answers -32603 for a result that is not JSON', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    bridge.handle('a.fn', () => () => {});
+    bridge.handle('a.big', () => 1n);
+    const cyclic: Record<string, unknown> = {};
+    cyclic['self'] = cyclic;
+    bridge.handle('a.cycle', () => cyclic);
+    for (const [i, method] of ['a.fn', 'a.big', 'a.cycle'].entries()) {
+      transport.deliverJson({ id: `native-${i + 1}`, method });
+    }
+    await flush();
+    assert.deepEqual(
+      transport.sentMessages().map((m) => m['error']),
+      [1, 2, 3].map(() => ({ code: -32603, message: 'Internal error' })),
+    );
+    assert.deepEqual(kinds(diagnostics), ['handlerError', 'handlerError', 'handlerError']);
+  });
+
+  test('answers without data when the error data is not JSON', async () => {
+    const { bridge, transport } = setup();
+    bridge.handle('a.fail', () => {
+      throw new BridgeError(5, 'Failed', { data: 1n });
+    });
+    transport.deliverJson({ id: 'native-1', method: 'a.fail' });
+    await flush();
+    assert.deepEqual(transport.lastSent(), { id: 'native-1', error: { code: 5, message: 'Failed' } });
+  });
+
+  test('replaces an oversized result with -32003', async () => {
+    const { bridge, transport } = setup();
+    bridge.handle('a.big', () => 'x'.repeat(DEFAULT_MAX_MESSAGE_SIZE));
+    transport.deliverJson({ id: 'native-1', method: 'a.big' });
+    await flush();
+    const response = transport.lastSent();
+    assert.equal(response['id'], 'native-1');
+    assert.equal((response['error'] as { code: number }).code, ErrorCode.MessageTooLarge);
+    assert.ok(!('result' in response));
+  });
+
+  test('replaces an oversized error response with -32003 and no data', async () => {
+    const { bridge, transport } = setup();
+    bridge.handle('a.big', () => {
+      throw new BridgeError(9, 'Big', { data: 'x'.repeat(DEFAULT_MAX_MESSAGE_SIZE) });
+    });
+    transport.deliverJson({ id: 'native-1', method: 'a.big' });
+    await flush();
+    const error = transport.lastSent()['error'] as Record<string, unknown>;
+    assert.equal(error['code'], ErrorCode.MessageTooLarge);
+    assert.ok(!('data' in error));
+  });
+
+  test('answers -32601 for a method that is not registered, including reserved ones', async () => {
+    const { bridge, transport } = setup();
+    transport.deliverJson({ id: 'native-1', method: 'camera.zoom' });
+    transport.deliverJson({ id: 'native-2', method: 'slimbridge.hello' });
+    const off = bridge.handle('a.b', () => 1);
+    off();
+    transport.deliverJson({ id: 'native-3', method: 'a.b' });
+    await flush();
+    assert.deepEqual(transport.sentMessages(), [
+      { id: 'native-1', error: { code: -32601, message: 'Method not found: camera.zoom' } },
+      { id: 'native-2', error: { code: -32601, message: 'Method not found: slimbridge.hello' } },
+      { id: 'native-3', error: { code: -32601, message: 'Method not found: a.b' } },
+    ]);
+  });
+
+  test('allows one handler per method, and a new one after unregistering', () => {
+    const { bridge } = setup();
+    const off = bridge.handle('a.b', () => 1);
+    assert.throws(() => bridge.handle('a.b', () => 2), /already registered/);
+    off();
+    const offAgain = bridge.handle('a.b', () => 3);
+    off(); // The old unsubscribe must not remove the new handler.
+    assert.throws(() => bridge.handle('a.b', () => 4), /already registered/);
+    offAgain();
+  });
+
+  test('an old unregister does not remove a later registration of the same handler', async () => {
+    const { bridge, transport } = setup();
+    const handler = () => 'ok';
+    const off = bridge.handle('a.b', handler);
+    off();
+    const offAgain = bridge.handle('a.b', handler);
+    off(); // The old unregister must not remove the new registration.
+    transport.deliverJson({ id: 'native-1', method: 'a.b' });
+    await flush();
+    offAgain();
+    transport.deliverJson({ id: 'native-2', method: 'a.b' });
+    await flush();
+    assert.deepEqual(transport.sentMessages(), [
+      { id: 'native-1', result: 'ok' },
+      { id: 'native-2', error: { code: -32601, message: 'Method not found: a.b' } },
+    ]);
+  });
+
+  test('rejects invalid and reserved method names', () => {
+    const { bridge } = setup();
+    for (const method of ['getInfo', 'a.B', 'slimbridge.hello']) {
+      assert.throws(() => bridge.handle(method, () => {}), TypeError, method);
+    }
+  });
+
+  test('reports a transport failure while answering, and keeps working', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    bridge.handle('a.b', () => 1);
+    transport.failNextSend = new Error('down');
+    transport.deliverJson({ id: 'native-1', method: 'a.b' });
+    await flush();
+    transport.deliverJson({ id: 'native-2', method: 'a.b' });
+    await flush();
+    assert.deepEqual(transport.sentMessages(), [{ id: 'native-2', result: 1 }]);
+    assert.deepEqual(kinds(diagnostics), ['sendError']);
+  });
+
+  test('copies the request id unchanged into the response', async () => {
+    const { bridge, transport } = setup();
+    bridge.handle('a.b', () => 1);
+    const id = '!"#$%&\'()*+,-./0123456789:;<=>?@[\\]^_`{|}~';
+    transport.deliverJson({ id, method: 'a.b' });
+    await flush();
+    assert.equal(transport.lastSent()['id'], id);
+  });
+});
+
+describe('malformed and unexpected messages (spec §11)', () => {
+  test('drops messages that cannot be read, reports them, and answers nothing', () => {
+    const { bridge, transport, diagnostics } = setup();
+    bridge.handle('device.getInfo', () => 1);
+    transport.deliver('not json');
+    transport.deliver('{"id":"native-1","method":"device.getInfo","id":"native-2"}');
+    transport.deliver('{"id":"native-1","method":"device.getInfo","params":{"a":1,"a":2}}');
+    transport.deliver('[{"id":"native-1","method":"device.getInfo"}]');
+    transport.deliver('"text"');
+    transport.deliver(42);
+    transport.deliverJson({ method: 'device.getInfo' });
+    transport.deliverJson({ id: 7, method: 'device.getInfo' });
+    transport.deliverJson({ id: 'native-1' });
+    transport.deliverJson({ event: 'changed' });
+    transport.deliverJson({ id: 'native-1', event: 'a.b' });
+    transport.deliverJson({ id: 'js-1', result: 1, error: { code: 1, message: 'x' } });
+    assert.deepEqual(transport.sent, []);
+    assert.deepEqual(kinds(diagnostics), [
+      'parseError',
+      'duplicateMember',
+      'duplicateMember',
+      'notAnObject',
+      'notAnObject',
+      'parseError',
+      'requestWithoutId',
+      'requestWithoutId',
+      'invalidMessage',
+      'invalidMessage',
+      'invalidMessage',
+      'invalidMessage',
+    ]);
+    assert.equal(diagnostics[0]?.code, ErrorCode.ParseError);
+  });
+
+  test('answers -32600 for an invalid method name or members of several kinds', () => {
+    const { transport } = setup();
+    transport.deliverJson({ id: 'native-1', method: 'getInfo' });
+    transport.deliverJson({ id: 'native-2', method: 'device.getInfo', event: 'device.changed' });
+    transport.deliverJson({ id: 'native-3', method: 'device.getInfo', result: 1 });
+    transport.deliverJson({ id: 'native-4', method: 'device.getInfo', params: [], event: 'device.changed' });
+    assert.deepEqual(
+      transport.sentMessages().map((m) => [m['id'], (m['error'] as { code: number }).code]),
+      [
+        ['native-1', -32600],
+        ['native-2', -32600],
+        ['native-3', -32600],
+        ['native-4', -32600],
+      ],
+    );
+  });
+
+  test('answers -32602 for params that are not an object, before the method lookup', () => {
+    const { transport } = setup();
+    transport.deliverJson({ id: 'native-1', method: 'camera.takePhoto', params: [0.8] });
+    transport.deliverJson({ id: 'native-2', method: 'camera.takePhoto', params: null });
+    transport.deliverJson({ id: 'native-3', method: 'camera.takePhoto', params: 'x' });
+    assert.deepEqual(
+      transport.sentMessages().map((m) => (m['error'] as { code: number }).code),
+      [-32602, -32602, -32602],
+    );
+  });
+
+  test('a malformed response does not settle the call it names', async () => {
+    const { bridge, transport } = setup();
+    const promise = bridge.call('a.b');
+    transport.deliverJson({ id: 'js-1', error: { code: 1.5, message: 'bad' } });
+    transport.deliverJson({ id: 'js-1', error: { code: 1 } });
+    transport.deliverJson({ id: 'js-1', result: 1, extra: true });
+    assert.equal(await promise, 1);
+  });
+
+  test('a response with duplicate members does not settle the call', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    const promise = bridge.call('a.b');
+    transport.deliver('{"id":"js-1","result":1,"result":2}');
+    transport.deliverJson({ id: 'js-1', result: 3 });
+    assert.equal(await promise, 3);
+    assert.deepEqual(kinds(diagnostics), ['duplicateMember']);
+  });
+
+  test('ignores unknown top-level members', async () => {
+    const { bridge, transport } = setup();
+    const received: unknown[] = [];
+    bridge.on('a.b', (data) => received.push(data));
+    bridge.handle('a.c', () => 'ok');
+    transport.deliverJson({ event: 'a.b', data: 1, version: 2 });
+    transport.deliverJson({ id: 'native-1', method: 'a.c', future: {} });
+    await flush();
+    assert.deepEqual(received, [1]);
+    assert.deepEqual(transport.lastSent(), { id: 'native-1', result: 'ok' });
+  });
+
+  test('drops an oversized incoming message without parsing it', () => {
+    const { bridge, transport, diagnostics } = setup();
+    bridge.on('a.b', () => assert.fail('must not be delivered'));
+    transport.deliverJson({ event: 'a.b', data: 'x'.repeat(DEFAULT_MAX_MESSAGE_SIZE) });
+    assert.deepEqual(kinds(diagnostics), ['messageTooLarge']);
+    assert.equal(diagnostics[0]?.code, ErrorCode.MessageTooLarge);
+  });
+
+  test('accepts larger messages when the limit is raised', () => {
+    const { bridge, transport, diagnostics } = setup({ maxMessageSize: 2 * DEFAULT_MAX_MESSAGE_SIZE });
+    const received: unknown[] = [];
+    bridge.on('a.b', (data) => received.push((data as string).length));
+    transport.deliverJson({ event: 'a.b', data: 'x'.repeat(DEFAULT_MAX_MESSAGE_SIZE) });
+    assert.deepEqual(received, [DEFAULT_MAX_MESSAGE_SIZE]);
+    assert.deepEqual(diagnostics, []);
+  });
+
+  test('a failing diagnostics hook does not stop message handling', async () => {
+    const { bridge, transport } = setup({
+      onDiagnostic: () => {
+        throw new Error('hook failed');
+      },
+    });
+    const promise = bridge.call('a.b');
+    transport.deliver('not json');
+    transport.deliverJson({ id: 'js-1', result: 'still works' });
+    assert.equal(await promise, 'still works');
+  });
+
+  test('works without a diagnostics hook', async () => {
+    const transport = new MockTransport();
+    const bridge = createBridge({ transport });
+    const promise = bridge.call('a.b');
+    transport.deliver('not json');
+    transport.deliverJson({ id: 'js-99', result: 0 });
+    transport.deliverJson({ id: 'js-1', result: 1 });
+    assert.equal(await promise, 1);
+  });
+});
+
+describe('close', () => {
+  test('rejects outstanding calls with -32002 and stops listening', async () => {
+    const { bridge, transport } = setup();
+    const received: unknown[] = [];
+    bridge.on('a.b', (data) => received.push(data));
+    const promise = bridge.call('a.b');
+    assert.equal(transport.listenerCount, 1);
+    bridge.close();
+    assert.equal(bridge.closed, true);
+    assert.equal(transport.listenerCount, 0);
+    const error = await rejection(promise);
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error.code, ErrorCode.Cancelled);
+    transport.deliverJson({ event: 'a.b', data: 1 });
+    assert.deepEqual(received, []);
+  });
+
+  test('rejects later calls and emits, and is idempotent', async () => {
+    const { bridge, transport } = setup();
+    bridge.close();
+    bridge.close();
+    assert.equal(((await rejection(bridge.call('a.b'))) as BridgeError).code, ErrorCode.Cancelled);
+    assert.throws(() => bridge.emit('a.b'), (error: unknown) => (error as BridgeError).code === ErrorCode.Cancelled);
+    assert.deepEqual(transport.sent, []);
+  });
+
+  test('rejects a call and an emit whose payload closes the bridge during serialization', async () => {
+    const { bridge, transport } = setup();
+    const closing = {
+      toJSON() {
+        bridge.close();
+        return {};
+      },
+    };
+    const error = await rejection(bridge.call('a.b', closing));
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error.code, ErrorCode.Cancelled);
+
+    const other = setup();
+    const getter = {
+      get value() {
+        other.bridge.close();
+        return 1;
+      },
+    };
+    assert.throws(
+      () => other.bridge.emit('a.b', getter),
+      (thrown: unknown) => thrown instanceof BridgeError && thrown.code === ErrorCode.Cancelled,
+    );
+    assert.deepEqual(transport.sent, []);
+    assert.deepEqual(other.transport.sent, []);
+  });
+
+  test('stops delivering an event when a listener closes the bridge', () => {
+    const { bridge, transport } = setup();
+    const received: string[] = [];
+    bridge.on('a.b', () => {
+      received.push('first');
+      bridge.close();
+    });
+    bridge.on('a.b', () => received.push('second'));
+    transport.deliverJson({ event: 'a.b', data: 1 });
+    assert.deepEqual(received, ['first']);
+  });
+
+  test('does not answer a request whose handler finishes after close', async () => {
+    const { bridge, transport } = setup();
+    let release: () => void = () => {};
+    bridge.handle('a.slow', () => new Promise<void>((resolve) => (release = resolve)));
+    transport.deliverJson({ id: 'native-1', method: 'a.slow' });
+    bridge.close();
+    release();
+    await flush();
+    assert.deepEqual(transport.sent, []);
+  });
+});
+
+describe('BridgeError', () => {
+  test('requires a 32-bit signed integer code and a string message', () => {
+    assert.throws(() => new BridgeError(1.5, 'x'), RangeError);
+    assert.throws(() => new BridgeError(2 ** 31, 'x'), RangeError);
+    assert.throws(() => new BridgeError(Number.NaN, 'x'), RangeError);
+    assert.throws(() => new BridgeError(1, 5 as unknown as string), TypeError);
+    assert.equal(new BridgeError(-(2 ** 31), 'x').code, -(2 ** 31));
+  });
+
+  test('records whether data was given', () => {
+    assert.equal(new BridgeError(1, 'x').hasData, false);
+    assert.equal(new BridgeError(1, 'x', {}).hasData, false);
+    assert.equal(new BridgeError(1, 'x', { data: undefined }).hasData, false);
+    assert.equal(new BridgeError(1, 'x', { data: 0 }).hasData, true);
+    assert.equal(new BridgeError(1, 'x', { data: null }).data, null);
+  });
+});

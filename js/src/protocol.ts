@@ -1,201 +1,110 @@
-// SlimBridge Protocol v1 - Message parsing, validation, and routing
-// SPDX-License-Identifier: Apache-2.0
+/**
+ * Protocol rules for single messages (spec/protocol.md §3–§8 and §11).
+ */
 
-/** Error codes as defined in spec/protocol.md §9 */
-export const ErrorCode = {
-  // Transport errors (-3xxx)
-  "-32000": "undefined",
-  "-32001": "unknownSender",
-  "-32002": "callCancelled",
-  "-32003": "sizeLimitExceeded",
-  
-  // Protocol errors (-3xxx)
-  "-32600": "invalidMessageKind",
-  "-32601": "unknownId",
-  "-32602": "unknownMethod",
-  "-32603": "internalError",
+import { isErrorCode, type ErrorObject } from './errors.ts';
 
-  // Convenience constants
-  undefined: -32000,
-  unknownSender: -32001,
-  callCancelled: -32002,
-  sizeLimitExceeded: -32003,
-  invalidMessageKind: -32600,
-  unknownId: -32601,
-  unknownMethod: -32602,
-  internalError: -32603,
-} as const;
+/** IDs: 1 to 64 visible ASCII characters (§7). JS `$` never matches before a trailing newline. */
+const ID_PATTERN = /^[!-~]{1,64}$/;
+
+/** Method and event names: two or more lowerCamelCase segments (§8). */
+const NAME_PATTERN = /^[a-z][a-zA-Z0-9]*(?:\.[a-z][a-zA-Z0-9]*)+$/;
+
+/** The longest method or event name (§8). */
+export const MAX_NAME_LENGTH = 128;
+
+/** The longest request ID (§7). */
+export const MAX_ID_LENGTH = 64;
+
+/** The module reserved for the protocol itself (§8). */
+export const RESERVED_MODULE = 'slimbridge';
+
+/** Whether `value` is a valid request ID (§7). */
+export function isValidId(value: unknown): value is string {
+  return typeof value === 'string' && ID_PATTERN.test(value);
+}
+
+/** Whether `value` is a valid method or event name (§8). */
+export function isValidName(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_NAME_LENGTH && NAME_PATTERN.test(value);
+}
+
+/** Whether `name` belongs to the reserved `slimbridge` module (§8). */
+export function isReservedName(name: string): boolean {
+  return name.startsWith(`${RESERVED_MODULE}.`);
+}
+
+/** A JSON object: not `null`, not an array. */
+export type JsonObject = Record<string, unknown>;
+
+/** Whether `value` is a JSON object (as parsed from the wire): an object that is not `null` or an array. */
+export function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function has(object: JsonObject, member: string): boolean {
+  return Object.hasOwn(object, member);
+}
+
+/** A received message, classified by the rows of the §11 table. */
+export type ClassifiedMessage =
+  /** A valid request. */
+  | { kind: 'request'; id: string; method: string; params: JsonObject | undefined }
+  /** Has `method` and a valid `id`, but an invalid `method` or members of several kinds: answer -32600. */
+  | { kind: 'invalidMessage'; id: string }
+  /** Otherwise a valid request, but `params` is present and not an object: answer -32602. */
+  | { kind: 'invalidParams'; id: string }
+  /** Has `method` but a missing or invalid `id`: drop. */
+  | { kind: 'requestWithoutId' }
+  /** A valid success response. */
+  | { kind: 'result'; id: string; result: unknown }
+  /** A valid error response. */
+  | { kind: 'error'; id: string; error: ErrorObject; hasData: boolean }
+  /** A valid event. `data` is `undefined` when absent; see `hasData`. */
+  | { kind: 'event'; event: string; data: unknown; hasData: boolean }
+  /** Matches no kind and has no `method`: drop. */
+  | { kind: 'invalid' };
 
 /**
- * Maximum message size in bytes. See spec/protocol.md §10.
+ * Classifies a received top-level object.
+ *
+ * The caller has already applied the earlier §11 rows (size, JSON validity,
+ * duplicate members, top-level object). The rows that need state (method not
+ * registered, response without an outstanding request, event without a
+ * listener) are left to the caller.
  */
-export const MaxMessageSize = 5 * 1024 * 1024; // 5 MB
-
-/** Reserved module name that must not be used for handlers. */
-export const ReservedModuleName = "slimbridge";
-
-interface Request { id: string; method: string; params?: object }
-interface Response { id: string; result?: unknown; error?: number | string }
-interface Event { event: string; data?: unknown }
-
-interface Message { request?: Request; response?: Response; event?: Event; kind: "request" | "response" | "event"; errors?: ErrorCode[] }
-
-/**
- * Parse a JSON message and classify its kind, validating against spec rules.
- */
-export function parseMessage(text: string): Message | null {
-  if (typeof text !== "string") {
-    return null; // Not a JSON string
-  }
-  
-  let obj: object;
-  try {
-    obj = JSON.parse(text);
-  } catch {
-    return null; // Invalid JSON
+export function classifyMessage(message: JsonObject): ClassifiedMessage {
+  if (has(message, 'method')) {
+    const { id, method } = message;
+    if (!isValidId(id)) return { kind: 'requestWithoutId' };
+    const severalKinds = has(message, 'result') || has(message, 'error') || has(message, 'event');
+    if (!isValidName(method) || severalKinds) return { kind: 'invalidMessage', id };
+    if (has(message, 'params') && !isJsonObject(message['params'])) return { kind: 'invalidParams', id };
+    const params = has(message, 'params') ? (message['params'] as JsonObject) : undefined;
+    return { kind: 'request', id, method, params };
   }
 
-  if (!isObject(obj)) {
-    return null; // Top-level must be an object
+  if (has(message, 'event')) {
+    const { event } = message;
+    const otherKind = has(message, 'id') || has(message, 'result') || has(message, 'error');
+    if (!isValidName(event) || otherKind) return { kind: 'invalid' };
+    const hasData = has(message, 'data');
+    return { kind: 'event', event, data: hasData ? message['data'] : undefined, hasData };
   }
 
-  const hasId = "id" in obj && isString(obj.id);
-  const hasMethod = "method" in obj && isString(obj.method);
-  const hasEvent = "event" in obj && isString(obj.event);
-  const hasResult = "result" in obj;
-  const hasError = "error" in obj && (typeof obj.error === "number" || typeof obj.error === "string");
+  const hasResult = has(message, 'result');
+  const hasError = has(message, 'error');
+  const { id } = message;
+  if (hasResult === hasError || !isValidId(id)) return { kind: 'invalid' };
+  if (hasResult) return { kind: 'result', id, result: message['result'] };
 
-  // Count kinds
-  let kindCount = 0;
-  if (hasId && hasMethod) {
-    kindCount++; // Request
+  const error = message['error'];
+  if (!isJsonObject(error) || !isErrorCode(error['code']) || typeof error['message'] !== 'string') {
+    return { kind: 'invalid' };
   }
-  if (hasId && (hasResult || hasError)) {
-    kindCount++; // Response
-  }
-  if (hasEvent) {
-    kindCount++; // Event
-  }
-
-  // Reject unknown members and invalid combinations
-  const unknownMembers: string[] = [];
-  for (const key in obj) {
-    if (!["id", "method", "event", "result", "error"].includes(key)) {
-      unknownMembers.push(key);
-    }
-  }
-
-  // A message that has method is a request; one that has event is an event;
-  // one that has result or error is a response. A message that matches no
-  // kind, or more than one, is invalid (spec §11)
-  if (kindCount === 0 || kindCount > 1) {
-    return { kind: "request", errors: [ErrorCode.invalidMessageKind] };
-  }
-
-  // Request validation
-  if (hasId && hasMethod) {
-    if (!hasId) {
-      return { kind: "request", errors: [ErrorCode.unknownId] };
-    }
-    if (!isString(obj.method)) {
-      return { kind: "request", errors: [] }; // Unknown member, handled above
-    }
-    
-    // Request has optional params
-    if ("params" in obj) {
-      const p = obj.params;
-      if (p === null || !isObject(p)) {
-        // Reject positional/null params - unknown members already flagged
-      }
-    }
-
-    return { 
-      kind: "request", 
-      request: { id: obj.id, method: obj.method, params: obj.params },
-      errors: []
-    };
-  }
-
-  // Response validation
-  if (hasId && (hasResult || hasError)) {
-    // Must have exactly one of result or error
-    const responseKind = hasResult ? "result" : "error";
-    if (kindCount > 1) {
-      return { kind: "response", errors: [ErrorCode.invalidMessageKind] };
-    }
-    
-    return { 
-      kind: "response", 
-      response: { id: obj.id, result: hasResult ? obj.result : undefined, error: hasError ? obj.error : undefined },
-      errors: []
-    };
-  }
-
-  // Event validation
-  if (hasEvent) {
-    if (kindCount > 1) {
-      return { kind: "event", errors: [ErrorCode.invalidMessageKind] };
-    }
-    
-    return { 
-      kind: "event",
-      event: { event: obj.event, data: obj.data },
-      errors: []
-    };
-  }
-
-  // Should not reach here
-  return { kind: "request" as const, errors: [ErrorCode.invalidMessageKind] };
-}
-
-/** Check if value is a string. */
-function isString(x: unknown): x is string { return typeof x === "string"; }
-
-/** Check if value is an object (not array). */
-function isObject(x: unknown): x is object { return typeof x === "object" && !Array.isArray(x) && x !== null; }
-
-/** Create a BridgeError. See spec/protocol.md §9. */
-export function createBridgeError(code: number, message: string, data?: unknown): BridgeError {
-  const hasData = data !== undefined && data !== null;
-  return { code, message, data, hasData };
-}
-
-/** Serialize a response or error to JSON text. */
-export function serializeResponse(result: unknown): Response;
-export function serializeResponse(errorCode: number | string, message?: string): Response;
-export function serializeResponse(arg1: unknown, arg2?: string): Response {
-  if (typeof arg1 === "number" || typeof arg1 === "string") {
-    // Error response
-    return { id: "", error: arg1 as string, result: undefined };
-  } else {
-    // Success response
-    return { id: "", result: arg1, error: undefined };
-  }
-}
-
-/** Check message size against limit. */
-export function checkSize(text: string): boolean {
-  const byteLength = utf8ByteLength(text);
-  return byteLength <= MaxMessageSize;
-}
-
-/** UTF-8 byte length without allocating. */
-export function utf8ByteLength(s: string): number {
-  let count = 0;
-  for (let i = 0; i < s.length; i++) {
-    const code = s.charCodeAt(i);
-    if (code < 0x80) count++;
-    else if (code < 0x800) count += 2;
-    else if (code < 0x10000) count += 3;
-    else count += 4;
-  }
-  return count;
-}
-
-/** BridgeError as defined in spec/protocol.md §9. */
-export interface BridgeError {
-  code: number | string;
-  message: string;
-  data?: unknown;
-  hasData: boolean;
+  const hasData = has(error, 'data');
+  const errorObject: ErrorObject = hasData
+    ? { code: error['code'], message: error['message'], data: error['data'] }
+    : { code: error['code'], message: error['message'] };
+  return { kind: 'error', id, error: errorObject, hasData };
 }

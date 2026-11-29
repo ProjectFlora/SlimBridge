@@ -1,9 +1,224 @@
 # js
 
-The web-content side of the bridge: a JavaScript/TypeScript package (planned
-for npm, Apache-2.0) that runs inside web content and talks to the native
-adapter over the protocol defined in [`spec/`](../spec/).
+The web-content side of the bridge: a TypeScript package (planned for npm,
+Apache-2.0) that runs inside web content and talks to the native adapter over
+the protocol defined in [`spec/protocol.md`](../spec/protocol.md). It has no
+runtime dependencies.
 
-Not built yet — the core (calls, event subscription, request correlation),
-the transport abstraction, and the injectable shim are later milestones (see
-the `area:js` issues). Until then this directory is a placeholder.
+Status: the core is in place — calls, events, JS handlers that native code
+can call, and request correlation. Still to come: the platform transports and
+their detection ([#8](https://github.com/ProjectFlora/SlimBridge/issues/8)),
+timeouts and cancellation ([#9](https://github.com/ProjectFlora/SlimBridge/issues/9)),
+the handshake ([#6](https://github.com/ProjectFlora/SlimBridge/issues/6)), the
+injectable shim ([#10](https://github.com/ProjectFlora/SlimBridge/issues/10)),
+and npm publishing ([#11](https://github.com/ProjectFlora/SlimBridge/issues/11)).
+Until #11, the package is private and its name is a placeholder.
+
+## Usage
+
+```ts
+import { BridgeError, createBridge } from 'slimbridge';
+
+const bridge = createBridge({ transport });
+
+// Call a native method.
+try {
+  const photo = await bridge.call<{ uri: string }>('camera.takePhoto', { quality: 0.8 });
+  console.log(photo.uri);
+} catch (error) {
+  if (error instanceof BridgeError && error.code === 1001) {
+    // The app's own error code: for example, permission denied.
+  }
+}
+
+// Listen for native events.
+const off = bridge.on('network.statusChanged', (data) => {
+  console.log('online:', (data as { online: boolean }).online);
+});
+off(); // Stop listening.
+
+// Let native code call a JS method.
+bridge.handle('page.getScrollPosition', () => ({ x: window.scrollX, y: window.scrollY }));
+
+// Send an event to native code.
+bridge.emit('page.visibilityChanged', { visible: true });
+```
+
+## API
+
+### `createBridge(options): Bridge`
+
+Creates a bridge. Create one per page.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `transport` | `Transport` | (required) | How messages reach the native side. See [Transport](#transport) |
+| `idPrefix` | `string` | `"js-"` | Prefix of the IDs of requests this bridge sends (spec §7). At most 48 visible ASCII characters |
+| `maxMessageSize` | `number` | `1048576` | Size limit in UTF-8 bytes, in both directions (spec §10). At least 1 MiB; configure the native side with the same limit |
+| `onDiagnostic` | `(diagnostic: Diagnostic) => void` | none | Receives protocol problems. See [Diagnostics](#diagnostics) |
+
+It throws a `TypeError` for an invalid `idPrefix` and a `RangeError` for an
+invalid `maxMessageSize`.
+
+### `bridge.call(method, params?): Promise`
+
+Calls a native method and resolves with its result (`null` for a method that
+returns nothing).
+
+- `method`: a method name: two or more lowerCamelCase segments, such as
+  `camera.takePhoto` (spec §8)
+- `params`: named parameters, as an object that serializes to a JSON object.
+  Omit it for a method without parameters
+- Use the type parameter for the result type: `call<{ uri: string }>(…)`. It
+  is not checked at run time
+
+It rejects with:
+
+| Error | When |
+|---|---|
+| `BridgeError` with the response's `code`, `message`, and `data` | The native side answered with an error response |
+| `BridgeError` -32003 (Message too large) | The request is over the size limit. Nothing is sent |
+| `BridgeError` -32002 (Cancelled) | The bridge was closed before the response arrived, or is closed |
+| `TypeError` | The method name is invalid or in the reserved `slimbridge` module, or `params` is not an object that serializes to a JSON object |
+| The transport's error | `transport.send` threw |
+
+The bridge matches each response to its request by `id`. Responses may arrive
+in any order. A response that matches no outstanding request (unknown, already
+answered, or cancelled) is ignored and reported as `unknownResponse`.
+
+There is no timeout yet: a call waits until its response arrives or the bridge
+is closed (timeouts come with #9).
+
+### `bridge.on(event, listener): () => void`
+
+Listens for an event from the native side, and returns a function that
+removes the listener.
+
+- `listener(data)`: `data` is `undefined` when the event carries no payload,
+  and `null` when the payload is `null` (spec §6)
+- Listeners run in the order they were added. Adding the same listener for the
+  same event again has no effect. A listener that throws does not stop the
+  others; the error is reported as `listenerError`
+- An event without a listener is dropped silently
+
+### `bridge.handle(method, handler): () => void`
+
+Registers a JS method that the native side can call, and returns a function
+that unregisters it. Each method has at most one handler; registering a second
+one throws an `Error`.
+
+- `handler(params)`: `params` is the request's `params`, or `{}` when it has
+  none. The handler may return a value or a Promise
+- The return value is the result. `undefined` is sent as `null`
+- To answer with an error, throw a `BridgeError`:
+  `throw new BridgeError(1001, 'Camera permission denied', { data: { permission: 'camera' } })`.
+  Use positive codes for application errors
+- Anything else the handler throws, and a result that cannot be serialized as
+  JSON, is answered with -32603 (Internal error), without the error's details,
+  and reported as `handlerError`
+- A request for a method without a handler is answered with -32601 (Method
+  not found)
+- A result over the size limit is replaced by a -32003 error response (spec §10.1)
+
+### `bridge.emit(event, data?): void`
+
+Sends an event to the native side. Omit `data` (or pass `undefined`) to send
+no payload; `null` is sent as a `null` payload.
+
+It throws a `BridgeError` -32003 if the event is over the size limit (and
+reports `messageTooLarge`), a `BridgeError` -32002 if the bridge is closed, a
+`TypeError` for an invalid or reserved name or `data` that cannot be
+serialized as JSON, and the transport's error if `transport.send` throws.
+
+### `bridge.close(): void` and `bridge.closed`
+
+Stops the bridge: it stops listening to the transport, rejects outstanding
+calls with -32002 (Cancelled), removes every listener and handler, and no
+longer answers requests whose handlers finish later. Calling it again has no
+effect. `bridge.closed` tells whether it was called.
+
+### `BridgeError`
+
+`class BridgeError extends Error`, with:
+
+| Member | Meaning |
+|---|---|
+| `code` | A 32-bit signed integer. Decide what to do from `code`, never from `message` |
+| `message` | A human-readable description, for logs |
+| `data` | Extra information, or `undefined` |
+| `hasData` | Whether the error object has `data`; tells absent `data` from `null` |
+
+`new BridgeError(code, message, { data })` throws a `RangeError` if `code` is
+not a 32-bit signed integer. `data` must not contain secrets: the other side
+receives it.
+
+### `ErrorCode`
+
+The codes reserved by the protocol (spec §9.2):
+
+| Name | Code | Produced by this package |
+|---|---|---|
+| `ParseError` | -32700 | Reported to `onDiagnostic` only |
+| `InvalidMessage` | -32600 | Sent in answer to an invalid request |
+| `MethodNotFound` | -32601 | Sent in answer to a request without a handler |
+| `InvalidParams` | -32602 | Sent in answer to a request whose `params` is not an object |
+| `InternalError` | -32603 | Sent when a handler fails |
+| `OriginNotAllowed` | -32000 | Never; only the native side produces it |
+| `Timeout` | -32001 | Not yet (#9) |
+| `Cancelled` | -32002 | Locally, by `close()` |
+| `MessageTooLarge` | -32003 | Locally for requests and events; sent in place of an oversized result |
+
+Reserved codes not in this list are passed on unchanged.
+
+### Transport
+
+```ts
+interface Transport {
+  send(message: string): void;
+  onMessage(listener: (message: string) => void): () => void;
+}
+```
+
+A transport carries the JSON text of one message per `send` and per delivery,
+and nothing else: the bridge builds, checks, and correlates every message, so
+a transport that only sends messages (such as Android or WebView2) still gives
+Promise results. `onMessage` returns a function that stops the delivery; the
+bridge calls it on `close()`. The built-in transports for each platform come
+with #8.
+
+### Diagnostics
+
+`onDiagnostic` receives `{ kind, message, code?, error? }` for problems that
+are never sent to the other side (spec §1). Exceptions it throws are ignored.
+
+| `kind` | When |
+|---|---|
+| `parseError` | A received message is not valid JSON, or not a string (`code` -32700) |
+| `duplicateMember` | A received message has duplicate member names in some object (spec §2) |
+| `notAnObject` | A received message's top-level value is not an object |
+| `messageTooLarge` | A received message is over the size limit (dropped without parsing), or an emitted event is (`code` -32003) |
+| `requestWithoutId` | A received request has a missing or invalid `id`, so it cannot be answered |
+| `invalidMessage` | A received message matches no message kind |
+| `unknownResponse` | A received response matches no outstanding request |
+| `listenerError` | An event listener threw (`error`) |
+| `handlerError` | A handler threw something other than a `BridgeError`, or returned a result that is not JSON (`error`) |
+| `sendError` | The transport threw while sending a response (`error`) |
+
+A bad message never throws out of the bridge or stops later messages from
+being handled (spec §11).
+
+## Development
+
+Requires Node.js 24 or later.
+
+```sh
+cd js
+npm ci
+npm run typecheck   # tsc over src/ and test/
+npm test            # node --test, running the TypeScript tests directly
+npm run build       # emits dist/ with type declarations
+```
+
+The tests run on an in-memory transport ([`test/mock-transport.ts`](test/mock-transport.ts))
+that plays the native side, and also check every message in
+[`spec/examples/`](../spec/examples/).
