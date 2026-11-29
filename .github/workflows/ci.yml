@@ -1,5 +1,8 @@
-name: CI
+name: Repository checks
 
+# Always-on repository checks. Platform builds and tests live in the
+# per-area ci-*.yml workflows, which run only for their own paths (or for
+# shared spec/ and js/ changes).
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -7,33 +10,25 @@ on:
     branches: [main]
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: "ci-repository-${{ github.event.pull_request.number || github.ref }}"
   cancel-in-progress: true
 
 permissions:
   contents: read
 
-# M0 foundation checks: the SwiftPM manifest and the shell scripts.
-# Issue #4 replaces this with per-platform jobs and path filters once the
-# platform directories have real build and test commands.
 jobs:
-  swift-manifest:
-    name: Swift manifest (apple/)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Describe the package
-        run: swift package describe
-      - name: Build the placeholder target
-        run: swift build
-
   scripts:
-    name: Shell scripts
+    name: Shell scripts and CI paths
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Syntax-check every script
         run: |
           for script in scripts/*.sh; do
             bash -n "$script"
           done
+
+      - name: Check the CI path filters
+        run: ruby scripts/check-ci-path-filters.rb
