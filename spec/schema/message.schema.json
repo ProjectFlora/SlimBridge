@@ -14,13 +14,13 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 64,
-      "pattern": "^[!-~]+$"
+      "pattern": "^[!-~]+(?![\\s\\S])"
     },
     "name": {
       "description": "Method or event name: two or more lowerCamelCase segments separated by dots, such as module.member. At most 128 characters.",
       "type": "string",
       "maxLength": 128,
-      "pattern": "^[a-z][a-zA-Z0-9]*([.][a-z][a-zA-Z0-9]*)+$"
+      "pattern": "^[a-z][a-zA-Z0-9]*([.][a-z][a-zA-Z0-9]*)+(?![\\s\\S])"
     }
   }
 }

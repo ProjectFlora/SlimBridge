@@ -16,9 +16,10 @@ follows.
 
 [`tools/validate_examples.py`](tools/validate_examples.py) checks that every
 valid example validates, that every invalid example does not, and that every
-JSON example in `protocol.md` is one of the example files. It needs Python 3.9
-or later and the packages in [`tools/requirements.txt`](tools/requirements.txt)
-(dev-only; SlimBridge itself has no runtime dependencies):
+JSON example in `protocol.md` is one of the valid example files. It needs
+Python 3.9 or later and the packages in
+[`tools/requirements.txt`](tools/requirements.txt) (dev-only; SlimBridge itself
+has no runtime dependencies):
 
 ```sh
 python -m venv .venv

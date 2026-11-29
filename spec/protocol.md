@@ -181,10 +181,19 @@ An event without a payload:
 - IDs are strings, not numbers, because JSON numbers lose precision above
   2^53 in JavaScript and map to different integer types on each platform.
 - The **caller** generates the ID of each request.
-- A caller MUST NOT reuse an ID while a request with that ID is outstanding.
-  It SHOULD NOT reuse an ID within the lifetime of the page, so that a late
-  response to an old request can never match a new one. A per-side counter
-  with a fixed prefix (such as `js-1`, `js-2`, …) satisfies both rules.
+- A caller MUST NOT reuse an ID for as long as a response to the earlier
+  request with that ID could still arrive: the lifetime of the page (one
+  JavaScript context) that the request was exchanged with. Being unique among
+  outstanding requests is not enough. A request that timed out or was
+  cancelled stops being outstanding, but the callee may still answer it, and
+  under [Both directions](#12-both-directions) that late response would
+  settle a new request that reused the ID.
+- A caller MAY start its IDs over (for example, reset its counter) only after
+  the page the earlier requests were exchanged with is gone, such as after a
+  reload or a navigation, and after it has settled every request sent to that
+  page and stopped accepting responses from it. A per-side counter with a
+  fixed prefix (such as `js-1`, `js-2`, …) that is never reset within a page
+  satisfies these rules.
 - **ID spaces are per caller.** Each side matches responses only against its
   own outstanding requests, so the JS side and the native side MAY use the
   same ID at the same time without conflict. Implementations SHOULD still use
@@ -200,7 +209,11 @@ An event without a payload:
   separated by `.`, each segment in lowerCamelCase — it starts with a
   lowercase ASCII letter, followed by ASCII letters and digits. The usual form
   is `module.member`, such as `camera.takePhoto` or `network.statusChanged`.
-  - As a regular expression: `^[a-z][a-zA-Z0-9]*([.][a-z][a-zA-Z0-9]*)+$`
+  - As a regular expression that must match the whole name:
+    `^[a-z][a-zA-Z0-9]*([.][a-z][a-zA-Z0-9]*)+(?![\s\S])`. The final
+    `(?![\s\S])` is used instead of `$` because `$` in some regular
+    expression engines (such as Python's) also matches before a trailing
+    newline. The schemas use the same form for the `id` rule.
 - A name is at most 128 characters long.
 - The first segment names the **module** that owns the method or event. A
   module is the unit for registration and for access control (such as the

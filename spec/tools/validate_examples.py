@@ -3,8 +3,9 @@
 
 - Every file in spec/examples/valid/ must validate against message.schema.json.
 - Every file in spec/examples/invalid/ must fail to validate.
-- Every ```json block in spec/protocol.md must be equal (as parsed JSON) to one
-  of those example files, so that the document cannot drift from the schemas.
+- Every ```json block in spec/protocol.md must be equal (as parsed JSON, with
+  JSON types kept apart: `false` is not `0`) to one of the valid example
+  files, so that the document cannot drift from the schemas.
 
 Exits with status 1 if any check fails. Run from anywhere:
 
@@ -34,6 +35,26 @@ def load_json(path: Path):
         return json.load(f)
 
 
+def json_equal(a, b) -> bool:
+    """Compare parsed JSON values the way JSON does, not the way Python does.
+
+    Python treats True == 1 and False == 0, so a plain == would let a fenced
+    `false` match a fixture's `0`. Booleans only equal booleans here; numbers
+    (int or float, but not bool) compare by value.
+    """
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(json_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(json_equal(x, y) for x, y in zip(a, b))
+    if type(a) is not type(b):
+        return False
+    return a == b
+
+
 def build_validator() -> Draft202012Validator:
     resources = []
     for path in sorted(SCHEMA_DIR.glob("*.schema.json")):
@@ -48,7 +69,7 @@ def build_validator() -> Draft202012Validator:
 def main() -> int:
     validator = build_validator()
     failures: list[str] = []
-    examples: list[tuple[str, object]] = []
+    valid_examples: list[tuple[str, object]] = []
 
     for kind, should_pass in (("valid", True), ("invalid", False)):
         paths = sorted((EXAMPLES_DIR / kind).glob("*.json"))
@@ -61,7 +82,8 @@ def main() -> int:
             except json.JSONDecodeError as e:
                 failures.append(f"{name}: not valid JSON: {e}")
                 continue
-            examples.append((name, instance))
+            if should_pass:
+                valid_examples.append((name, instance))
             errors = list(validator.iter_errors(instance))
             if should_pass and errors:
                 failures.append(f"{name}: expected valid, got: {errors[0].message}")
@@ -82,9 +104,9 @@ def main() -> int:
             except json.JSONDecodeError as e:
                 failures.append(f"protocol.md:{line}: json block {index} is not valid JSON: {e}")
                 continue
-            if not any(instance == example for _, example in examples):
+            if not any(json_equal(instance, example) for _, example in valid_examples):
                 failures.append(
-                    f"protocol.md:{line}: json block {index} matches no file in examples/"
+                    f"protocol.md:{line}: json block {index} matches no file in examples/valid/"
                 )
             else:
                 print(f"ok  protocol.md json block {index} (line {line})")
