@@ -328,20 +328,25 @@ An error response sent in place of an oversized result:
 
 Receivers MUST NOT throw, crash, or stop processing later messages because
 of a bad message. What they do depends on how much of the message they can
-read:
+read. The receiver checks the rows of this table in order and applies the
+first row that matches, so every message gets exactly one outcome:
 
 | Received | What the receiver does |
 |---|---|
 | Not valid JSON | Drop it; report Parse error (-32700) to the diagnostics hook |
 | Valid JSON, but the top-level value is not an object | Drop it; report it to the diagnostics hook |
 | An object with `method` and a valid `id`, but a `method` that is not a valid name, or members of several kinds | Answer with an error response, Invalid message (-32600) |
-| An object with a valid `id` and a valid `method` name, but `params` that is present and not an object | Answer with an error response, Invalid params (-32602) |
+| A request that passes the row above (a valid `id`, a valid `method` name, and members of only one kind), but `params` that is present and not an object | Answer with an error response, Invalid params (-32602) |
 | An object with `method` but a missing or invalid `id` | Drop it; report it to the diagnostics hook. There is no `id` to answer to, and the protocol never sends a response without a valid `id` |
 | A valid request for a method that is not registered | Answer with Method not found (-32601) |
 | An object that matches no kind and has no `method` (for example an invalid response or event) | Drop it; report it to the diagnostics hook |
 | A valid response whose `id` matches no outstanding request (unknown, already answered, timed out, or cancelled) | Drop it silently. It MAY be reported to the diagnostics hook |
 | A valid event with no listener | Drop it silently (see [Events](#6-events)) |
 
+- For example, `{ "id": "js-1", "method": "device.getInfo", "params": [], "event": "device.changed" }`
+  has members of several kinds and a `params` array. The -32600 row comes
+  first, so the answer is Invalid message (-32600), not Invalid params
+  (-32602).
 - Error responses are never answered, so a malformed response can never start
   a loop of errors between the two sides.
 - An invalid request that the receiver can answer (with -32600 or -32602)
