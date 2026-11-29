@@ -389,6 +389,8 @@ export function createBridge(options: BridgeOptions): Bridge {
         if (paramsText === undefined || !paramsText.startsWith('{')) {
           return Promise.reject(new TypeError('params must be an object that serializes to a JSON object'));
         }
+        // A getter or toJSON() hook may have closed the bridge during serialization.
+        if (closed) return Promise.reject(closedError());
       }
 
       const id = `${idPrefix}${nextId++}`;
@@ -449,6 +451,8 @@ export function createBridge(options: BridgeOptions): Bridge {
       } else {
         const dataText = toJsonText(data);
         if (dataText === undefined) throw new TypeError('data cannot be serialized as JSON');
+        // A getter or toJSON() hook may have closed the bridge during serialization.
+        if (closed) throw closedError();
         text = `{"event":${JSON.stringify(event)},"data":${dataText}}`;
       }
       if (exceedsUtf8Limit(text, maxMessageSize)) {

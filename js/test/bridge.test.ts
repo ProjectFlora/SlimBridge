@@ -680,6 +680,33 @@ describe('close', () => {
     assert.deepEqual(transport.sent, []);
   });
 
+  test('rejects a call and an emit whose payload closes the bridge during serialization', async () => {
+    const { bridge, transport } = setup();
+    const closing = {
+      toJSON() {
+        bridge.close();
+        return {};
+      },
+    };
+    const error = await rejection(bridge.call('a.b', closing));
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error.code, ErrorCode.Cancelled);
+
+    const other = setup();
+    const getter = {
+      get value() {
+        other.bridge.close();
+        return 1;
+      },
+    };
+    assert.throws(
+      () => other.bridge.emit('a.b', getter),
+      (thrown: unknown) => thrown instanceof BridgeError && thrown.code === ErrorCode.Cancelled,
+    );
+    assert.deepEqual(transport.sent, []);
+    assert.deepEqual(other.transport.sent, []);
+  });
+
   test('does not answer a request whose handler finishes after close', async () => {
     const { bridge, transport } = setup();
     let release: () => void = () => {};
