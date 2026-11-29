@@ -1,0 +1,1 @@
+{ "id": "js-5", "error": { "code": -32602, "message": "Invalid params: quality must be a number", "data": { "param": "quality" } } }

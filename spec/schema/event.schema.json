@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ProjectFlora/SlimBridge/main/spec/schema/event.schema.json",
+  "title": "SlimBridge event (protocol v1)",
+  "description": "A one-way message. It has no id and is never answered.",
+  "type": "object",
+  "required": ["event"],
+  "properties": {
+    "event": { "$ref": "message.schema.json#/$defs/name" },
+    "data": {
+      "description": "The event payload: any JSON value. Absent means the event carries no payload."
+    }
+  },
+  "not": {
+    "anyOf": [
+      { "required": ["id"] },
+      { "required": ["method"] },
+      { "required": ["result"] },
+      { "required": ["error"] }
+    ]
+  }
+}

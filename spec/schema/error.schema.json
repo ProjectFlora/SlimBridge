@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ProjectFlora/SlimBridge/main/spec/schema/error.schema.json",
+  "title": "SlimBridge error object (protocol v1)",
+  "description": "Why a request failed. Codes from -32768 to -32000 are reserved by the protocol; see spec/protocol.md.",
+  "type": "object",
+  "required": ["code", "message"],
+  "properties": {
+    "code": {
+      "description": "Error code. -32768 to -32000 are reserved by the protocol; applications use any other integer.",
+      "type": "integer",
+      "minimum": -2147483648,
+      "maximum": 2147483647
+    },
+    "message": {
+      "description": "A short, human-readable description, for logs and debugging. Not meant to be parsed.",
+      "type": "string"
+    },
+    "data": {
+      "description": "Optional extra information: any JSON value."
+    }
+  }
+}

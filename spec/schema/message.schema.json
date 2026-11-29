@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ProjectFlora/SlimBridge/main/spec/schema/message.schema.json",
+  "title": "SlimBridge message (protocol v1)",
+  "description": "Any message on the SlimBridge wire: a request, a response, or an event. See spec/protocol.md.",
+  "oneOf": [
+    { "$ref": "request.schema.json" },
+    { "$ref": "response.schema.json" },
+    { "$ref": "event.schema.json" }
+  ],
+  "$defs": {
+    "id": {
+      "description": "Request ID: 1 to 64 visible ASCII characters (U+0021 to U+007E), chosen by the sender of the request.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[!-~]+$"
+    },
+    "name": {
+      "description": "Method or event name: two or more lowerCamelCase segments separated by dots, such as module.member. At most 128 characters.",
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-z][a-zA-Z0-9]*([.][a-z][a-zA-Z0-9]*)+$"
+    }
+  }
+}
