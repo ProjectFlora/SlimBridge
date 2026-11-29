@@ -271,7 +271,7 @@ familiar; the codes from -32099 to -32000 are SlimBridge-specific.
 | -32002 | Cancelled | The caller cancelled the request, for example with an `AbortSignal` | The caller, locally; never sent ([#9](https://github.com/ProjectFlora/SlimBridge/issues/9)) |
 | -32003 | Message too large | A message exceeded the size limit | The caller, locally, for a request; the callee, in a response, for a result |
 | -32004 | Not connected | The handshake has not completed, or it ended without a native side | The caller, locally, for a call it cannot send ([Before the handshake completes](#136-sending-before-the-handshake-completes)); the callee, in a response, for a request received before its handshake completed ([Receiving before the handshake completes](#137-receiving-before-the-handshake-completes)) |
-| -32005 | Unsupported protocol version | The two sides have no protocol version in common | The native side, in its response to `slimbridge.hello`; the JS side, locally, for calls it cannot send because of that ([JS side states](#135-js-side-states)) |
+| -32005 | Unsupported protocol version | The two sides have no protocol version in common, or a later hello in a page does not offer the version already fixed for it | The native side, in its response to `slimbridge.hello`; the JS side, locally, for calls it cannot send because of that ([JS side states](#135-js-side-states)) |
 
 - Codes in the reserved range that are not listed above are reserved for later
   versions. Applications MUST NOT produce them. A receiver that gets one MUST
@@ -495,14 +495,16 @@ so it needs no new top-level members.
 |---|---|---|---|
 | `slimbridge.hello` | Request | The JS side | `params.versions`: the versions the JS side supports |
 | Hello result | Success response to `slimbridge.hello` | The native side | `result.version`: the version chosen for the page |
-| Hello version mismatch | Error response to `slimbridge.hello`, code -32005 | The native side | `error.data.versions`: the versions the native side supports |
+| Hello version mismatch | Error response to `slimbridge.hello`, code -32005 | The native side | `error.data.versions`: the versions the native side supports, or only the page's fixed version once its handshake is complete ([Starting the handshake](#134-starting-the-handshake)) |
 | `slimbridge.ready` | Event | The native side | No `data` |
 
 - `versions` is a non-empty array of unique positive integers (at most
   2147483647), in any order.
 - `version` MUST be one of the versions in the `params.versions` of the hello
-  it answers, and one the native side supports. The native side chooses the
-  highest version in both lists.
+  it answers, and one the native side supports. Until its handshake is
+  complete, the native side chooses the highest version in both lists. After
+  that, it answers only with the version already fixed for the page
+  ([Starting the handshake](#134-starting-the-handshake)).
 - A later protocol version MAY add members to `params`, `result`, and
   `error.data`, and MAY add `data` to `slimbridge.ready`. Receivers MUST ignore
   members they do not know there, and MUST ignore `data` on
@@ -559,12 +561,27 @@ The ready event:
 - **Native side**: the native side sends `slimbridge.ready` at least once in
   each page, as soon as it can both receive a hello from the page and send
   messages to it. It MAY send it again in the same page.
-- The native side MUST answer every hello it receives. Within one page, it
-  MUST choose the same version for every hello that offers the same list.
+- The native side MUST answer every hello it receives.
 - The native side's handshake is **complete** once it has sent a hello result
   in the current page. A hello version mismatch, or any other error response,
   does not complete it. The JS side's handshake is complete in the
   `connected` state.
+- **The first hello result fixes the version for the page.** The version in
+  the first hello result the native side sends in a page is the page's
+  version, and the native side MUST NOT change it until the page is gone, even
+  when a later hello would have a higher version in common. It answers every
+  later hello in that page as follows:
+  - If the hello's `params.versions` contains the fixed version: with a hello
+    result whose `version` is the fixed version.
+  - Otherwise: with a hello version mismatch (-32005) whose
+    `error.data.versions` is an array holding only the fixed version, the
+    only version the native side can still use in this page. Its handshake
+    stays complete, and its version stays fixed.
+- A conforming JS side offers the same list in every hello of a page, and
+  sends no hello once `connected`, so a later hello normally gets the same
+  result as the first. The rule above keeps the two sides on one version when
+  that does not hold, for example when the page starts a second copy of the
+  JS side, or when a JS side changes its list in the middle of a page.
 - The native side keeps its handshake state for the lifetime of the page. A
   new page starts a new handshake on both sides.
 
@@ -585,13 +602,26 @@ native-only ready signal would be lost when the JS side is not listening yet.
 | `connecting` | The JS side starts, or it receives `slimbridge.ready` while `unavailable` (a new handshake wait starts) | Queued ([Sending before the handshake completes](#136-sending-before-the-handshake-completes)) |
 | `connected` | A hello result arrives whose `version` is one the JS side offered | Sent. The queue is sent first, in order |
 | `unavailable` | The handshake wait ends without a hello result, or a hello is answered with an error other than -32005 | Not sent. Queued and new calls reject locally with Not connected (-32004); queued and new events are dropped and reported to the diagnostics hook |
-| `incompatible` | A hello is answered with Unsupported protocol version (-32005), or with a result that is not an object whose `version` is one the JS side offered | Not sent. Queued and new calls reject locally with Unsupported protocol version (-32005); queued and new events are dropped and reported to the diagnostics hook |
+| `incompatible` | A hello is answered with an error response whose `code` is Unsupported protocol version (-32005), whatever its `error.data` (see below), or with a result that is not an object whose `version` is one the JS side offered | Not sent. Queued and new calls reject locally with Unsupported protocol version (-32005); queued and new events are dropped and reported to the diagnostics hook |
 
 - **Native side missing**: the handshake wait starts when the JS side enters
   `connecting`. Its default is 10 seconds; implementations MAY let the
   application change it. An implementation MAY end the wait early when it can
   tell for certain that no native side can answer in this page, for example
   when no transport exists and none can appear later on its platform.
+- **A version mismatch is recognized by its code alone.** A conforming native
+  side always sends `error.data.versions`, and `handshake.schema.json`
+  requires it. The JS side still enters `incompatible` on any error response
+  to a hello whose `code` is -32005, even when `error.data` or
+  `error.data.versions` is missing or does not follow
+  [Handshake messages](#133-handshake-messages). It then behaves exactly as
+  after a well-formed mismatch: queued and new calls reject locally with
+  -32005, and queued and new events are dropped and reported to the
+  diagnostics hook. `error.data.versions` only tells the application and the
+  diagnostics hook which versions the native side supports; when it is
+  missing or malformed, the JS side reports that to the diagnostics hook
+  and exposes no native versions. Treating such a reply as no answer would
+  make the handshake wait report a native side that did answer as missing.
 - While `connecting` or `unavailable`, every hello response is handled as the
   table says, so a hello result that arrives after the wait ended still
   connects. While `connected` or `incompatible`, the JS side ignores
@@ -755,6 +785,29 @@ The native side's handshake is not complete, so it keeps its own queue and
 answers any application request with Not connected (-32004) until the page is
 gone.
 
+**Later hellos after the version is fixed.** The native side supports
+versions 1 and 2. The page starts a second copy of the JS side after the
+first one connected, and the second copy offers a different list.
+
+```mermaid
+sequenceDiagram
+    participant A as JS side A (first copy)
+    participant B as JS side B (second copy)
+    participant N as Native side (versions [1, 2])
+    A->>N: slimbridge.hello, id a-1, versions [1]
+    N->>A: result for a-1, version 1
+    Note over N: Handshake complete. Version 1 is fixed for the page
+    Note over A: connected, version 1
+    B->>N: slimbridge.hello, id b-1, versions [1, 2]
+    N->>B: result for b-1, version 1 (not 2: the version is fixed)
+    Note over B: connected, version 1
+```
+
+Both copies use version 1 for the whole page. If B had offered only `[2]`,
+the native side would have answered b-1 with -32005 and
+`error.data.versions` set to `[1]`: B would become `incompatible`, while A
+and the native side stay on version 1.
+
 ## 14. JSON Schemas and examples
 
 The schemas use JSON Schema draft 2020-12:
@@ -782,7 +835,10 @@ The schemas use JSON Schema draft 2020-12:
   [`examples/handshake/invalid/`](examples/handshake/invalid/) holds messages
   that MUST validate against `message.schema.json` but MUST NOT validate
   against `handshake.schema.json`: well-formed messages that are not valid
-  handshake messages.
+  handshake messages. A conforming sender never sends them. How a receiver
+  handles one is defined in [Handshake and versioning](#13-handshake-and-versioning);
+  for example, a -32005 reply without `error.data.versions` still makes the
+  JS side `incompatible` ([JS side states](#135-js-side-states)).
 - Every JSON example in this document is one of the files in
   `examples/valid/` or `examples/handshake/valid/`.
 - To check them, run [`tools/validate_examples.py`](tools/validate_examples.py)
