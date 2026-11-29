@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ProjectFlora/SlimBridge/main/spec/schema/request.schema.json",
+  "title": "SlimBridge request (protocol v1)",
+  "description": "A call from one side to a method on the other side. Expects exactly one response with the same id.",
+  "type": "object",
+  "required": ["id", "method"],
+  "properties": {
+    "id": { "$ref": "message.schema.json#/$defs/id" },
+    "method": { "$ref": "message.schema.json#/$defs/name" },
+    "params": {
+      "description": "Named parameters. Absent means the method takes no parameters.",
+      "type": "object"
+    }
+  },
+  "not": {
+    "anyOf": [
+      { "required": ["result"] },
+      { "required": ["error"] },
+      { "required": ["event"] }
+    ]
+  }
+}

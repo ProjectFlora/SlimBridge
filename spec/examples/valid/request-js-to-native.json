@@ -1,0 +1,1 @@
+{ "id": "js-1", "method": "camera.takePhoto", "params": { "quality": 0.8 } }

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ProjectFlora/SlimBridge/main/spec/schema/response.schema.json",
+  "title": "SlimBridge response (protocol v1)",
+  "description": "The answer to a request: exactly one of result (success) or error (failure), with the id of the request.",
+  "type": "object",
+  "required": ["id"],
+  "properties": {
+    "id": { "$ref": "message.schema.json#/$defs/id" },
+    "result": {
+      "description": "The method's return value: any JSON value, including null."
+    },
+    "error": { "$ref": "error.schema.json" }
+  },
+  "oneOf": [
+    { "required": ["result"] },
+    { "required": ["error"] }
+  ],
+  "not": {
+    "anyOf": [
+      { "required": ["method"] },
+      { "required": ["event"] }
+    ]
+  }
+}

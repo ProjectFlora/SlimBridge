@@ -30,3 +30,7 @@ npm-debug.log*
 *.swo
 .DS_Store
 Thumbs.db
+
+# Python (spec tools)
+.venv/
+__pycache__/
