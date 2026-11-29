@@ -1,0 +1,33 @@
+name: CI - linux
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'linux/**'
+      - 'spec/**'
+      - 'js/**'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-linux.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'linux/**'
+      - 'spec/**'
+      - 'js/**'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-linux.yml'
+
+concurrency:
+  group: "ci-linux-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  placeholder:
+    uses: ./.github/workflows/ci-platform.yml
+    with:
+      platform: linux
+      runner: ubuntu-latest

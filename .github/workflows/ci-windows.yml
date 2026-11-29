@@ -1,0 +1,33 @@
+name: CI - windows
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'windows/**'
+      - 'spec/**'
+      - 'js/**'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-windows.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'windows/**'
+      - 'spec/**'
+      - 'js/**'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-windows.yml'
+
+concurrency:
+  group: "ci-windows-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  placeholder:
+    uses: ./.github/workflows/ci-platform.yml
+    with:
+      platform: windows
+      runner: windows-latest

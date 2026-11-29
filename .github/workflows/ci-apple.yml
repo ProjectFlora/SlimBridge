@@ -1,0 +1,35 @@
+name: CI - apple
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'apple/**'
+      - 'spec/**'
+      - 'js/**'
+      - 'Package.swift'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-apple.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apple/**'
+      - 'spec/**'
+      - 'js/**'
+      - 'Package.swift'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-apple.yml'
+
+concurrency:
+  group: "ci-apple-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  placeholder:
+    uses: ./.github/workflows/ci-platform.yml
+    with:
+      platform: apple
+      runner: macos-latest

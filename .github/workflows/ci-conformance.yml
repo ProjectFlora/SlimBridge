@@ -1,0 +1,33 @@
+name: CI - conformance
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'conformance/**'
+      - 'spec/**'
+      - 'js/**'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-conformance.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'conformance/**'
+      - 'spec/**'
+      - 'js/**'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-conformance.yml'
+
+concurrency:
+  group: "ci-conformance-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  placeholder:
+    uses: ./.github/workflows/ci-platform.yml
+    with:
+      platform: conformance
+      runner: ubuntu-latest
