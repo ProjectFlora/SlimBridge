@@ -11,3 +11,17 @@ sources live here. The minimum supported OS versions are still open (issue
 The current source tree is a placeholder so the SwiftPM target is non-empty;
 the WKWebView-based bridge core replaces it in a later milestone (issue #13,
 `area:apple`).
+
+## Shim artifact
+
+The injectable JS shim for WebView content is copied from `js/build/shim.js`.
+To copy it to your resources directory:
+
+```sh
+node scripts/copy-shim.js apple .
+```
+
+This will place the shim at `Resources/Bundle.framework/Frameworks/SlimBridge/Resources/shim.js`.
+
+Keep this shim up to date by running the same command after each update to
+`js/build/shim.js`. Use the CI diff check to verify your copies are current.
