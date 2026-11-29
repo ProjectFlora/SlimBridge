@@ -1,0 +1,31 @@
+name: CI - js
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'js/**'
+      - 'spec/**'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-js.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'js/**'
+      - 'spec/**'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-js.yml'
+
+concurrency:
+  group: "ci-js-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  placeholder:
+    uses: ./.github/workflows/ci-platform.yml
+    with:
+      platform: js
+      runner: ubuntu-latest

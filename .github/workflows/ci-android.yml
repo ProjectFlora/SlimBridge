@@ -1,0 +1,33 @@
+name: CI - android
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'android/**'
+      - 'spec/**'
+      - 'js/**'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-android.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'spec/**'
+      - 'js/**'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-android.yml'
+
+concurrency:
+  group: "ci-android-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  placeholder:
+    uses: ./.github/workflows/ci-platform.yml
+    with:
+      platform: android
+      runner: ubuntu-latest

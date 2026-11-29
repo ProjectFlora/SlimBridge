@@ -1,0 +1,31 @@
+name: CI - spec
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'spec/**'
+      - 'js/**'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-spec.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'spec/**'
+      - 'js/**'
+      - '.github/workflows/ci-platform.yml'
+      - '.github/workflows/ci-spec.yml'
+
+concurrency:
+  group: "ci-spec-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  placeholder:
+    uses: ./.github/workflows/ci-platform.yml
+    with:
+      platform: spec
+      runner: ubuntu-latest
