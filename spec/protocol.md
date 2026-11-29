@@ -329,7 +329,17 @@ An error response sent in place of an oversized result:
 Receivers MUST NOT throw, crash, or stop processing later messages because
 of a bad message. What they do depends on how much of the message they can
 read. The receiver checks the rows of this table in order and applies the
-first row that matches, so every message gets exactly one outcome:
+first row that matches, so a message that matches several rows gets exactly
+one outcome. A message that matches no row is a valid message that the
+receiver can handle (a request for a registered method, a response that
+matches an outstanding request, or an event with a listener). It continues
+through normal processing: the request is dispatched to its handler, the
+response settles its request, and the event is delivered to its listeners.
+The size limit ([Size limits](#10-size-limits)) applies before this table.
+On the native side, a request that reaches the Method not found row is first
+checked against the origin rule ([Reserved codes](#92-reserved-codes)), so a
+request from an origin that is not allowed gets -32000 (Origin not allowed)
+whether or not its method is registered.
 
 | Received | What the receiver does |
 |---|---|
