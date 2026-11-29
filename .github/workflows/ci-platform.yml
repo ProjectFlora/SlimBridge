@@ -19,13 +19,18 @@ permissions:
   contents: read
 
 jobs:
-  placeholder:
+  platform:
     name: ${{ inputs.platform }}
     runs-on: ${{ inputs.runner }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Placeholder for ${{ inputs.platform }}
+        if: inputs.platform != 'js'
+        run: echo "No build or test commands for ${{ inputs.platform }} yet; see the platform README."
+
+      # JS-only step: build and test the shim artifact
       - name: Build shim (JS only)
         if: inputs.platform == 'js'
         run: |
@@ -39,10 +44,6 @@ jobs:
         run: |
           cd js
           npm test
-
-      - name: Placeholder for ${{ inputs.platform }}
-        if: inputs.platform != 'js'
-        run: echo "No build or test commands for ${{ inputs.platform }} yet; see the platform README."
 
       # The only real check until the platform builds land: the SwiftPM
       # manifest at the root defines the Apple target under apple/.
