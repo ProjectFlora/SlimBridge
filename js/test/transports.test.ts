@@ -92,7 +92,8 @@ describe('createWebKitTransport', () => {
     const second: string[] = [];
     const offFirst = transport.onMessage((message) => first.push(message));
     const offSecond = transport.onMessage((message) => second.push(message));
-    const receive = global[DEFAULT_RECEIVE_NAME] as (message: string) => void;
+    const receive: unknown = global[DEFAULT_RECEIVE_NAME];
+    assert.ok(typeof receive === 'function');
     receive('one');
     offFirst();
     offFirst();

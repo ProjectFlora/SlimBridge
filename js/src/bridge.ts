@@ -23,9 +23,10 @@ export interface Transport {
    * answer. It resolves with the JSON text of one message, which the bridge
    * handles like a message received through `onMessage`, or with `null` or
    * `undefined` when there is no reply. When it rejects, a call waiting for
-   * the answer to this message rejects with the same error.
+   * the answer to this message rejects with the same error. Any other return
+   * value (such as the result of `queue.push(message)`) means no reply.
    */
-  send(message: string): void | PromiseLike<unknown>;
+  send(message: string): unknown;
   /**
    * Starts delivering messages from the native side to `listener`.
    *
@@ -420,10 +421,24 @@ export function createBridge(options: BridgeOptions): Bridge {
       return;
     }
     if (typeof then !== 'function') return; // Not a thenable: there is no reply.
-    Promise.resolve(reply as PromiseLike<unknown>).then((message) => {
-      if (message === undefined || message === null) return;
-      receive(message);
-    }, onFailure);
+    // Call the `then` read above, once, with the reply as its receiver: reading
+    // it again could give a different value. Like Promise.resolve, call it in
+    // a later job, and follow the value it resolves with if that is a thenable.
+    Promise.resolve()
+      .then(
+        () =>
+          new Promise<unknown>((resolve, reject) => {
+            (then as (onFulfilled: (value: unknown) => void, onRejected: (reason: unknown) => void) => unknown).call(
+              reply,
+              resolve,
+              reject,
+            );
+          }),
+      )
+      .then((message) => {
+        if (message === undefined || message === null) return;
+        receive(message);
+      }, onFailure);
   }
 
   const stopListening = transport.onMessage(receive);

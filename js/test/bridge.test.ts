@@ -9,6 +9,7 @@ import {
   type Bridge,
   type BridgeOptions,
   type Diagnostic,
+  type Transport,
 } from '../src/index.ts';
 import { flush, MockTransport } from './mock-transport.ts';
 
@@ -806,6 +807,47 @@ describe('transport replies', () => {
         },
       }) as unknown as Promise<unknown>;
     assert.equal(await rejection(bridge.call('a.b')), failure);
+  });
+
+  test('reads then once and calls it with the reply as its receiver', async () => {
+    const { bridge, transport } = setup();
+    let reads = 0;
+    const reply = {
+      get then(): unknown {
+        reads++;
+        if (reads > 1) return undefined;
+        return function (this: unknown, resolve: (value: unknown) => void) {
+          assert.equal(this, reply);
+          resolve('{"id":"js-1","result":"once"}');
+        };
+      },
+    };
+    transport.send = () => reply as unknown as Promise<unknown>;
+    assert.equal(await bridge.call('a.b'), 'once');
+    assert.equal(reads, 1);
+  });
+
+  test('a then method that throws counts as a failed reply', async () => {
+    const { bridge, transport } = setup();
+    const failure = new Error('then failed');
+    transport.send = () =>
+      ({
+        then() {
+          throw failure;
+        },
+      }) as unknown as Promise<unknown>;
+    assert.equal(await rejection(bridge.call('a.b')), failure);
+  });
+
+  test('a transport that returns an unrelated value compiles and has no reply', async () => {
+    const queue: string[] = [];
+    const transport: Transport = { send: (text) => queue.push(text), onMessage: () => () => {} };
+    const bridge = createBridge({ transport });
+    const pending = bridge.call('a.b').catch((error: unknown) => error);
+    await flush();
+    assert.equal(queue.length, 1);
+    bridge.close();
+    assert.equal(((await pending) as BridgeError).code, ErrorCode.Cancelled);
   });
 
   test('a send that returns a value that is not a thenable means no reply', async () => {

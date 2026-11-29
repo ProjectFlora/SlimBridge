@@ -175,7 +175,7 @@ Reserved codes not in this list are passed on unchanged.
 
 ```ts
 interface Transport {
-  send(message: string): void | PromiseLike<unknown>;
+  send(message: string): unknown;
   onMessage(listener: (message: string) => void): () => void;
 }
 ```
@@ -196,7 +196,8 @@ as a WKWebView handler registered with reply, returns a thenable from `send`:
 | Rejects | Rejects the call that sent the message, if it is still waiting, with the same error. Otherwise reports `replyError` |
 
 Anything that arrives after `close()` is ignored. A `send` that returns
-nothing (or anything that is not a thenable) has no replies.
+nothing, or anything that is not a thenable (such as the result of
+`queue.push(message)`), has no replies.
 
 ### Built-in transports
 
