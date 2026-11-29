@@ -11,8 +11,7 @@ interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119)
 and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174) when, and only when,
 they appear in all capitals.
 
-Status: draft for v1. The handshake, ready signal, and protocol versioning are
-defined separately ([#6](https://github.com/ProjectFlora/SlimBridge/issues/6)).
+Status: draft for v1.
 
 ## Contents
 
@@ -28,8 +27,9 @@ defined separately ([#6](https://github.com/ProjectFlora/SlimBridge/issues/6)).
 10. [Size limits](#10-size-limits)
 11. [Malformed and unexpected messages](#11-malformed-and-unexpected-messages)
 12. [Both directions](#12-both-directions)
-13. [JSON Schemas and examples](#13-json-schemas-and-examples)
-14. [Open questions](#14-open-questions)
+13. [Handshake and versioning](#13-handshake-and-versioning)
+14. [JSON Schemas and examples](#14-json-schemas-and-examples)
+15. [Open questions](#15-open-questions)
 
 ## 1. Terms
 
@@ -41,6 +41,13 @@ defined separately ([#6](https://github.com/ProjectFlora/SlimBridge/issues/6)).
   it and sends the response.
 - **Outstanding request**: a request the caller has sent and for which it has
   not yet received a response, timed out, or been cancelled.
+- **Page**: one JavaScript context in the WebView. A reload or a navigation
+  starts a new page.
+- **Handshake**: the exchange at the start of each page in which the JS side
+  learns that the native side is there and the two sides agree on a protocol
+  version (see [Handshake and versioning](#13-handshake-and-versioning)).
+  **Handshake messages** are the messages it uses; every other message is an
+  **application message**.
 - **Diagnostics hook**: an implementation-defined way to report protocol
   problems locally (for example a log line or a callback). Nothing reported to
   it is sent to the other side.
@@ -226,7 +233,7 @@ An event without a payload:
   [#15](https://github.com/ProjectFlora/SlimBridge/issues/15)).
 - **Reserved names**: the module `slimbridge` (every name that starts with
   `slimbridge.`) is reserved for the protocol itself, such as the handshake
-  ([#6](https://github.com/ProjectFlora/SlimBridge/issues/6)). Applications
+  messages ([Handshake messages](#133-handshake-messages)). Applications
   MUST NOT register methods or events in it.
 - Method names and event names are separate namespaces: a module MAY have a
   method and an event with the same name.
@@ -263,6 +270,8 @@ familiar; the codes from -32099 to -32000 are SlimBridge-specific.
 | -32001 | Timeout | No response arrived within the caller's timeout | The caller, locally; never sent ([#9](https://github.com/ProjectFlora/SlimBridge/issues/9)) |
 | -32002 | Cancelled | The caller cancelled the request, for example with an `AbortSignal` | The caller, locally; never sent ([#9](https://github.com/ProjectFlora/SlimBridge/issues/9)) |
 | -32003 | Message too large | A message exceeded the size limit | The caller, locally, for a request; the callee, in a response, for a result |
+| -32004 | Not connected | The handshake has not completed, or it ended without a native side | The caller, locally, for a call it cannot send ([Before the handshake completes](#136-sending-before-the-handshake-completes)); the callee, in a response, for a request received before its handshake completed ([Receiving before the handshake completes](#137-receiving-before-the-handshake-completes)) |
+| -32005 | Unsupported protocol version | The two sides have no protocol version in common | The native side, in its response to `slimbridge.hello`; the JS side, locally, for calls it cannot send because of that ([JS side states](#135-js-side-states)) |
 
 - Codes in the reserved range that are not listed above are reserved for later
   versions. Applications MUST NOT produce them. A receiver that gets one MUST
@@ -274,7 +283,8 @@ familiar; the codes from -32099 to -32000 are SlimBridge-specific.
   that web content from an origin that is not allowed cannot learn which
   methods exist from the difference between -32000 and -32601.
 - **Local errors**: an implementation reports errors it produces itself
-  (Timeout, Cancelled, Message too large for an outgoing request) to its
+  (Timeout, Cancelled, Message too large for an outgoing request, Not
+  connected, and Unsupported protocol version for a call it cannot send) to its
   caller with the same error object, so the application handles local and
   remote failures the same way.
 
@@ -290,6 +300,10 @@ Examples of reserved codes in error responses:
 
 ```json
 { "id": "js-8", "error": { "code": -32000, "message": "Origin not allowed: https://evil.example" } }
+```
+
+```json
+{ "id": "native-2", "error": { "code": -32004, "message": "Not connected: the handshake is not complete" } }
 ```
 
 ## 10. Size limits
@@ -341,6 +355,8 @@ matches an outstanding request, or an event with a listener). It continues
 through normal processing: the request is dispatched to its handler, the
 response settles its request, and the event is delivered to its listeners.
 The size limit ([Size limits](#10-size-limits)) applies before this table.
+Handshake messages count as a registered method or an event with a listener
+on the side that handles them ([Handshake messages](#133-handshake-messages)).
 On the native side, a request that reaches the Method not found row is first
 checked against the origin rule ([Reserved codes](#92-reserved-codes)), so a
 request from an origin that is not allowed gets -32000 (Origin not allowed)
@@ -354,9 +370,11 @@ whether or not its method is registered.
 | An object with `method` and a valid `id`, but a `method` that is not a valid name, or members of several kinds | Answer with an error response, Invalid message (-32600) |
 | A request that passes the row above (a valid `id`, a valid `method` name, and members of only one kind), but `params` that is present and not an object | Answer with an error response, Invalid params (-32602) |
 | An object with `method` but a missing or invalid `id` | Drop it; report it to the diagnostics hook. There is no `id` to answer to, and the protocol never sends a response without a valid `id` |
+| A valid request other than `slimbridge.hello`, received before the receiver's handshake is complete | Answer with Not connected (-32004). See [Receiving before the handshake completes](#137-receiving-before-the-handshake-completes) |
 | A valid request for a method that is not registered | Answer with Method not found (-32601) |
 | An object that matches no kind and has no `method` (for example an invalid response or event) | Drop it; report it to the diagnostics hook |
 | A valid response whose `id` matches no outstanding request (unknown, already answered, timed out, or cancelled) | Drop it silently. It MAY be reported to the diagnostics hook |
+| A valid event other than `slimbridge.ready`, received before the receiver's handshake is complete | Drop it; report it to the diagnostics hook |
 | A valid event with no listener | Drop it silently (see [Events](#6-events)) |
 
 - For example, `{ "id": "js-1", "method": "device.getInfo", "params": [], "event": "device.changed" }`
@@ -418,7 +436,326 @@ An event from the JS side to the native side:
 { "event": "page.visibilityChanged", "data": { "visible": true } }
 ```
 
-## 13. JSON Schemas and examples
+## 13. Handshake and versioning
+
+At the start of each page, the two sides run a handshake: the JS side learns
+that a native side is there, and the two sides agree on the protocol version
+they use for the rest of the page. Until the handshake completes, neither side
+sends application messages. The handshake uses ordinary messages in the
+reserved `slimbridge` module ([Method and event names](#8-method-and-event-names)),
+so it needs no new top-level members.
+
+### 13.1 Protocol versions
+
+- This document defines protocol version **1**.
+- A protocol version is a positive integer. A new version is defined only for
+  a change that a side implementing an earlier version would misread or
+  reject, such as changing the meaning of a member, making an optional member
+  required, or adding a message kind.
+- Changes that sides of the same version already handle correctly stay within
+  that version, as revisions of this document: new optional members (ignored
+  under the unknown-member rule in [Message kinds](#3-message-kinds)), new
+  codes in the reserved range (passed on unchanged under
+  [Reserved codes](#92-reserved-codes)), and new `slimbridge.*` methods or
+  events that an older side answers with -32601 or drops.
+- Each side supports one or more versions. The handshake picks one version
+  for the page, and both sides then follow only that version's rules until
+  the page is gone.
+- The handshake messages ([Handshake messages](#133-handshake-messages)) keep
+  the same shape in every protocol version, so that any two sides can always
+  find out whether they share a version.
+- **No capability flags**: in v1, what a side can do on the wire is fully
+  determined by the version. Whether a method exists is learned per call
+  (-32601), which keeps the origin rule in [Reserved codes](#92-reserved-codes)
+  intact: the handshake never tells the page which methods exist. Flags would
+  also multiply the combinations every implementation must test. A later
+  version MAY add members to the handshake messages for this.
+
+### 13.2 Protocol versions and package versions
+
+- The protocol version and the version of each SlimBridge package (the npm
+  package, the Swift package, and the other platform packages) are
+  independent numbers. A package release does not change the protocol
+  version, and a package's version number does not encode it.
+- Every package MUST document the protocol versions it supports, in its
+  README and in the release notes of every release that changes them. The JS
+  side's list is built into the injected shim
+  ([#10](https://github.com/ProjectFlora/SlimBridge/issues/10)).
+- Adding support for a protocol version is a minor release (or larger) of a
+  package. Dropping support for one is a major release, because a page or
+  app that supports only the dropped version stops connecting.
+- A JS side and a native side from any two releases work together if and
+  only if their lists share a version. The handshake detects the other case
+  at the start of the page (-32005), so it never surfaces as a failure of
+  some later message.
+
+### 13.3 Handshake messages
+
+| Message | Kind | Sent by | Contents |
+|---|---|---|---|
+| `slimbridge.hello` | Request | The JS side | `params.versions`: the versions the JS side supports |
+| Hello result | Success response to `slimbridge.hello` | The native side | `result.version`: the version chosen for the page |
+| Hello version mismatch | Error response to `slimbridge.hello`, code -32005 | The native side | `error.data.versions`: the versions the native side supports |
+| `slimbridge.ready` | Event | The native side | No `data` |
+
+- `versions` is a non-empty array of unique positive integers (at most
+  2147483647), in any order.
+- `version` MUST be one of the versions in the `params.versions` of the hello
+  it answers, and one the native side supports. The native side chooses the
+  highest version in both lists.
+- A later protocol version MAY add members to `params`, `result`, and
+  `error.data`, and MAY add `data` to `slimbridge.ready`. Receivers MUST ignore
+  members they do not know there, and MUST ignore `data` on
+  `slimbridge.ready`.
+- A hello request follows [IDs](#7-ids) like any other request: its `id`
+  comes from the JS side's usual ID sequence.
+- Only the JS side sends `slimbridge.hello`, and only the native side sends
+  `slimbridge.ready`. A JS side that receives a `slimbridge.hello` request
+  answers it with Method not found (-32601); a native side that receives a
+  `slimbridge.ready` event drops it silently, as an event with no listener.
+- Other names in the `slimbridge` module are not defined by v1: a request for
+  one is answered with Method not found (-32601) (or with Not connected,
+  -32004, before the handshake completes; see
+  [Receiving before the handshake completes](#137-receiving-before-the-handshake-completes)),
+  and an event is dropped silently, as an event with no listener.
+- Implementations handle `slimbridge.*` messages themselves and MUST NOT pass
+  them to application handlers or listeners.
+- The `slimbridge` module is not subject to the per-module origin allowlist
+  ([#15](https://github.com/ProjectFlora/SlimBridge/issues/15)). A native side
+  that serves no module at all to the page's origin MAY answer
+  `slimbridge.hello` with Origin not allowed (-32000), and the JS side then
+  treats the native side as missing.
+
+The hello request, and its result:
+
+```json
+{ "id": "js-1", "method": "slimbridge.hello", "params": { "versions": [1] } }
+```
+
+```json
+{ "id": "js-1", "result": { "version": 1 } }
+```
+
+A JS side that supports two versions offers both; a native side that supports
+only version 1 answers with the same result as above:
+
+```json
+{ "id": "js-1", "method": "slimbridge.hello", "params": { "versions": [1, 2] } }
+```
+
+The ready event:
+
+```json
+{ "event": "slimbridge.ready" }
+```
+
+### 13.4 Starting the handshake
+
+- **JS side**: the JS side starts when the shim or library initializes in the
+  page, in the `connecting` state ([JS side states](#135-js-side-states)). It
+  sends a hello as soon as its transport can send. After that, it sends a new
+  hello, with a new `id`, every time it receives `slimbridge.ready` while it
+  is `connecting` or `unavailable`.
+- **Native side**: the native side sends `slimbridge.ready` at least once in
+  each page, as soon as it can both receive a hello from the page and send
+  messages to it. It MAY send it again in the same page.
+- The native side MUST answer every hello it receives. Within one page, it
+  MUST choose the same version for every hello that offers the same list.
+- The native side's handshake is **complete** once it has sent a hello result
+  in the current page. A hello version mismatch, or any other error response,
+  does not complete it. The JS side's handshake is complete in the
+  `connected` state.
+- The native side keeps its handshake state for the lifetime of the page. A
+  new page starts a new handshake on both sides.
+
+Both signals are needed, because either side can come up first:
+
+| Situation | What starts the handshake |
+|---|---|
+| The native side is attached before the page loads (for example a handler registered on the WebView configuration) | The JS side's first hello. The `slimbridge.ready` sent at page start arrives before the JS side listens, or while it is already `connected`, and is ignored |
+| The native side attaches after the JS side starts (for example a message port delivered after the page loads, or a host handler added late), so the first hello is lost or never sent | `slimbridge.ready`, which makes the JS side send a new hello |
+
+A JS-only hello would be lost when the native side attaches late; a
+native-only ready signal would be lost when the JS side is not listening yet.
+
+### 13.5 JS side states
+
+| State | Entered when | Application messages |
+|---|---|---|
+| `connecting` | The JS side starts, or it receives `slimbridge.ready` while `unavailable` (a new handshake wait starts) | Queued ([Sending before the handshake completes](#136-sending-before-the-handshake-completes)) |
+| `connected` | A hello result arrives whose `version` is one the JS side offered | Sent. The queue is sent first, in order |
+| `unavailable` | The handshake wait ends without a hello result, or a hello is answered with an error other than -32005 | Not sent. Queued and new calls reject locally with Not connected (-32004); queued and new events are dropped and reported to the diagnostics hook |
+| `incompatible` | A hello is answered with Unsupported protocol version (-32005), or with a result that is not an object whose `version` is one the JS side offered | Not sent. Queued and new calls reject locally with Unsupported protocol version (-32005); queued and new events are dropped and reported to the diagnostics hook |
+
+- **Native side missing**: the handshake wait starts when the JS side enters
+  `connecting`. Its default is 10 seconds; implementations MAY let the
+  application change it. An implementation MAY end the wait early when it can
+  tell for certain that no native side can answer in this page, for example
+  when no transport exists and none can appear later on its platform.
+- While `connecting` or `unavailable`, every hello response is handled as the
+  table says, so a hello result that arrives after the wait ended still
+  connects. While `connected` or `incompatible`, the JS side ignores
+  `slimbridge.ready` and every further hello response.
+- `connected` and `incompatible` last until the page is gone.
+- A hello request is not subject to the call timeout
+  ([#9](https://github.com/ProjectFlora/SlimBridge/issues/9)) and is never
+  cancelled: it stays outstanding until it is answered or the page is gone.
+  The handshake wait, not a timeout, decides when the native side counts as
+  missing.
+- Implementations SHOULD let the application observe the state, for example
+  to wait for `connected` or to tell that the page runs outside an app. The
+  API for this is defined by each implementation
+  ([#7](https://github.com/ProjectFlora/SlimBridge/issues/7)).
+
+### 13.6 Sending before the handshake completes
+
+Before its handshake is complete, a side sends only handshake messages and
+responses. It does not send the application's requests and events yet; it
+queues them instead. These rules apply to both sides:
+
+- Requests and events go into one first-in, first-out queue, so their order
+  is kept. Responses are never queued.
+- The size check of [Sending](#101-sending) happens when the application makes
+  the call or emits the event, before the message is queued.
+- When the handshake completes, the side sends the whole queue, in order,
+  before any later message: the JS side right after it receives the hello
+  result, and the native side right after it sends the hello result.
+- A queued call's own timeout ([#9](https://github.com/ProjectFlora/SlimBridge/issues/9))
+  runs from when the application made the call, so it can end while the call
+  is still queued. A call that times out (-32001) or is cancelled (-32002)
+  while queued is removed from the queue and never sent.
+- An implementation MAY bound the queue. A call that does not fit rejects
+  locally with Not connected (-32004), and an event that does not fit is
+  dropped and reported to the diagnostics hook.
+- The JS side empties its queue as the table in
+  [JS side states](#135-js-side-states) says when it becomes `unavailable` or
+  `incompatible`.
+- The native side has no handshake wait, because it cannot tell whether a
+  page will ever start a handshake. When the page is gone (a navigation, a
+  reload, or the WebView is destroyed), it rejects its queued calls, and its
+  outstanding requests to that page, with Not connected (-32004), and drops its
+  queued events.
+
+### 13.7 Receiving before the handshake completes
+
+A side that follows [Sending before the handshake completes](#136-sending-before-the-handshake-completes)
+never sends an application message to a side whose handshake is not complete,
+because messages in one direction arrive in order: the JS side receives the
+hello result before anything the native side sent after it. These rules,
+which are also rows of the table in
+[Malformed and unexpected messages](#11-malformed-and-unexpected-messages),
+keep a receiver safe from a side that does not follow them:
+
+- A valid request other than `slimbridge.hello` is answered with Not
+  connected (-32004). It is checked before Method not found, so the answer
+  tells nothing about which methods exist.
+- A valid event other than `slimbridge.ready` is dropped and reported to the
+  diagnostics hook.
+- Responses are handled as usual: a hello response settles its hello, and any
+  other response matches no outstanding request and is dropped silently.
+
+### 13.8 Sequence examples
+
+**Normal start.** The native side is attached before the page loads. The
+application on each side makes a call before the handshake completes, and
+both calls wait in the queues.
+
+```mermaid
+sequenceDiagram
+    participant JS as JS side
+    participant N as Native side
+    Note over JS: connecting. App calls device.getInfo (queued)
+    Note over N: App calls page.getScrollPosition (queued)
+    JS->>N: slimbridge.hello, id js-1, versions [1]
+    N->>JS: result for js-1, version 1
+    Note over N: Handshake complete, sends its queue
+    N->>JS: page.getScrollPosition, id native-1
+    Note over JS: connected on the js-1 result, sends its queue first
+    JS->>N: device.getInfo, id js-2
+    N->>JS: result for js-2
+    JS->>N: result for native-1
+    N->>JS: slimbridge.ready (sent at page start, arrives late)
+    Note over JS: Ignored: already connected
+```
+
+The hello and its result are the first two examples in
+[Handshake messages](#133-handshake-messages). The queued calls are then sent
+as ordinary requests:
+
+```json
+{ "id": "native-1", "method": "page.getScrollPosition" }
+```
+
+```json
+{ "id": "js-2", "method": "device.getInfo" }
+```
+
+**Native side attaches late.** The first hello is lost because no native
+handler exists yet. The ready event makes the JS side send a new one.
+
+```mermaid
+sequenceDiagram
+    participant JS as JS side
+    participant N as Native side
+    Note over JS: connecting
+    JS-xN: slimbridge.hello, id js-1 (lost: no handler yet)
+    Note over N: Native side attaches
+    N->>JS: slimbridge.ready
+    JS->>N: slimbridge.hello, id js-2, versions [1]
+    N->>JS: result for js-2, version 1
+    Note over JS: connected
+```
+
+The new hello is the same as the first one except for its `id`. `js-1` stays
+outstanding; it is never answered, and it does not matter.
+
+**Native side missing.** The page runs outside an app, or the app never
+attaches the native side.
+
+```mermaid
+sequenceDiagram
+    participant App as Application (JS)
+    participant JS as JS side
+    participant T as Transport (no native side)
+    Note over JS: connecting
+    JS-xT: slimbridge.hello, id js-1 (no one answers)
+    App->>JS: call device.getInfo (queued)
+    Note over JS: Handshake wait ends (10 seconds): unavailable
+    JS->>App: reject with Not connected (-32004)
+    App->>JS: call device.getInfo
+    JS->>App: reject at once with Not connected (-32004)
+```
+
+The calls reject locally with the error object
+`{ "code": -32004, "message": "Not connected: no native side answered the handshake" }`.
+If the native side attaches later in the page, its `slimbridge.ready` moves
+the JS side back to `connecting`, as in the previous example.
+
+**Version mismatch.** The JS side supports only version 1; the native side
+supports only version 2.
+
+```mermaid
+sequenceDiagram
+    participant JS as JS side
+    participant N as Native side
+    Note over JS: connecting. App calls device.getInfo (queued)
+    JS->>N: slimbridge.hello, id js-1, versions [1]
+    N->>JS: error for js-1, -32005, native versions [2]
+    Note over JS: incompatible. The queued call rejects with -32005
+```
+
+The hello is the first example in [Handshake messages](#133-handshake-messages),
+and the native side answers it with:
+
+```json
+{ "id": "js-1", "error": { "code": -32005, "message": "Unsupported protocol version: no version in common", "data": { "versions": [2] } } }
+```
+
+The native side's handshake is not complete, so it keeps its own queue and
+answers any application request with Not connected (-32004) until the page is
+gone.
+
+## 14. JSON Schemas and examples
 
 The schemas use JSON Schema draft 2020-12:
 
@@ -429,33 +766,39 @@ The schemas use JSON Schema draft 2020-12:
 | [`schema/response.schema.json`](schema/response.schema.json) | A success or error response |
 | [`schema/event.schema.json`](schema/event.schema.json) | An event |
 | [`schema/error.schema.json`](schema/error.schema.json) | The error object |
+| [`schema/handshake.schema.json`](schema/handshake.schema.json) | A handshake message ([Handshake messages](#133-handshake-messages)). A handshake message also validates against `message.schema.json` |
 
 - The schemas check the structure of a single message. They cannot check the
   rules that need state or context: the size limit, duplicate member names,
-  ID reuse, and whether a response matches an outstanding request.
+  ID reuse, whether a response matches an outstanding request, and whether a
+  response answers a `slimbridge.hello` request.
 - The schemas allow unknown top-level members, as [Message kinds](#3-message-kinds)
   requires of receivers. A sender adding them is still not conforming.
 - [`examples/valid/`](examples/valid/) holds messages that MUST validate, and
-  [`examples/invalid/`](examples/invalid/) holds messages that MUST NOT. Every
-  JSON example in this document is one of the valid example files.
+  [`examples/invalid/`](examples/invalid/) holds messages that MUST NOT.
+- [`examples/handshake/valid/`](examples/handshake/valid/) holds handshake
+  messages, which MUST validate against both `message.schema.json` and
+  `handshake.schema.json`.
+  [`examples/handshake/invalid/`](examples/handshake/invalid/) holds messages
+  that MUST validate against `message.schema.json` but MUST NOT validate
+  against `handshake.schema.json`: well-formed messages that are not valid
+  handshake messages.
+- Every JSON example in this document is one of the files in
+  `examples/valid/` or `examples/handshake/valid/`.
 - To check them, run [`tools/validate_examples.py`](tools/validate_examples.py)
   (see [`spec/README.md`](README.md)).
 
-## 14. Open questions
+## 15. Open questions
 
 These are not decided by v1 and are left for later issues or versions:
 
-1. **Handshake and versioning**: how each side learns that the other is ready,
-   how the protocol version is exchanged, and what happens to calls made
-   before that. Defined in [#6](https://github.com/ProjectFlora/SlimBridge/issues/6),
-   which may add top-level members (allowed by the unknown-member rule).
-2. **Timeout default and cancellation on the wire**: v1 reserves -32001 and
+1. **Timeout default and cancellation on the wire**: v1 reserves -32001 and
    -32002 as local errors, but does not define a default timeout or a message
    that tells the callee a request was cancelled. The defaults are decided in
    [#9](https://github.com/ProjectFlora/SlimBridge/issues/9); a cancel message,
    if needed, would be a later protocol version.
-3. **Binary data**: v1 carries JSON only. Whether a later version adds a
+2. **Binary data**: v1 carries JSON only. Whether a later version adds a
    binary or chunked transfer, or keeps recommending references, is open.
-4. **Exposing JS → native events**: the wire allows events in both
+3. **Exposing JS → native events**: the wire allows events in both
    directions. Whether the JS package exposes an API to emit them is decided
    with the TypeScript core ([#7](https://github.com/ProjectFlora/SlimBridge/issues/7)).
