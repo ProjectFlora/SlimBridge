@@ -260,6 +260,20 @@ describe('on (events from the native side)', () => {
     assert.deepEqual(received, [1]);
   });
 
+  test('an old unsubscribe does not remove a later registration of the same listener', () => {
+    const { bridge, transport } = setup();
+    const received: unknown[] = [];
+    const listener = (data: unknown) => received.push(data);
+    const off = bridge.on('a.b', listener);
+    off();
+    const offAgain = bridge.on('a.b', listener);
+    off(); // The old unsubscribe must not remove the new registration.
+    transport.deliverJson({ event: 'a.b', data: 1 });
+    offAgain();
+    transport.deliverJson({ event: 'a.b', data: 2 });
+    assert.deepEqual(received, [1]);
+  });
+
   test('adds the same listener only once', () => {
     const { bridge, transport } = setup();
     const received: unknown[] = [];
@@ -491,6 +505,24 @@ describe('handle (calls from the native side)', () => {
     off(); // The old unsubscribe must not remove the new handler.
     assert.throws(() => bridge.handle('a.b', () => 4), /already registered/);
     offAgain();
+  });
+
+  test('an old unregister does not remove a later registration of the same handler', async () => {
+    const { bridge, transport } = setup();
+    const handler = () => 'ok';
+    const off = bridge.handle('a.b', handler);
+    off();
+    const offAgain = bridge.handle('a.b', handler);
+    off(); // The old unregister must not remove the new registration.
+    transport.deliverJson({ id: 'native-1', method: 'a.b' });
+    await flush();
+    offAgain();
+    transport.deliverJson({ id: 'native-2', method: 'a.b' });
+    await flush();
+    assert.deepEqual(transport.sentMessages(), [
+      { id: 'native-1', result: 'ok' },
+      { id: 'native-2', error: { code: -32601, message: 'Method not found: a.b' } },
+    ]);
   });
 
   test('rejects invalid and reserved method names', () => {

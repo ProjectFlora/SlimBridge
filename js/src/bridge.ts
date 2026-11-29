@@ -111,14 +111,18 @@ export interface Bridge {
    * Listens for an event from the native side. Adding the same listener for
    * the same event again has no effect.
    *
-   * @returns a function that removes the listener
+   * @returns a function that removes the listener. It removes only this
+   *   registration: after the listener is removed and added again, calling an
+   *   earlier function has no effect.
    */
   on(event: string, listener: EventListener): () => void;
 
   /**
    * Registers a JS method that the native side can call. One handler per method.
    *
-   * @returns a function that unregisters the handler
+   * @returns a function that unregisters the handler. It removes only this
+   *   registration: after the handler is unregistered and registered again,
+   *   calling an earlier function has no effect.
    */
   handle(method: string, handler: MethodHandler): () => void;
 
@@ -170,8 +174,10 @@ export function createBridge(options: BridgeOptions): Bridge {
   let nextId = 1;
   let closed = false;
   const pending = new Map<string, PendingCall>();
-  const listeners = new Map<string, Set<EventListener>>();
-  const handlers = new Map<string, MethodHandler>();
+  // Each registration gets its own token object, so a cleanup function removes
+  // only the registration it was returned for, never a later one of the same function.
+  const listeners = new Map<string, Map<EventListener, object>>();
+  const handlers = new Map<string, { handler: MethodHandler }>();
 
   function report(diagnostic: Diagnostic): void {
     if (!onDiagnostic) return;
@@ -271,9 +277,9 @@ export function createBridge(options: BridgeOptions): Bridge {
   }
 
   function deliverEvent(event: string, data: unknown): void {
-    const set = listeners.get(event);
-    if (!set) return; // No listener: drop silently (spec §6).
-    for (const listener of [...set]) {
+    const registered = listeners.get(event);
+    if (!registered) return; // No listener: drop silently (spec §6).
+    for (const listener of [...registered.keys()]) {
       try {
         listener(data);
       } catch (error) {
@@ -337,7 +343,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         report({ kind: 'requestWithoutId', message: 'Dropped a request with a missing or invalid id' });
         return;
       case 'request': {
-        const handler = handlers.get(message.method);
+        const handler = handlers.get(message.method)?.handler;
         if (!handler) {
           respondWithError(message.id, ErrorCode.MethodNotFound, `Method not found: ${message.method}`);
           return;
@@ -417,15 +423,18 @@ export function createBridge(options: BridgeOptions): Bridge {
       checkName(event, 'event');
       if (typeof listener !== 'function') throw new TypeError('listener must be a function');
       if (closed) return () => {};
-      let set = listeners.get(event);
-      if (!set) {
-        set = new Set();
-        listeners.set(event, set);
+      let registered = listeners.get(event);
+      if (!registered) {
+        registered = new Map();
+        listeners.set(event, registered);
       }
-      set.add(listener);
+      // Adding a listener that is already registered keeps its registration
+      // (re-setting an existing key keeps its place in the delivery order).
+      const token = registered.get(listener) ?? {};
+      registered.set(listener, token);
       return () => {
         const current = listeners.get(event);
-        if (!current) return;
+        if (!current || current.get(listener) !== token) return;
         current.delete(listener);
         if (current.size === 0) listeners.delete(event);
       };
@@ -436,9 +445,10 @@ export function createBridge(options: BridgeOptions): Bridge {
       if (typeof handler !== 'function') throw new TypeError('handler must be a function');
       if (closed) return () => {};
       if (handlers.has(method)) throw new Error(`A handler is already registered for ${method}`);
-      handlers.set(method, handler);
+      const registration = { handler };
+      handlers.set(method, registration);
       return () => {
-        if (handlers.get(method) === handler) handlers.delete(method);
+        if (handlers.get(method) === registration) handlers.delete(method);
       };
     },
 
