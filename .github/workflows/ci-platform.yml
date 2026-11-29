@@ -26,7 +26,22 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Build shim (JS only)
+        if: inputs.platform == 'js'
+        run: |
+          cd js
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Run tests (JS only)
+        if: inputs.platform == 'js'
+        run: |
+          cd js
+          npm test
+
       - name: Placeholder for ${{ inputs.platform }}
+        if: inputs.platform != 'js'
         run: echo "No build or test commands for ${{ inputs.platform }} yet; see the platform README."
 
       # The only real check until the platform builds land: the SwiftPM
