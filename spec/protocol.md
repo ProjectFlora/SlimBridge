@@ -52,7 +52,12 @@ defined separately ([#6](https://github.com/ProjectFlora/SlimBridge/issues/6)).
   [Size limits](#10-size-limits)). Transports MAY carry it as a native string
   type, as long as the JSON text is unchanged.
 - Member names are case-sensitive. A message MUST NOT contain duplicate member
-  names.
+  names, in the top-level object or in any object nested in it.
+- Receivers MUST detect duplicate member names while parsing. A parser that
+  silently keeps one of the values (as `JSON.parse` keeps the last) is not
+  enough on its own, because the receiver would then handle a message that
+  other receivers may read differently. A message with duplicate member names
+  is dropped (see [Malformed and unexpected messages](#11-malformed-and-unexpected-messages)).
 - One transport delivery carries exactly one message. There is no batching.
 - How the JSON text is carried (for example `window.webkit.messageHandlers` on
   WKWebView or `postMessage` on WebView2) is defined by each platform adapter,
@@ -344,6 +349,7 @@ whether or not its method is registered.
 | Received | What the receiver does |
 |---|---|
 | Not valid JSON | Drop it; report Parse error (-32700) to the diagnostics hook |
+| Valid JSON, but an object in it, at any depth, has duplicate member names | Drop it; report it to the diagnostics hook. It is not answered, even if it has an `id`, because receivers that keep different values of a duplicated member would disagree on what the message says |
 | Valid JSON, but the top-level value is not an object | Drop it; report it to the diagnostics hook |
 | An object with `method` and a valid `id`, but a `method` that is not a valid name, or members of several kinds | Answer with an error response, Invalid message (-32600) |
 | A request that passes the row above (a valid `id`, a valid `method` name, and members of only one kind), but `params` that is present and not an object | Answer with an error response, Invalid params (-32602) |
