@@ -38,7 +38,7 @@ export function isErrorCode(value: unknown): value is number {
 
 /** Options for {@link BridgeError}. */
 export interface BridgeErrorOptions {
-  /** Extra information sent as the error object's `data`. Omit it to send no `data`. */
+  /** Extra information sent as the error object's `data`. Omit it (or pass `undefined`) to send no `data`. */
   data?: unknown;
 }
 
@@ -71,8 +71,9 @@ export class BridgeError extends Error {
     }
     super(message);
     this.code = code;
-    this.hasData = options !== undefined && Object.hasOwn(options, 'data');
-    this.data = this.hasData ? options?.data : undefined;
+    // `undefined` has no JSON form, so it means "no data", like an absent member.
+    this.data = options?.data;
+    this.hasData = this.data !== undefined;
   }
 }
 
