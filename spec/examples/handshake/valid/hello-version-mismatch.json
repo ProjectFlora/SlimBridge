@@ -1,0 +1,1 @@
+{ "id": "js-1", "error": { "code": -32005, "message": "Unsupported protocol version: no version in common", "data": { "versions": [2] } } }
