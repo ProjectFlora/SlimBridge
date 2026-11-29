@@ -739,6 +739,18 @@ describe('close', () => {
     assert.deepEqual(other.transport.sent, []);
   });
 
+  test('stops delivering an event when a listener closes the bridge', () => {
+    const { bridge, transport } = setup();
+    const received: string[] = [];
+    bridge.on('a.b', () => {
+      received.push('first');
+      bridge.close();
+    });
+    bridge.on('a.b', () => received.push('second'));
+    transport.deliverJson({ event: 'a.b', data: 1 });
+    assert.deepEqual(received, ['first']);
+  });
+
   test('does not answer a request whose handler finishes after close', async () => {
     const { bridge, transport } = setup();
     let release: () => void = () => {};

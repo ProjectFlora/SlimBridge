@@ -280,6 +280,8 @@ export function createBridge(options: BridgeOptions): Bridge {
     const registered = listeners.get(event);
     if (!registered) return; // No listener: drop silently (spec §6).
     for (const listener of [...registered.keys()]) {
+      // A listener may close the bridge; the rest of the snapshot must not run then.
+      if (closed) return;
       try {
         listener(data);
       } catch (error) {
