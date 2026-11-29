@@ -1,0 +1,21 @@
+{
+  "name": "slimbridge",
+  "version": "0.1.0-dev",
+  "description": "SlimBridge: the JavaScript side of the bridge (web-content to native)",
+  "main": "./build/shim.js",
+  "types": "./build/shim.d.ts",
+  "files": [
+    "build/shim.js",
+    "build/shim.d.ts"
+  ],
+  "scripts": {
+    "build": "node build/generate-shim.js",
+    "typecheck": "tsc --noEmit",
+    "test": "node test/run-tests.js"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "@types/node": "^24.19.2"
+  },
+  "license": "Apache-2.0"
+}
