@@ -23,7 +23,9 @@ let package = Package(
     targets: [
         .target(
             name: "SlimBridge",
-            path: "apple/Sources/SlimBridge"
+            path: "apple/Sources/SlimBridge",
+            // The injectable JS shim, generated from js/ (npm run build:shim).
+            resources: [.copy("Resources/slimbridge.js")]
         ),
     ]
 )

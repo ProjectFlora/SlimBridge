@@ -6,12 +6,16 @@ the protocol defined in [`spec/protocol.md`](../spec/protocol.md). It has no
 runtime dependencies.
 
 Status: the core is in place — calls, events, JS handlers that native code
-can call, and request correlation. Still to come: the platform transports and
+can call, and request correlation — and is also built into an
+[injectable shim](#injectable-shim) for the native packages. Still to come:
+the platform transports and
 their detection ([#8](https://github.com/ProjectFlora/SlimBridge/issues/8)),
 timeouts and cancellation ([#9](https://github.com/ProjectFlora/SlimBridge/issues/9)),
-the handshake ([#6](https://github.com/ProjectFlora/SlimBridge/issues/6)), the
-injectable shim ([#10](https://github.com/ProjectFlora/SlimBridge/issues/10)),
+the handshake ([#6](https://github.com/ProjectFlora/SlimBridge/issues/6)),
 and npm publishing ([#11](https://github.com/ProjectFlora/SlimBridge/issues/11)).
+
+Supported protocol versions: **1** (spec §13.2). They are exported as
+`PROTOCOL_VERSIONS` and built into the shim.
 Until #11, the package is private and its name is a placeholder.
 
 ## Usage
@@ -207,6 +211,45 @@ are never sent to the other side (spec §1). Exceptions it throws are ignored.
 A bad message never throws out of the bridge or stops later messages from
 being handled (spec §11).
 
+## Injectable shim
+
+Native adapters inject the package into the WebView as one script, so that
+every platform ships the same code. `npm run build` (or `npm run build:shim`)
+bundles it into `dist/slimbridge.js`: a single IIFE with no `import`,
+`require`, or other runtime dependency, minified for ES2022, with a header
+naming the package version and the supported protocol versions. The build
+fails if the shim is over its size budget (`SHIM_SIZE_BUDGET` in
+[`scripts/shim-build.ts`](scripts/shim-build.ts), 16 KiB).
+
+The shim defines a read-only `globalThis.SlimBridge`:
+
+| Member | Same as |
+|---|---|
+| `createBridge` | [`createBridge`](#createbridgeoptions-bridge) |
+| `BridgeError` | [`BridgeError`](#bridgeerror) |
+| `ErrorCode` | [`ErrorCode`](#errorcode) |
+| `DEFAULT_MAX_MESSAGE_SIZE` | `DEFAULT_MAX_MESSAGE_SIZE` |
+| `protocolVersions` | `PROTOCOL_VERSIONS`: the supported protocol versions, frozen |
+
+If `SlimBridge` is already defined (for example, the shim was injected
+twice), the shim leaves it as it is. Until the platform transports land (#8),
+a page passes its own transport to `SlimBridge.createBridge`.
+
+The same build copies the shim into each native package. The copies are
+committed, and are listed in `SHIM_COPIES` in
+[`scripts/shim-build.ts`](scripts/shim-build.ts):
+
+| Package | Copy |
+|---|---|
+| apple | [`apple/Sources/SlimBridge/Resources/slimbridge.js`](../apple/Sources/SlimBridge/Resources/slimbridge.js) (a SwiftPM resource) |
+| android | [`android/shim/slimbridge.js`](../android/shim/slimbridge.js) |
+| windows | [`windows/shim/slimbridge.js`](../windows/shim/slimbridge.js) |
+| linux | [`linux/shim/slimbridge.js`](../linux/shim/slimbridge.js) |
+
+After changing `js/`, run `npm run build:shim` and commit the updated
+copies. `npm run check:shim` (run by CI, and also by a test) fails if any copy
+is missing or differs from a fresh build.
+
 ## Development
 
 Requires Node.js 24 or later.
@@ -216,7 +259,8 @@ cd js
 npm ci
 npm run typecheck   # tsc over src/ and test/
 npm test            # node --test, running the TypeScript tests directly
-npm run build       # emits dist/ with type declarations
+npm run check:shim  # fails if a native copy of the shim is stale
+npm run build       # emits dist/ with type declarations, then builds and copies the shim
 ```
 
 The tests run on an in-memory transport ([`test/mock-transport.ts`](test/mock-transport.ts))

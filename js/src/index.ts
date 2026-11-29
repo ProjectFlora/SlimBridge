@@ -17,3 +17,4 @@ export {
 } from './bridge.ts';
 export { BridgeError, ErrorCode, type BridgeErrorOptions, type ErrorObject, type ReservedErrorCode } from './errors.ts';
 export type { JsonObject } from './protocol.ts';
+export { PROTOCOL_VERSIONS } from './version.ts';
