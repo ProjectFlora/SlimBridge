@@ -694,6 +694,8 @@ both calls wait in the queues.
 sequenceDiagram
     participant JS as JS side
     participant N as Native side
+    N->>JS: slimbridge.ready (sent at page start)
+    Note over JS: Ignored: the JS side is not listening yet
     Note over JS: connecting. App calls device.getInfo (queued)
     Note over N: App calls page.getScrollPosition (queued)
     JS->>N: slimbridge.hello, id js-1, versions [1]
@@ -704,8 +706,6 @@ sequenceDiagram
     JS->>N: device.getInfo, id js-2
     N->>JS: result for js-2
     JS->>N: result for native-1
-    N->>JS: slimbridge.ready (sent at page start, arrives late)
-    Note over JS: Ignored: already connected
 ```
 
 The hello and its result are the first two examples in
