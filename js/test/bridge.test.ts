@@ -686,6 +686,142 @@ describe('malformed and unexpected messages (spec §11)', () => {
   });
 });
 
+describe('transport replies', () => {
+  test('a string reply settles the call', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    transport.reply = (message) => JSON.stringify({ id: JSON.parse(message).id, result: { ok: true } });
+    assert.deepEqual(await bridge.call('a.b'), { ok: true });
+    assert.equal(transport.sent.length, 1);
+    assert.deepEqual(diagnostics, []);
+  });
+
+  test('an error-response reply rejects the call with its BridgeError', async () => {
+    const { bridge, transport } = setup();
+    transport.reply = () => JSON.stringify({ id: 'js-1', error: { code: 1001, message: 'Denied' } });
+    const error = await rejection(bridge.call('a.b'));
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error.code, 1001);
+  });
+
+  test('a null or undefined reply is ignored, and onMessage still settles the call', async () => {
+    for (const value of [null, undefined]) {
+      const { bridge, transport, diagnostics } = setup();
+      transport.reply = () => value;
+      const promise = bridge.call('a.b');
+      await flush();
+      transport.deliverJson({ id: 'js-1', result: 7 });
+      assert.equal(await promise, 7);
+      assert.deepEqual(diagnostics, [], String(value));
+    }
+  });
+
+  test('a rejected reply rejects the outstanding call with the same error', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    const failure = new Error('reply failed');
+    transport.reply = () => {
+      throw failure;
+    };
+    assert.equal(await rejection(bridge.call('a.b')), failure);
+    // The call is forgotten: a late response is unknown.
+    transport.deliverJson({ id: 'js-1', result: 1 });
+    assert.deepEqual(kinds(diagnostics), ['unknownResponse']);
+  });
+
+  test('a rejected reply after the call was answered reports replyError', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    let fail: (error: unknown) => void = () => {};
+    transport.send = (message: string) => {
+      transport.sent.push(message);
+      return new Promise((_, reject) => (fail = reject));
+    };
+    const promise = bridge.call('a.b');
+    transport.deliverJson({ id: 'js-1', result: 1 });
+    assert.equal(await promise, 1);
+    const failure = new Error('late failure');
+    fail(failure);
+    await flush();
+    assert.deepEqual(kinds(diagnostics), ['replyError']);
+    assert.equal(diagnostics[0]?.error, failure);
+  });
+
+  test('a rejected reply to an event or a response reports replyError', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    const failure = new Error('reply failed');
+    transport.reply = () => {
+      throw failure;
+    };
+    bridge.emit('a.b', 1);
+    bridge.handle('a.c', () => 'done');
+    transport.deliverJson({ id: 'native-1', method: 'a.c' });
+    await flush();
+    await flush();
+    assert.equal(transport.sent.length, 2);
+    assert.deepEqual(kinds(diagnostics), ['replyError', 'replyError']);
+    assert.ok(diagnostics.every((d) => d.error === failure));
+  });
+
+  test('a reply to an event is handled as a received message', async () => {
+    const { bridge, transport } = setup();
+    const received: unknown[] = [];
+    bridge.on('a.echo', (data) => received.push(data));
+    transport.reply = () => JSON.stringify({ event: 'a.echo', data: 'hi' });
+    bridge.emit('a.b');
+    await flush();
+    assert.deepEqual(received, ['hi']);
+  });
+
+  test('a non-string or malformed reply is reported like a received message', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    transport.reply = () => 42;
+    bridge.emit('a.b');
+    transport.reply = () => 'not json';
+    bridge.emit('a.b');
+    await flush();
+    assert.deepEqual(kinds(diagnostics), ['parseError', 'parseError']);
+  });
+
+  test('replies and reply failures after close are ignored', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    const received: unknown[] = [];
+    bridge.on('a.echo', (data) => received.push(data));
+    transport.reply = () => JSON.stringify({ event: 'a.echo' });
+    bridge.emit('a.b');
+    transport.reply = () => {
+      throw new Error('reply failed');
+    };
+    bridge.emit('a.b');
+    bridge.close();
+    await flush();
+    assert.deepEqual(received, []);
+    assert.deepEqual(diagnostics, []);
+  });
+
+  test('a thenable whose then getter throws counts as a failed reply', async () => {
+    const { bridge, transport } = setup();
+    const failure = new Error('bad thenable');
+    transport.send = () =>
+      ({
+        get then(): unknown {
+          throw failure;
+        },
+      }) as unknown as Promise<unknown>;
+    assert.equal(await rejection(bridge.call('a.b')), failure);
+  });
+
+  test('a send that returns a value that is not a thenable means no reply', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    transport.send = (message: string) => {
+      transport.sent.push(message);
+      return 'ignored' as unknown as void;
+    };
+    const promise = bridge.call('a.b');
+    await flush();
+    transport.deliverJson({ id: 'js-1', result: 2 });
+    assert.equal(await promise, 2);
+    assert.deepEqual(diagnostics, []);
+  });
+});
+
 describe('close', () => {
   test('rejects outstanding calls with -32002 and stops listening', async () => {
     const { bridge, transport } = setup();

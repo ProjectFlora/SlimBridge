@@ -15,8 +15,17 @@ import { classifyMessage, isJsonObject, isReservedName, isValidName, type JsonOb
  * message (spec §2).
  */
 export interface Transport {
-  /** Sends one message to the native side. May throw if the message cannot be sent. */
-  send(message: string): void;
+  /**
+   * Sends one message to the native side. May throw if the message cannot be sent.
+   *
+   * A transport whose platform can answer a message directly (such as a
+   * WKWebView handler registered with reply) returns a thenable for that
+   * answer. It resolves with the JSON text of one message, which the bridge
+   * handles like a message received through `onMessage`, or with `null` or
+   * `undefined` when there is no reply. When it rejects, a call waiting for
+   * the answer to this message rejects with the same error.
+   */
+  send(message: string): void | PromiseLike<unknown>;
   /**
    * Starts delivering messages from the native side to `listener`.
    *
@@ -46,7 +55,9 @@ export type DiagnosticKind =
   /** A JS method handler threw something other than a `BridgeError`, or returned a result that is not JSON. */
   | 'handlerError'
   /** The transport threw while sending a response. */
-  | 'sendError';
+  | 'sendError'
+  /** A transport's reply to a sent message failed, and no call was waiting for it. */
+  | 'replyError';
 
 /** A protocol problem, reported locally to `onDiagnostic` and never sent to the other side. */
 export interface Diagnostic {
@@ -55,7 +66,7 @@ export interface Diagnostic {
   message: string;
   /** The reserved error code that matches the problem, if there is one (such as -32700). */
   code?: number;
-  /** The thrown value, for `listenerError`, `handlerError`, and `sendError`. */
+  /** The thrown value, for `listenerError`, `handlerError`, `sendError`, and `replyError`. */
   error?: unknown;
 }
 
@@ -249,7 +260,7 @@ export function createBridge(options: BridgeOptions): Bridge {
   function sendResponse(text: string): void {
     if (closed) return;
     try {
-      transport.send(text);
+      transmit(text);
     } catch (error) {
       report({ kind: 'sendError', message: 'The transport failed to send a response', error });
     }
@@ -370,7 +381,8 @@ export function createBridge(options: BridgeOptions): Bridge {
     }
   }
 
-  const stopListening = transport.onMessage((text) => {
+  /** Handles a message from the transport, through `onMessage` or as a reply. */
+  function receive(text: unknown): void {
     if (closed) return;
     try {
       handleMessage(text);
@@ -378,7 +390,43 @@ export function createBridge(options: BridgeOptions): Bridge {
       // Not expected; a bad message must never stop later messages (spec §11).
       report({ kind: 'invalidMessage', message: 'Dropped a message that could not be handled', error });
     }
-  });
+  }
+
+  /**
+   * Sends `text` and handles the transport's reply, if it returns one.
+   * Throws what `transport.send` throws.
+   *
+   * @param callId the ID of the call that `text` requests, so that a failed
+   *   reply can reject the call if it is still waiting
+   */
+  function transmit(text: string, callId?: string): void {
+    const reply: unknown = transport.send(text);
+    if (reply === undefined || reply === null) return;
+    const onFailure = (error: unknown): void => {
+      if (closed) return;
+      const call = callId === undefined ? undefined : pending.get(callId);
+      if (call && callId !== undefined) {
+        pending.delete(callId);
+        call.reject(error);
+        return;
+      }
+      report({ kind: 'replyError', message: 'The transport failed to deliver a reply', error });
+    };
+    let then: unknown;
+    try {
+      then = (reply as { then?: unknown }).then;
+    } catch (error) {
+      onFailure(error);
+      return;
+    }
+    if (typeof then !== 'function') return; // Not a thenable: there is no reply.
+    Promise.resolve(reply as PromiseLike<unknown>).then((message) => {
+      if (message === undefined || message === null) return;
+      receive(message);
+    }, onFailure);
+  }
+
+  const stopListening = transport.onMessage(receive);
 
   // ---- Public API -------------------------------------------------------
 
@@ -413,7 +461,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       return new Promise<T>((resolve, reject) => {
         pending.set(id, { resolve: resolve as (result: unknown) => void, reject });
         try {
-          transport.send(text);
+          transmit(text, id);
         } catch (error) {
           pending.delete(id);
           reject(error);
@@ -475,7 +523,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         });
         throw new BridgeError(ErrorCode.MessageTooLarge, `Message too large: the event exceeds ${maxMessageSize} bytes`);
       }
-      transport.send(text);
+      transmit(text);
     },
 
     close(): void {
