@@ -42,19 +42,6 @@ export function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/**
- * Whether `value` is a plain object (an object literal or `Object.create(null)`).
- *
- * Used for values the application passes in, such as `params`: class
- * instances and objects such as `Date` can serialize to something other
- * than a JSON object.
- */
-export function isPlainObject(value: unknown): value is JsonObject {
-  if (typeof value !== 'object' || value === null) return false;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
 function has(object: JsonObject, member: string): boolean {
   return Object.hasOwn(object, member);
 }
