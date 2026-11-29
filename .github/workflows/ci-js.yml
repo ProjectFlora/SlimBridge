@@ -6,6 +6,11 @@ on:
     paths:
       - 'js/**'
       - 'spec/**'
+      # The shim copies in the native packages, checked by the js job
+      - 'apple/Sources/SlimBridge/Resources/slimbridge.js'
+      - 'android/shim/slimbridge.js'
+      - 'windows/shim/slimbridge.js'
+      - 'linux/shim/slimbridge.js'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-js.yml'
   push:
@@ -13,6 +18,11 @@ on:
     paths:
       - 'js/**'
       - 'spec/**'
+      # The shim copies in the native packages, checked by the js job
+      - 'apple/Sources/SlimBridge/Resources/slimbridge.js'
+      - 'android/shim/slimbridge.js'
+      - 'windows/shim/slimbridge.js'
+      - 'linux/shim/slimbridge.js'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-js.yml'
 

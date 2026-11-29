@@ -11,3 +11,13 @@ sources live here. The minimum supported OS versions are still open (issue
 The current source tree is a placeholder so the SwiftPM target is non-empty;
 the WKWebView-based bridge core replaces it in a later milestone (issue #13,
 `area:apple`).
+
+## JS shim
+
+[`Sources/SlimBridge/Resources/slimbridge.js`](Sources/SlimBridge/Resources/slimbridge.js)
+is the injectable JS shim, generated from [`js/`](../js/) — do not edit
+it by hand. After changing `js/`, run `npm run build:shim` (or
+`npm run build`) in `js/` and commit the updated copies; CI fails when a copy
+is stale. See [Injectable shim](../js/README.md#injectable-shim).
+It is declared as a resource of the `SlimBridge` target in
+[`Package.swift`](../Package.swift), so it ships in `Bundle.module`.

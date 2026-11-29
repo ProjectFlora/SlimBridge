@@ -21,12 +21,15 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "tsc --project tsconfig.build.json",
+    "build": "tsc --project tsconfig.build.json && node scripts/shim.ts",
+    "build:shim": "node scripts/shim.ts",
+    "check:shim": "node scripts/shim.ts --check",
     "typecheck": "tsc --project tsconfig.json",
     "test": "node --test \"test/**/*.test.ts\""
   },
   "devDependencies": {
     "@types/node": "24.19.2",
+    "esbuild": "0.28.2",
     "typescript": "7.0.2"
   }
 }
