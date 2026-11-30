@@ -558,6 +558,34 @@ describe('call (timeout and cancellation)', () => {
     assert.deepEqual(transport.sent, []);
   });
 
+  test('detaches a listener a wrapper registers after it closes the bridge', async () => {
+    const { bridge, transport } = setup();
+    const controller = new AbortController();
+    const attached = new Set<unknown>();
+    const signal: AbortSignalLike = {
+      get aborted(): boolean {
+        return controller.signal.aborted;
+      },
+      addEventListener: (type: string, listener: unknown) => {
+        // A wrapper may close first and forward the registration to the real
+        // signal afterwards, when close() has already tried to detach it.
+        bridge.close();
+        attached.add(listener);
+        controller.signal.addEventListener(type, listener as never);
+      },
+      removeEventListener: (type: string, listener: unknown) => {
+        attached.delete(listener);
+        controller.signal.removeEventListener(type, listener as never);
+      },
+    };
+    const error = await rejection(bridge.call('a.b', undefined, { signal, timeout: 100 }));
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error.code, ErrorCode.Cancelled);
+    assert.match(error.message, /closed/);
+    assert.deepEqual(transport.sent, []);
+    assert.equal(attached.size, 0);
+  });
+
   test('a response settles a call even when removeEventListener throws', async () => {
     const { bridge, transport } = setup();
     const signal: AbortSignalLike = {

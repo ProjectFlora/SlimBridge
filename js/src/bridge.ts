@@ -675,8 +675,13 @@ export function createBridge(options: BridgeOptions): Bridge {
             return;
           }
           // Registration may have closed the bridge; close() has already
-          // rejected this call, so its request must not be sent.
-          if (pending.get(id) !== entry) return;
+          // rejected this call, so its request must not be sent. close() ran
+          // detach before the listener existed, and a wrapper may register the
+          // listener after calling it, so detach once registration is done.
+          if (pending.get(id) !== entry) {
+            detach();
+            return;
+          }
         }
         try {
           transmit(text, id);
