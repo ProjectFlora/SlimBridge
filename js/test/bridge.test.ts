@@ -827,6 +827,14 @@ describe('transport replies', () => {
     assert.equal(reads, 1);
   });
 
+  test('calls a then function that has its own call property', async () => {
+    const { bridge, transport } = setup();
+    const then = (resolve: (value: unknown) => void): void => resolve('{"id":"js-1","result":"direct"}');
+    Object.defineProperty(then, 'call', { value: undefined });
+    transport.send = () => ({ then }) as unknown as Promise<unknown>;
+    assert.equal(await bridge.call('a.b'), 'direct');
+  });
+
   test('a then method that throws counts as a failed reply', async () => {
     const { bridge, transport } = setup();
     const failure = new Error('then failed');

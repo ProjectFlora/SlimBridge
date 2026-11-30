@@ -116,6 +116,36 @@ describe('createWebKitTransport', () => {
     assert.equal(global[DEFAULT_RECEIVE_NAME], other);
   });
 
+  test('refuses a receive name that another transport is using, and keeps it working', async () => {
+    const { global, handler } = webkitGlobal();
+    const first = createBridge({ transport: createWebKitTransport({ global }) });
+    const second = createWebKitTransport({ global });
+    assert.throws(() => createBridge({ transport: second }), /__slimbridgeReceive is already in use/);
+    assert.throws(() => second.onMessage(() => {}), Error);
+    assert.equal(DEFAULT_RECEIVE_NAME in global, true);
+
+    // The first bridge still receives responses through the receive function.
+    const call = first.call('a.b');
+    assert.equal(handler.posted.length, 1);
+    (global[DEFAULT_RECEIVE_NAME] as (message: string) => void)('{"id":"js-1","result":1}');
+    assert.equal(await call, 1);
+
+    // Once the first bridge closes, the name is free again.
+    first.close();
+    assert.equal(DEFAULT_RECEIVE_NAME in global, false);
+    const third = createBridge({ transport: second });
+    assert.equal(typeof global[DEFAULT_RECEIVE_NAME], 'function');
+    third.close();
+  });
+
+  test('refuses a receive name that the page already uses', () => {
+    const { global } = webkitGlobal();
+    const pageFunction = (): void => {};
+    global[DEFAULT_RECEIVE_NAME] = pageFunction;
+    assert.throws(() => createWebKitTransport({ global }).onMessage(() => {}), Error);
+    assert.equal(global[DEFAULT_RECEIVE_NAME], pageFunction);
+  });
+
   test('uses custom handler and receive names', () => {
     const { global, handler } = webkitGlobal('myApp');
     const transport = createWebKitTransport({ global, name: 'myApp', receiveName: 'myAppReceive' });

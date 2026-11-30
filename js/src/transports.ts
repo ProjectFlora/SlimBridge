@@ -147,7 +147,10 @@ function messageChannelTransport(kind: TransportKind, channel: MessageChannelLik
  *   or `register_script_message_handler_with_reply` on WebKitGTK),
  *   `postMessage` returns a Promise of the reply, which `send` returns
  * - Receives when the native side calls `window[receiveName](text)`. The
- *   function is installed while the transport has a listener
+ *   function is installed while the transport has a listener. Only one
+ *   transport can use a receive name at a time: `onMessage` throws an `Error`
+ *   while another function is installed under it (for example by a second
+ *   transport for the same page)
  *
  * @throws TypeError for an invalid option, and Error when the message handler is missing
  */
@@ -169,6 +172,11 @@ export function createWebKitTransport(options: WebKitTransportOptions = {}): Pla
       return (handler['postMessage'] as AnyFunction).call(handler, message) as void | PromiseLike<unknown>;
     },
     onMessage(listener: Listener): () => void {
+      const current = global[receiveName];
+      if (current !== undefined && current !== receive) {
+        // Replacing it would cut off the transport that installed it.
+        throw new Error(`window.${receiveName} is already in use, for example by another SlimBridge transport`);
+      }
       // A wrapper per registration, so that each cleanup removes only its own.
       const registration: Listener = (message) => listener(message);
       listeners.add(registration);

@@ -428,11 +428,8 @@ export function createBridge(options: BridgeOptions): Bridge {
       .then(
         () =>
           new Promise<unknown>((resolve, reject) => {
-            (then as (onFulfilled: (value: unknown) => void, onRejected: (reason: unknown) => void) => unknown).call(
-              reply,
-              resolve,
-              reject,
-            );
+            // Reflect.apply, not then.call: a callable may have its own `call` property.
+            Reflect.apply(then, reply, [resolve, reject]);
           }),
       )
       .then((message) => {
