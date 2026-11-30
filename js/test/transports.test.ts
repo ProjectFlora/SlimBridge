@@ -84,26 +84,41 @@ describe('createWebKitTransport', () => {
     assert.equal(await transport.send('{"id":"js-1","method":"a.b"}'), '{"id":"js-1","result":1}');
   });
 
-  test('installs the receive function while it has listeners', () => {
+  test('installs the receive function while it has its listener', () => {
     const { global } = webkitGlobal();
     const transport = createWebKitTransport({ global });
     assert.equal(global[DEFAULT_RECEIVE_NAME], undefined);
     const first: string[] = [];
     const second: string[] = [];
     const offFirst = transport.onMessage((message) => first.push(message));
-    const offSecond = transport.onMessage((message) => second.push(message));
     const receive: unknown = global[DEFAULT_RECEIVE_NAME];
     assert.ok(typeof receive === 'function');
     receive('one');
     offFirst();
-    offFirst();
+    assert.equal(DEFAULT_RECEIVE_NAME in global, false);
+    receive('dropped');
+
+    // After the cleanup, the transport can listen again, and an old cleanup is harmless.
+    const offSecond = transport.onMessage((message) => second.push(message));
     assert.equal(global[DEFAULT_RECEIVE_NAME], receive);
+    offFirst();
     receive('two');
     offSecond();
     assert.equal(DEFAULT_RECEIVE_NAME in global, false);
-    receive('three');
     assert.deepEqual(first, ['one']);
-    assert.deepEqual(second, ['one', 'two']);
+    assert.deepEqual(second, ['two']);
+  });
+
+  test('refuses a second bridge on the same transport', async () => {
+    const { global } = webkitGlobal();
+    const transport = createWebKitTransport({ global });
+    const first = createBridge({ transport });
+    assert.throws(() => createBridge({ transport }), /already has a listener/);
+    const call = first.call('a.b');
+    (global[DEFAULT_RECEIVE_NAME] as (message: string) => void)('{"id":"js-1","result":1}');
+    assert.equal(await call, 1);
+    first.close();
+    createBridge({ transport }).close();
   });
 
   test('does not remove a receive function that something else installed later', () => {
@@ -197,6 +212,26 @@ describe('createAndroidTransport', () => {
     channel.dispatch('two');
     assert.deepEqual(received, ['one']);
     assert.equal(channel.listenerCount, 0);
+  });
+
+  test('refuses a second bridge on the same transport, for Android and WebView2', async () => {
+    const android = androidGlobal();
+    const webview2 = webview2Global();
+    const cases = [
+      { transport: createAndroidTransport({ global: android.global }), channel: android.channel },
+      { transport: createWebView2Transport({ global: webview2.global }), channel: webview2.channel },
+    ];
+    for (const { transport, channel } of cases) {
+      const first = createBridge({ transport });
+      assert.throws(() => createBridge({ transport }), /already has a listener/, transport.kind);
+      assert.equal(channel.listenerCount, 1);
+      const call = first.call('a.b');
+      channel.dispatch('{"id":"js-1","result":1}');
+      assert.equal(await call, 1);
+      first.close();
+      assert.equal(channel.listenerCount, 0);
+      createBridge({ transport }).close();
+    }
   });
 
   test('uses a custom object name', () => {

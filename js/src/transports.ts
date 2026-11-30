@@ -17,7 +17,11 @@ export type TransportKind =
   /** `window.chrome.webview`: WebView2 (Windows). */
   | 'webview2';
 
-/** A built-in transport. */
+/**
+ * A built-in transport. It serves one bridge: `onMessage` throws an `Error`
+ * while it already has a listener, because two bridges on one channel would
+ * both receive every response, and their request IDs can be the same.
+ */
 export interface PlatformTransport extends Transport {
   /** The platform API it uses. */
   readonly kind: TransportKind;
@@ -119,20 +123,29 @@ function findWebView2Channel(global: Record<string, unknown>): MessageChannelLik
  * A transport over an object that sends with `postMessage(text)` and delivers
  * with `message` events whose `data` is the text.
  */
+const ALREADY_LISTENING = 'This transport already has a listener: create one transport per bridge, and one bridge per page';
+
 function messageChannelTransport(kind: TransportKind, channel: MessageChannelLike): PlatformTransport {
+  let active = false;
   return {
     kind,
     send(message: string): void {
       channel.postMessage(message);
     },
     onMessage(listener: Listener): () => void {
+      if (active) throw new Error(ALREADY_LISTENING);
       const onEvent = (event: unknown): void => {
         // A non-string payload (such as a WebView2 PostWebMessageAsJson
         // message) is passed on, and the bridge reports it as a parse error.
         listener((event as MessageEventLike | undefined)?.data as string);
       };
       channel.addEventListener('message', onEvent);
+      active = true;
+      let stopped = false;
       return () => {
+        if (stopped) return;
+        stopped = true;
+        active = false;
         channel.removeEventListener('message', onEvent);
       };
     },
@@ -147,10 +160,10 @@ function messageChannelTransport(kind: TransportKind, channel: MessageChannelLik
  *   or `register_script_message_handler_with_reply` on WebKitGTK),
  *   `postMessage` returns a Promise of the reply, which `send` returns
  * - Receives when the native side calls `window[receiveName](text)`. The
- *   function is installed while the transport has a listener. Only one
+ *   function is installed while the transport has its listener. Only one
  *   transport can use a receive name at a time: `onMessage` throws an `Error`
  *   while another function is installed under it (for example by a second
- *   transport for the same page)
+ *   transport for the same page), or while this transport already has a listener
  *
  * @throws TypeError for an invalid option, and Error when the message handler is missing
  */
@@ -161,28 +174,30 @@ export function createWebKitTransport(options: WebKitTransportOptions = {}): Pla
   const handler = findWebKitHandler(global, name);
   if (!handler) throw new Error(`No WebKit message handler named ${name} (window.webkit.messageHandlers.${name})`);
 
-  const listeners = new Set<Listener>();
+  let current: Listener | undefined;
   const receive = (message: string): void => {
-    for (const listener of [...listeners]) listener(message);
+    current?.(message);
   };
 
   return {
     kind: 'webkit',
     send(message: string): void | PromiseLike<unknown> {
-      return (handler['postMessage'] as AnyFunction).call(handler, message) as void | PromiseLike<unknown>;
+      return Reflect.apply(handler['postMessage'] as AnyFunction, handler, [message]) as void | PromiseLike<unknown>;
     },
     onMessage(listener: Listener): () => void {
-      const current = global[receiveName];
-      if (current !== undefined && current !== receive) {
+      if (current) throw new Error(ALREADY_LISTENING);
+      const installed = global[receiveName];
+      if (installed !== undefined && installed !== receive) {
         // Replacing it would cut off the transport that installed it.
         throw new Error(`window.${receiveName} is already in use, for example by another SlimBridge transport`);
       }
-      // A wrapper per registration, so that each cleanup removes only its own.
+      // A wrapper per registration, so that an old cleanup never removes a later one.
       const registration: Listener = (message) => listener(message);
-      listeners.add(registration);
+      current = registration;
       global[receiveName] = receive;
       return () => {
-        if (!listeners.delete(registration) || listeners.size > 0) return;
+        if (current !== registration) return;
+        current = undefined;
         if (global[receiveName] === receive) delete global[receiveName];
       };
     },

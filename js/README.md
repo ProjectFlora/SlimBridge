@@ -219,7 +219,9 @@ Each function takes options:
 | `global` | `globalThis` | Where to find the platform API. Tests pass a stub object |
 
 They throw a `TypeError` for an empty or non-string name, and an `Error` when
-the platform API is missing. Every message is sent as a string; the native
+the platform API is missing. Each transport serves one bridge: `createBridge`
+throws an `Error` for a transport that another open bridge uses, because both
+bridges would receive every response, and their request IDs can be the same. Every message is sent as a string; the native
 side must also send strings.
 
 ### `detectTransport(options?): PlatformTransport | undefined`
