@@ -3,7 +3,7 @@
  * message-only transport (spec/protocol.md).
  */
 
-import { channelOf } from './channels.ts';
+import { channelOf, nextRequestNumber } from './channels.ts';
 import { BridgeError, ErrorCode, toErrorObject, type ErrorObject } from './errors.ts';
 import { exceedsUtf8Limit, parseMessageText } from './json.ts';
 import { classifyMessage, isJsonObject, isReservedName, isValidName, type JsonObject } from './protocol.ts';
@@ -81,9 +81,10 @@ export interface BridgeOptions {
    * At most 48 visible ASCII characters, so every ID stays within 64.
    *
    * The number after the prefix comes from a counter per transport (for a
-   * built-in transport, per native channel) that is never reset: a bridge
-   * created after an earlier one closed continues its numbering, so a late
-   * response to the earlier bridge cannot settle a call of the new one.
+   * built-in transport, per native channel) that is never reset and is shared
+   * by every copy of the library in the page: a bridge created after an
+   * earlier one closed continues its numbering, so a late response to the
+   * earlier bridge cannot settle a call of the new one.
    */
   idPrefix?: string;
   /**
@@ -170,13 +171,6 @@ export const DEFAULT_MAX_MESSAGE_SIZE = 1_048_576;
 
 const MAX_ID_PREFIX_LENGTH = 48;
 const ID_PREFIX_PATTERN = /^[!-~]*$/;
-
-/**
- * The next request number per channel (see `channelOf`). Kept outside the
- * bridge, because spec §7 forbids reusing an ID for the lifetime of the page,
- * and a page can close a bridge and create another on the same channel.
- */
-const nextIds = new WeakMap<object, { value: number }>();
 
 interface PendingCall {
   resolve: (result: unknown) => void;
@@ -451,9 +445,10 @@ export function createBridge(options: BridgeOptions): Bridge {
   }
 
   const stopListening = transport.onMessage(receive);
+  // Request numbers are counted per channel and page, not per bridge, because
+  // spec §7 forbids reusing an ID for the lifetime of the page, and a page can
+  // close a bridge and create another on the same channel.
   const channel = channelOf(transport);
-  const counter = nextIds.get(channel) ?? { value: 1 };
-  nextIds.set(channel, counter);
 
   // ---- Public API -------------------------------------------------------
 
@@ -476,7 +471,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         if (closed) return Promise.reject(closedError());
       }
 
-      const id = `${idPrefix}${counter.value++}`;
+      const id = `${idPrefix}${nextRequestNumber(channel)}`;
       const head = `{"id":${JSON.stringify(id)},"method":${JSON.stringify(method)}`;
       const text = paramsText === undefined ? `${head}}` : `${head},"params":${paramsText}}`;
       if (exceedsUtf8Limit(text, maxMessageSize)) {

@@ -219,9 +219,14 @@ Each function takes options:
 | `global` | `globalThis` | Where to find the platform API. Tests pass a stub object |
 
 They throw a `TypeError` for an empty or non-string name, and an `Error` when
-the platform API is missing. Each transport serves one bridge: `createBridge`
-throws an `Error` for a transport that another open bridge uses, because both
-bridges would receive every response, and their request IDs can be the same. Every message is sent as a string; the native
+the platform API is missing. Each native channel serves one bridge at a time:
+`createBridge` throws an `Error` for a transport whose channel another open
+bridge uses, whether through the same transport, another transport for that
+channel (such as a second `detectTransport()` result), or another copy of the
+library in the page (the shim and a bundled copy), because both bridges would
+receive every response. Request IDs are numbered per channel for the lifetime
+of the page, also across copies, so a bridge created after another one closed
+never reuses an ID (spec §7). Every message is sent as a string; the native
 side must also send strings.
 
 ### `detectTransport(options?): PlatformTransport | undefined`
