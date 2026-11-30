@@ -336,4 +336,64 @@ describe('detectTransport', () => {
     assert.throws(() => detectTransport({ global: {}, name: '' }), TypeError);
     assert.throws(() => detectTransport({ global: {}, receiveName: '' }), TypeError);
   });
+
+  /** One page of each platform, with a way to play the native side pushing a message. */
+  function platformPages(): { kind: string; global: Record<string, unknown>; push: (text: string) => void }[] {
+    const webkit = webkitGlobal();
+    const android = androidGlobal();
+    const webview2 = webview2Global();
+    return [
+      {
+        kind: 'webkit',
+        global: webkit.global,
+        push: (text) => (webkit.global[DEFAULT_RECEIVE_NAME] as (message: string) => void)(text),
+      },
+      { kind: 'android', global: android.global, push: (text) => android.channel.dispatch(text) },
+      { kind: 'webview2', global: webview2.global, push: (text) => webview2.channel.dispatch(text) },
+    ];
+  }
+
+  test('refuses a second bridge on the same native channel, and keeps the first one working', async () => {
+    for (const { kind, global, push } of platformPages()) {
+      const first = createBridge({ transport: detectTransport({ global })! });
+      // WebKit refuses through its receive name first, the others through the channel.
+      assert.throws(() => createBridge({ transport: detectTransport({ global })! }), /already (has a listener|in use)/, kind);
+      const call = first.call('a.b');
+      push('{"id":"js-1","result":1}');
+      assert.equal(await call, 1, kind);
+
+      // Once the first bridge closes, the channel is free again.
+      first.close();
+      createBridge({ transport: detectTransport({ global })! }).close();
+    }
+  });
+
+  test('refuses a second WebKit transport for the same handler under another receive name', () => {
+    const { global } = webkitGlobal();
+    const first = createBridge({ transport: createWebKitTransport({ global }) });
+    const other = createWebKitTransport({ global, receiveName: 'otherReceive' });
+    assert.throws(() => createBridge({ transport: other }), /already has a listener/);
+    assert.equal('otherReceive' in global, false);
+    first.close();
+    createBridge({ transport: other }).close();
+  });
+
+  test('a late response to a closed bridge does not settle a call of the next bridge on the channel', async () => {
+    for (const { kind, global, push } of platformPages()) {
+      const first = createBridge({ transport: detectTransport({ global })! });
+      const outstanding = first.call('a.b');
+      first.close();
+      await assert.rejects(outstanding, { code: -32002 }, kind);
+
+      const kinds: string[] = [];
+      const second = createBridge({ transport: detectTransport({ global })!, onDiagnostic: (d) => kinds.push(d.kind) });
+      const call = second.call('a.b');
+      // The native side answers the closed bridge's call first, then the new one.
+      push('{"id":"js-1","result":"old"}');
+      push('{"id":"js-2","result":"new"}');
+      assert.equal(await call, 'new', kind);
+      assert.deepEqual(kinds, ['unknownResponse'], kind);
+      second.close();
+    }
+  });
 });

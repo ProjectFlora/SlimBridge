@@ -7,6 +7,7 @@
  */
 
 import type { Transport } from './bridge.ts';
+import { setChannel } from './channels.ts';
 
 /** Which platform API a {@link PlatformTransport} uses. */
 export type TransportKind =
@@ -18,9 +19,11 @@ export type TransportKind =
   | 'webview2';
 
 /**
- * A built-in transport. It serves one bridge: `onMessage` throws an `Error`
- * while it already has a listener, because two bridges on one channel would
- * both receive every response, and their request IDs can be the same.
+ * A built-in transport. Its native channel serves one bridge at a time:
+ * `onMessage` throws an `Error` while the channel already has a listener,
+ * whether through this transport or another one for the same channel (such
+ * as a second result of `detectTransport()`), because two bridges on one
+ * channel would both receive every response.
  */
 export interface PlatformTransport extends Transport {
   /** The platform API it uses. */
@@ -119,37 +122,46 @@ function findWebView2Channel(global: Record<string, unknown>): MessageChannelLik
   return isMessageChannel(channel) ? channel : undefined;
 }
 
+const ALREADY_LISTENING =
+  'This transport, or another one for the same native channel, already has a listener: use one bridge per page';
+
+/**
+ * The native channels (Android and WebView2 objects, WebKit message handlers)
+ * that a transport is listening on, so that two transports for the same
+ * channel cannot both listen.
+ */
+const listening = new WeakSet<object>();
+
 /**
  * A transport over an object that sends with `postMessage(text)` and delivers
  * with `message` events whose `data` is the text.
  */
-const ALREADY_LISTENING = 'This transport already has a listener: create one transport per bridge, and one bridge per page';
-
 function messageChannelTransport(kind: TransportKind, channel: MessageChannelLike): PlatformTransport {
-  let active = false;
-  return {
+  const transport: PlatformTransport = {
     kind,
     send(message: string): void {
       channel.postMessage(message);
     },
     onMessage(listener: Listener): () => void {
-      if (active) throw new Error(ALREADY_LISTENING);
+      if (listening.has(channel)) throw new Error(ALREADY_LISTENING);
       const onEvent = (event: unknown): void => {
         // A non-string payload (such as a WebView2 PostWebMessageAsJson
         // message) is passed on, and the bridge reports it as a parse error.
         listener((event as MessageEventLike | undefined)?.data as string);
       };
       channel.addEventListener('message', onEvent);
-      active = true;
+      listening.add(channel);
       let stopped = false;
       return () => {
         if (stopped) return;
         stopped = true;
-        active = false;
+        listening.delete(channel);
         channel.removeEventListener('message', onEvent);
       };
     },
   };
+  setChannel(transport, channel);
+  return transport;
 }
 
 /**
@@ -163,7 +175,8 @@ function messageChannelTransport(kind: TransportKind, channel: MessageChannelLik
  *   function is installed while the transport has its listener. Only one
  *   transport can use a receive name at a time: `onMessage` throws an `Error`
  *   while another function is installed under it (for example by a second
- *   transport for the same page), or while this transport already has a listener
+ *   transport for the same page), or while this transport, or another one for
+ *   the same message handler, already has a listener
  *
  * @throws TypeError for an invalid option, and Error when the message handler is missing
  */
@@ -179,7 +192,7 @@ export function createWebKitTransport(options: WebKitTransportOptions = {}): Pla
     current?.(message);
   };
 
-  return {
+  const transport: PlatformTransport = {
     kind: 'webkit',
     send(message: string): void | PromiseLike<unknown> {
       return Reflect.apply(handler['postMessage'] as AnyFunction, handler, [message]) as void | PromiseLike<unknown>;
@@ -191,17 +204,23 @@ export function createWebKitTransport(options: WebKitTransportOptions = {}): Pla
         // Replacing it would cut off the transport that installed it.
         throw new Error(`window.${receiveName} is already in use, for example by another SlimBridge transport`);
       }
+      // Another transport for the same handler, with another receive name.
+      if (listening.has(handler)) throw new Error(ALREADY_LISTENING);
       // A wrapper per registration, so that an old cleanup never removes a later one.
       const registration: Listener = (message) => listener(message);
       current = registration;
+      listening.add(handler);
       global[receiveName] = receive;
       return () => {
         if (current !== registration) return;
         current = undefined;
+        listening.delete(handler);
         if (global[receiveName] === receive) delete global[receiveName];
       };
     },
   };
+  setChannel(transport, handler);
+  return transport;
 }
 
 /**

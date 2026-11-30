@@ -947,6 +947,31 @@ describe('close', () => {
     await flush();
     assert.deepEqual(transport.sent, []);
   });
+
+  test('a later bridge on the same transport continues the request IDs (spec §7)', async () => {
+    const { bridge, transport } = setup();
+    const outstanding = bridge.call('a.b');
+    bridge.close();
+    await rejection(outstanding);
+
+    const diagnostics: Diagnostic[] = [];
+    const next = createBridge({ transport, onDiagnostic: (d) => diagnostics.push(d) });
+    const call = next.call('a.b');
+    assert.equal(transport.lastSent()['id'], 'js-2');
+    // The late response to the closed bridge's call matches nothing.
+    transport.deliverJson({ id: 'js-1', result: 'old' });
+    transport.deliverJson({ id: 'js-2', result: 'new' });
+    assert.equal(await call, 'new');
+    assert.deepEqual(kinds(diagnostics), ['unknownResponse']);
+
+    // Another transport has its own counter.
+    const other = setup();
+    const otherCall = other.bridge.call('a.b');
+    assert.equal(other.transport.lastSent()['id'], 'js-1');
+    other.bridge.close();
+    await rejection(otherCall);
+    next.close();
+  });
 });
 
 describe('BridgeError', () => {
