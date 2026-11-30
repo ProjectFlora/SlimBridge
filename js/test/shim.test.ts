@@ -13,15 +13,20 @@ const shim = await buildShim();
 
 /** The shim's API, as the page sees it (objects come from the context's realm). */
 interface ShimApi {
-  createBridge(options: { transport: StubTransport }): {
+  createBridge(options: { transport: StubTransport; onDiagnostic?: (diagnostic: { kind: string }) => void }): {
     call(method: string, params?: object, options?: { timeout?: number }): Promise<unknown>;
     on(event: string, listener: (data: unknown) => void): () => void;
+    close(): void;
   };
   BridgeError: new (...args: never[]) => Error & { code: number };
   ErrorCode: Record<string, number>;
   DEFAULT_MAX_MESSAGE_SIZE: number;
   DEFAULT_TIMEOUT: number;
   protocolVersions: readonly number[];
+  detectTransport(): (StubTransport & { kind: string }) | undefined;
+  createWebKitTransport: unknown;
+  createAndroidTransport: unknown;
+  createWebView2Transport: unknown;
 }
 
 interface StubTransport {
@@ -96,6 +101,27 @@ describe('globalThis.SlimBridge', () => {
     assert.deepEqual([...api.protocolVersions], [1]);
     assert.ok(Object.isFrozen(api.protocolVersions));
     assert.ok(Object.isFrozen(api));
+    for (const name of ['detectTransport', 'createWebKitTransport', 'createAndroidTransport', 'createWebView2Transport']) {
+      assert.equal(typeof api[name as keyof ShimApi], 'function', name);
+    }
+  });
+
+  test('detects the platform transport of the page it is injected into', async () => {
+    const posted: string[] = [];
+    const context = vm.createContext({
+      webkit: { messageHandlers: { slimbridge: { postMessage: (text: string) => void posted.push(text) } } },
+      setTimeout,
+      clearTimeout,
+    });
+    const { api } = inject(context);
+    assert.equal(inject().api.detectTransport(), undefined);
+    const transport = api.detectTransport();
+    assert.equal(transport?.kind, 'webkit');
+    const bridge = api.createBridge({ transport: transport as StubTransport });
+    const call = bridge.call('demo.echo');
+    const request = JSON.parse(posted[0] ?? '') as { id: string };
+    vm.runInContext(`__slimbridgeReceive(${JSON.stringify(JSON.stringify({ id: request.id, result: 'ok' }))})`, context);
+    assert.equal(await call, 'ok');
   });
 
   test('cannot be replaced by the page', () => {
@@ -178,6 +204,95 @@ describe('globalThis.SlimBridge', () => {
     await flush();
     assert.equal(settled, false); // The late response settled nothing.
     assert.equal(await next, 'rejected: -32001');
+  });
+});
+
+describe('two copies of the library in one page', () => {
+  /**
+   * Loads another, independent copy of the shim into the page under another
+   * global name, like a page that also bundles its own copy of the package:
+   * the copies share the page but none of their module state.
+   */
+  function loadCopy(context: vm.Context, name: string): ShimApi {
+    const parts = shim.split('"SlimBridge"');
+    assert.equal(parts.length, 3, 'Expected the shim to name its global twice');
+    vm.runInContext(parts.join(JSON.stringify(name)), context);
+    return vm.runInContext(name, context) as ShimApi;
+  }
+
+  /** An Android web message listener object, as the page sees it. */
+  function androidChannel(): { object: object; sent: string[]; deliver: (message: unknown) => void } {
+    const sent: string[] = [];
+    const listeners = new Set<(event: { data: string }) => void>();
+    return {
+      sent,
+      object: {
+        postMessage: (text: string) => void sent.push(text),
+        addEventListener: (_type: string, listener: (event: { data: string }) => void) => void listeners.add(listener),
+        removeEventListener: (_type: string, listener: (event: { data: string }) => void) => void listeners.delete(listener),
+      },
+      deliver: (message) => {
+        for (const listener of [...listeners]) listener({ data: JSON.stringify(message) });
+      },
+    };
+  }
+
+  test('share channel ownership and request IDs, across close and reopen', async () => {
+    const channel = androidChannel();
+    const context = vm.createContext({ slimbridge: channel.object, setTimeout, clearTimeout });
+    const { api: first } = inject(context);
+    const second = loadCopy(context, 'SlimBridgeCopy');
+    assert.notEqual(second.createBridge, first.createBridge);
+
+    const firstBridge = first.createBridge({ transport: first.detectTransport() as StubTransport });
+    // The other copy cannot listen on the channel while the first bridge does.
+    assert.throws(
+      () => second.createBridge({ transport: second.detectTransport() as StubTransport }),
+      /already has a listener/,
+    );
+
+    const outstanding = firstBridge.call('demo.slow');
+    assert.equal((JSON.parse(channel.sent[0] ?? '') as { id: string }).id, 'js-1');
+    firstBridge.close();
+    await outstanding.then(
+      () => assert.fail('Expected the call to reject'),
+      () => undefined,
+    );
+
+    // After the close, the other copy takes over and continues the numbering.
+    const diagnostics: string[] = [];
+    const secondBridge = second.createBridge({
+      transport: second.detectTransport() as StubTransport,
+      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic.kind),
+    });
+    const call = secondBridge.call('demo.echo');
+    assert.equal((JSON.parse(channel.sent[1] ?? '') as { id: string }).id, 'js-2');
+    // The late response to the closed bridge's call matches nothing.
+    channel.deliver({ id: 'js-1', result: 'old' });
+    channel.deliver({ id: 'js-2', result: 'new' });
+    assert.equal(await call, 'new');
+    assert.deepEqual(diagnostics, ['unknownResponse']);
+
+    // And the first copy is refused while the second one listens.
+    assert.throws(
+      () => first.createBridge({ transport: first.detectTransport() as StubTransport }),
+      /already has a listener/,
+    );
+    secondBridge.close();
+  });
+
+  test('keep separate state in separate pages', async () => {
+    const pages = [androidChannel(), androidChannel()].map((channel) => {
+      const { api } = inject(vm.createContext({ slimbridge: channel.object, setTimeout, clearTimeout }));
+      const bridge = api.createBridge({ transport: api.detectTransport() as StubTransport });
+      return { channel, bridge, call: bridge.call('demo.echo') };
+    });
+    for (const { channel, bridge, call } of pages) {
+      assert.equal((JSON.parse(channel.sent[0] ?? '') as { id: string }).id, 'js-1');
+      channel.deliver({ id: 'js-1', result: 'ok' });
+      assert.equal(await call, 'ok');
+      bridge.close();
+    }
   });
 });
 

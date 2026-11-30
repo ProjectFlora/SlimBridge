@@ -6,12 +6,11 @@ the protocol defined in [`spec/protocol.md`](../spec/protocol.md). It has no
 runtime dependencies.
 
 Status: the core is in place — calls, events, JS handlers that native code
-can call, request correlation, and timeouts and cancellation — and is also
-built into an [injectable shim](#injectable-shim) for the native packages.
-Still to come: the platform transports and their detection
-([#8](https://github.com/ProjectFlora/SlimBridge/issues/8)), the handshake
-([#6](https://github.com/ProjectFlora/SlimBridge/issues/6)), and npm
-publishing ([#11](https://github.com/ProjectFlora/SlimBridge/issues/11)).
+can call, request correlation, the platform transports with their detection,
+and timeouts and cancellation — and is also built into an
+[injectable shim](#injectable-shim) for the native packages. Still to come:
+the handshake ([#6](https://github.com/ProjectFlora/SlimBridge/issues/6))
+and npm publishing ([#11](https://github.com/ProjectFlora/SlimBridge/issues/11)).
 
 Supported protocol versions: **1** (spec §13.2). They are exported as
 `PROTOCOL_VERSIONS` and built into the shim.
@@ -20,8 +19,10 @@ Until #11, the package is private and its name is a placeholder.
 ## Usage
 
 ```ts
-import { BridgeError, createBridge } from 'slimbridge';
+import { BridgeError, createBridge, detectTransport } from 'slimbridge';
 
+const transport = detectTransport();
+if (!transport) throw new Error('Not running in a SlimBridge app');
 const bridge = createBridge({ transport });
 
 // Call a native method.
@@ -90,7 +91,7 @@ It rejects with:
 | `BridgeError` -32002 (Cancelled) | The signal aborted, or the bridge was closed before the response arrived, or is closed |
 | `RangeError` | `options.timeout` is not a finite number from 0 to 2147483647 milliseconds. Nothing is sent |
 | `TypeError` | The method name is invalid or in the reserved `slimbridge` module, `params` is not an object that serializes to a JSON object, or `options.signal` is not an AbortSignal. Nothing is sent |
-| The transport's error | `transport.send` threw |
+| The transport's error | `transport.send` threw, or its reply failed (see [Transport](#transport)) |
 
 The bridge matches each response to its request by `id`. Responses may arrive
 in any order. A response that matches no outstanding request (unknown, already
@@ -188,7 +189,7 @@ Reserved codes not in this list are passed on unchanged.
 
 ```ts
 interface Transport {
-  send(message: string): void;
+  send(message: string): unknown;
   onMessage(listener: (message: string) => void): () => void;
 }
 ```
@@ -197,8 +198,54 @@ A transport carries the JSON text of one message per `send` and per delivery,
 and nothing else: the bridge builds, checks, and correlates every message, so
 a transport that only sends messages (such as Android or WebView2) still gives
 Promise results. `onMessage` returns a function that stops the delivery; the
-bridge calls it on `close()`. The built-in transports for each platform come
-with #8.
+bridge calls it on `close()`.
+
+**Replies (optional).** A platform that can answer a message directly, such
+as a WKWebView handler registered with reply, returns a thenable from `send`:
+
+| The thenable | The bridge |
+|---|---|
+| Resolves with a string | Handles it as a message received through `onMessage`. A response settles its call |
+| Resolves with `null` or `undefined` | Nothing: there is no reply, and the answer (if any) comes through `onMessage` |
+| Rejects | Rejects the call that sent the message, if it is still waiting, with the same error. Otherwise reports `replyError` |
+
+Anything that arrives after `close()` is ignored. A `send` that returns
+nothing, or anything that is not a thenable (such as the result of
+`queue.push(message)`), has no replies.
+
+### Built-in transports
+
+| Function | `kind` | Platform | Web content → native | Native → web content |
+|---|---|---|---|---|
+| `createWebKitTransport()` | `webkit` | WKWebView (iOS, iPadOS, macOS) and WebKitGTK | `window.webkit.messageHandlers.slimbridge.postMessage(text)`. With a handler registered with reply (`WKScriptMessageHandlerWithReply`, or `register_script_message_handler_with_reply` on WebKitGTK), the reply is the [transport reply](#transport) | The native side calls `window.__slimbridgeReceive(text)`, for example with `callAsyncJavaScript` and the text as an argument. The function exists while a bridge uses the transport. Only one transport can use it at a time: creating a second bridge on the same page with the same `receiveName` throws an `Error` |
+| `createAndroidTransport()` | `android` | Android, with `WebViewCompat.addWebMessageListener` and the JS object name `slimbridge` | `window.slimbridge.postMessage(text)` | `JavaScriptReplyProxy.postMessage(text)`, received as `message` events of `window.slimbridge` |
+| `createWebView2Transport()` | `webview2` | WebView2 (Windows) | `window.chrome.webview.postMessage(text)`; read it with `TryGetWebMessageAsString` | `PostWebMessageAsString(text)`, received as `message` events of `window.chrome.webview`. A message sent with `PostWebMessageAsJson` is not a string, and is dropped as `parseError` |
+
+Each function takes options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `name` | `"slimbridge"` | The script message handler name (WebKit) or JS object name (Android) the native side registered. WebView2 ignores it |
+| `receiveName` | `"__slimbridgeReceive"` | WebKit only: the global function the native side calls |
+| `global` | `globalThis` | Where to find the platform API. Tests pass a stub object |
+
+They throw a `TypeError` for an empty or non-string name, and an `Error` when
+the platform API is missing. Each native channel serves one bridge at a time:
+`createBridge` throws an `Error` for a transport whose channel another open
+bridge uses, whether through the same transport, another transport for that
+channel (such as a second `detectTransport()` result), or another copy of the
+library in the page (the shim and a bundled copy), because both bridges would
+receive every response. Request IDs are numbered per channel for the lifetime
+of the page, also across copies, so a bridge created after another one closed
+never reuses an ID (spec §7). Every message is sent as a string; the native
+side must also send strings.
+
+### `detectTransport(options?): PlatformTransport | undefined`
+
+Creates the transport of the platform API present in the page, checked in the
+order WebKit, Android, WebView2, and returns `undefined` when there is none
+(for example in a browser outside an app). It takes the options above and
+only looks at the globals present when it is called.
 
 ### Diagnostics
 
@@ -217,6 +264,7 @@ are never sent to the other side (spec §1). Exceptions it throws are ignored.
 | `listenerError` | An event listener threw (`error`) |
 | `handlerError` | A handler threw something other than a `BridgeError`, or returned a result that is not JSON (`error`) |
 | `sendError` | The transport threw while sending a response (`error`) |
+| `replyError` | A transport reply failed, and no call was waiting for it (`error`) |
 
 A bad message never throws out of the bridge or stops later messages from
 being handled (spec §11).
@@ -241,10 +289,13 @@ The shim defines a read-only `globalThis.SlimBridge`:
 | `DEFAULT_MAX_MESSAGE_SIZE` | `DEFAULT_MAX_MESSAGE_SIZE` |
 | `DEFAULT_TIMEOUT` | `DEFAULT_TIMEOUT`: the default call timeout (30 seconds, in milliseconds) |
 | `protocolVersions` | `PROTOCOL_VERSIONS`: the supported protocol versions, frozen |
+| `detectTransport` | [`detectTransport`](#detecttransportoptions-platformtransport--undefined) |
+| `createWebKitTransport`, `createAndroidTransport`, `createWebView2Transport` | The [built-in transports](#built-in-transports) |
 
 If `SlimBridge` is already defined (for example, the shim was injected
-twice), the shim leaves it as it is. Until the platform transports land (#8),
-a page passes its own transport to `SlimBridge.createBridge`.
+twice), the shim leaves it as it is. A page in an app creates its bridge with
+`SlimBridge.createBridge({ transport: SlimBridge.detectTransport() })`, after
+checking that `detectTransport()` found a transport.
 
 The same build copies the shim into each native package. The copies are
 committed, and are listed in `SHIM_COPIES` in

@@ -18,6 +18,19 @@ export {
   type MethodHandler,
   type Transport,
 } from './bridge.ts';
+export {
+  createAndroidTransport,
+  createWebKitTransport,
+  createWebView2Transport,
+  DEFAULT_RECEIVE_NAME,
+  DEFAULT_TRANSPORT_NAME,
+  detectTransport,
+  type DetectTransportOptions,
+  type PlatformTransport,
+  type TransportKind,
+  type TransportOptions,
+  type WebKitTransportOptions,
+} from './transports.ts';
 export { BridgeError, ErrorCode, type BridgeErrorOptions, type ErrorObject, type ReservedErrorCode } from './errors.ts';
 export type { JsonObject } from './protocol.ts';
 export { PROTOCOL_VERSIONS } from './version.ts';
