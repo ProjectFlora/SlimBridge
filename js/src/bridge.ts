@@ -505,7 +505,11 @@ export function createBridge(options: BridgeOptions): Bridge {
       if (closed) return;
       const call = callId === undefined ? undefined : pending.get(callId);
       if (call && callId !== undefined) {
+        // A failed reply ends the call like any other path: no timer and no
+        // abort listener may outlive it.
         pending.delete(callId);
+        if (call.timer !== undefined) clearTimeout(call.timer);
+        if (call.detachAbort !== undefined) call.detachAbort();
         call.reject(error);
         return;
       }
@@ -585,12 +589,13 @@ export function createBridge(options: BridgeOptions): Bridge {
         if (paramsText === undefined || !paramsText.startsWith('{')) {
           return Promise.reject(new TypeError('params must be an object that serializes to a JSON object'));
         }
-        // A getter or toJSON() hook may have closed the bridge during serialization.
-        if (closed) return Promise.reject(closedError());
       }
       // A getter or toJSON() hook may also have aborted the signal before the
       // listener below was attached, so its abort event cannot be observed.
       if (signal !== undefined && signal.aborted) return Promise.reject(abortedError());
+      // Reading the options or the params runs getters and toJSON() hooks, which
+      // may have closed the bridge in the meantime.
+      if (closed) return Promise.reject(closedError());
 
       const id = `${idPrefix}${nextRequestNumber(channel)}`;
       const head = `{"id":${JSON.stringify(id)},"method":${JSON.stringify(method)}`;

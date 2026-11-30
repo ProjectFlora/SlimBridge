@@ -955,6 +955,57 @@ describe('transport replies', () => {
     assert.deepEqual(kinds(diagnostics), ['unknownResponse']);
   });
 
+  test('a rejected reply clears the call timer and detaches its abort listener', async () => {
+    const { bridge, transport } = setup();
+    const controller = new AbortController();
+    const signal = controller.signal;
+    let added = 0;
+    let removed = 0;
+    const add = signal.addEventListener.bind(signal);
+    const remove = signal.removeEventListener.bind(signal);
+    Object.assign(signal as unknown as Record<string, unknown>, {
+      addEventListener: (type: string, listener: unknown, options?: unknown) => {
+        added++;
+        return add(type, listener as never, options as never);
+      },
+      removeEventListener: (type: string, listener: unknown) => {
+        removed++;
+        return remove(type, listener as never);
+      },
+    });
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    let armed = 0;
+    let cleared = 0;
+    globalThis.setTimeout = ((handler: () => void, timeout?: number) => {
+      armed++;
+      return realSetTimeout(handler, timeout);
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((handle: unknown) => {
+      cleared++;
+      realClearTimeout(handle as Parameters<typeof realClearTimeout>[0]);
+    }) as typeof clearTimeout;
+    try {
+      const failure = new Error('reply failed');
+      transport.reply = () => {
+        throw failure;
+      };
+      const promise = bridge.call('a.b', undefined, { signal, timeout: 100 });
+      assert.equal(armed, 1);
+      assert.equal(added, 1);
+      assert.equal(await rejection(promise), failure);
+      assert.equal(cleared, 1);
+      assert.equal(removed, 1);
+      // The call is gone: aborting afterwards fires nothing and settles nothing.
+      controller.abort();
+      await flush();
+      assert.equal(removed, 1);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+    }
+  });
+
   test('a rejected reply after the call was answered reports replyError', async () => {
     const { bridge, transport, diagnostics } = setup();
     let fail: (error: unknown) => void = () => {};
@@ -1150,6 +1201,31 @@ describe('close', () => {
     );
     assert.deepEqual(transport.sent, []);
     assert.deepEqual(other.transport.sent, []);
+  });
+
+  test('rejects a call with no params whose options close the bridge, without sending or consuming an id', async () => {
+    const { bridge, transport } = setup();
+    const error = await rejection(
+      bridge.call('a.b', undefined, {
+        get timeout() {
+          bridge.close();
+          return 0;
+        },
+      }),
+    );
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error.code, ErrorCode.Cancelled);
+    assert.match(error.message, /closed/);
+    assert.deepEqual(transport.sent, []);
+
+    // The failed call consumed no id: a later bridge on the same channel starts at 1.
+    const diagnostics: Diagnostic[] = [];
+    const next = createBridge({ transport, onDiagnostic: (d) => diagnostics.push(d) });
+    const call = next.call('a.b');
+    assert.equal(transport.lastSent()['id'], 'js-1');
+    transport.deliverJson({ id: 'js-1', result: 1 });
+    assert.equal(await call, 1);
+    next.close();
   });
 
   test('stops delivering an event when a listener closes the bridge', () => {
