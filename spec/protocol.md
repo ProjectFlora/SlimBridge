@@ -267,8 +267,8 @@ familiar; the codes from -32099 to -32000 are SlimBridge-specific.
 | -32602 | Invalid params | `params` is not an object, or the method rejected the parameters | The callee (the method itself for parameter checks) |
 | -32603 | Internal error | The callee failed while running the method, for example an uncaught exception in the handler | The callee |
 | -32000 | Origin not allowed | The origin of the web content is not allowed to use this method's module | The native side, as callee |
-| -32001 | Timeout | No response arrived within the caller's timeout | The caller, locally; never sent ([#9](https://github.com/ProjectFlora/SlimBridge/issues/9)) |
-| -32002 | Cancelled | The caller cancelled the request, for example with an `AbortSignal` | The caller, locally; never sent ([#9](https://github.com/ProjectFlora/SlimBridge/issues/9)) |
+| -32001 | Timeout | No response arrived within the caller's timeout | The caller, locally; never sent ([Call timeout and cancellation](#93-call-timeout-and-cancellation)) |
+| -32002 | Cancelled | The caller cancelled the request, for example with an `AbortSignal` | The caller, locally; never sent ([Call timeout and cancellation](#93-call-timeout-and-cancellation)) |
 | -32003 | Message too large | A message exceeded the size limit | The caller, locally, for a request; the callee, in a response, for a result |
 | -32004 | Not connected | The handshake has not completed, or it ended without a native side | The caller, locally, for a call it cannot send ([Before the handshake completes](#136-sending-before-the-handshake-completes)); the callee, in a response, for a request received before its handshake completed ([Receiving before the handshake completes](#137-receiving-before-the-handshake-completes)) |
 | -32005 | Unsupported protocol version | The two sides have no protocol version in common, or a later hello in a page does not offer the version already fixed for it | The native side, in its response to `slimbridge.hello`; the JS side, locally, for calls it cannot send because of that ([JS side states](#135-js-side-states)) |
@@ -305,6 +305,29 @@ Examples of reserved codes in error responses:
 ```json
 { "id": "native-2", "error": { "code": -32004, "message": "Not connected: the handshake is not complete" } }
 ```
+
+### 9.3 Call timeout and cancellation
+
+- Every request the caller sends has a timeout. **The default timeout is
+  30 seconds**, decided in
+  [#9](https://github.com/ProjectFlora/SlimBridge/issues/9). Implementations
+  MAY let the application change it per call, including disabling it.
+- The timeout runs from when the application made the call, so it can end
+  while the request is still queued
+  ([Sending before the handshake completes](#136-sending-before-the-handshake-completes)).
+- When the timeout ends, the request stops being outstanding
+  ([Terms](#1-terms)) and the call fails with -32001 (Timeout), reported
+  locally to its caller. Nothing is sent to the other side.
+- The caller MAY let the application cancel a request before its response
+  arrives, for example with an `AbortSignal` in the JavaScript package. A
+  cancelled request stops being outstanding, and the call fails with
+  -32002 (Cancelled), reported locally. Nothing is sent to the other side.
+- v1 has no message that tells the callee a request was cancelled or timed
+  out: the callee MAY run the method and answer it, and the late response is
+  handled as a response that matches no outstanding request
+  ([Malformed and unexpected messages](#11-malformed-and-unexpected-messages)).
+  The request's `id` is never reused for the life of the page ([IDs](#7-ids)),
+  so a late response can never settle another request.
 
 ## 10. Size limits
 
@@ -628,8 +651,9 @@ native-only ready signal would be lost when the JS side is not listening yet.
   `slimbridge.ready` and every further hello response.
 - `connected` and `incompatible` last until the page is gone.
 - A hello request is not subject to the call timeout
-  ([#9](https://github.com/ProjectFlora/SlimBridge/issues/9)) and is never
-  cancelled: it stays outstanding until it is answered or the page is gone.
+  ([Call timeout and cancellation](#93-call-timeout-and-cancellation)) and is
+  never cancelled: it stays outstanding until it is answered or the page is
+  gone.
   The handshake wait, not a timeout, decides when the native side counts as
   missing.
 - Implementations SHOULD let the application observe the state, for example
@@ -650,9 +674,10 @@ queues them instead. These rules apply to both sides:
 - When the handshake completes, the side sends the whole queue, in order,
   before any later message: the JS side right after it receives the hello
   result, and the native side right after it sends the hello result.
-- A queued call's own timeout ([#9](https://github.com/ProjectFlora/SlimBridge/issues/9))
-  runs from when the application made the call, so it can end while the call
-  is still queued. A call that times out (-32001) or is cancelled (-32002)
+- A queued call's own timeout
+  ([Call timeout and cancellation](#93-call-timeout-and-cancellation)) runs
+  from when the application made the call, so it can end while the call is
+  still queued. A call that times out (-32001) or is cancelled (-32002)
   while queued is removed from the queue and never sent.
 - An implementation MAY bound the queue. A call that does not fit rejects
   locally with Not connected (-32004), and an event that does not fit is
@@ -848,11 +873,10 @@ The schemas use JSON Schema draft 2020-12:
 
 These are not decided by v1 and are left for later issues or versions:
 
-1. **Timeout default and cancellation on the wire**: v1 reserves -32001 and
-   -32002 as local errors, but does not define a default timeout or a message
-   that tells the callee a request was cancelled. The defaults are decided in
-   [#9](https://github.com/ProjectFlora/SlimBridge/issues/9); a cancel message,
-   if needed, would be a later protocol version.
+1. **Cancellation on the wire**: v1 does not define a message that tells the
+   callee a request was cancelled or timed out (the default call timeout is
+   decided, [Call timeout and cancellation](#93-call-timeout-and-cancellation)).
+   A cancel message, if needed, would be a later protocol version.
 2. **Binary data**: v1 carries JSON only. Whether a later version adds a
    binary or chunked transfer, or keeps recommending references, is open.
 3. **Exposing JS → native events**: the wire allows events in both
