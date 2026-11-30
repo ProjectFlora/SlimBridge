@@ -14,12 +14,13 @@ const shim = await buildShim();
 /** The shim's API, as the page sees it (objects come from the context's realm). */
 interface ShimApi {
   createBridge(options: { transport: StubTransport }): {
-    call(method: string, params?: object): Promise<unknown>;
+    call(method: string, params?: object, options?: { timeout?: number }): Promise<unknown>;
     on(event: string, listener: (data: unknown) => void): () => void;
   };
   BridgeError: new (...args: never[]) => Error & { code: number };
   ErrorCode: Record<string, number>;
   DEFAULT_MAX_MESSAGE_SIZE: number;
+  DEFAULT_TIMEOUT: number;
   protocolVersions: readonly number[];
 }
 
@@ -28,8 +29,14 @@ interface StubTransport {
   onMessage(listener: (message: string) => void): () => void;
 }
 
-/** Runs the shim in a fresh context, like a native adapter injecting it into a page. */
-function inject(context: vm.Context = vm.createContext({})): { context: vm.Context; api: ShimApi } {
+/**
+ * Runs the shim in a fresh context, like a native adapter injecting it into a
+ * page. A page provides the timer globals (a bare vm context does not), and
+ * the bridge needs them for a call's timeout.
+ */
+function inject(
+  context: vm.Context = vm.createContext({ setTimeout, clearTimeout }),
+): { context: vm.Context; api: ShimApi } {
   vm.runInContext(shim, context);
   return { context, api: vm.runInContext('SlimBridge', context) as ShimApi };
 }
@@ -59,7 +66,8 @@ describe('shim artifact', () => {
     assert.doesNotMatch(shim, /\brequire\s*\(/);
     assert.doesNotMatch(shim, /\bimport\s*[({"'*]|\bimport\s+\w/);
     assert.doesNotMatch(shim, /\bexport\s*[{*]|\bexport\s+(?:default|const|function|class)\b/);
-    // A classic script (not a module) in a context with nothing but the JS built-ins.
+    // A classic script (not a module) in a page-like context (built-ins plus the
+    // timer globals; see inject()).
     assert.doesNotThrow(() => inject());
   });
 
@@ -84,6 +92,7 @@ describe('globalThis.SlimBridge', () => {
     assert.equal(typeof api.BridgeError, 'function');
     assert.equal(api.ErrorCode['MethodNotFound'], -32601);
     assert.equal(api.DEFAULT_MAX_MESSAGE_SIZE, 1_048_576);
+    assert.equal(api.DEFAULT_TIMEOUT, 30_000);
     assert.deepEqual([...api.protocolVersions], [1]);
     assert.ok(Object.isFrozen(api.protocolVersions));
     assert.ok(Object.isFrozen(api));
@@ -136,6 +145,39 @@ describe('globalThis.SlimBridge', () => {
     await flush();
     assert.equal(received.length, 1);
     assert.equal((received[0] as { value: number }).value, 1);
+  });
+
+  test('a call whose timeout ends rejects with -32001, and its late response is dropped', async () => {
+    const { api } = inject();
+    const { sent, transport, deliver } = stubTransport();
+    const bridge = api.createBridge({ transport });
+    const error = await bridge.call('demo.slow', undefined, { timeout: 10 }).then(
+      () => assert.fail('Expected the call to reject'),
+      (reason: unknown) => reason,
+    );
+    assert.ok(error instanceof api.BridgeError);
+    assert.equal((error as { code: number }).code, -32001);
+
+    // A response to the timed-out call is dropped, and cannot settle a new call.
+    const lateId = (JSON.parse(sent[0] ?? '') as { id: string }).id;
+    let settled = false;
+    const next = bridge
+      .call('demo.next', undefined, { timeout: 50 })
+      .then(
+        (value: unknown) => {
+          settled = true;
+          return `resolved: ${String(value)}`;
+        },
+        (reason: unknown) => {
+          settled = true;
+          return `rejected: ${(reason as { code: number }).code}`;
+        },
+      );
+    deliver({ id: lateId, result: 'late' });
+    deliver({ id: 'no-such-id', result: 'unknown' });
+    await flush();
+    assert.equal(settled, false); // The late response settled nothing.
+    assert.equal(await next, 'rejected: -32001');
   });
 });
 
