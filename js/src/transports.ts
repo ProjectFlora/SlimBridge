@@ -215,7 +215,12 @@ export function createWebKitTransport(options: WebKitTransportOptions = {}): Pla
         if (current !== registration) return;
         current = undefined;
         setListening(handler, false);
-        if (global[receiveName] === receive) delete global[receiveName];
+        // A slot the page declared (a top-level `var`, or a writable,
+        // non-configurable property) cannot be deleted: clear it instead, so
+        // that a later transport can install its callback there.
+        if (global[receiveName] === receive && !Reflect.deleteProperty(global, receiveName)) {
+          global[receiveName] = undefined;
+        }
       };
     },
   };

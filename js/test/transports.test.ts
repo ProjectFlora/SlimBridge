@@ -182,6 +182,20 @@ describe('createWebKitTransport', () => {
     }
   });
 
+  test('frees a writable, non-configurable receive name on close', async () => {
+    const { global, handler } = webkitGlobal();
+    // What a top-level `var pageReceive;` declares.
+    Object.defineProperty(global, 'pageReceive', { value: undefined, writable: true, configurable: false });
+    for (const id of ['js-1', 'js-2']) {
+      handler.result = Promise.resolve(`{"id":"${id}","result":1}`);
+      const bridge = createBridge({ transport: createWebKitTransport({ global, receiveName: 'pageReceive' }) });
+      assert.equal(typeof global['pageReceive'], 'function');
+      assert.equal(await bridge.call('a.b'), 1);
+      bridge.close();
+      assert.equal(global['pageReceive'], undefined);
+    }
+  });
+
   test('uses custom handler and receive names', () => {
     const { global, handler } = webkitGlobal('myApp');
     const transport = createWebKitTransport({ global, name: 'myApp', receiveName: 'myAppReceive' });
