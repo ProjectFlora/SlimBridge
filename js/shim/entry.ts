@@ -4,13 +4,14 @@
  * when a native adapter injects the shim instead of the page bundling the package.
  */
 
-import { BridgeError, createBridge, DEFAULT_MAX_MESSAGE_SIZE, ErrorCode, PROTOCOL_VERSIONS } from '../src/index.ts';
+import { BridgeError, createBridge, DEFAULT_MAX_MESSAGE_SIZE, DEFAULT_TIMEOUT, ErrorCode, PROTOCOL_VERSIONS } from '../src/index.ts';
 
 const api = Object.freeze({
   createBridge,
   BridgeError,
   ErrorCode,
   DEFAULT_MAX_MESSAGE_SIZE,
+  DEFAULT_TIMEOUT,
   protocolVersions: PROTOCOL_VERSIONS,
 });
 
