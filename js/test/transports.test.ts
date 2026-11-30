@@ -161,6 +161,27 @@ describe('createWebKitTransport', () => {
     assert.equal(global[DEFAULT_RECEIVE_NAME], pageFunction);
   });
 
+  test('releases the handler when the receive name cannot be written', async () => {
+    for (const descriptor of [
+      { value: undefined, writable: false },
+      { get: () => undefined, set: () => {} },
+    ]) {
+      const { global, handler } = webkitGlobal();
+      Object.defineProperty(global, 'readOnlyReceive', { ...descriptor, configurable: true });
+      const failed = createWebKitTransport({ global, receiveName: 'readOnlyReceive' });
+      assert.throws(() => createBridge({ transport: failed }), Error);
+
+      // A fresh transport with a writable receive name can use the same handler.
+      handler.result = Promise.resolve('{"id":"js-1","result":1}');
+      const bridge = createBridge({ transport: createWebKitTransport({ global, receiveName: 'okReceive' }) });
+      assert.equal(await bridge.call('a.b'), 1);
+      bridge.close();
+
+      // The failure recorded nothing: retrying reports the same cause, not a listener.
+      assert.throws(() => failed.onMessage(() => {}), /Could not install window\.readOnlyReceive|read.only|Cannot (assign|set)/);
+    }
+  });
+
   test('uses custom handler and receive names', () => {
     const { global, handler } = webkitGlobal('myApp');
     const transport = createWebKitTransport({ global, name: 'myApp', receiveName: 'myAppReceive' });

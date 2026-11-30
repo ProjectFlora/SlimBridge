@@ -200,11 +200,17 @@ export function createWebKitTransport(options: WebKitTransportOptions = {}): Pla
       }
       // Another transport for the same handler, with another receive name.
       if (isListening(handler)) throw new Error(ALREADY_LISTENING);
+      // Install the callback before recording anything, so that a receive name
+      // that cannot be written (read-only, or a setter that ignores the value)
+      // leaves the transport and the handler free for another attempt.
+      global[receiveName] = receive;
+      if (global[receiveName] !== receive) {
+        throw new Error(`Could not install window.${receiveName}: use a writable receive name`);
+      }
       // A wrapper per registration, so that an old cleanup never removes a later one.
       const registration: Listener = (message) => listener(message);
       current = registration;
       setListening(handler, true);
-      global[receiveName] = receive;
       return () => {
         if (current !== registration) return;
         current = undefined;
