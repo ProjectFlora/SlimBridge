@@ -3,6 +3,7 @@
  * message-only transport (spec/protocol.md).
  */
 
+import { channelOf, nextRequestNumber } from './channels.ts';
 import { BridgeError, ErrorCode, toErrorObject, type ErrorObject } from './errors.ts';
 import { exceedsUtf8Limit, parseMessageText } from './json.ts';
 import { classifyMessage, isJsonObject, isReservedName, isValidName, type JsonObject } from './protocol.ts';
@@ -15,8 +16,18 @@ import { classifyMessage, isJsonObject, isReservedName, isValidName, type JsonOb
  * message (spec §2).
  */
 export interface Transport {
-  /** Sends one message to the native side. May throw if the message cannot be sent. */
-  send(message: string): void;
+  /**
+   * Sends one message to the native side. May throw if the message cannot be sent.
+   *
+   * A transport whose platform can answer a message directly (such as a
+   * WKWebView handler registered with reply) returns a thenable for that
+   * answer. It resolves with the JSON text of one message, which the bridge
+   * handles like a message received through `onMessage`, or with `null` or
+   * `undefined` when there is no reply. When it rejects, a call waiting for
+   * the answer to this message rejects with the same error. Any other return
+   * value (such as the result of `queue.push(message)`) means no reply.
+   */
+  send(message: string): unknown;
   /**
    * Starts delivering messages from the native side to `listener`.
    *
@@ -46,7 +57,9 @@ export type DiagnosticKind =
   /** A JS method handler threw something other than a `BridgeError`, or returned a result that is not JSON. */
   | 'handlerError'
   /** The transport threw while sending a response. */
-  | 'sendError';
+  | 'sendError'
+  /** A transport's reply to a sent message failed, and no call was waiting for it. */
+  | 'replyError';
 
 /** A protocol problem, reported locally to `onDiagnostic` and never sent to the other side. */
 export interface Diagnostic {
@@ -55,7 +68,7 @@ export interface Diagnostic {
   message: string;
   /** The reserved error code that matches the problem, if there is one (such as -32700). */
   code?: number;
-  /** The thrown value, for `listenerError`, `handlerError`, and `sendError`. */
+  /** The thrown value, for `listenerError`, `handlerError`, `sendError`, and `replyError`. */
   error?: unknown;
 }
 
@@ -66,6 +79,12 @@ export interface BridgeOptions {
   /**
    * The prefix of the IDs of requests this bridge sends (spec §7). Default `"js-"`.
    * At most 48 visible ASCII characters, so every ID stays within 64.
+   *
+   * The number after the prefix comes from a counter per transport (for a
+   * built-in transport, per native channel) that is never reset and is shared
+   * by every copy of the library in the page: a bridge created after an
+   * earlier one closed continues its numbering, so a late response to the
+   * earlier bridge cannot settle a call of the new one.
    */
   idPrefix?: string;
   /**
@@ -171,7 +190,6 @@ export function createBridge(options: BridgeOptions): Bridge {
     throw new RangeError(`maxMessageSize must be an integer of at least ${DEFAULT_MAX_MESSAGE_SIZE} bytes`);
   }
 
-  let nextId = 1;
   let closed = false;
   const pending = new Map<string, PendingCall>();
   // Each registration gets its own token object, so a cleanup function removes
@@ -249,7 +267,7 @@ export function createBridge(options: BridgeOptions): Bridge {
   function sendResponse(text: string): void {
     if (closed) return;
     try {
-      transport.send(text);
+      transmit(text);
     } catch (error) {
       report({ kind: 'sendError', message: 'The transport failed to send a response', error });
     }
@@ -370,7 +388,8 @@ export function createBridge(options: BridgeOptions): Bridge {
     }
   }
 
-  const stopListening = transport.onMessage((text) => {
+  /** Handles a message from the transport, through `onMessage` or as a reply. */
+  function receive(text: unknown): void {
     if (closed) return;
     try {
       handleMessage(text);
@@ -378,7 +397,58 @@ export function createBridge(options: BridgeOptions): Bridge {
       // Not expected; a bad message must never stop later messages (spec §11).
       report({ kind: 'invalidMessage', message: 'Dropped a message that could not be handled', error });
     }
-  });
+  }
+
+  /**
+   * Sends `text` and handles the transport's reply, if it returns one.
+   * Throws what `transport.send` throws.
+   *
+   * @param callId the ID of the call that `text` requests, so that a failed
+   *   reply can reject the call if it is still waiting
+   */
+  function transmit(text: string, callId?: string): void {
+    const reply: unknown = transport.send(text);
+    if (reply === undefined || reply === null) return;
+    const onFailure = (error: unknown): void => {
+      if (closed) return;
+      const call = callId === undefined ? undefined : pending.get(callId);
+      if (call && callId !== undefined) {
+        pending.delete(callId);
+        call.reject(error);
+        return;
+      }
+      report({ kind: 'replyError', message: 'The transport failed to deliver a reply', error });
+    };
+    let then: unknown;
+    try {
+      then = (reply as { then?: unknown }).then;
+    } catch (error) {
+      onFailure(error);
+      return;
+    }
+    if (typeof then !== 'function') return; // Not a thenable: there is no reply.
+    // Call the `then` read above, once, with the reply as its receiver: reading
+    // it again could give a different value. Like Promise.resolve, call it in
+    // a later job, and follow the value it resolves with if that is a thenable.
+    Promise.resolve()
+      .then(
+        () =>
+          new Promise<unknown>((resolve, reject) => {
+            // Reflect.apply, not then.call: a callable may have its own `call` property.
+            Reflect.apply(then, reply, [resolve, reject]);
+          }),
+      )
+      .then((message) => {
+        if (message === undefined || message === null) return;
+        receive(message);
+      }, onFailure);
+  }
+
+  const stopListening = transport.onMessage(receive);
+  // Request numbers are counted per channel and page, not per bridge, because
+  // spec §7 forbids reusing an ID for the lifetime of the page, and a page can
+  // close a bridge and create another on the same channel.
+  const channel = channelOf(transport);
 
   // ---- Public API -------------------------------------------------------
 
@@ -401,7 +471,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         if (closed) return Promise.reject(closedError());
       }
 
-      const id = `${idPrefix}${nextId++}`;
+      const id = `${idPrefix}${nextRequestNumber(channel)}`;
       const head = `{"id":${JSON.stringify(id)},"method":${JSON.stringify(method)}`;
       const text = paramsText === undefined ? `${head}}` : `${head},"params":${paramsText}}`;
       if (exceedsUtf8Limit(text, maxMessageSize)) {
@@ -413,7 +483,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       return new Promise<T>((resolve, reject) => {
         pending.set(id, { resolve: resolve as (result: unknown) => void, reject });
         try {
-          transport.send(text);
+          transmit(text, id);
         } catch (error) {
           pending.delete(id);
           reject(error);
@@ -475,7 +545,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         });
         throw new BridgeError(ErrorCode.MessageTooLarge, `Message too large: the event exceeds ${maxMessageSize} bytes`);
       }
-      transport.send(text);
+      transmit(text);
     },
 
     close(): void {

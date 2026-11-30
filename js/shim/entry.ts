@@ -4,7 +4,17 @@
  * when a native adapter injects the shim instead of the page bundling the package.
  */
 
-import { BridgeError, createBridge, DEFAULT_MAX_MESSAGE_SIZE, ErrorCode, PROTOCOL_VERSIONS } from '../src/index.ts';
+import {
+  BridgeError,
+  createAndroidTransport,
+  createBridge,
+  createWebKitTransport,
+  createWebView2Transport,
+  DEFAULT_MAX_MESSAGE_SIZE,
+  detectTransport,
+  ErrorCode,
+  PROTOCOL_VERSIONS,
+} from '../src/index.ts';
 
 const api = Object.freeze({
   createBridge,
@@ -12,6 +22,10 @@ const api = Object.freeze({
   ErrorCode,
   DEFAULT_MAX_MESSAGE_SIZE,
   protocolVersions: PROTOCOL_VERSIONS,
+  detectTransport,
+  createWebKitTransport,
+  createAndroidTransport,
+  createWebView2Transport,
 });
 
 // A shim injected again into the same page (for example by a second adapter

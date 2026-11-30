@@ -9,15 +9,24 @@ export class MockTransport implements Transport {
   readonly sent: string[] = [];
   /** When set, the next `send` throws this value instead of recording the message. */
   failNextSend: unknown = undefined;
+  /**
+   * When set, plays a native side that answers through the platform's reply
+   * channel: `send` records the message and returns a Promise of
+   * `reply(message)` (a rejected one if `reply` throws).
+   */
+  reply: ((message: string) => unknown) | undefined = undefined;
   readonly #listeners = new Set<(message: string) => void>();
 
-  send(message: string): void {
+  send(message: string): void | Promise<unknown> {
     if (this.failNextSend !== undefined) {
       const error = this.failNextSend;
       this.failNextSend = undefined;
       throw error;
     }
     this.sent.push(message);
+    const reply = this.reply;
+    if (reply === undefined) return undefined;
+    return Promise.resolve().then(() => reply(message));
   }
 
   onMessage(listener: (message: string) => void): () => void {
