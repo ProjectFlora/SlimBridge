@@ -7,6 +7,13 @@ import { BridgeError, ErrorCode, toErrorObject, type ErrorObject } from './error
 import { exceedsUtf8Limit, parseMessageText } from './json.ts';
 import { classifyMessage, isJsonObject, isReservedName, isValidName, type JsonObject } from './protocol.ts';
 
+// The host environment's timer functions. The package build (tsconfig.build.json)
+// has no ambient types, so the functions are declared here, with an opaque
+// handle type: the environment (a page, or Node in tests) provides them at
+// run time, and each environment's handle type differs.
+declare function setTimeout(handler: () => void, timeout?: number): unknown;
+declare function clearTimeout(handle: unknown): void;
+
 /**
  * Carries the JSON text of messages between the page and the native side.
  *
@@ -92,20 +99,62 @@ export type EventListener = (data: unknown) => void;
  */
 export type MethodHandler = (params: JsonObject) => unknown;
 
+/**
+ * A cancellation signal: the minimal shape of an `AbortSignal`, such as the
+ * `signal` property of an `AbortController`. It is structural on purpose, so
+ * that a signal from another realm (such as an iframe) is accepted as well.
+ */
+export interface AbortSignalLike {
+  /** Whether the signal has been aborted. */
+  readonly aborted: boolean;
+  addEventListener(type: 'abort', listener: () => void, options?: { once?: boolean }): void;
+  removeEventListener(type: 'abort', listener: () => void): void;
+}
+
+/** Options for {@link Bridge.call}. */
+export interface CallOptions {
+  /**
+   * How long to wait for the response, in milliseconds.
+   *
+   * The default is {@link DEFAULT_TIMEOUT} (30 seconds, spec §9.3). `0`
+   * disables the timeout: the call waits until its response arrives, the
+   * signal aborts, or the bridge is closed. Must be a finite number from 0
+   * to 2147483647 (a page would clamp a larger delay to 1 millisecond).
+   */
+  timeout?: number;
+  /**
+   * Cancels the call when it aborts: the promise rejects with -32002
+   * (Cancelled). Pass the `signal` property of an `AbortController`.
+   */
+  signal?: AbortSignalLike;
+}
+
 /** A bridge between the page and the native side. Create one with {@link createBridge}. */
 export interface Bridge {
   /**
    * Calls a native method and resolves with its result.
    *
    * Rejects with a `BridgeError` for an error response, for a request over
-   * the size limit (-32003), and when the bridge is closed (-32002). Rejects
-   * with a `TypeError` for an invalid method name or `params` that are not a
-   * JSON object, and with the transport's error if it cannot send.
+   * the size limit (-32003), when the call's timeout ends (-32001), when its
+   * `signal` aborts (-32002), and when the bridge is closed (-32002).
+   * Rejects with a `TypeError` for an invalid method name, `params` that are
+   * not a JSON object, or a `signal` that is not an AbortSignal, with a
+   * `RangeError` for a `timeout` outside 0 to 2147483647 milliseconds, and
+   * with the transport's error if it cannot send.
+   *
+   * A call waits for its response until it arrives, its timeout ends, or its
+   * signal aborts. The default timeout is {@link DEFAULT_TIMEOUT} (30
+   * seconds, spec §9.3); `options.timeout` overrides it per call in
+   * milliseconds, and `0` disables it. When the timeout ends or the signal
+   * aborts, the request stops being outstanding and a response that arrives
+   * later is dropped and reported as `unknownResponse` — it can never settle
+   * another call, because a call's id is never reused (spec §7).
    *
    * @param method a method name such as `camera.takePhoto`
    * @param params named parameters: an object that serializes to a JSON object
+   * @param options {@link CallOptions}: the per-call timeout and the signal
    */
-  call<T = unknown>(method: string, params?: object): Promise<T>;
+  call<T = unknown>(method: string, params?: object, options?: CallOptions): Promise<T>;
 
   /**
    * Listens for an event from the native side. Adding the same listener for
@@ -150,12 +199,44 @@ export interface Bridge {
 /** The minimum and default size limit: 1 MiB (spec §10). */
 export const DEFAULT_MAX_MESSAGE_SIZE = 1_048_576;
 
+/** The default call timeout: 30 seconds, in milliseconds (spec §9.3). */
+export const DEFAULT_TIMEOUT = 30_000;
+
 const MAX_ID_PREFIX_LENGTH = 48;
 const ID_PREFIX_PATTERN = /^[!-~]*$/;
+
+/**
+ * The largest timeout a page can schedule, in milliseconds: a browser clamps
+ * a `setTimeout` delay above 2^31-1 to 1 millisecond.
+ */
+const MAX_TIMEOUT = 2_147_483_647;
+
+/** Whether `value` is a valid `CallOptions.timeout`: finite, 0 to 2^31-1 ms. */
+function isValidTimeout(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_TIMEOUT;
+}
+
+function isCallOptions(value: unknown): value is CallOptions {
+  return typeof value === 'object' && value !== null;
+}
+
+function isAbortSignalLike(value: unknown): value is AbortSignalLike {
+  if (typeof value !== 'object' || value === null) return false;
+  const { aborted, addEventListener, removeEventListener } = value as Partial<AbortSignalLike>;
+  return (
+    typeof aborted === 'boolean' &&
+    typeof addEventListener === 'function' &&
+    typeof removeEventListener === 'function'
+  );
+}
 
 interface PendingCall {
   resolve: (result: unknown) => void;
   reject: (error: unknown) => void;
+  /** The armed timeout, or `undefined` when the call cannot time out. */
+  timer: unknown;
+  /** Detaches the abort listener, or `undefined` when the call watches no signal. */
+  detachAbort: (() => void) | undefined;
 }
 
 /** Creates a bridge that sends and receives messages through `options.transport`. */
@@ -199,6 +280,14 @@ export function createBridge(options: BridgeOptions): Bridge {
 
   function closedError(): BridgeError {
     return new BridgeError(ErrorCode.Cancelled, 'Cancelled: the bridge is closed');
+  }
+
+  function timeoutError(timeout: number): BridgeError {
+    return new BridgeError(ErrorCode.Timeout, `Timeout: no response within ${timeout} ms`);
+  }
+
+  function abortedError(): BridgeError {
+    return new BridgeError(ErrorCode.Cancelled, 'Cancelled: the request was aborted');
   }
 
   // ---- Sending ----------------------------------------------------------
@@ -293,10 +382,13 @@ export function createBridge(options: BridgeOptions): Bridge {
   function settle(id: string, outcome: { result: unknown } | { error: ErrorObject; hasData: boolean }): void {
     const call = pending.get(id);
     if (!call) {
+      // Includes a response to a request that timed out or was aborted.
       report({ kind: 'unknownResponse', message: `Dropped a response that matches no outstanding request: ${id}` });
       return;
     }
     pending.delete(id);
+    if (call.timer !== undefined) clearTimeout(call.timer);
+    if (call.detachAbort !== undefined) call.detachAbort();
     if ('result' in outcome) {
       call.resolve(outcome.result);
     } else {
@@ -383,13 +475,39 @@ export function createBridge(options: BridgeOptions): Bridge {
   // ---- Public API -------------------------------------------------------
 
   return {
-    call<T = unknown>(method: string, params?: object): Promise<T> {
+    call<T = unknown>(method: string, params?: object, options?: CallOptions): Promise<T> {
       if (closed) return Promise.reject(closedError());
       try {
         checkName(method, 'method');
       } catch (error) {
         return Promise.reject(error);
       }
+
+      let timeout = DEFAULT_TIMEOUT;
+      let signal: AbortSignalLike | undefined;
+      if (options !== undefined) {
+        if (!isCallOptions(options)) {
+          return Promise.reject(new TypeError('options must be an object'));
+        }
+        if (options.timeout !== undefined) {
+          if (!isValidTimeout(options.timeout)) {
+            return Promise.reject(
+              new RangeError(`timeout must be a finite number of milliseconds from 0 to ${MAX_TIMEOUT}, got ${String(options.timeout)}`),
+            );
+          }
+          timeout = options.timeout;
+        }
+        if (options.signal !== undefined) {
+          if (!isAbortSignalLike(options.signal)) {
+            return Promise.reject(
+              new TypeError('signal must be an AbortSignal, such as the signal of an AbortController'),
+            );
+          }
+          signal = options.signal;
+          if (signal.aborted) return Promise.reject(abortedError());
+        }
+      }
+
       let paramsText: string | undefined;
       if (params !== undefined) {
         paramsText =
@@ -411,11 +529,39 @@ export function createBridge(options: BridgeOptions): Bridge {
       }
 
       return new Promise<T>((resolve, reject) => {
-        pending.set(id, { resolve: resolve as (result: unknown) => void, reject });
+        const entry: PendingCall = {
+          resolve: resolve as (result: unknown) => void,
+          reject,
+          timer: undefined,
+          detachAbort: undefined,
+        };
+        pending.set(id, entry);
+        if (timeout > 0) {
+          entry.timer = setTimeout(() => {
+            if (pending.get(id) !== entry) return; // The response arrived first.
+            pending.delete(id);
+            if (entry.detachAbort !== undefined) entry.detachAbort();
+            entry.reject(timeoutError(timeout));
+          }, timeout);
+        }
+        if (signal !== undefined) {
+          // `signal` is a let, so bind it for the closures it guards.
+          const watched = signal;
+          const onAbort = (): void => {
+            if (pending.get(id) !== entry) return; // Settled first.
+            pending.delete(id);
+            if (entry.timer !== undefined) clearTimeout(entry.timer);
+            entry.reject(abortedError());
+          };
+          watched.addEventListener('abort', onAbort, { once: true });
+          entry.detachAbort = () => watched.removeEventListener('abort', onAbort);
+        }
         try {
           transport.send(text);
         } catch (error) {
           pending.delete(id);
+          if (entry.timer !== undefined) clearTimeout(entry.timer);
+          if (entry.detachAbort !== undefined) entry.detachAbort();
           reject(error);
         }
       });
@@ -490,7 +636,12 @@ export function createBridge(options: BridgeOptions): Bridge {
       pending.clear();
       listeners.clear();
       handlers.clear();
-      for (const call of calls) call.reject(closedError());
+      for (const call of calls) {
+        // Nothing may outlive the bridge: no timer, no abort listener.
+        if (call.timer !== undefined) clearTimeout(call.timer);
+        if (call.detachAbort !== undefined) call.detachAbort();
+        call.reject(closedError());
+      }
     },
 
     get closed(): boolean {

@@ -7,8 +7,11 @@
 export {
   createBridge,
   DEFAULT_MAX_MESSAGE_SIZE,
+  DEFAULT_TIMEOUT,
+  type AbortSignalLike,
   type Bridge,
   type BridgeOptions,
+  type CallOptions,
   type Diagnostic,
   type DiagnosticKind,
   type EventListener,
