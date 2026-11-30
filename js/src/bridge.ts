@@ -651,8 +651,32 @@ export function createBridge(options: BridgeOptions): Bridge {
             if (entry.timer !== undefined) clearTimeout(entry.timer);
             entry.reject(abortedError());
           };
-          watched.addEventListener('abort', onAbort, { once: true });
-          entry.detachAbort = () => watched.removeEventListener('abort', onAbort);
+          // Detaching is best effort: a structural signal's
+          // removeEventListener may throw, and that must not stop this call
+          // or a later one from settling with its real outcome.
+          const detach = (): void => {
+            try {
+              watched.removeEventListener('abort', onAbort);
+            } catch {
+              // The listener may stay attached; the call is settled either way.
+            }
+          };
+          // Set up cleanup before calling into the signal: registration may
+          // throw, and it may synchronously close the bridge (close() detaches
+          // the listener it finds on the pending entry).
+          entry.detachAbort = detach;
+          try {
+            watched.addEventListener('abort', onAbort, { once: true });
+          } catch (error) {
+            pending.delete(id);
+            if (entry.timer !== undefined) clearTimeout(entry.timer);
+            detach(); // Roll back any registration that did succeed.
+            reject(error);
+            return;
+          }
+          // Registration may have closed the bridge; close() has already
+          // rejected this call, so its request must not be sent.
+          if (pending.get(id) !== entry) return;
         }
         try {
           transmit(text, id);

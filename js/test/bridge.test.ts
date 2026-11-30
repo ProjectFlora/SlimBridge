@@ -504,6 +504,95 @@ describe('call (timeout and cancellation)', () => {
     await rejection(byAbort);
     assert.equal(removed, 2);
   });
+
+  test('cleans up the timer and pending call when addEventListener throws', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    const thrown = new Error('addEventListener threw');
+    const signal: AbortSignalLike = {
+      aborted: false,
+      addEventListener: () => {
+        throw thrown;
+      },
+      removeEventListener: () => {},
+    };
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    let armed = 0;
+    let cleared = 0;
+    globalThis.setTimeout = ((handler: () => void, timeout?: number) => {
+      armed++;
+      return realSetTimeout(handler, timeout);
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((handle: unknown) => {
+      cleared++;
+      realClearTimeout(handle as Parameters<typeof realClearTimeout>[0]);
+    }) as typeof clearTimeout;
+    try {
+      const promise = bridge.call('a.b', undefined, { signal, timeout: 100 });
+      assert.equal(armed, 1);
+      assert.equal(await rejection(promise), thrown);
+      assert.equal(cleared, 1);
+      assert.deepEqual(transport.sent, []);
+      // The call is gone: a late response is unknown, not a settlement.
+      transport.deliverJson({ id: 'js-1', result: 1 });
+      assert.deepEqual(kinds(diagnostics), ['unknownResponse']);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+    }
+  });
+
+  test('does not send when registering the abort listener closes the bridge', async () => {
+    const { bridge, transport } = setup();
+    const signal: AbortSignalLike = {
+      aborted: false,
+      addEventListener: () => {
+        bridge.close();
+      },
+      removeEventListener: () => {},
+    };
+    const error = await rejection(bridge.call('a.b', undefined, { signal, timeout: 100 }));
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error.code, ErrorCode.Cancelled);
+    assert.match(error.message, /closed/);
+    assert.deepEqual(transport.sent, []);
+  });
+
+  test('a response settles a call even when removeEventListener throws', async () => {
+    const { bridge, transport } = setup();
+    const signal: AbortSignalLike = {
+      aborted: false,
+      addEventListener: () => {},
+      removeEventListener: () => {
+        throw new Error('removeEventListener threw');
+      },
+    };
+    const promise = bridge.call('a.b', undefined, { signal, timeout: 10_000 });
+    transport.deliverJson({ id: 'js-1', result: 'ok' });
+    assert.equal(await promise, 'ok');
+  });
+
+  test('close() rejects every pending call when removeEventListener throws', async () => {
+    const { bridge } = setup();
+    const throwing: AbortSignalLike = {
+      aborted: false,
+      addEventListener: () => {},
+      removeEventListener: () => {
+        throw new Error('removeEventListener threw');
+      },
+    };
+    const controller = new AbortController();
+    const first = bridge.call('a.one', undefined, { signal: throwing, timeout: 10_000 });
+    const second = bridge.call('a.two', undefined, { signal: controller.signal, timeout: 10_000 });
+    bridge.close();
+    const [firstError, secondError] = await Promise.all([first, second].map((promise) => rejection(promise)));
+    assert.ok(firstError instanceof BridgeError);
+    assert.equal(firstError.code, ErrorCode.Cancelled);
+    assert.match(firstError.message, /closed/);
+    assert.ok(secondError instanceof BridgeError);
+    assert.equal(secondError.code, ErrorCode.Cancelled);
+    assert.match(secondError.message, /closed/);
+  });
 });
 
 describe('on (events from the native side)', () => {
