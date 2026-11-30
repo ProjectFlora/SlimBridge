@@ -563,22 +563,32 @@ export function createBridge(options: BridgeOptions): Bridge {
         if (!isCallOptions(options)) {
           return Promise.reject(new TypeError('options must be an object'));
         }
-        if (options.timeout !== undefined) {
-          if (!isValidTimeout(options.timeout)) {
-            return Promise.reject(
-              new RangeError(`timeout must be a finite number of milliseconds from 0 to ${MAX_TIMEOUT}, got ${String(options.timeout)}`),
-            );
+        // Read each option property once, inside a try block: a getter may
+        // return a different value on a later read, or throw. A throw must
+        // reject the call, not escape it synchronously, and the call uses
+        // only the captured values, so validation and the call agree on them.
+        try {
+          const rawTimeout = options.timeout;
+          if (rawTimeout !== undefined) {
+            if (!isValidTimeout(rawTimeout)) {
+              return Promise.reject(
+                new RangeError(`timeout must be a finite number of milliseconds from 0 to ${MAX_TIMEOUT}, got ${String(rawTimeout)}`),
+              );
+            }
+            timeout = rawTimeout;
           }
-          timeout = options.timeout;
-        }
-        if (options.signal !== undefined) {
-          if (!isAbortSignalLike(options.signal)) {
-            return Promise.reject(
-              new TypeError('signal must be an AbortSignal, such as the signal of an AbortController'),
-            );
+          const rawSignal = options.signal;
+          if (rawSignal !== undefined) {
+            if (!isAbortSignalLike(rawSignal)) {
+              return Promise.reject(
+                new TypeError('signal must be an AbortSignal, such as the signal of an AbortController'),
+              );
+            }
+            signal = rawSignal;
+            if (signal.aborted) return Promise.reject(abortedError());
           }
-          signal = options.signal;
-          if (signal.aborted) return Promise.reject(abortedError());
+        } catch (error) {
+          return Promise.reject(error);
         }
       }
 
@@ -592,7 +602,17 @@ export function createBridge(options: BridgeOptions): Bridge {
       }
       // A getter or toJSON() hook may also have aborted the signal before the
       // listener below was attached, so its abort event cannot be observed.
-      if (signal !== undefined && signal.aborted) return Promise.reject(abortedError());
+      // A throwing `aborted` getter would escape `call()` synchronously, so a
+      // failed read rejects the call instead.
+      if (signal !== undefined) {
+        let aborted = false;
+        try {
+          aborted = signal.aborted;
+        } catch (error) {
+          return Promise.reject(error);
+        }
+        if (aborted) return Promise.reject(abortedError());
+      }
       // Reading the options or the params runs getters and toJSON() hooks, which
       // may have closed the bridge in the meantime.
       if (closed) return Promise.reject(closedError());
