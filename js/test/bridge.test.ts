@@ -623,6 +623,37 @@ describe('call (timeout and cancellation)', () => {
     assert.equal(await later, 'ok');
   });
 
+  test('does not send when the final aborted read closes the bridge', async () => {
+    const { bridge, transport } = setup();
+    const controller = new AbortController();
+    const retained = new Set<unknown>();
+    let registered = false;
+    const signal: AbortSignalLike = {
+      get aborted(): boolean {
+        // A late `aborted` read (after registration) may close the bridge
+        // and still report that the signal is not aborted.
+        if (registered) bridge.close();
+        return false;
+      },
+      addEventListener: (type: string, listener: unknown, options?: { once?: boolean }) => {
+        registered = true;
+        retained.add(listener);
+        controller.signal.addEventListener(type, listener as never, options);
+      },
+      removeEventListener: (type: string, listener: unknown) => {
+        retained.delete(listener);
+        controller.signal.removeEventListener(type, listener as never);
+      },
+    };
+    const error = await rejection(bridge.call('a.b', undefined, { signal, timeout: 0 }));
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error.code, ErrorCode.Cancelled);
+    assert.match(error.message, /closed/);
+    assert.deepEqual(transport.sent, []);
+    assert.equal(retained.size, 0);
+    assert.equal(bridge.closed, true);
+  });
+
   test('a response settles a call even when removeEventListener throws', async () => {
     const { bridge, transport } = setup();
     const signal: AbortSignalLike = {

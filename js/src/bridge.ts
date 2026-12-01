@@ -698,6 +698,14 @@ export function createBridge(options: BridgeOptions): Bridge {
             reject(error);
             return;
           }
+          // The `aborted` getter may have side effects of its own: it may
+          // call close() or fire the abort listener, settling the call,
+          // while still returning false. Re-check the entry; a settled call
+          // must not send, so detach and return.
+          if (pending.get(id) !== entry) {
+            detach();
+            return;
+          }
           if (reAborted) {
             pending.delete(id);
             if (entry.timer !== undefined) clearTimeout(entry.timer);
