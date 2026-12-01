@@ -379,7 +379,8 @@ export function createBridge(options: BridgeOptions): Bridge {
    * Whether a state transition is being settled: `fail()` reporting its
    * failure, or `handleReady()` announcing `connecting`. Handshake messages
    * that hooks or listeners deliver meanwhile wait in `deferred`, so every
-   * waiter and state listener sees the transition before any later one.
+   * waiter and state listener sees the transition before any later one. Any
+   * message received after a deferred one waits behind it (see `receive`).
    */
   let settling = false;
   const deferred: (() => void)[] = [];
@@ -916,6 +917,12 @@ export function createBridge(options: BridgeOptions): Bridge {
   /** Handles a message from the transport, through `onMessage` or as a reply. */
   function receive(text: unknown): void {
     if (closed) return;
+    // Once a handshake message waits in `deferred`, every later message waits
+    // behind it, so messages are handled in receive order (§13.7).
+    if (settling && deferred.length > 0) {
+      deferred.push(() => receive(text));
+      return;
+    }
     try {
       handleMessage(text);
     } catch (error) {

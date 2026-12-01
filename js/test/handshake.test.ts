@@ -425,6 +425,73 @@ describe('JS side states (§13.5)', () => {
     bridge.close();
   });
 
+  test('after a ready, an event delivered right after a deferred hello result reaches its listener once connected', () => {
+    const transport = new MockTransport();
+    const diagnostics: Diagnostic[] = [];
+    const bridge = createBridge({ transport, onDiagnostic: (d) => diagnostics.push(d) });
+    mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
+    const log: string[] = [];
+    bridge.onStateChange((state) => {
+      log.push(`first:${state}`);
+      if (state === 'connecting') {
+        // The reply to js-1, then an application event, in receive order.
+        transport.deliverJson({ id: 'js-1', result: { version: 1 } });
+        transport.deliverJson({ event: 'app.updated', data: { n: 1 } });
+      }
+    });
+    bridge.onStateChange((state) => log.push(`second:${state}`));
+    bridge.on('app.updated', (data) => log.push(`event:${JSON.stringify(data)}:${bridge.state}`));
+    transport.deliverJson({ event: 'slimbridge.ready' });
+    assert.equal(bridge.state, 'connected');
+    assert.deepEqual(log, [
+      'first:connecting',
+      'second:connecting',
+      'first:connected',
+      'second:connected',
+      'event:{"n":1}:connected',
+    ]);
+    assert.deepEqual(kinds(diagnostics), []);
+    bridge.close();
+  });
+
+  test('after a ready, a request delivered right after a deferred hello result is handled once connected', async () => {
+    const transport = new MockTransport();
+    const bridge = createBridge({ transport });
+    mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
+    bridge.handle('app.ping', () => 'pong');
+    bridge.onStateChange((state) => {
+      if (state === 'connecting') {
+        transport.deliverJson({ id: 'js-1', result: { version: 1 } });
+        transport.deliverJson({ id: 'n-1', method: 'app.ping' });
+      }
+    });
+    transport.deliverJson({ event: 'slimbridge.ready' });
+    assert.equal(bridge.state, 'connected');
+    await flush();
+    assert.deepEqual(transport.lastSent(), { id: 'n-1', result: 'pong' });
+    bridge.close();
+  });
+
+  test('an event delivered before a hello result during the connecting broadcast is still dropped', () => {
+    const transport = new MockTransport();
+    const diagnostics: Diagnostic[] = [];
+    const bridge = createBridge({ transport, onDiagnostic: (d) => diagnostics.push(d) });
+    mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
+    const events: unknown[] = [];
+    bridge.onStateChange((state) => {
+      if (state === 'connecting') {
+        transport.deliverJson({ event: 'app.updated', data: 1 });
+        transport.deliverJson({ id: 'js-1', result: { version: 1 } });
+      }
+    });
+    bridge.on('app.updated', (data) => events.push(data));
+    transport.deliverJson({ event: 'slimbridge.ready' });
+    assert.equal(bridge.state, 'connected');
+    assert.deepEqual(events, []);
+    assert.ok(kinds(diagnostics).includes('receivedBeforeHandshake'));
+    bridge.close();
+  });
+
   test('a state listener that closes the bridge on connecting stops the new hello', () => {
     const { bridge, transport } = setup();
     mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
