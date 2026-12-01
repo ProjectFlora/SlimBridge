@@ -209,6 +209,88 @@ describe('JS side states (§13.5)', () => {
     });
   }
 
+  // The handshakeError hook runs after the failure is committed, so whatever it
+  // does to the bridge sees the failed state, and nothing queued is sent.
+  for (const [name, response] of [
+    ['an invalid hello result', { result: { version: 2 } }],
+    ['a -32005 without valid versions', { error: { code: -32005, message: 'x' } }],
+  ] as const) {
+    test(`on ${name}, a handshakeError hook that delivers a valid hello result changes nothing`, async () => {
+      const transport = new MockTransport();
+      const diagnostics: Diagnostic[] = [];
+      const seen: BridgeState[] = [];
+      let second: string | undefined;
+      const bridge = createBridge({
+        transport,
+        onDiagnostic: (d) => {
+          diagnostics.push(d);
+          if (d.kind !== 'handshakeError') return;
+          seen.push(bridge.state);
+          transport.deliverJson({ id: second, result: { version: 1 } });
+        },
+      });
+      const states: BridgeState[] = [];
+      bridge.onStateChange((state) => states.push(state));
+      transport.deliverJson({ event: 'slimbridge.ready' });
+      second = transport.helloIds()[1];
+      const call = bridge.call('a.b');
+      bridge.emit('device.opened');
+      transport.deliverJson({ id: 'js-1', ...response });
+      assert.deepEqual(seen, ['incompatible']);
+      assert.equal(bridge.state, 'incompatible');
+      assert.equal(bridge.version, undefined);
+      assert.deepEqual(states, ['incompatible']);
+      assert.deepEqual(transport.helloIds(), ['js-1', 'js-2']);
+      assert.equal(transport.sent.length, 2);
+      assert.deepEqual(kinds(diagnostics), ['handshakeError', 'eventDropped']);
+      assert.equal(await rejectionCode(call), ErrorCode.UnsupportedProtocolVersion);
+      bridge.close();
+    });
+
+    test(`on ${name}, a handshakeError hook that closes the bridge leaves it incompatible`, async () => {
+      const transport = new MockTransport();
+      const diagnostics: Diagnostic[] = [];
+      const bridge = createBridge({
+        transport,
+        onDiagnostic: (d) => {
+          diagnostics.push(d);
+          if (d.kind === 'handshakeError') bridge.close();
+        },
+      });
+      const states: BridgeState[] = [];
+      bridge.onStateChange((state) => states.push(state));
+      const call = bridge.call('a.b');
+      bridge.emit('device.opened');
+      transport.deliverJson({ id: 'js-1', ...response });
+      assert.equal(bridge.closed, true);
+      assert.equal(bridge.state, 'incompatible');
+      assert.deepEqual(states, []);
+      assert.deepEqual(kinds(diagnostics), ['handshakeError']);
+      assert.equal(await rejectionCode(call), ErrorCode.Cancelled);
+      assert.deepEqual(transport.helloIds(), ['js-1']);
+      assert.equal(transport.sent.length, 1);
+    });
+  }
+
+  test('on a hello error while connecting, a handshakeError hook that closes the bridge leaves it unavailable', async () => {
+    const transport = new MockTransport();
+    const bridge = createBridge({
+      transport,
+      onDiagnostic: (d) => {
+        if (d.kind === 'handshakeError') {
+          assert.equal(bridge.state, 'unavailable');
+          bridge.close();
+        }
+      },
+    });
+    const call = bridge.call('a.b');
+    transport.answerHello({ error: { code: -32603, message: 'x' } });
+    assert.equal(bridge.closed, true);
+    assert.equal(bridge.state, 'unavailable');
+    assert.equal(await rejectionCode(call), ErrorCode.Cancelled);
+    assert.equal(transport.sent.length, 1);
+  });
+
   test('unavailable → connecting on slimbridge.ready: a new hello with a new ID, and a new wait', () => {
     const { bridge, transport, states } = setup();
     mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);

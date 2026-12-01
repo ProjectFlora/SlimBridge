@@ -700,12 +700,11 @@ export function createBridge(options: BridgeOptions): Bridge {
         connect(parsed.version);
         return;
       }
-      report({
+      fail('incompatible', ErrorCode.UnsupportedProtocolVersion, 'Unsupported protocol version: no version in common', {
         kind: 'handshakeError',
         code: ErrorCode.UnsupportedProtocolVersion,
         message: 'The native side answered the hello with a result that is not an object with an offered version',
       });
-      fail('incompatible', ErrorCode.UnsupportedProtocolVersion, 'Unsupported protocol version: no version in common');
       return;
     }
 
@@ -713,22 +712,32 @@ export function createBridge(options: BridgeOptions): Bridge {
     if (code === ErrorCode.UnsupportedProtocolVersion) {
       // A mismatch is recognized by its code alone (§13.5).
       const versions = isJsonObject(data) ? data['versions'] : undefined;
-      if (isVersionList(versions)) {
-        nativeVersions = Object.freeze([...versions]);
-      } else {
-        report({
-          kind: 'handshakeError',
-          code,
-          message: 'The native side refused the hello with -32005 but without a valid error.data.versions',
-        });
-      }
-      fail('incompatible', code, 'Unsupported protocol version: no version in common');
+      const valid = isVersionList(versions);
+      if (valid) nativeVersions = Object.freeze([...versions]);
+      fail(
+        'incompatible',
+        code,
+        'Unsupported protocol version: no version in common',
+        valid
+          ? undefined
+          : {
+              kind: 'handshakeError',
+              code,
+              message: 'The native side refused the hello with -32005 but without a valid error.data.versions',
+            },
+      );
       return;
     }
 
-    report({ kind: 'handshakeError', code, message: `The native side answered the hello with error ${code}` });
+    const diagnostic: Diagnostic = {
+      kind: 'handshakeError',
+      code,
+      message: `The native side answered the hello with error ${code}`,
+    };
     if (state === 'connecting') {
-      fail('unavailable', ErrorCode.NotConnected, 'Not connected: the native side refused the handshake');
+      fail('unavailable', ErrorCode.NotConnected, 'Not connected: the native side refused the handshake', diagnostic);
+    } else {
+      report(diagnostic);
     }
   }
 
@@ -743,13 +752,20 @@ export function createBridge(options: BridgeOptions): Bridge {
     notifyState();
   }
 
-  /** Enters `unavailable` or `incompatible`, and empties the queue (§13.5). */
-  function fail(next: 'unavailable' | 'incompatible', code: number, message: string): void {
+  /**
+   * Enters `unavailable` or `incompatible`, and empties the queue (§13.5).
+   * `diagnostic` is reported only once the new state is committed and the
+   * queue is taken, so a hook that reenters the bridge (a second hello
+   * result, a call, or `close()`) sees the failed state, and nothing queued
+   * can be sent.
+   */
+  function fail(next: 'unavailable' | 'incompatible', code: number, message: string, diagnostic?: Diagnostic): void {
     state = next;
     refusal = { code, message };
     stopWait();
     const dropped = queue;
     queue = [];
+    if (diagnostic !== undefined) report(diagnostic);
     for (const item of dropped) {
       if (item.kind === 'call') {
         if (queuedCalls.get(item.id) !== item.entry) continue; // Timed out, aborted, or rejected by close().
