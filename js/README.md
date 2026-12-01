@@ -1,8 +1,8 @@
 # js
 
-The web-content side of the bridge: a TypeScript package (planned for npm,
-Apache-2.0) that runs inside web content and talks to the native adapter over
-the protocol defined in [`spec/protocol.md`](../spec/protocol.md). It has no
+The web-content side of the bridge: a TypeScript package (npm, Apache-2.0)
+that runs inside web content and talks to the native adapter over the
+protocol defined in [`spec/protocol.md`](../spec/protocol.md). It has no
 runtime dependencies.
 
 Status: the core is in place — calls, events, JS handlers that native code
@@ -14,7 +14,8 @@ and npm publishing ([#11](https://github.com/ProjectFlora/SlimBridge/issues/11))
 
 Supported protocol versions: **1** (spec §13.2). They are exported as
 `PROTOCOL_VERSIONS` and built into the shim.
-Until #11, the package is private and its name is a placeholder.
+The package is set up for npm publishing as `slimbridge` (see
+[Publishing](#publishing)).
 
 ## Usage
 
@@ -328,3 +329,28 @@ npm run build       # emits dist/ with type declarations, then builds and copies
 The tests run on an in-memory transport ([`test/mock-transport.ts`](test/mock-transport.ts))
 that plays the native side, and also check every message in
 [`spec/examples/`](../spec/examples/).
+
+## Publishing
+
+The package is published to npm as `slimbridge`. The name is unscoped by
+decision in [#11](https://github.com/ProjectFlora/SlimBridge/issues/11): it
+matches the product and the SwiftPM package name, and the name was unclaimed
+on npm when it was decided. The first release is 0.1.0 (milestone M1).
+
+To release a version:
+
+1. Merge a pull request that bumps `version` in `package.json` and rebuilds
+   the shim copies (`npm run build:shim`).
+2. Tag the merge commit `js-v{version}`, for example `js-v0.1.0`, and push
+   the tag. The `js-` prefix separates this package's tags from the tags of
+   the other packages of this repository ([#39](https://github.com/ProjectFlora/SlimBridge/issues/39) for Maven,
+   [#46](https://github.com/ProjectFlora/SlimBridge/issues/46) for NuGet).
+3. The [`release-js.yml`](../.github/workflows/release-js.yml) workflow
+   verifies that the tag matches the version in `package.json`, runs the
+   type check, tests, shim check, and build, and publishes with provenance
+   (`npm publish --provenance`).
+
+The publish step needs an `NPM_TOKEN` repository secret (a token for an npm
+account that can publish `slimbridge`) and the ID-token write permission
+that the workflow requests. The dry run that the js CI job runs on every
+change (`npm publish --dry-run`) needs no credentials.

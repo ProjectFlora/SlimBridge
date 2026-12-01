@@ -48,6 +48,13 @@ jobs:
           npm run check:shim
           npm run build
 
+      # The dry run needs no credentials; it fails if the package is not
+      # publishable (see the "Publishing" section of js/README.md).
+      - name: Dry-run the npm publish
+        if: inputs.platform == 'js'
+        working-directory: js
+        run: npm publish --dry-run
+
       # The only real check until the platform builds land: the SwiftPM
       # manifest at the root defines the Apple target under apple/.
       - name: Describe and build the Swift package
