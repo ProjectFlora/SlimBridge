@@ -48,7 +48,7 @@ SlimBridge is **not an app framework**:
 | Path | Contents |
 | --- | --- |
 | [`spec/`](spec/) | The bridge protocol specification — the single source of truth every implementation follows |
-| [`js/`](js/) | The JavaScript/TypeScript package: the web-content side of the bridge (planned for npm) |
+| [`js/`](js/) | The JavaScript/TypeScript package: the web-content side of the bridge (npm) |
 | [`apple/`](apple/) | The Swift adapter for iOS, iPadOS, and macOS (WKWebView) |
 | [`android/`](android/) | The Android adapter (WebView) |
 | [`windows/`](windows/) | The Windows adapter (WebView2, .NET) |
