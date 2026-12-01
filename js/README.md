@@ -6,10 +6,10 @@ the protocol defined in [`spec/protocol.md`](../spec/protocol.md). It has no
 runtime dependencies.
 
 Status: the core is in place — calls, events, JS handlers that native code
-can call, request correlation, and the platform transports with their
-detection — and is also built into an [injectable shim](#injectable-shim) for
-the native packages. Still to come: timeouts and cancellation ([#9](https://github.com/ProjectFlora/SlimBridge/issues/9)),
-the handshake ([#6](https://github.com/ProjectFlora/SlimBridge/issues/6)),
+can call, request correlation, the platform transports with their detection,
+and timeouts and cancellation — and is also built into an
+[injectable shim](#injectable-shim) for the native packages. Still to come:
+the handshake ([#6](https://github.com/ProjectFlora/SlimBridge/issues/6))
 and npm publishing ([#11](https://github.com/ProjectFlora/SlimBridge/issues/11)).
 
 Supported protocol versions: **1** (spec §13.2). They are exported as
@@ -64,7 +64,7 @@ Creates a bridge. Create one per page.
 It throws a `TypeError` for an invalid `idPrefix` and a `RangeError` for an
 invalid `maxMessageSize`.
 
-### `bridge.call(method, params?): Promise`
+### `bridge.call(method, params?, options?): Promise`
 
 Calls a native method and resolves with its result (`null` for a method that
 returns nothing).
@@ -73,6 +73,11 @@ returns nothing).
   `camera.takePhoto` (spec §8)
 - `params`: named parameters, as an object that serializes to a JSON object.
   Omit it for a method without parameters
+- `options.timeout`: how long to wait for the response, in milliseconds.
+  Default 30 seconds (`DEFAULT_TIMEOUT`). `0` waits without a timeout. It
+  must be a finite number from 0 to 2147483647 (spec §9.3)
+- `options.signal`: an `AbortSignal`, for example from an
+  `AbortController`. Aborting it cancels the call
 - Use the type parameter for the result type: `call<{ uri: string }>(…)`. It
   is not checked at run time
 
@@ -82,16 +87,22 @@ It rejects with:
 |---|---|
 | `BridgeError` with the response's `code`, `message`, and `data` | The native side answered with an error response |
 | `BridgeError` -32003 (Message too large) | The request is over the size limit. Nothing is sent |
-| `BridgeError` -32002 (Cancelled) | The bridge was closed before the response arrived, or is closed |
-| `TypeError` | The method name is invalid or in the reserved `slimbridge` module, or `params` is not an object that serializes to a JSON object |
+| `BridgeError` -32001 (Timeout) | No response arrived within the timeout (30 seconds by default) |
+| `BridgeError` -32002 (Cancelled) | The signal aborted, or the bridge was closed before the response arrived, or is closed |
+| `RangeError` | `options.timeout` is not a finite number from 0 to 2147483647 milliseconds. Nothing is sent |
+| `TypeError` | The method name is invalid or in the reserved `slimbridge` module, `params` is not an object that serializes to a JSON object, or `options.signal` is not an AbortSignal. Nothing is sent |
 | The transport's error | `transport.send` threw, or its reply failed (see [Transport](#transport)) |
 
 The bridge matches each response to its request by `id`. Responses may arrive
 in any order. A response that matches no outstanding request (unknown, already
-answered, or cancelled) is ignored and reported as `unknownResponse`.
+answered, timed out, or cancelled) is ignored and reported as
+`unknownResponse`.
 
-There is no timeout yet: a call waits until its response arrives or the bridge
-is closed (timeouts come with #9).
+A call waits for its response until it arrives, the call's timeout ends, or
+its signal aborts. When the timeout ends or the signal aborts, the request
+stops being outstanding: a response that arrives later is ignored (reported
+as `unknownResponse`), and the request's id is never reused, so it can never
+settle another call (spec §7).
 
 ### `bridge.on(event, listener): () => void`
 
@@ -168,8 +179,8 @@ The codes reserved by the protocol (spec §9.2):
 | `InvalidParams` | -32602 | Sent in answer to a request whose `params` is not an object |
 | `InternalError` | -32603 | Sent when a handler fails |
 | `OriginNotAllowed` | -32000 | Never; only the native side produces it |
-| `Timeout` | -32001 | Not yet (#9) |
-| `Cancelled` | -32002 | Locally, by `close()` |
+| `Timeout` | -32001 | Locally, when a call's timeout ends |
+| `Cancelled` | -32002 | Locally, when a call's signal aborts or the bridge is closed |
 | `MessageTooLarge` | -32003 | Locally for requests and events; sent in place of an oversized result |
 
 Reserved codes not in this list are passed on unchanged.
@@ -249,7 +260,7 @@ are never sent to the other side (spec §1). Exceptions it throws are ignored.
 | `messageTooLarge` | A received message is over the size limit (dropped without parsing), or an emitted event is (`code` -32003) |
 | `requestWithoutId` | A received request has a missing or invalid `id`, so it cannot be answered |
 | `invalidMessage` | A received message matches no message kind |
-| `unknownResponse` | A received response matches no outstanding request |
+| `unknownResponse` | A received response matches no outstanding request, such as a late response to a call that timed out or was aborted |
 | `listenerError` | An event listener threw (`error`) |
 | `handlerError` | A handler threw something other than a `BridgeError`, or returned a result that is not JSON (`error`) |
 | `sendError` | The transport threw while sending a response (`error`) |
@@ -276,6 +287,7 @@ The shim defines a read-only `globalThis.SlimBridge`:
 | `BridgeError` | [`BridgeError`](#bridgeerror) |
 | `ErrorCode` | [`ErrorCode`](#errorcode) |
 | `DEFAULT_MAX_MESSAGE_SIZE` | `DEFAULT_MAX_MESSAGE_SIZE` |
+| `DEFAULT_TIMEOUT` | `DEFAULT_TIMEOUT`: the default call timeout (30 seconds, in milliseconds) |
 | `protocolVersions` | `PROTOCOL_VERSIONS`: the supported protocol versions, frozen |
 | `detectTransport` | [`detectTransport`](#detecttransportoptions-platformtransport--undefined) |
 | `createWebKitTransport`, `createAndroidTransport`, `createWebView2Transport` | The [built-in transports](#built-in-transports) |
