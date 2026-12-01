@@ -56,6 +56,25 @@ export class MockTransport implements Transport {
     return this.sent.map((text) => JSON.parse(text) as Record<string, unknown>);
   }
 
+  /** The IDs of the `slimbridge.hello` requests the bridge sent, in order. */
+  helloIds(): string[] {
+    return this.sentMessages()
+      .filter((message) => message['method'] === 'slimbridge.hello')
+      .map((message) => message['id'] as string);
+  }
+
+  /**
+   * Plays the native side answering the last hello the bridge sent: with a
+   * hello result for `version` 1 by default, or with `response` (the members
+   * of the response other than `id`).
+   */
+  answerHello(response: Record<string, unknown> = { result: { version: 1 } }): string {
+    const id = this.helloIds().at(-1);
+    if (id === undefined) throw new Error('No hello was sent');
+    this.deliverJson({ id, ...response });
+    return id;
+  }
+
   /** The last message the bridge sent, parsed. */
   lastSent(): Record<string, unknown> {
     const text = this.sent[this.sent.length - 1];

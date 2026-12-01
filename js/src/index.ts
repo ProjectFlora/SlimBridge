@@ -6,11 +6,13 @@
 
 export {
   createBridge,
+  DEFAULT_HANDSHAKE_TIMEOUT,
   DEFAULT_MAX_MESSAGE_SIZE,
   DEFAULT_TIMEOUT,
   type AbortSignalLike,
   type Bridge,
   type BridgeOptions,
+  type BridgeState,
   type CallOptions,
   type Diagnostic,
   type DiagnosticKind,
