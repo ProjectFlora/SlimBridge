@@ -1,9 +1,19 @@
 {
   "name": "slimbridge",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "The web-content side of SlimBridge: calls, events, and request correlation over the SlimBridge protocol",
+  "keywords": [
+    "webview",
+    "bridge",
+    "postmessage",
+    "web-content"
+  ],
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ProjectFlora/SlimBridge.git",
+    "directory": "js"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -17,8 +27,8 @@
     "dist"
   ],
   "sideEffects": false,
-  "engines": {
-    "node": ">=24"
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "build": "tsc --project tsconfig.build.json && node scripts/shim.ts",
