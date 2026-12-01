@@ -23,6 +23,10 @@ export const ErrorCode = {
   Cancelled: -32002,
   /** A message exceeded the size limit. */
   MessageTooLarge: -32003,
+  /** The handshake has not completed, or it ended without a native side (spec §13.5–§13.7). */
+  NotConnected: -32004,
+  /** The two sides have no protocol version in common (spec §13.5). */
+  UnsupportedProtocolVersion: -32005,
 } as const;
 
 /** One of the reserved codes listed in {@link ErrorCode}. */

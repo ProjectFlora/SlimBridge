@@ -30,8 +30,13 @@ export const SHIM_COPIES: readonly string[] = [
   'linux/shim/slimbridge.js',
 ];
 
-/** The size budget of the shim, in UTF-8 bytes. The build fails above it. */
-export const SHIM_SIZE_BUDGET = 16 * 1024;
+/**
+ * The size budget of the shim, in UTF-8 bytes. The build fails above it.
+ *
+ * #10 set it to 16 KiB. #27 raised it to 24 KiB: the shim measured 19,508
+ * bytes with the handshake, and the rest is headroom for #28 and later work.
+ */
+export const SHIM_SIZE_BUDGET = 24 * 1024;
 
 export interface BuildShimOptions {
   /** Overrides {@link SHIM_SIZE_BUDGET}. */

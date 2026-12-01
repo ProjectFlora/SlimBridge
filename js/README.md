@@ -7,10 +7,11 @@ runtime dependencies.
 
 Status: the core is in place — calls, events, JS handlers that native code
 can call, request correlation, the platform transports with their detection,
-and timeouts and cancellation — and is also built into an
-[injectable shim](#injectable-shim) for the native packages. Still to come:
-the handshake ([#6](https://github.com/ProjectFlora/SlimBridge/issues/6))
-and npm publishing ([#11](https://github.com/ProjectFlora/SlimBridge/issues/11)).
+timeouts and cancellation, and the JS side of the [handshake](#handshake) —
+and is also built into an [injectable shim](#injectable-shim) for the native
+packages. Still to come: starting the bridge automatically from the shim
+([#28](https://github.com/ProjectFlora/SlimBridge/issues/28)) and npm
+publishing ([#11](https://github.com/ProjectFlora/SlimBridge/issues/11)).
 
 Supported protocol versions: **1** (spec §13.2). They are exported as
 `PROTOCOL_VERSIONS` and built into the shim.
@@ -25,6 +26,10 @@ import { BridgeError, createBridge, detectTransport } from 'slimbridge';
 const transport = detectTransport();
 if (!transport) throw new Error('Not running in a SlimBridge app');
 const bridge = createBridge({ transport });
+
+// Optional: calls made before the handshake completes wait in a queue, so
+// there is no need to wait. Waiting tells a page outside an app early.
+await bridge.whenConnected();
 
 // Call a native method.
 try {
@@ -60,10 +65,12 @@ Creates a bridge. Create one per page.
 | `transport` | `Transport` | (required) | How messages reach the native side. See [Transport](#transport) |
 | `idPrefix` | `string` | `"js-"` | Prefix of the IDs of requests this bridge sends (spec §7). At most 48 visible ASCII characters |
 | `maxMessageSize` | `number` | `1048576` | Size limit in UTF-8 bytes, in both directions (spec §10). At least 1 MiB; configure the native side with the same limit |
+| `handshakeTimeout` | `number` | `10000` (`DEFAULT_HANDSHAKE_TIMEOUT`) | How long the [handshake](#handshake) waits for the native side, in milliseconds (spec §13.5). Greater than 0 and at most 2147483647 |
 | `onDiagnostic` | `(diagnostic: Diagnostic) => void` | none | Receives protocol problems. See [Diagnostics](#diagnostics) |
 
-It throws a `TypeError` for an invalid `idPrefix` and a `RangeError` for an
-invalid `maxMessageSize`.
+It throws a `TypeError` for an invalid `idPrefix`, and a `RangeError` for an
+invalid `maxMessageSize` or `handshakeTimeout`. The new bridge sends its first
+hello at once (see [Handshake](#handshake)).
 
 ### `bridge.call(method, params?, options?): Promise`
 
@@ -82,6 +89,11 @@ returns nothing).
 - Use the type parameter for the result type: `call<{ uri: string }>(…)`. It
   is not checked at run time
 
+Before the handshake completes, the call waits in the queue and is sent once
+the bridge is `connected` (see [Handshake](#handshake)). Its timeout runs from
+when it was made, so it can end while the call is queued; a call that times
+out or is aborted while queued is never sent.
+
 It rejects with:
 
 | Error | When |
@@ -90,6 +102,8 @@ It rejects with:
 | `BridgeError` -32003 (Message too large) | The request is over the size limit. Nothing is sent |
 | `BridgeError` -32001 (Timeout) | No response arrived within the timeout (30 seconds by default) |
 | `BridgeError` -32002 (Cancelled) | The signal aborted, or the bridge was closed before the response arrived, or is closed |
+| `BridgeError` -32004 (Not connected) | The bridge is or becomes `unavailable`: no native side answered the handshake, or it refused it |
+| `BridgeError` -32005 (Unsupported protocol version) | The bridge is or becomes `incompatible`: the two sides have no protocol version in common |
 | `RangeError` | `options.timeout` is not a finite number from 0 to 2147483647 milliseconds. Nothing is sent |
 | `TypeError` | The method name is invalid or in the reserved `slimbridge` module, `params` is not an object that serializes to a JSON object, or `options.signal` is not an AbortSignal. Nothing is sent |
 | The transport's error | `transport.send` threw, or its reply failed (see [Transport](#transport)) |
@@ -134,12 +148,19 @@ one throws an `Error`.
   and reported as `handlerError`
 - A request for a method without a handler is answered with -32601 (Method
   not found)
+- A request that arrives before the bridge is `connected` is answered with
+  -32004 (Not connected), whether or not it has a handler (spec §13.7)
 - A result over the size limit is replaced by a -32003 error response (spec §10.1)
 
 ### `bridge.emit(event, data?): void`
 
 Sends an event to the native side. Omit `data` (or pass `undefined`) to send
 no payload; `null` is sent as a `null` payload.
+
+Before the handshake completes, the event waits in the queue, in order with
+calls, and is sent once the bridge is `connected`. While the bridge is
+`unavailable` or `incompatible`, the event is dropped and reported as
+`eventDropped`, without throwing.
 
 It throws a `BridgeError` -32003 if the event is over the size limit (and
 reports `messageTooLarge`), a `BridgeError` -32002 if the bridge is closed, a
@@ -149,9 +170,42 @@ serialized as JSON, and the transport's error if `transport.send` throws.
 ### `bridge.close(): void` and `bridge.closed`
 
 Stops the bridge: it stops listening to the transport, rejects outstanding
-calls with -32002 (Cancelled), removes every listener and handler, and no
-longer answers requests whose handlers finish later. Calling it again has no
-effect. `bridge.closed` tells whether it was called.
+and queued calls and `whenConnected()` with -32002 (Cancelled), drops queued
+events, removes every listener, handler, and state listener, and no longer
+answers requests whose handlers finish later. `bridge.state` keeps its last
+value. Calling it again has no effect. `bridge.closed` tells whether it was
+called.
+
+### Handshake
+
+Every bridge runs the JS side of the handshake (spec §13): it agrees on the
+protocol version with the native side before it sends any application
+message. `createBridge` sends `slimbridge.hello` with the supported versions
+at once, and sends a new one each time the native side's `slimbridge.ready`
+arrives while the bridge is `connecting` or `unavailable`.
+
+`bridge.state` is one of:
+
+| State | Entered when | Calls and events |
+|---|---|---|
+| `connecting` | The bridge is created, or `slimbridge.ready` arrives while `unavailable` (a new wait starts) | Queued, in order |
+| `connected` | A hello result with a version this package offered arrives | Sent. The queue is sent first, before state listeners run |
+| `unavailable` | The handshake wait (`handshakeTimeout`, 10 seconds by default) ends without a hello result, or the native side answers the hello with an error other than -32005 | Queued and new calls reject with -32004; queued and new events are dropped and reported as `eventDropped` |
+| `incompatible` | The native side answers the hello with -32005, or with a result that is not an object with an offered version | Queued and new calls reject with -32005; queued and new events are dropped and reported as `eventDropped` |
+
+`connected` and `incompatible` last for the life of the bridge. A hello result
+that arrives after the wait ended still connects. Requests received before
+`connected` are answered with -32004, and events are dropped and reported as
+`receivedBeforeHandshake`. A `slimbridge.hello` request from the native side
+is answered with -32601 in every state.
+
+| Member | Meaning |
+|---|---|
+| `bridge.state` | The current state |
+| `bridge.onStateChange(listener)` | Calls `listener(state)` after each change, and returns a function that removes only this registration. A listener that throws is reported as `listenerError` |
+| `bridge.whenConnected()` | Resolves once `connected` (at once if it is). Rejects with -32004 when `unavailable`, -32005 when `incompatible`, and -32002 when the bridge is closed. After `unavailable`, call it again once a `slimbridge.ready` has started a new handshake |
+| `bridge.version` | The protocol version chosen by the handshake, once `connected`; otherwise `undefined` |
+| `bridge.nativeVersions` | The native side's versions from a well-formed -32005 answer (`error.data.versions`, frozen); otherwise `undefined`. A -32005 without a valid list is reported as `handshakeError` |
 
 ### `BridgeError`
 
@@ -183,6 +237,8 @@ The codes reserved by the protocol (spec §9.2):
 | `Timeout` | -32001 | Locally, when a call's timeout ends |
 | `Cancelled` | -32002 | Locally, when a call's signal aborts or the bridge is closed |
 | `MessageTooLarge` | -32003 | Locally for requests and events; sent in place of an oversized result |
+| `NotConnected` | -32004 | Locally, for calls while `unavailable`; sent in answer to a request received before `connected` |
+| `UnsupportedProtocolVersion` | -32005 | Locally, for calls while `incompatible` |
 
 Reserved codes not in this list are passed on unchanged.
 
@@ -264,8 +320,11 @@ are never sent to the other side (spec §1). Exceptions it throws are ignored.
 | `unknownResponse` | A received response matches no outstanding request, such as a late response to a call that timed out or was aborted |
 | `listenerError` | An event listener threw (`error`) |
 | `handlerError` | A handler threw something other than a `BridgeError`, or returned a result that is not JSON (`error`) |
-| `sendError` | The transport threw while sending a response (`error`) |
+| `sendError` | The transport threw while sending a response, a hello, or a queued event (`error`) |
 | `replyError` | A transport reply failed, and no call was waiting for it (`error`) |
+| `handshakeError` | The native side answered the hello with an error other than -32005, with a result that is not an object with an offered version, or with -32005 without a valid `error.data.versions` (`code`) |
+| `eventDropped` | An event was not sent because the bridge is `unavailable` (`code` -32004) or `incompatible` (`code` -32005) |
+| `receivedBeforeHandshake` | An application event arrived before `connected`, and was dropped (`code` -32004) |
 
 A bad message never throws out of the bridge or stops later messages from
 being handled (spec §11).
@@ -278,7 +337,9 @@ bundles it into `dist/slimbridge.js`: a single IIFE with no `import`,
 `require`, or other runtime dependency, minified for ES2022, with a header
 naming the package version and the supported protocol versions. The build
 fails if the shim is over its size budget (`SHIM_SIZE_BUDGET` in
-[`scripts/shim-build.ts`](scripts/shim-build.ts), 16 KiB).
+[`scripts/shim-build.ts`](scripts/shim-build.ts), 24 KiB). #27 raised it from
+16 KiB: the shim measured 19,508 bytes with the handshake, and the rest is
+headroom for #28 and later work.
 
 The shim defines a read-only `globalThis.SlimBridge`:
 
@@ -289,6 +350,7 @@ The shim defines a read-only `globalThis.SlimBridge`:
 | `ErrorCode` | [`ErrorCode`](#errorcode) |
 | `DEFAULT_MAX_MESSAGE_SIZE` | `DEFAULT_MAX_MESSAGE_SIZE` |
 | `DEFAULT_TIMEOUT` | `DEFAULT_TIMEOUT`: the default call timeout (30 seconds, in milliseconds) |
+| `DEFAULT_HANDSHAKE_TIMEOUT` | `DEFAULT_HANDSHAKE_TIMEOUT`: the default handshake wait (10 seconds, in milliseconds) |
 | `protocolVersions` | `PROTOCOL_VERSIONS`: the supported protocol versions, frozen |
 | `detectTransport` | [`detectTransport`](#detecttransportoptions-platformtransport--undefined) |
 | `createWebKitTransport`, `createAndroidTransport`, `createWebView2Transport` | The [built-in transports](#built-in-transports) |

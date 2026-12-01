@@ -5,8 +5,10 @@
 
 import { channelOf, nextRequestNumber } from './channels.ts';
 import { BridgeError, ErrorCode, toErrorObject, type ErrorObject } from './errors.ts';
+import { HELLO_METHOD, helloRequestText, isVersionList, parseHelloResult, READY_EVENT } from './handshake.ts';
 import { exceedsUtf8Limit, parseMessageText } from './json.ts';
 import { classifyMessage, isJsonObject, isReservedName, isValidName, type JsonObject } from './protocol.ts';
+import { PROTOCOL_VERSIONS } from './version.ts';
 
 // The host environment's timer functions. The package build (tsconfig.build.json)
 // has no ambient types, so the functions are declared here, with an opaque
@@ -63,10 +65,20 @@ export type DiagnosticKind =
   | 'listenerError'
   /** A JS method handler threw something other than a `BridgeError`, or returned a result that is not JSON. */
   | 'handlerError'
-  /** The transport threw while sending a response. */
+  /** The transport threw while sending a response, a hello, or a queued event. */
   | 'sendError'
   /** A transport's reply to a sent message failed, and no call was waiting for it. */
-  | 'replyError';
+  | 'replyError'
+  /**
+   * The native side answered a hello with an error other than -32005, with a
+   * result that does not follow spec §13.3, or with -32005 but without a valid
+   * `error.data.versions`. `code` is the error's code, if there is one.
+   */
+  | 'handshakeError'
+  /** An event was not sent because the bridge is `unavailable` (-32004) or `incompatible` (-32005); see `code`. */
+  | 'eventDropped'
+  /** An application event arrived before the handshake completed, and was dropped (-32004). */
+  | 'receivedBeforeHandshake';
 
 /** A protocol problem, reported locally to `onDiagnostic` and never sent to the other side. */
 export interface Diagnostic {
@@ -99,6 +111,13 @@ export interface BridgeOptions {
    * Default and minimum 1 MiB (1,048,576). Configure the native side with the same limit.
    */
   maxMessageSize?: number;
+  /**
+   * How long the handshake waits for the native side, in milliseconds (spec
+   * §13.5). Default {@link DEFAULT_HANDSHAKE_TIMEOUT} (10 seconds). When it
+   * ends without a hello result, the bridge becomes `unavailable`. Must be a
+   * finite number greater than 0 and at most 2147483647.
+   */
+  handshakeTimeout?: number;
   /** Receives protocol problems, such as malformed messages. Exceptions it throws are ignored. */
   onDiagnostic?: (diagnostic: Diagnostic) => void;
 }
@@ -148,14 +167,32 @@ export interface CallOptions {
   signal?: AbortSignalLike;
 }
 
+/**
+ * The state of the handshake on the JS side (spec §13.5).
+ *
+ * - `connecting`: waiting for a hello result; calls and events are queued
+ * - `connected`: the handshake is complete; messages are sent
+ * - `unavailable`: no native side answered within the handshake wait, or it
+ *   refused the handshake; calls reject with -32004 and events are dropped.
+ *   A `slimbridge.ready` from the native side starts a new handshake
+ * - `incompatible`: the two sides have no protocol version in common; calls
+ *   reject with -32005 and events are dropped, for the life of the bridge
+ */
+export type BridgeState = 'connecting' | 'connected' | 'unavailable' | 'incompatible';
+
 /** A bridge between the page and the native side. Create one with {@link createBridge}. */
 export interface Bridge {
   /**
    * Calls a native method and resolves with its result.
    *
+   * Before the handshake completes, the call waits in the queue and is sent
+   * once the bridge is `connected`; its timeout runs from when it was made.
+   *
    * Rejects with a `BridgeError` for an error response, for a request over
    * the size limit (-32003), when the call's timeout ends (-32001), when its
-   * `signal` aborts (-32002), and when the bridge is closed (-32002).
+   * `signal` aborts (-32002), when the bridge is closed (-32002), when the
+   * bridge is or becomes `unavailable` (-32004), and when it is or becomes
+   * `incompatible` (-32005).
    * Rejects with a `TypeError` for an invalid method name, `params` that are
    * not a JSON object, or a `signal` that is not an AbortSignal, with a
    * `RangeError` for a `timeout` outside 0 to 2147483647 milliseconds, and
@@ -198,6 +235,10 @@ export interface Bridge {
    * Sends an event to the native side. Omit `data` (or pass `undefined`) to
    * send no payload.
    *
+   * Before the handshake completes, the event waits in the queue and is sent
+   * once the bridge is `connected`. While the bridge is `unavailable` or
+   * `incompatible`, the event is dropped and reported as `eventDropped`.
+   *
    * Throws a `BridgeError` if the event is over the size limit (-32003) or the
    * bridge is closed (-32002), and a `TypeError` for an invalid name or `data`
    * that is not JSON.
@@ -206,13 +247,45 @@ export interface Bridge {
 
   /**
    * Stops the bridge: stops listening to the transport, rejects outstanding
-   * calls with -32002 (Cancelled), and removes every listener and handler.
+   * and queued calls with -32002 (Cancelled), drops queued events, and
+   * removes every listener and handler. `state` keeps its last value.
    * Calling it again has no effect.
    */
   close(): void;
 
   /** Whether `close()` was called. */
   readonly closed: boolean;
+
+  /** The state of the handshake (spec §13.5). */
+  readonly state: BridgeState;
+
+  /**
+   * Listens for changes of {@link state}. The listener is called after each
+   * change, with the new state.
+   *
+   * @returns a function that removes the listener. It removes only this
+   *   registration.
+   */
+  onStateChange(listener: (state: BridgeState) => void): () => void;
+
+  /**
+   * Resolves once the bridge is `connected` (at once if it already is).
+   *
+   * Rejects with a `BridgeError`: -32004 when the bridge is or becomes
+   * `unavailable`, -32005 when it is or becomes `incompatible`, and -32002
+   * when it is or gets closed. After `unavailable`, a later call waits again
+   * once a `slimbridge.ready` has started a new handshake.
+   */
+  whenConnected(): Promise<void>;
+
+  /** The protocol version chosen by the handshake, once `connected`. */
+  readonly version: number | undefined;
+
+  /**
+   * The versions the native side supports, from a well-formed -32005 answer
+   * to the hello (frozen), or `undefined`.
+   */
+  readonly nativeVersions: readonly number[] | undefined;
 }
 
 /** The minimum and default size limit: 1 MiB (spec §10). */
@@ -220,6 +293,9 @@ export const DEFAULT_MAX_MESSAGE_SIZE = 1_048_576;
 
 /** The default call timeout: 30 seconds, in milliseconds (spec §9.3). */
 export const DEFAULT_TIMEOUT = 30_000;
+
+/** The default handshake wait: 10 seconds, in milliseconds (spec §13.5). */
+export const DEFAULT_HANDSHAKE_TIMEOUT = 10_000;
 
 const MAX_ID_PREFIX_LENGTH = 48;
 const ID_PREFIX_PATTERN = /^[!-~]*$/;
@@ -258,6 +334,14 @@ interface PendingCall {
   detachAbort: (() => void) | undefined;
 }
 
+/**
+ * A call or event waiting for `connected`. A call is `settingUp` while `call()`
+ * still watches its signal: it and everything behind it wait until that ends.
+ */
+type QueuedMessage =
+  | { kind: 'call'; id: string; text: string; entry: PendingCall; settingUp: boolean }
+  | { kind: 'event'; event: string; text: string };
+
 /** Creates a bridge that sends and receives messages through `options.transport`. */
 export function createBridge(options: BridgeOptions): Bridge {
   const { transport, onDiagnostic } = options;
@@ -270,9 +354,55 @@ export function createBridge(options: BridgeOptions): Bridge {
   if (!Number.isSafeInteger(maxMessageSize) || maxMessageSize < DEFAULT_MAX_MESSAGE_SIZE) {
     throw new RangeError(`maxMessageSize must be an integer of at least ${DEFAULT_MAX_MESSAGE_SIZE} bytes`);
   }
+  const handshakeTimeout = options.handshakeTimeout ?? DEFAULT_HANDSHAKE_TIMEOUT;
+  if (!isValidTimeout(handshakeTimeout) || handshakeTimeout === 0) {
+    throw new RangeError(
+      `handshakeTimeout must be a finite number of milliseconds greater than 0 and at most ${MAX_TIMEOUT}, got ${String(handshakeTimeout)}`,
+    );
+  }
 
   let closed = false;
+  /** Sent requests waiting for their response. */
   const pending = new Map<string, PendingCall>();
+
+  // ---- Handshake state (spec §13) ----
+  let state: BridgeState = 'connecting';
+  let version: number | undefined;
+  let nativeVersions: readonly number[] | undefined;
+  /** The error that calls get while `unavailable` or `incompatible`. */
+  let refusal: { code: number; message: string } | undefined;
+  /** The IDs of hellos sent and not answered yet. They never time out (§13.5). */
+  const hellos = new Set<string>();
+  /** The handshake wait, while `connecting`. */
+  let waitTimer: unknown = undefined;
+  /**
+   * Whether a state transition is being settled: `fail()` reporting its
+   * failure, or `handleReady()` announcing `connecting`. Handshake messages
+   * that hooks or listeners deliver meanwhile wait in `deferred`, so every
+   * waiter and state listener sees the transition before any later one. Any
+   * message received after a deferred one waits behind it (see `receive`).
+   */
+  let settling = false;
+  /** Whether `deferred` is being handled, after the transition that deferred them settled. */
+  let draining = false;
+  const deferred: (() => void)[] = [];
+  /** Calls and events made before `connected`, in order (§13.6). */
+  let queue: QueuedMessage[] = [];
+  /** The queued calls that have not timed out, been aborted, or been sent. */
+  const queuedCalls = new Map<string, PendingCall>();
+  /** Whether the queue is being sent: later messages join the queue so they keep their place. */
+  let flushing = false;
+  /**
+   * Whether `connected` is still to be announced: the queue stopped at a call
+   * still setting up its signal, and listeners run only once it is sent (§13.6).
+   */
+  let announcePending = false;
+  /** Whether a new call or event must join the queue rather than be sent now (§13.6). */
+  function mustQueue(): boolean {
+    return state !== 'connected' || flushing || queue.length > 0;
+  }
+  const stateListeners = new Set<{ listener: (state: BridgeState) => void }>();
+  const connectWaiters: { resolve: () => void; reject: (error: unknown) => void }[] = [];
   // Each registration gets its own token object, so a cleanup function removes
   // only the registration it was returned for, never a later one of the same function.
   const listeners = new Map<string, Map<EventListener, object>>();
@@ -306,6 +436,30 @@ export function createBridge(options: BridgeOptions): Bridge {
 
   function abortedError(): BridgeError {
     return new BridgeError(ErrorCode.Cancelled, 'Cancelled: the request was aborted');
+  }
+
+  /** The error for a call that cannot be sent, while `unavailable` or `incompatible`. */
+  function refusedError(): BridgeError {
+    const { code, message } = refusal ?? { code: ErrorCode.NotConnected, message: 'Not connected' };
+    return new BridgeError(code, message);
+  }
+
+  /** Whether the call `entry` is still waiting, sent or queued. */
+  function isOutstanding(id: string, entry: PendingCall): boolean {
+    return pending.get(id) === entry || queuedCalls.get(id) === entry;
+  }
+
+  /** Ends the call `entry` without settling it: it stops being outstanding, and its timer and abort listener go. */
+  function forget(id: string, entry: PendingCall): void {
+    if (pending.get(id) === entry) pending.delete(id);
+    if (queuedCalls.get(id) === entry) {
+      queuedCalls.delete(id);
+      // Drop its queue record too, so a forgotten call holds no memory while it waits.
+      const index = queue.findIndex((item) => item.kind === 'call' && item.entry === entry);
+      if (index >= 0) queue.splice(index, 1);
+    }
+    if (entry.timer !== undefined) clearTimeout(entry.timer);
+    if (entry.detachAbort !== undefined) entry.detachAbort();
   }
 
   // ---- Sending ----------------------------------------------------------
@@ -455,6 +609,18 @@ export function createBridge(options: BridgeOptions): Bridge {
         report({ kind: 'requestWithoutId', message: 'Dropped a request with a missing or invalid id' });
         return;
       case 'request': {
+        // Only the JS side sends hellos (§13.3), in every state.
+        if (message.method === HELLO_METHOD) {
+          respondWithError(message.id, ErrorCode.MethodNotFound, `Method not found: ${message.method}`);
+          return;
+        }
+        // Checked before the handler lookup, so the answer tells nothing about
+        // which methods exist (§13.7).
+        if (state !== 'connected') {
+          respondWithError(message.id, ErrorCode.NotConnected, 'Not connected: the handshake is not complete');
+          return;
+        }
+        // Other slimbridge.* methods can have no handler, so they get -32601 here.
         const handler = handlers.get(message.method)?.handler;
         if (!handler) {
           respondWithError(message.id, ErrorCode.MethodNotFound, `Method not found: ${message.method}`);
@@ -469,19 +635,321 @@ export function createBridge(options: BridgeOptions): Bridge {
         report({ kind: 'invalidMessage', message: 'Dropped a message that matches no message kind' });
         return;
       case 'result':
-        settle(message.id, { result: message.result });
+        if (hellos.has(message.id)) {
+          const { id, result } = message;
+          // Answered meanwhile (a duplicate), it is handled like any other unknown response.
+          afterSettling(() => (hellos.has(id) ? handleHelloResponse(id, { result }) : settle(id, { result })));
+        } else settle(message.id, { result: message.result });
         return;
       case 'error':
-        settle(message.id, { error: message.error, hasData: message.hasData });
+        if (hellos.has(message.id)) {
+          const { id, error, hasData } = message;
+          afterSettling(() => (hellos.has(id) ? handleHelloResponse(id, { error }) : settle(id, { error, hasData })));
+        } else settle(message.id, { error: message.error, hasData: message.hasData });
         return;
       case 'event':
+        if (message.event === READY_EVENT) {
+          afterSettling(handleReady);
+          return;
+        }
+        if (state !== 'connected') {
+          report({
+            kind: 'receivedBeforeHandshake',
+            code: ErrorCode.NotConnected,
+            message: `Dropped the event ${message.event}: the handshake is not complete`,
+          });
+          return;
+        }
+        // Other slimbridge.* events can have no listener, so they are dropped silently.
         deliverEvent(message.event, message.data);
         return;
     }
   }
 
+  // ---- Handshake (spec §13) ---------------------------------------------
+
+  /** Runs a handshake transition now, or once the transition being settled is (see `settling`). */
+  function afterSettling(transition: () => void): void {
+    if (settling) deferred.push(transition);
+    else transition();
+  }
+
+  /**
+   * Runs `settle` with handshake messages deferred (see `settling`), then
+   * handles the deferred ones in arrival order. Nested in another settlement,
+   * it leaves them to the outer one.
+   */
+  function settleTransition(settle: () => void): void {
+    if (settling) {
+      settle();
+      return;
+    }
+    settling = true;
+    try {
+      settle();
+    } finally {
+      settling = false;
+    }
+    // In arrival order; a later failure settles before the rest are handled.
+    // Messages received meanwhile, from listeners or from inside `send`, wait
+    // behind the remaining ones (see `receive`).
+    const outerDraining = draining;
+    draining = true;
+    try {
+      while (deferred.length > 0) {
+        const transition = deferred.shift() as () => void;
+        // Dropped if a hook or listener closed the bridge.
+        if (closed) continue;
+        try {
+          transition();
+        } catch (error) {
+          report({ kind: 'invalidMessage', message: 'Dropped a message that could not be handled', error });
+        }
+      }
+    } finally {
+      draining = outerDraining;
+    }
+  }
+
+  /** Sends a hello with the next request ID (§13.4). */
+  function sendHello(): void {
+    const id = `${idPrefix}${nextRequestNumber(channel)}`;
+    hellos.add(id);
+    try {
+      transmit(helloRequestText(id, PROTOCOL_VERSIONS));
+    } catch (error) {
+      // Not sent: a later slimbridge.ready sends a new hello.
+      hellos.delete(id);
+      report({ kind: 'sendError', message: 'The transport failed to send the handshake hello', error });
+    }
+  }
+
+  function startWait(): void {
+    waitTimer = setTimeout(() => {
+      waitTimer = undefined;
+      if (closed || state !== 'connecting') return;
+      fail('unavailable', ErrorCode.NotConnected, 'Not connected: no native side answered the handshake');
+    }, handshakeTimeout);
+  }
+
+  function stopWait(): void {
+    if (waitTimer === undefined) return;
+    clearTimeout(waitTimer);
+    waitTimer = undefined;
+  }
+
+  function handleReady(): void {
+    if (state === 'connecting') {
+      sendHello();
+    } else if (state === 'unavailable') {
+      state = 'connecting';
+      refusal = undefined;
+      startWait();
+      // Notify before sending: a transport may deliver the hello result from
+      // inside `send`, and listeners must see `connecting` before `connected`.
+      // A listener may also deliver the result of an earlier hello; it is
+      // handled once every listener has seen `connecting`.
+      settleTransition(notifyState);
+      // A listener, or a deferred message, may have closed the bridge or connected it.
+      if (!closed && state === 'connecting') sendHello();
+    }
+    // Ignored while `connected` or `incompatible` (§13.5).
+  }
+
+  function handleHelloResponse(id: string, outcome: { result: unknown } | { error: ErrorObject }): void {
+    hellos.delete(id);
+    if (state === 'connected' || state === 'incompatible') return; // Ignored (§13.5).
+
+    if ('result' in outcome) {
+      const parsed = parseHelloResult(outcome.result, PROTOCOL_VERSIONS);
+      if (parsed !== undefined) {
+        connect(parsed.version);
+        return;
+      }
+      fail('incompatible', ErrorCode.UnsupportedProtocolVersion, 'Unsupported protocol version: no version in common', {
+        kind: 'handshakeError',
+        code: ErrorCode.UnsupportedProtocolVersion,
+        message: 'The native side answered the hello with a result that is not an object with an offered version',
+      });
+      return;
+    }
+
+    const { code, data } = outcome.error;
+    if (code === ErrorCode.UnsupportedProtocolVersion) {
+      // A mismatch is recognized by its code alone (§13.5).
+      const versions = isJsonObject(data) ? data['versions'] : undefined;
+      const valid = isVersionList(versions);
+      if (valid) nativeVersions = Object.freeze([...versions]);
+      fail(
+        'incompatible',
+        code,
+        'Unsupported protocol version: no version in common',
+        valid
+          ? undefined
+          : {
+              kind: 'handshakeError',
+              code,
+              message: 'The native side refused the hello with -32005 but without a valid error.data.versions',
+            },
+      );
+      return;
+    }
+
+    const diagnostic: Diagnostic = {
+      kind: 'handshakeError',
+      code,
+      message: `The native side answered the hello with error ${code}`,
+    };
+    if (state === 'connecting') {
+      fail('unavailable', ErrorCode.NotConnected, 'Not connected: the native side refused the handshake', diagnostic);
+    } else {
+      report(diagnostic);
+    }
+  }
+
+  function connect(chosen: number): void {
+    state = 'connected';
+    version = chosen;
+    refusal = undefined;
+    stopWait();
+    // The queue goes first, before anything else the bridge sends (§13.6),
+    // and before listeners run, since they may make calls of their own.
+    announcePending = true;
+    drainQueue();
+  }
+
+  /**
+   * Sends the queue, then announces `connected` if that is still to be done
+   * and the queue is empty. A call still setting up its signal stops the
+   * queue; the end of its setup drains it again.
+   */
+  function drainQueue(): void {
+    flushQueue();
+    if (!announcePending || queue.length > 0 || closed || state !== 'connected') return;
+    announcePending = false;
+    notifyState();
+  }
+
+  /**
+   * Enters `unavailable` or `incompatible`, and empties the queue (§13.5).
+   * `diagnostic` is reported only once the new state is committed and the
+   * queue is taken, so a hook that reenters the bridge (a second hello
+   * result, a call, or `close()`) sees the failed state, and nothing queued
+   * can be sent. A hello result or `slimbridge.ready` that a hook or state
+   * listener delivers is handled only after the failure's waiters and
+   * listeners are settled, so it cannot replace the failed state midway.
+   */
+  function fail(next: 'unavailable' | 'incompatible', code: number, message: string, diagnostic?: Diagnostic): void {
+    state = next;
+    refusal = { code, message };
+    stopWait();
+    const dropped = queue;
+    queue = [];
+    settleTransition(() => {
+      if (diagnostic !== undefined) report(diagnostic);
+      for (const item of dropped) {
+        if (item.kind === 'call') {
+          if (queuedCalls.get(item.id) !== item.entry) continue; // Timed out, aborted, or rejected by close().
+          forget(item.id, item.entry);
+          item.entry.reject(new BridgeError(code, message));
+        } else if (!closed) {
+          reportDroppedEvent(item.event, code);
+        }
+      }
+      notifyState();
+    });
+  }
+
+  function reportDroppedEvent(event: string, code: number): void {
+    report({
+      kind: 'eventDropped',
+      code,
+      message: `Dropped the event ${event}: the bridge is ${code === ErrorCode.UnsupportedProtocolVersion ? 'incompatible' : 'unavailable'}`,
+    });
+  }
+
+  /** Sends the queue, in order (§13.6). Messages queued meanwhile are sent after it. */
+  function flushQueue(): void {
+    flushing = true;
+    try {
+      while (queue.length > 0 && !closed) {
+        const item = queue[0] as QueuedMessage;
+        // A call still setting up its signal is sent once that ends; nothing passes it.
+        if (item.kind === 'call' && item.settingUp) break;
+        queue.shift();
+        if (item.kind === 'event') {
+          try {
+            transmit(item.text);
+          } catch (error) {
+            report({ kind: 'sendError', message: `The transport failed to send the queued event ${item.event}`, error });
+          }
+          continue;
+        }
+        const { id, entry, text } = item;
+        if (queuedCalls.get(id) !== entry) continue; // Timed out or aborted while queued: never sent.
+        queuedCalls.delete(id);
+        pending.set(id, entry);
+        try {
+          transmit(text, id);
+        } catch (error) {
+          if (pending.get(id) !== entry) continue;
+          forget(id, entry);
+          entry.reject(error);
+        }
+      }
+    } finally {
+      flushing = false;
+    }
+  }
+
+  /** Settles `whenConnected()` waiters, then calls the state listeners. */
+  function notifyState(): void {
+    const current = state;
+    if (current !== 'connecting') {
+      const waiters = connectWaiters.splice(0);
+      for (const waiter of waiters) {
+        if (current === 'connected') waiter.resolve();
+        else waiter.reject(refusedError());
+      }
+    }
+    for (const registration of [...stateListeners]) {
+      // A listener may close the bridge, or change the state again.
+      if (closed || state !== current) return;
+      if (!stateListeners.has(registration)) continue;
+      try {
+        registration.listener(current);
+      } catch (error) {
+        report({ kind: 'listenerError', message: 'A state listener threw an error', error });
+      }
+    }
+  }
+
   /** Handles a message from the transport, through `onMessage` or as a reply. */
   function receive(text: unknown): void {
+    if (closed) return;
+    if (early !== undefined) {
+      early.push(text);
+      return;
+    }
+    route(text);
+  }
+
+  /** Handles a message now, or queues it behind the deferred messages. */
+  function route(text: unknown): void {
+    if (closed) return;
+    // Once a handshake message waits in `deferred`, every later message waits
+    // behind it until `deferred` is empty, so messages are handled in receive
+    // order (§13.7).
+    if ((settling || draining) && deferred.length > 0) {
+      // Handled directly once dequeued: waiting again would put it behind later ones.
+      deferred.push(() => handleReceived(text));
+      return;
+    }
+    handleReceived(text);
+  }
+
+  /** Handles a message from the transport now. */
+  function handleReceived(text: unknown): void {
     if (closed) return;
     try {
       handleMessage(text);
@@ -540,6 +1008,12 @@ export function createBridge(options: BridgeOptions): Bridge {
       }, onFailure);
   }
 
+  /**
+   * Messages a transport delivers from inside `onMessage`, such as a buffered
+   * `slimbridge.ready`. They arrive before the bridge is set up, so they are
+   * handled in arrival order once the first hello is sent.
+   */
+  let early: unknown[] | undefined = [];
   const stopListening = transport.onMessage(receive);
   // Request numbers are counted per channel and page, not per bridge, because
   // spec §7 forbids reusing an ID for the lifetime of the page, and a page can
@@ -548,7 +1022,7 @@ export function createBridge(options: BridgeOptions): Bridge {
 
   // ---- Public API -------------------------------------------------------
 
-  return {
+  const bridge: Bridge = {
     call<T = unknown>(method: string, params?: object, options?: CallOptions): Promise<T> {
       if (closed) return Promise.reject(closedError());
       try {
@@ -626,6 +1100,9 @@ export function createBridge(options: BridgeOptions): Bridge {
         );
       }
 
+      // The handshake decides whether the call is sent now, queued, or refused (§13.5, §13.6).
+      if (state === 'unavailable' || state === 'incompatible') return Promise.reject(refusedError());
+
       return new Promise<T>((resolve, reject) => {
         const entry: PendingCall = {
           resolve: resolve as (result: unknown) => void,
@@ -633,22 +1110,39 @@ export function createBridge(options: BridgeOptions): Bridge {
           timer: undefined,
           detachAbort: undefined,
         };
-        pending.set(id, entry);
+        // Queued until `connected`, and behind any queue still being sent.
+        // While its signal is set up below, the queue does not send it: setup
+        // may deliver the hello result, and an aborted call must never be sent.
+        const record: QueuedMessage | undefined = mustQueue()
+          ? { kind: 'call', id, text, entry, settingUp: signal !== undefined }
+          : undefined;
+        if (record !== undefined) {
+          queuedCalls.set(id, entry);
+          queue.push(record);
+        } else {
+          pending.set(id, entry);
+        }
+        /** Ends the call before it was sent or settled, and rejects it with `error`. */
+        const abandon = (error: unknown): void => {
+          forget(id, entry);
+          reject(error);
+        };
+        // The timeout runs from now, even while the call is queued (§9.3).
         if (timeout > 0) {
           entry.timer = setTimeout(() => {
-            if (pending.get(id) !== entry) return; // The response arrived first.
-            pending.delete(id);
-            if (entry.detachAbort !== undefined) entry.detachAbort();
+            if (!isOutstanding(id, entry)) return; // The response arrived first.
+            entry.timer = undefined;
+            forget(id, entry);
             entry.reject(timeoutError(timeout));
           }, timeout);
         }
-        if (signal !== undefined) {
-          // `signal` is a let, so bind it for the closures it guards.
-          const watched = signal;
+        /** Watches the signal; returns once the call is settled or safe to send. */
+        const watch = (watched: AbortSignalLike): void => {
           const onAbort = (): void => {
-            if (pending.get(id) !== entry) return; // Settled first.
-            pending.delete(id);
-            if (entry.timer !== undefined) clearTimeout(entry.timer);
+            if (!isOutstanding(id, entry)) return; // Settled first.
+            // A once listener: it has removed itself, so only the timer needs clearing.
+            entry.detachAbort = undefined;
+            forget(id, entry);
             entry.reject(abortedError());
           };
           // Detaching is best effort: a structural signal's
@@ -663,64 +1157,61 @@ export function createBridge(options: BridgeOptions): Bridge {
           };
           // Set up cleanup before calling into the signal: registration may
           // throw, and it may synchronously close the bridge (close() detaches
-          // the listener it finds on the pending entry).
+          // the listener it finds on the entry).
           entry.detachAbort = detach;
           try {
             watched.addEventListener('abort', onAbort, { once: true });
           } catch (error) {
-            pending.delete(id);
-            if (entry.timer !== undefined) clearTimeout(entry.timer);
-            detach(); // Roll back any registration that did succeed.
-            reject(error);
+            abandon(error); // Also rolls back any registration that did succeed.
             return;
           }
           // Registration may have closed the bridge; close() has already
           // rejected this call, so its request must not be sent. close() ran
           // detach before the listener existed, and a wrapper may register the
           // listener after calling it, so detach once registration is done.
-          if (pending.get(id) !== entry) {
+          if (!isOutstanding(id, entry)) {
             detach();
             return;
           }
           // Registration may also have aborted the signal: a wrapper that
           // aborts its underlying controller just before forwarding
           // `addEventListener` fires the abort event before the listener
-          // exists, so `onAbort` never runs and the entry is still pending.
+          // exists, so `onAbort` never runs and the entry is still outstanding.
           // Re-read `aborted` before sending; a throwing getter cannot have
           // settled the call, so it rejects it and cleans up instead.
           let reAborted: boolean;
           try {
             reAborted = watched.aborted;
           } catch (error) {
-            pending.delete(id);
-            if (entry.timer !== undefined) clearTimeout(entry.timer);
-            detach();
-            reject(error);
+            abandon(error);
             return;
           }
           // The `aborted` getter may have side effects of its own: it may
           // call close() or fire the abort listener, settling the call,
           // while still returning false. Re-check the entry; a settled call
           // must not send, so detach and return.
-          if (pending.get(id) !== entry) {
+          if (!isOutstanding(id, entry)) {
             detach();
             return;
           }
           if (reAborted) {
-            pending.delete(id);
-            if (entry.timer !== undefined) clearTimeout(entry.timer);
-            detach();
-            reject(abortedError());
+            abandon(abortedError());
             return;
           }
+        };
+        if (signal !== undefined) watch(signal);
+        if (record !== undefined) {
+          // A queued call is sent by the queue, once the bridge is `connected`.
+          // Setup is over: release it, and send the queue if it waited for it.
+          record.settingUp = false;
+          if (state === 'connected' && !flushing && !closed) drainQueue();
+          return;
         }
+        if (pending.get(id) !== entry) return;
         try {
           transmit(text, id);
         } catch (error) {
-          pending.delete(id);
-          if (entry.timer !== undefined) clearTimeout(entry.timer);
-          if (entry.detachAbort !== undefined) entry.detachAbort();
-          reject(error);
+          abandon(error);
         }
       });
     },
@@ -779,6 +1270,15 @@ export function createBridge(options: BridgeOptions): Bridge {
         });
         throw new BridgeError(ErrorCode.MessageTooLarge, `Message too large: the event exceeds ${maxMessageSize} bytes`);
       }
+      if (state === 'unavailable' || state === 'incompatible') {
+        reportDroppedEvent(event, refusedError().code);
+        return;
+      }
+      // Queued until `connected`, and behind any queue still being sent (§13.6).
+      if (mustQueue()) {
+        queue.push({ kind: 'event', event, text });
+        return;
+      }
       transmit(text);
     },
 
@@ -790,20 +1290,74 @@ export function createBridge(options: BridgeOptions): Bridge {
       } catch {
         // The bridge is closed either way.
       }
-      const calls = [...pending.values()];
+      stopWait();
+      hellos.clear();
+      deferred.length = 0;
+      // Queued calls are rejected with the sent ones; queued events are dropped.
+      const calls = [...pending.values(), ...queuedCalls.values()];
       pending.clear();
+      queuedCalls.clear();
+      queue = [];
       listeners.clear();
       handlers.clear();
+      stateListeners.clear();
+      const waiters = connectWaiters.splice(0);
       for (const call of calls) {
         // Nothing may outlive the bridge: no timer, no abort listener.
         if (call.timer !== undefined) clearTimeout(call.timer);
         if (call.detachAbort !== undefined) call.detachAbort();
         call.reject(closedError());
       }
+      for (const waiter of waiters) waiter.reject(closedError());
     },
 
     get closed(): boolean {
       return closed;
     },
+
+    get state(): BridgeState {
+      return state;
+    },
+
+    onStateChange(listener: (state: BridgeState) => void): () => void {
+      if (typeof listener !== 'function') throw new TypeError('listener must be a function');
+      if (closed) return () => {};
+      // Each registration is its own object, so the returned function removes only it.
+      const registration = { listener };
+      stateListeners.add(registration);
+      return () => {
+        stateListeners.delete(registration);
+      };
+    },
+
+    whenConnected(): Promise<void> {
+      if (closed) return Promise.reject(closedError());
+      if (state === 'connected') return Promise.resolve();
+      if (state !== 'connecting') return Promise.reject(refusedError());
+      return new Promise<void>((resolve, reject) => {
+        connectWaiters.push({ resolve, reject });
+      });
+    },
+
+    get version(): number | undefined {
+      return version;
+    },
+
+    get nativeVersions(): readonly number[] | undefined {
+      return nativeVersions;
+    },
   };
+
+  // Start the handshake (§13.4). The Transport interface has no "can send"
+  // signal, so the bridge sends the first hello as soon as it exists.
+  startWait();
+  sendHello();
+  // Buffering stays on while the buffer drains, so that a message delivered
+  // while one is handled, such as a reply that `send()` delivers to a hello
+  // sent for a buffered ready, waits behind the messages already buffered
+  // (§13.7).
+  const received = early;
+  while (received.length > 0) route(received.shift());
+  early = undefined;
+  return bridge;
 }

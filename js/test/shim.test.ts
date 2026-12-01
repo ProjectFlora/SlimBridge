@@ -17,11 +17,13 @@ interface ShimApi {
     call(method: string, params?: object, options?: { timeout?: number }): Promise<unknown>;
     on(event: string, listener: (data: unknown) => void): () => void;
     close(): void;
+    readonly state: string;
   };
   BridgeError: new (...args: never[]) => Error & { code: number };
   ErrorCode: Record<string, number>;
   DEFAULT_MAX_MESSAGE_SIZE: number;
   DEFAULT_TIMEOUT: number;
+  DEFAULT_HANDSHAKE_TIMEOUT: number;
   protocolVersions: readonly number[];
   detectTransport(): (StubTransport & { kind: string }) | undefined;
   createWebKitTransport: unknown;
@@ -44,6 +46,11 @@ function inject(
 ): { context: vm.Context; api: ShimApi } {
   vm.runInContext(shim, context);
   return { context, api: vm.runInContext('SlimBridge', context) as ShimApi };
+}
+
+/** The hello result that connects a bridge (spec §13.3), for the hello `id`. */
+function helloResult(id: string): { id: string; result: { version: number } } {
+  return { id, result: { version: 1 } };
 }
 
 function stubTransport(): { transport: StubTransport; sent: string[]; deliver: (message: unknown) => void } {
@@ -98,6 +105,9 @@ describe('globalThis.SlimBridge', () => {
     assert.equal(api.ErrorCode['MethodNotFound'], -32601);
     assert.equal(api.DEFAULT_MAX_MESSAGE_SIZE, 1_048_576);
     assert.equal(api.DEFAULT_TIMEOUT, 30_000);
+    assert.equal(api.DEFAULT_HANDSHAKE_TIMEOUT, 10_000);
+    assert.equal(api.ErrorCode['NotConnected'], -32004);
+    assert.equal(api.ErrorCode['UnsupportedProtocolVersion'], -32005);
     assert.deepEqual([...api.protocolVersions], [1]);
     assert.ok(Object.isFrozen(api.protocolVersions));
     assert.ok(Object.isFrozen(api));
@@ -118,8 +128,12 @@ describe('globalThis.SlimBridge', () => {
     const transport = api.detectTransport();
     assert.equal(transport?.kind, 'webkit');
     const bridge = api.createBridge({ transport: transport as StubTransport });
+    const hello = JSON.parse(posted[0] ?? '') as { id: string; method: string };
+    assert.equal(hello.method, 'slimbridge.hello');
+    vm.runInContext(`__slimbridgeReceive(${JSON.stringify(JSON.stringify(helloResult(hello.id)))})`, context);
+    assert.equal(bridge.state, 'connected');
     const call = bridge.call('demo.echo');
-    const request = JSON.parse(posted[0] ?? '') as { id: string };
+    const request = JSON.parse(posted[1] ?? '') as { id: string };
     vm.runInContext(`__slimbridgeReceive(${JSON.stringify(JSON.stringify({ id: request.id, result: 'ok' }))})`, context);
     assert.equal(await call, 'ok');
   });
@@ -147,16 +161,17 @@ describe('globalThis.SlimBridge', () => {
     const { api } = inject();
     const { transport, sent, deliver } = stubTransport();
     const bridge = api.createBridge({ transport });
+    deliver(helloResult((JSON.parse(sent[0] ?? '') as { id: string }).id));
 
     const call = bridge.call('demo.echo', { text: 'hi' });
-    const request = JSON.parse(sent[0] ?? '') as { id: string; method: string; params: unknown };
+    const request = JSON.parse(sent[1] ?? '') as { id: string; method: string; params: unknown };
     assert.equal(request.method, 'demo.echo');
     assert.deepEqual(request.params, { text: 'hi' });
     deliver({ id: request.id, result: { text: 'hi' } });
     assert.equal(((await call) as { text: string }).text, 'hi');
 
     const failing = bridge.call('demo.fail');
-    const failingRequest = JSON.parse(sent[1] ?? '') as { id: string };
+    const failingRequest = JSON.parse(sent[2] ?? '') as { id: string };
     deliver({ id: failingRequest.id, error: { code: 1001, message: 'Denied' } });
     const error = await failing.then(
       () => assert.fail('Expected the call to reject'),
@@ -177,6 +192,7 @@ describe('globalThis.SlimBridge', () => {
     const { api } = inject();
     const { sent, transport, deliver } = stubTransport();
     const bridge = api.createBridge({ transport });
+    deliver(helloResult((JSON.parse(sent[0] ?? '') as { id: string }).id));
     const error = await bridge.call('demo.slow', undefined, { timeout: 10 }).then(
       () => assert.fail('Expected the call to reject'),
       (reason: unknown) => reason,
@@ -185,7 +201,7 @@ describe('globalThis.SlimBridge', () => {
     assert.equal((error as { code: number }).code, -32001);
 
     // A response to the timed-out call is dropped, and cannot settle a new call.
-    const lateId = (JSON.parse(sent[0] ?? '') as { id: string }).id;
+    const lateId = (JSON.parse(sent[1] ?? '') as { id: string }).id;
     let settled = false;
     const next = bridge
       .call('demo.next', undefined, { timeout: 50 })
@@ -251,8 +267,10 @@ describe('two copies of the library in one page', () => {
       /already has a listener/,
     );
 
+    assert.equal((JSON.parse(channel.sent[0] ?? '') as { id: string }).id, 'js-1'); // The hello.
+    channel.deliver(helloResult('js-1'));
     const outstanding = firstBridge.call('demo.slow');
-    assert.equal((JSON.parse(channel.sent[0] ?? '') as { id: string }).id, 'js-1');
+    assert.equal((JSON.parse(channel.sent[1] ?? '') as { id: string }).id, 'js-2');
     firstBridge.close();
     await outstanding.then(
       () => assert.fail('Expected the call to reject'),
@@ -265,11 +283,13 @@ describe('two copies of the library in one page', () => {
       transport: second.detectTransport() as StubTransport,
       onDiagnostic: (diagnostic) => diagnostics.push(diagnostic.kind),
     });
+    assert.equal((JSON.parse(channel.sent[2] ?? '') as { id: string }).id, 'js-3'); // Its hello.
+    channel.deliver(helloResult('js-3'));
     const call = secondBridge.call('demo.echo');
-    assert.equal((JSON.parse(channel.sent[1] ?? '') as { id: string }).id, 'js-2');
+    assert.equal((JSON.parse(channel.sent[3] ?? '') as { id: string }).id, 'js-4');
     // The late response to the closed bridge's call matches nothing.
-    channel.deliver({ id: 'js-1', result: 'old' });
-    channel.deliver({ id: 'js-2', result: 'new' });
+    channel.deliver({ id: 'js-2', result: 'old' });
+    channel.deliver({ id: 'js-4', result: 'new' });
     assert.equal(await call, 'new');
     assert.deepEqual(diagnostics, ['unknownResponse']);
 
@@ -288,8 +308,11 @@ describe('two copies of the library in one page', () => {
       return { channel, bridge, call: bridge.call('demo.echo') };
     });
     for (const { channel, bridge, call } of pages) {
+      // Each page numbers from 1: its hello is js-1, and the queued call js-2.
       assert.equal((JSON.parse(channel.sent[0] ?? '') as { id: string }).id, 'js-1');
-      channel.deliver({ id: 'js-1', result: 'ok' });
+      channel.deliver(helloResult('js-1'));
+      assert.equal((JSON.parse(channel.sent[1] ?? '') as { id: string }).id, 'js-2');
+      channel.deliver({ id: 'js-2', result: 'ok' });
       assert.equal(await call, 'ok');
       bridge.close();
     }

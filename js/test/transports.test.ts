@@ -45,12 +45,32 @@ class WebKitHandlerStub {
   readonly posted: unknown[] = [];
   /** What `postMessage` returns: `undefined` without reply, a Promise with reply. */
   result: unknown = undefined;
+  /** When set, `postMessage` returns what it returns for the message, instead of `result`. */
+  answer: ((message: string) => unknown) | undefined = undefined;
 
   postMessage(message: unknown): unknown {
     assert.ok(this instanceof WebKitHandlerStub);
     this.posted.push(message);
-    return this.result;
+    return this.answer === undefined ? this.result : this.answer(message as string);
   }
+}
+
+/** The hello result that connects a bridge (spec §13.3), as the native side sends it. */
+function helloResult(id: string): string {
+  return JSON.stringify({ id, result: { version: 1 } });
+}
+
+/**
+ * A native side that answers through a WebKit handler registered with reply:
+ * a hello gets a hello result, and every call gets `result`.
+ */
+function replyingNative(result: unknown): (message: string) => Promise<string> {
+  return (message) => {
+    const { id, method } = JSON.parse(message) as { id: string; method: string };
+    return Promise.resolve(
+      method === 'slimbridge.hello' ? helloResult(id) : JSON.stringify({ id, result }),
+    );
+  };
 }
 
 function webkitGlobal(name = 'slimbridge'): { global: Record<string, unknown>; handler: WebKitHandlerStub } {
@@ -114,8 +134,10 @@ describe('createWebKitTransport', () => {
     const transport = createWebKitTransport({ global });
     const first = createBridge({ transport });
     assert.throws(() => createBridge({ transport }), /already has a listener/);
+    const receive = global[DEFAULT_RECEIVE_NAME] as (message: string) => void;
+    receive(helloResult('js-1'));
     const call = first.call('a.b');
-    (global[DEFAULT_RECEIVE_NAME] as (message: string) => void)('{"id":"js-1","result":1}');
+    receive('{"id":"js-2","result":1}');
     assert.equal(await call, 1);
     first.close();
     createBridge({ transport }).close();
@@ -140,9 +162,11 @@ describe('createWebKitTransport', () => {
     assert.equal(DEFAULT_RECEIVE_NAME in global, true);
 
     // The first bridge still receives responses through the receive function.
+    const receive = global[DEFAULT_RECEIVE_NAME] as (message: string) => void;
+    receive(helloResult('js-1'));
     const call = first.call('a.b');
-    assert.equal(handler.posted.length, 1);
-    (global[DEFAULT_RECEIVE_NAME] as (message: string) => void)('{"id":"js-1","result":1}');
+    assert.equal(handler.posted.length, 2); // The hello and the call.
+    receive('{"id":"js-2","result":1}');
     assert.equal(await call, 1);
 
     // Once the first bridge closes, the name is free again.
@@ -172,7 +196,7 @@ describe('createWebKitTransport', () => {
       assert.throws(() => createBridge({ transport: failed }), Error);
 
       // A fresh transport with a writable receive name can use the same handler.
-      handler.result = Promise.resolve('{"id":"js-1","result":1}');
+      handler.answer = replyingNative(1);
       const bridge = createBridge({ transport: createWebKitTransport({ global, receiveName: 'okReceive' }) });
       assert.equal(await bridge.call('a.b'), 1);
       bridge.close();
@@ -186,8 +210,8 @@ describe('createWebKitTransport', () => {
     const { global, handler } = webkitGlobal();
     // What a top-level `var pageReceive;` declares.
     Object.defineProperty(global, 'pageReceive', { value: undefined, writable: true, configurable: false });
-    for (const id of ['js-1', 'js-2']) {
-      handler.result = Promise.resolve(`{"id":"${id}","result":1}`);
+    handler.answer = replyingNative(1);
+    for (let i = 0; i < 2; i++) {
       const bridge = createBridge({ transport: createWebKitTransport({ global, receiveName: 'pageReceive' }) });
       assert.equal(typeof global['pageReceive'], 'function');
       assert.equal(await bridge.call('a.b'), 1);
@@ -219,7 +243,7 @@ describe('createWebKitTransport', () => {
 
   test('carries a call and its reply end to end through the bridge', async () => {
     const { global, handler } = webkitGlobal();
-    handler.result = Promise.resolve('{"id":"js-1","result":"photo"}');
+    handler.answer = replyingNative('photo');
     const bridge = createBridge({ transport: createWebKitTransport({ global }) });
     assert.equal(await bridge.call('camera.takePhoto'), 'photo');
 
@@ -260,8 +284,9 @@ describe('createAndroidTransport', () => {
       const first = createBridge({ transport });
       assert.throws(() => createBridge({ transport }), /already has a listener/, transport.kind);
       assert.equal(channel.listenerCount, 1);
+      channel.dispatch(helloResult('js-1'));
       const call = first.call('a.b');
-      channel.dispatch('{"id":"js-1","result":1}');
+      channel.dispatch('{"id":"js-2","result":1}');
       assert.equal(await call, 1);
       first.close();
       assert.equal(channel.listenerCount, 0);
@@ -285,9 +310,11 @@ describe('createAndroidTransport', () => {
   test('carries a call end to end through the bridge', async () => {
     const { global, channel } = androidGlobal();
     const bridge = createBridge({ transport: createAndroidTransport({ global }) });
+    assert.deepEqual(channel.posted, ['{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}']);
+    channel.dispatch(helloResult('js-1'));
     const promise = bridge.call('a.b');
-    assert.deepEqual(channel.posted, ['{"id":"js-1","method":"a.b"}']);
-    channel.dispatch('{"id":"js-1","result":3}');
+    assert.deepEqual(channel.posted.slice(1), ['{"id":"js-2","method":"a.b"}']);
+    channel.dispatch('{"id":"js-2","result":3}');
     assert.equal(await promise, 3);
     bridge.close();
     assert.equal(channel.listenerCount, 0);
@@ -393,8 +420,9 @@ describe('detectTransport', () => {
       const first = createBridge({ transport: detectTransport({ global })! });
       // WebKit refuses through its receive name first, the others through the channel.
       assert.throws(() => createBridge({ transport: detectTransport({ global })! }), /already (has a listener|in use)/, kind);
+      push(helloResult('js-1'));
       const call = first.call('a.b');
-      push('{"id":"js-1","result":1}');
+      push('{"id":"js-2","result":1}');
       assert.equal(await call, 1, kind);
 
       // Once the first bridge closes, the channel is free again.
@@ -416,16 +444,18 @@ describe('detectTransport', () => {
   test('a late response to a closed bridge does not settle a call of the next bridge on the channel', async () => {
     for (const { kind, global, push } of platformPages()) {
       const first = createBridge({ transport: detectTransport({ global })! });
-      const outstanding = first.call('a.b');
+      push(helloResult('js-1'));
+      const outstanding = first.call('a.b'); // js-2
       first.close();
       await assert.rejects(outstanding, { code: -32002 }, kind);
 
       const kinds: string[] = [];
       const second = createBridge({ transport: detectTransport({ global })!, onDiagnostic: (d) => kinds.push(d.kind) });
-      const call = second.call('a.b');
+      push(helloResult('js-3'));
+      const call = second.call('a.b'); // js-4
       // The native side answers the closed bridge's call first, then the new one.
-      push('{"id":"js-1","result":"old"}');
-      push('{"id":"js-2","result":"new"}');
+      push('{"id":"js-2","result":"old"}');
+      push('{"id":"js-4","result":"new"}');
       assert.equal(await call, 'new', kind);
       assert.deepEqual(kinds, ['unknownResponse'], kind);
       second.close();
