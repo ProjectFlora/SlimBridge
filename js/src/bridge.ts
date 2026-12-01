@@ -376,9 +376,10 @@ export function createBridge(options: BridgeOptions): Bridge {
   /** The handshake wait, while `connecting`. */
   let waitTimer: unknown = undefined;
   /**
-   * Whether `fail()` is settling a failure. Handshake messages that its hooks
-   * deliver meanwhile wait in `deferred`, so the failure's waiters and state
-   * listeners see the failed state before any later transition.
+   * Whether a state transition is being settled: `fail()` reporting its
+   * failure, or `handleReady()` announcing `connecting`. Handshake messages
+   * that hooks or listeners deliver meanwhile wait in `deferred`, so every
+   * waiter and state listener sees the transition before any later one.
    */
   let settling = false;
   const deferred: (() => void)[] = [];
@@ -388,6 +389,11 @@ export function createBridge(options: BridgeOptions): Bridge {
   const queuedCalls = new Map<string, PendingCall>();
   /** Whether the queue is being sent: later messages join the queue so they keep their place. */
   let flushing = false;
+  /**
+   * Whether `connected` is still to be announced: the queue stopped at a call
+   * still setting up its signal, and listeners run only once it is sent (§13.6).
+   */
+  let announcePending = false;
   /** Whether a new call or event must join the queue rather than be sent now (§13.6). */
   function mustQueue(): boolean {
     return state !== 'connected' || flushing || queue.length > 0;
@@ -659,10 +665,39 @@ export function createBridge(options: BridgeOptions): Bridge {
 
   // ---- Handshake (spec §13) ---------------------------------------------
 
-  /** Runs a handshake transition now, or once the failure being settled is (see `settling`). */
+  /** Runs a handshake transition now, or once the transition being settled is (see `settling`). */
   function afterSettling(transition: () => void): void {
     if (settling) deferred.push(transition);
     else transition();
+  }
+
+  /**
+   * Runs `settle` with handshake messages deferred (see `settling`), then
+   * handles the deferred ones in arrival order. Nested in another settlement,
+   * it leaves them to the outer one.
+   */
+  function settleTransition(settle: () => void): void {
+    if (settling) {
+      settle();
+      return;
+    }
+    settling = true;
+    try {
+      settle();
+    } finally {
+      settling = false;
+    }
+    // In arrival order; a later failure settles before the rest are handled.
+    while (deferred.length > 0) {
+      const transition = deferred.shift() as () => void;
+      // Dropped if a hook or listener closed the bridge.
+      if (closed) continue;
+      try {
+        transition();
+      } catch (error) {
+        report({ kind: 'invalidMessage', message: 'Dropped a message that could not be handled', error });
+      }
+    }
   }
 
   /** Sends a hello with the next request ID (§13.4). */
@@ -701,8 +736,10 @@ export function createBridge(options: BridgeOptions): Bridge {
       startWait();
       // Notify before sending: a transport may deliver the hello result from
       // inside `send`, and listeners must see `connecting` before `connected`.
-      notifyState();
-      // A listener may have closed the bridge.
+      // A listener may also deliver the result of an earlier hello; it is
+      // handled once every listener has seen `connecting`.
+      settleTransition(notifyState);
+      // A listener, or a deferred message, may have closed the bridge or connected it.
       if (!closed && state === 'connecting') sendHello();
     }
     // Ignored while `connected` or `incompatible` (§13.5).
@@ -766,7 +803,19 @@ export function createBridge(options: BridgeOptions): Bridge {
     stopWait();
     // The queue goes first, before anything else the bridge sends (§13.6),
     // and before listeners run, since they may make calls of their own.
+    announcePending = true;
+    drainQueue();
+  }
+
+  /**
+   * Sends the queue, then announces `connected` if that is still to be done
+   * and the queue is empty. A call still setting up its signal stops the
+   * queue; the end of its setup drains it again.
+   */
+  function drainQueue(): void {
     flushQueue();
+    if (!announcePending || queue.length > 0 || closed || state !== 'connected') return;
+    announcePending = false;
     notifyState();
   }
 
@@ -785,8 +834,7 @@ export function createBridge(options: BridgeOptions): Bridge {
     stopWait();
     const dropped = queue;
     queue = [];
-    settling = true;
-    try {
+    settleTransition(() => {
       if (diagnostic !== undefined) report(diagnostic);
       for (const item of dropped) {
         if (item.kind === 'call') {
@@ -798,20 +846,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         }
       }
       notifyState();
-    } finally {
-      settling = false;
-    }
-    // In arrival order; a later failure settles before the rest are handled.
-    while (deferred.length > 0) {
-      const transition = deferred.shift() as () => void;
-      // Dropped if a hook or listener closed the bridge.
-      if (closed) continue;
-      try {
-        transition();
-      } catch (error) {
-        report({ kind: 'invalidMessage', message: 'Dropped a message that could not be handled', error });
-      }
-    }
+    });
   }
 
   function reportDroppedEvent(event: string, code: number): void {
@@ -1128,7 +1163,7 @@ export function createBridge(options: BridgeOptions): Bridge {
           // A queued call is sent by the queue, once the bridge is `connected`.
           // Setup is over: release it, and send the queue if it waited for it.
           record.settingUp = false;
-          if (state === 'connected' && !flushing && !closed) flushQueue();
+          if (state === 'connected' && !flushing && !closed) drainQueue();
           return;
         }
         if (pending.get(id) !== entry) return;

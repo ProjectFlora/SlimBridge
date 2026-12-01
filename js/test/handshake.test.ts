@@ -404,6 +404,27 @@ describe('JS side states (§13.5)', () => {
     bridge.close();
   });
 
+  test('after a ready, a state listener that delivers an earlier hello result connects after every listener sees connecting', () => {
+    const transport = new MockTransport();
+    const bridge = createBridge({ transport });
+    mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
+    const first: BridgeState[] = [];
+    const second: BridgeState[] = [];
+    bridge.onStateChange((state) => {
+      first.push(state);
+      // The reply to js-1, which is still outstanding.
+      if (state === 'connecting') transport.deliverJson({ id: 'js-1', result: { version: 1 } });
+    });
+    bridge.onStateChange((state) => second.push(state));
+    transport.deliverJson({ event: 'slimbridge.ready' });
+    assert.equal(bridge.state, 'connected');
+    assert.deepEqual(first, ['connecting', 'connected']);
+    assert.deepEqual(second, ['connecting', 'connected']);
+    // Connected before the new hello would be sent: none is.
+    assert.deepEqual(transport.helloIds(), ['js-1']);
+    bridge.close();
+  });
+
   test('a state listener that closes the bridge on connecting stops the new hello', () => {
     const { bridge, transport } = setup();
     mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
@@ -716,6 +737,14 @@ describe('the queue (§13.6)', () => {
   test('a hello result delivered while a queued call sets up its signal sends it once setup ends, in order', async () => {
     const { bridge, transport } = setup();
     bridge.emit('a.first');
+    // Connected listeners run only once the queue is sent: what they see as
+    // sent was sent, and closing the bridge then cancels only sent calls.
+    const sentWhenConnected: unknown[] = [];
+    bridge.onStateChange((state) => {
+      if (state !== 'connected') return;
+      sentWhenConnected.push(...transport.sentMessages().map((m) => m['event'] ?? m['method']));
+      bridge.close();
+    });
     const signal = {
       aborted: false,
       addEventListener: () => {
@@ -735,9 +764,39 @@ describe('the queue (§13.6)', () => {
         [undefined, 'a.during'],
       ],
     );
-    transport.deliverJson({ id: 'js-2', result: 'ok' });
-    assert.equal(await call, 'ok');
+    assert.deepEqual(sentWhenConnected, ['slimbridge.hello', 'a.first', 'a.b', 'a.during']);
+    assert.equal(bridge.closed, true);
+    assert.equal(await rejectionCode(call), ErrorCode.Cancelled);
+  });
+
+  test('connected is announced once, after the last of nested calls setting up their signals is sent', async () => {
+    const { bridge, transport, states } = setup();
+    let inner: Promise<unknown> | undefined;
+    const innerSignal = {
+      aborted: false,
+      addEventListener: () => {
+        transport.answerHello();
+      },
+      removeEventListener: () => {},
+    };
+    const outerSignal = {
+      aborted: false,
+      addEventListener: () => {
+        inner = bridge.call('a.inner', undefined, { signal: innerSignal });
+        // The outer call is still setting up: the queue waits for it.
+        assert.deepEqual(states, []);
+      },
+      removeEventListener: () => {},
+    };
+    const outer = bridge.call('a.outer', undefined, { signal: outerSignal });
+    assert.deepEqual(states, ['connected']);
+    assert.deepEqual(
+      transport.sentMessages().map((m) => m['method']),
+      ['slimbridge.hello', 'a.outer', 'a.inner'],
+    );
     bridge.close();
+    assert.equal(await rejectionCode(outer), ErrorCode.Cancelled);
+    assert.equal(await rejectionCode(inner as Promise<unknown>), ErrorCode.Cancelled);
   });
 
   test('emptying the queue clears the timers and abort listeners of queued calls', async () => {
