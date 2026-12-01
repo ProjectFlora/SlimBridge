@@ -1,0 +1,71 @@
+name: Release - js
+
+# Publishes the JS package to npm from release tags. The `js-` prefix
+# separates this package's tags from the tags of the other packages in this
+# repository (Maven, #39, and NuGet, #46).
+
+on:
+  push:
+    tags:
+      - 'js-v*'
+
+concurrency:
+  group: "release-js-${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # npm provenance attestation
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: js/package-lock.json
+          registry-url: https://registry.npmjs.org
+
+      # The tag must name the version in package.json, so a wrong tag fails
+      # before anything is published.
+      - name: Verify the tag matches the package version
+        working-directory: js
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          case "$tag" in
+            js-v*) version="${tag#js-v}" ;;
+            *) echo "Tag $tag does not start with js-v" >&2; exit 1 ;;
+          esac
+          package_version="$(node -p "require('./package.json').version")"
+          if [ "$version" != "$package_version" ]; then
+            echo "Tag $tag does not match the package version $package_version" >&2
+            exit 1
+          fi
+          echo "Publishing $package_version"
+
+      - name: Install dependencies
+        working-directory: js
+        run: npm ci
+
+      - name: Type-check, test, check the shim copies, and build
+        working-directory: js
+        run: |
+          npm run typecheck
+          npm test
+          npm run check:shim
+          npm run build
+
+      # Provenance requires both an npm token and the ID-token permission.
+      # Set the NPM_TOKEN repository secret to enable publishing.
+      - name: Publish to npm with provenance
+        working-directory: js
+        run: npm publish --provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
