@@ -525,6 +525,57 @@ describe('the queue (§13.6)', () => {
     bridge.close();
   });
 
+  test('a hello result delivered while a queued call sets up its signal does not send it if setup aborts it', async () => {
+    const { bridge, transport } = setup();
+    bridge.emit('a.first');
+    const signal = {
+      aborted: false,
+      // A wrapper that aborts before forwarding the registration, so the
+      // listener never runs, and whose abort delivers the hello result.
+      addEventListener: () => {
+        signal.aborted = true;
+        transport.answerHello();
+      },
+      removeEventListener: () => {},
+    };
+    const call = bridge.call('a.b', undefined, { signal });
+    assert.equal(await rejectionCode(call), ErrorCode.Cancelled);
+    assert.equal(bridge.state, 'connected');
+    bridge.emit('a.after');
+    assert.deepEqual(
+      transport.sentMessages().map((m) => m['event'] ?? m['method']),
+      ['slimbridge.hello', 'a.first', 'a.after'],
+    );
+    bridge.close();
+  });
+
+  test('a hello result delivered while a queued call sets up its signal sends it once setup ends, in order', async () => {
+    const { bridge, transport } = setup();
+    bridge.emit('a.first');
+    const signal = {
+      aborted: false,
+      addEventListener: () => {
+        transport.answerHello();
+        // Made while the call is still setting up: it stays behind the call.
+        bridge.emit('a.during');
+      },
+      removeEventListener: () => {},
+    };
+    const call = bridge.call('a.b', undefined, { signal });
+    assert.deepEqual(
+      transport.sentMessages().map((m) => [m['id'], m['event'] ?? m['method']]),
+      [
+        ['js-1', 'slimbridge.hello'],
+        [undefined, 'a.first'],
+        ['js-2', 'a.b'],
+        [undefined, 'a.during'],
+      ],
+    );
+    transport.deliverJson({ id: 'js-2', result: 'ok' });
+    assert.equal(await call, 'ok');
+    bridge.close();
+  });
+
   test('emptying the queue clears the timers and abort listeners of queued calls', async () => {
     const { bridge } = setup();
     let removed = 0;

@@ -334,8 +334,13 @@ interface PendingCall {
   detachAbort: (() => void) | undefined;
 }
 
-/** A call or an event waiting for the handshake to complete. */
-type QueuedMessage = { kind: 'call'; id: string; text: string; entry: PendingCall } | { kind: 'event'; event: string; text: string };
+/**
+ * A call or event waiting for `connected`. A call is `settingUp` while `call()`
+ * still watches its signal: it and everything behind it wait until that ends.
+ */
+type QueuedMessage =
+  | { kind: 'call'; id: string; text: string; entry: PendingCall; settingUp: boolean }
+  | { kind: 'event'; event: string; text: string };
 
 /** Creates a bridge that sends and receives messages through `options.transport`. */
 export function createBridge(options: BridgeOptions): Bridge {
@@ -376,6 +381,10 @@ export function createBridge(options: BridgeOptions): Bridge {
   const queuedCalls = new Map<string, PendingCall>();
   /** Whether the queue is being sent: later messages join the queue so they keep their place. */
   let flushing = false;
+  /** Whether a new call or event must join the queue rather than be sent now (§13.6). */
+  function mustQueue(): boolean {
+    return state !== 'connected' || flushing || queue.length > 0;
+  }
   const stateListeners = new Set<{ listener: (state: BridgeState) => void }>();
   const connectWaiters: { resolve: () => void; reject: (error: unknown) => void }[] = [];
   // Each registration gets its own token object, so a cleanup function removes
@@ -427,7 +436,12 @@ export function createBridge(options: BridgeOptions): Bridge {
   /** Ends the call `entry` without settling it: it stops being outstanding, and its timer and abort listener go. */
   function forget(id: string, entry: PendingCall): void {
     if (pending.get(id) === entry) pending.delete(id);
-    if (queuedCalls.get(id) === entry) queuedCalls.delete(id);
+    if (queuedCalls.get(id) === entry) {
+      queuedCalls.delete(id);
+      // Drop its queue record too, so a forgotten call holds no memory while it waits.
+      const index = queue.findIndex((item) => item.kind === 'call' && item.entry === entry);
+      if (index >= 0) queue.splice(index, 1);
+    }
     if (entry.timer !== undefined) clearTimeout(entry.timer);
     if (entry.detachAbort !== undefined) entry.detachAbort();
   }
@@ -761,7 +775,10 @@ export function createBridge(options: BridgeOptions): Bridge {
     flushing = true;
     try {
       while (queue.length > 0 && !closed) {
-        const item = queue.shift() as QueuedMessage;
+        const item = queue[0] as QueuedMessage;
+        // A call still setting up its signal is sent once that ends; nothing passes it.
+        if (item.kind === 'call' && item.settingUp) break;
+        queue.shift();
         if (item.kind === 'event') {
           try {
             transmit(item.text);
@@ -966,10 +983,14 @@ export function createBridge(options: BridgeOptions): Bridge {
           detachAbort: undefined,
         };
         // Queued until `connected`, and behind any queue still being sent.
-        const queued = state !== 'connected' || flushing;
-        if (queued) {
+        // While its signal is set up below, the queue does not send it: setup
+        // may deliver the hello result, and an aborted call must never be sent.
+        const record: QueuedMessage | undefined = mustQueue()
+          ? { kind: 'call', id, text, entry, settingUp: signal !== undefined }
+          : undefined;
+        if (record !== undefined) {
           queuedCalls.set(id, entry);
-          queue.push({ kind: 'call', id, text, entry });
+          queue.push(record);
         } else {
           pending.set(id, entry);
         }
@@ -987,9 +1008,8 @@ export function createBridge(options: BridgeOptions): Bridge {
             entry.reject(timeoutError(timeout));
           }, timeout);
         }
-        if (signal !== undefined) {
-          // `signal` is a let, so bind it for the closures it guards.
-          const watched = signal;
+        /** Watches the signal; returns once the call is settled or safe to send. */
+        const watch = (watched: AbortSignalLike): void => {
           const onAbort = (): void => {
             if (!isOutstanding(id, entry)) return; // Settled first.
             // A once listener: it has removed itself, so only the timer needs clearing.
@@ -1050,9 +1070,16 @@ export function createBridge(options: BridgeOptions): Bridge {
             abandon(abortedError());
             return;
           }
+        };
+        if (signal !== undefined) watch(signal);
+        if (record !== undefined) {
+          // A queued call is sent by the queue, once the bridge is `connected`.
+          // Setup is over: release it, and send the queue if it waited for it.
+          record.settingUp = false;
+          if (state === 'connected' && !flushing && !closed) flushQueue();
+          return;
         }
-        // A queued call is sent by the queue, once the bridge is `connected`.
-        if (queued || pending.get(id) !== entry) return;
+        if (pending.get(id) !== entry) return;
         try {
           transmit(text, id);
         } catch (error) {
@@ -1120,7 +1147,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         return;
       }
       // Queued until `connected`, and behind any queue still being sent (§13.6).
-      if (state !== 'connected' || flushing) {
+      if (mustQueue()) {
         queue.push({ kind: 'event', event, text });
         return;
       }
