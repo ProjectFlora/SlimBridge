@@ -383,6 +383,8 @@ export function createBridge(options: BridgeOptions): Bridge {
    * message received after a deferred one waits behind it (see `receive`).
    */
   let settling = false;
+  /** Whether `deferred` is being handled, after the transition that deferred them settled. */
+  let draining = false;
   const deferred: (() => void)[] = [];
   /** Calls and events made before `connected`, in order (§13.6). */
   let queue: QueuedMessage[] = [];
@@ -689,15 +691,23 @@ export function createBridge(options: BridgeOptions): Bridge {
       settling = false;
     }
     // In arrival order; a later failure settles before the rest are handled.
-    while (deferred.length > 0) {
-      const transition = deferred.shift() as () => void;
-      // Dropped if a hook or listener closed the bridge.
-      if (closed) continue;
-      try {
-        transition();
-      } catch (error) {
-        report({ kind: 'invalidMessage', message: 'Dropped a message that could not be handled', error });
+    // Messages received meanwhile, from listeners or from inside `send`, wait
+    // behind the remaining ones (see `receive`).
+    const outerDraining = draining;
+    draining = true;
+    try {
+      while (deferred.length > 0) {
+        const transition = deferred.shift() as () => void;
+        // Dropped if a hook or listener closed the bridge.
+        if (closed) continue;
+        try {
+          transition();
+        } catch (error) {
+          report({ kind: 'invalidMessage', message: 'Dropped a message that could not be handled', error });
+        }
       }
+    } finally {
+      draining = outerDraining;
     }
   }
 
@@ -918,11 +928,19 @@ export function createBridge(options: BridgeOptions): Bridge {
   function receive(text: unknown): void {
     if (closed) return;
     // Once a handshake message waits in `deferred`, every later message waits
-    // behind it, so messages are handled in receive order (§13.7).
-    if (settling && deferred.length > 0) {
-      deferred.push(() => receive(text));
+    // behind it until `deferred` is empty, so messages are handled in receive
+    // order (§13.7).
+    if ((settling || draining) && deferred.length > 0) {
+      // Handled directly once dequeued: waiting again would put it behind later ones.
+      deferred.push(() => handleReceived(text));
       return;
     }
+    handleReceived(text);
+  }
+
+  /** Handles a message from the transport now. */
+  function handleReceived(text: unknown): void {
+    if (closed) return;
     try {
       handleMessage(text);
     } catch (error) {

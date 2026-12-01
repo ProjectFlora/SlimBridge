@@ -454,6 +454,54 @@ describe('JS side states (§13.5)', () => {
     bridge.close();
   });
 
+  test('after a ready, an event a connected listener delivers waits behind events already deferred', () => {
+    const transport = new MockTransport();
+    const bridge = createBridge({ transport });
+    mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
+    const events: unknown[] = [];
+    bridge.onStateChange((state) => {
+      if (state === 'connecting') {
+        transport.deliverJson({ id: 'js-1', result: { version: 1 } });
+        transport.deliverJson({ event: 'app.updated', data: 1 });
+      } else if (state === 'connected') {
+        transport.deliverJson({ event: 'app.updated', data: 2 });
+      }
+    });
+    bridge.on('app.updated', (data) => events.push(data));
+    transport.deliverJson({ event: 'slimbridge.ready' });
+    assert.equal(bridge.state, 'connected');
+    assert.deepEqual(events, [1, 2]);
+    bridge.close();
+  });
+
+  test('after a ready, an event delivered from inside send while flushing the queue waits behind events already deferred', () => {
+    const transport = new MockTransport();
+    const bridge = createBridge({ transport });
+    mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
+    const events: unknown[] = [];
+    const send = transport.send.bind(transport);
+    transport.send = (message: string) => {
+      const sent = send(message);
+      const parsed = JSON.parse(message) as Record<string, unknown>;
+      if (parsed['event'] === 'app.queued') transport.deliverJson({ event: 'app.updated', data: 2 });
+      return sent;
+    };
+    bridge.onStateChange((state) => {
+      if (state === 'connecting') {
+        // Queued until connected; sending it delivers app.updated(2).
+        bridge.emit('app.queued');
+        transport.deliverJson({ id: 'js-1', result: { version: 1 } });
+        transport.deliverJson({ event: 'app.updated', data: 1 });
+      }
+    });
+    bridge.on('app.updated', (data) => events.push(data));
+    transport.deliverJson({ event: 'slimbridge.ready' });
+    assert.equal(bridge.state, 'connected');
+    assert.ok(transport.sentMessages().some((message) => message['event'] === 'app.queued'));
+    assert.deepEqual(events, [1, 2]);
+    bridge.close();
+  });
+
   test('after a ready, a request delivered right after a deferred hello result is handled once connected', async () => {
     const transport = new MockTransport();
     const bridge = createBridge({ transport });
