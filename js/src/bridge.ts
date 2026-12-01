@@ -931,6 +931,12 @@ export function createBridge(options: BridgeOptions): Bridge {
       early.push(text);
       return;
     }
+    route(text);
+  }
+
+  /** Handles a message now, or queues it behind the deferred messages. */
+  function route(text: unknown): void {
+    if (closed) return;
     // Once a handshake message waits in `deferred`, every later message waits
     // behind it until `deferred` is empty, so messages are handled in receive
     // order (§13.7).
@@ -1346,8 +1352,12 @@ export function createBridge(options: BridgeOptions): Bridge {
   // signal, so the bridge sends the first hello as soon as it exists.
   startWait();
   sendHello();
+  // Buffering stays on while the buffer drains, so that a message delivered
+  // while one is handled, such as a reply that `send()` delivers to a hello
+  // sent for a buffered ready, waits behind the messages already buffered
+  // (§13.7).
   const received = early;
+  while (received.length > 0) route(received.shift());
   early = undefined;
-  for (const text of received) receive(text);
   return bridge;
 }

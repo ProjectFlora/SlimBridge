@@ -140,6 +140,32 @@ describe('starting the handshake (§13.4)', () => {
     bridge.close();
   });
 
+  test('a hello result that send() delivers while buffered messages drain waits behind them', () => {
+    // The native side answers the second hello synchronously, from inside send().
+    class AnsweringTransport extends BufferingTransport {
+      override send(message: string): void | Promise<unknown> {
+        const result = super.send(message);
+        const { id, method } = JSON.parse(message) as { id?: string; method?: string };
+        if (method === 'slimbridge.hello' && id === 'js-2') this.deliverJson({ id, result: { version: 1 } });
+        return result;
+      }
+    }
+    const transport = new AnsweringTransport([
+      '{"event":"slimbridge.ready"}',
+      '{"id":"native-1","method":"page.unknown"}',
+    ]);
+    const diagnostics: Diagnostic[] = [];
+    const bridge = createBridge({ transport, onDiagnostic: (d) => diagnostics.push(d) });
+    assert.deepEqual(transport.helloIds(), ['js-1', 'js-2']);
+    assert.deepEqual(transport.lastSent(), {
+      id: 'native-1',
+      error: { code: -32004, message: 'Not connected: the handshake is not complete' },
+    });
+    assert.deepEqual(diagnostics, []);
+    assert.equal(bridge.state, 'connected');
+    bridge.close();
+  });
+
   test('connects on a hello result that arrives through the transport reply', async () => {
     const transport = new MockTransport();
     transport.reply = (message) => {
