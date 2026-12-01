@@ -667,8 +667,11 @@ export function createBridge(options: BridgeOptions): Bridge {
       state = 'connecting';
       refusal = undefined;
       startWait();
-      sendHello();
+      // Notify before sending: a transport may deliver the hello result from
+      // inside `send`, and listeners must see `connecting` before `connected`.
       notifyState();
+      // A listener may have closed the bridge.
+      if (!closed && state === 'connecting') sendHello();
     }
     // Ignored while `connected` or `incompatible` (§13.5).
   }

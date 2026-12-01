@@ -337,7 +337,7 @@ bundles it into `dist/slimbridge.js`: a single IIFE with no `import`,
 naming the package version and the supported protocol versions. The build
 fails if the shim is over its size budget (`SHIM_SIZE_BUDGET` in
 [`scripts/shim-build.ts`](scripts/shim-build.ts), 24 KiB). #27 raised it from
-16 KiB: the shim measured 19,486 bytes with the handshake, and the rest is
+16 KiB: the shim measured 19,508 bytes with the handshake, and the rest is
 headroom for #28 and later work.
 
 The shim defines a read-only `globalThis.SlimBridge`:

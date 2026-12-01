@@ -224,6 +224,33 @@ describe('JS side states (§13.5)', () => {
     bridge.close();
   });
 
+  test('after a ready, listeners see connecting before a hello result delivered from inside send', () => {
+    const { bridge, transport, states } = setup();
+    mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
+    const send = transport.send.bind(transport);
+    transport.send = (message: string) => {
+      const sent = send(message);
+      const parsed = JSON.parse(message) as Record<string, unknown>;
+      if (parsed['method'] === 'slimbridge.hello') transport.deliverJson({ id: parsed['id'], result: { version: 1 } });
+      return sent;
+    };
+    transport.deliverJson({ event: 'slimbridge.ready' });
+    assert.equal(bridge.state, 'connected');
+    assert.deepEqual(states, ['unavailable', 'connecting', 'connected']);
+    bridge.close();
+  });
+
+  test('a state listener that closes the bridge on connecting stops the new hello', () => {
+    const { bridge, transport } = setup();
+    mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
+    bridge.onStateChange((state) => {
+      if (state === 'connecting') bridge.close();
+    });
+    transport.deliverJson({ event: 'slimbridge.ready' });
+    assert.equal(bridge.closed, true);
+    assert.deepEqual(transport.helloIds(), ['js-1']);
+  });
+
   test('a ready while connecting sends a new hello, and the wait keeps running', () => {
     const { bridge, transport } = setup();
     mock.timers.tick(6_000);
