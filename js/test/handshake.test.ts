@@ -50,7 +50,23 @@ async function rejectionCode(promise: Promise<unknown>): Promise<number> {
   return error.code;
 }
 
-const HELLO_JS_1 = '{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}';
+/** A transport that delivers buffered messages synchronously as soon as a listener subscribes. */
+class BufferingTransport extends MockTransport {
+  readonly #buffered: string[];
+
+  constructor(buffered: string[]) {
+    super();
+    this.#buffered = buffered;
+  }
+
+  override onMessage(listener: (message: string) => void): () => void {
+    const stop = super.onMessage(listener);
+    for (const message of this.#buffered.splice(0)) listener(message);
+    return stop;
+  }
+}
+
+const HELLO_JS_1 ='{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}';
 const MISMATCH = { error: { code: -32005, message: 'Unsupported protocol version: no version in common', data: { versions: [2] } } };
 
 beforeEach(() => {
@@ -89,6 +105,38 @@ describe('starting the handshake (§13.4)', () => {
     assert.deepEqual(transport.helloIds(), ['js-2']);
     transport.answerHello();
     assert.equal(bridge.state, 'connected');
+    bridge.close();
+  });
+
+  test('a ready delivered from inside onMessage sends a new hello after the first one', () => {
+    const transport = new BufferingTransport(['{"event":"slimbridge.ready"}']);
+    const diagnostics: Diagnostic[] = [];
+    const bridge = createBridge({ transport, onDiagnostic: (d) => diagnostics.push(d) });
+    assert.deepEqual(diagnostics, []);
+    assert.deepEqual(transport.helloIds(), ['js-1', 'js-2']);
+    transport.answerHello();
+    assert.equal(bridge.state, 'connected');
+    bridge.close();
+  });
+
+  test('a ready delivered from inside onMessage sends a hello when the first one cannot be sent', () => {
+    const transport = new BufferingTransport(['{"event":"slimbridge.ready"}']);
+    transport.failNextSend = new Error('not yet');
+    const diagnostics: Diagnostic[] = [];
+    const bridge = createBridge({ transport, onDiagnostic: (d) => diagnostics.push(d) });
+    assert.deepEqual(kinds(diagnostics), ['sendError']);
+    assert.deepEqual(transport.helloIds(), ['js-2']);
+    transport.answerHello();
+    assert.equal(bridge.state, 'connected');
+    bridge.close();
+  });
+
+  test('messages delivered from inside onMessage are handled in arrival order', () => {
+    const transport = new BufferingTransport(['{"event":"app.early"}', '{"event":"slimbridge.ready"}']);
+    const diagnostics: Diagnostic[] = [];
+    const bridge = createBridge({ transport, onDiagnostic: (d) => diagnostics.push(d) });
+    assert.deepEqual(kinds(diagnostics), ['receivedBeforeHandshake']);
+    assert.deepEqual(transport.helloIds(), ['js-1', 'js-2']);
     bridge.close();
   });
 

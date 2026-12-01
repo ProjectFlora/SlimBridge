@@ -927,6 +927,10 @@ export function createBridge(options: BridgeOptions): Bridge {
   /** Handles a message from the transport, through `onMessage` or as a reply. */
   function receive(text: unknown): void {
     if (closed) return;
+    if (early !== undefined) {
+      early.push(text);
+      return;
+    }
     // Once a handshake message waits in `deferred`, every later message waits
     // behind it until `deferred` is empty, so messages are handled in receive
     // order (§13.7).
@@ -998,6 +1002,12 @@ export function createBridge(options: BridgeOptions): Bridge {
       }, onFailure);
   }
 
+  /**
+   * Messages a transport delivers from inside `onMessage`, such as a buffered
+   * `slimbridge.ready`. They arrive before the bridge is set up, so they are
+   * handled in arrival order once the first hello is sent.
+   */
+  let early: unknown[] | undefined = [];
   const stopListening = transport.onMessage(receive);
   // Request numbers are counted per channel and page, not per bridge, because
   // spec §7 forbids reusing an ID for the lifetime of the page, and a page can
@@ -1336,5 +1346,8 @@ export function createBridge(options: BridgeOptions): Bridge {
   // signal, so the bridge sends the first hello as soon as it exists.
   startWait();
   sendHello();
+  const received = early;
+  early = undefined;
+  for (const text of received) receive(text);
   return bridge;
 }
