@@ -291,6 +291,88 @@ describe('JS side states (§13.5)', () => {
     assert.equal(transport.sent.length, 1);
   });
 
+  // A late hello result that a hook delivers while the bridge fails is handled
+  // only once the failure is settled: waiters reject and listeners see it first.
+  for (const [name, hook, failWith] of [
+    ['handshakeError', 'handshakeError', 'error'],
+    ['eventDropped', 'eventDropped', 'timeout'],
+  ] as const) {
+    test(`a late hello result delivered from an ${name} hook during a failure connects only after it`, async () => {
+      const transport = new MockTransport();
+      const diagnostics: Diagnostic[] = [];
+      let second: string | undefined;
+      let delivered = false;
+      const bridge = createBridge({
+        transport,
+        onDiagnostic: (d) => {
+          diagnostics.push(d);
+          if (d.kind !== hook || delivered) return;
+          delivered = true;
+          transport.deliverJson({ id: second, result: { version: 1 } });
+          assert.equal(bridge.state, 'unavailable');
+        },
+      });
+      const states: BridgeState[] = [];
+      bridge.onStateChange((state) => states.push(state));
+      const waiter = bridge.whenConnected();
+      if (failWith === 'error') {
+        transport.deliverJson({ event: 'slimbridge.ready' });
+        second = transport.helloIds()[1];
+        bridge.emit('device.opened');
+        transport.deliverJson({ id: 'js-1', error: { code: -32603, message: 'x' } });
+      } else {
+        second = 'js-1';
+        bridge.emit('device.opened');
+        mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
+      }
+      assert.equal(delivered, true);
+      assert.deepEqual(states, ['unavailable', 'connected']);
+      assert.equal(bridge.state, 'connected');
+      assert.equal(bridge.version, 1);
+      assert.equal(await rejectionCode(waiter), ErrorCode.NotConnected);
+      await bridge.whenConnected();
+      bridge.close();
+    });
+  }
+
+  test('a hook that delivers a late hello result and then closes the bridge during a failure leaves it unavailable', async () => {
+    const transport = new MockTransport();
+    const bridge = createBridge({
+      transport,
+      onDiagnostic: (d) => {
+        if (d.kind !== 'eventDropped') return;
+        transport.deliverJson({ id: 'js-1', result: { version: 1 } });
+        bridge.close();
+      },
+    });
+    const states: BridgeState[] = [];
+    bridge.onStateChange((state) => states.push(state));
+    const waiter = bridge.whenConnected();
+    bridge.emit('device.opened');
+    mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
+    assert.equal(bridge.closed, true);
+    assert.equal(bridge.state, 'unavailable');
+    assert.deepEqual(states, []);
+    assert.equal(await rejectionCode(waiter), ErrorCode.Cancelled);
+  });
+
+  test('a state listener that delivers a late hello result on unavailable connects after the other listeners see unavailable', async () => {
+    const { bridge, transport } = setup();
+    const seen: BridgeState[] = [];
+    let delivered = false;
+    bridge.onStateChange((state) => {
+      if (state === 'unavailable' && !delivered) {
+        delivered = true;
+        transport.deliverJson({ id: 'js-1', result: { version: 1 } });
+      }
+    });
+    bridge.onStateChange((state) => seen.push(state));
+    mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
+    assert.deepEqual(seen, ['unavailable', 'connected']);
+    assert.equal(bridge.state, 'connected');
+    bridge.close();
+  });
+
   test('unavailable → connecting on slimbridge.ready: a new hello with a new ID, and a new wait', () => {
     const { bridge, transport, states } = setup();
     mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);

@@ -375,6 +375,13 @@ export function createBridge(options: BridgeOptions): Bridge {
   const hellos = new Set<string>();
   /** The handshake wait, while `connecting`. */
   let waitTimer: unknown = undefined;
+  /**
+   * Whether `fail()` is settling a failure. Handshake messages that its hooks
+   * deliver meanwhile wait in `deferred`, so the failure's waiters and state
+   * listeners see the failed state before any later transition.
+   */
+  let settling = false;
+  const deferred: (() => void)[] = [];
   /** Calls and events made before `connected`, in order (§13.6). */
   let queue: QueuedMessage[] = [];
   /** The queued calls that have not timed out, been aborted, or been sent. */
@@ -619,16 +626,21 @@ export function createBridge(options: BridgeOptions): Bridge {
         report({ kind: 'invalidMessage', message: 'Dropped a message that matches no message kind' });
         return;
       case 'result':
-        if (hellos.has(message.id)) handleHelloResponse(message.id, { result: message.result });
-        else settle(message.id, { result: message.result });
+        if (hellos.has(message.id)) {
+          const { id, result } = message;
+          // Answered meanwhile (a duplicate), it is handled like any other unknown response.
+          afterSettling(() => (hellos.has(id) ? handleHelloResponse(id, { result }) : settle(id, { result })));
+        } else settle(message.id, { result: message.result });
         return;
       case 'error':
-        if (hellos.has(message.id)) handleHelloResponse(message.id, { error: message.error });
-        else settle(message.id, { error: message.error, hasData: message.hasData });
+        if (hellos.has(message.id)) {
+          const { id, error, hasData } = message;
+          afterSettling(() => (hellos.has(id) ? handleHelloResponse(id, { error }) : settle(id, { error, hasData })));
+        } else settle(message.id, { error: message.error, hasData: message.hasData });
         return;
       case 'event':
         if (message.event === READY_EVENT) {
-          handleReady();
+          afterSettling(handleReady);
           return;
         }
         if (state !== 'connected') {
@@ -646,6 +658,12 @@ export function createBridge(options: BridgeOptions): Bridge {
   }
 
   // ---- Handshake (spec §13) ---------------------------------------------
+
+  /** Runs a handshake transition now, or once the failure being settled is (see `settling`). */
+  function afterSettling(transition: () => void): void {
+    if (settling) deferred.push(transition);
+    else transition();
+  }
 
   /** Sends a hello with the next request ID (§13.4). */
   function sendHello(): void {
@@ -757,7 +775,9 @@ export function createBridge(options: BridgeOptions): Bridge {
    * `diagnostic` is reported only once the new state is committed and the
    * queue is taken, so a hook that reenters the bridge (a second hello
    * result, a call, or `close()`) sees the failed state, and nothing queued
-   * can be sent.
+   * can be sent. A hello result or `slimbridge.ready` that a hook or state
+   * listener delivers is handled only after the failure's waiters and
+   * listeners are settled, so it cannot replace the failed state midway.
    */
   function fail(next: 'unavailable' | 'incompatible', code: number, message: string, diagnostic?: Diagnostic): void {
     state = next;
@@ -765,17 +785,33 @@ export function createBridge(options: BridgeOptions): Bridge {
     stopWait();
     const dropped = queue;
     queue = [];
-    if (diagnostic !== undefined) report(diagnostic);
-    for (const item of dropped) {
-      if (item.kind === 'call') {
-        if (queuedCalls.get(item.id) !== item.entry) continue; // Timed out, aborted, or rejected by close().
-        forget(item.id, item.entry);
-        item.entry.reject(new BridgeError(code, message));
-      } else if (!closed) {
-        reportDroppedEvent(item.event, code);
+    settling = true;
+    try {
+      if (diagnostic !== undefined) report(diagnostic);
+      for (const item of dropped) {
+        if (item.kind === 'call') {
+          if (queuedCalls.get(item.id) !== item.entry) continue; // Timed out, aborted, or rejected by close().
+          forget(item.id, item.entry);
+          item.entry.reject(new BridgeError(code, message));
+        } else if (!closed) {
+          reportDroppedEvent(item.event, code);
+        }
+      }
+      notifyState();
+    } finally {
+      settling = false;
+    }
+    // In arrival order; a later failure settles before the rest are handled.
+    while (deferred.length > 0) {
+      const transition = deferred.shift() as () => void;
+      // Dropped if a hook or listener closed the bridge.
+      if (closed) continue;
+      try {
+        transition();
+      } catch (error) {
+        report({ kind: 'invalidMessage', message: 'Dropped a message that could not be handled', error });
       }
     }
-    notifyState();
   }
 
   function reportDroppedEvent(event: string, code: number): void {
@@ -1180,6 +1216,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       }
       stopWait();
       hellos.clear();
+      deferred.length = 0;
       // Queued calls are rejected with the sent ones; queued events are dropped.
       const calls = [...pending.values(), ...queuedCalls.values()];
       pending.clear();
