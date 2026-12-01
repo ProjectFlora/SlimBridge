@@ -586,6 +586,43 @@ describe('call (timeout and cancellation)', () => {
     assert.equal(attached.size, 0);
   });
 
+  test('cancels without sending when a wrapper aborts before forwarding registration', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    const controller = new AbortController();
+    const retained = new Set<unknown>();
+    const signal: AbortSignalLike = {
+      get aborted(): boolean {
+        return controller.signal.aborted;
+      },
+      addEventListener: (type: string, listener: unknown, options?: { once?: boolean }) => {
+        // A wrapper may abort its underlying controller just before forwarding
+        // the registration: the abort event then fires before the real
+        // listener exists, so the bridge's listener never runs.
+        controller.abort();
+        retained.add(listener);
+        controller.signal.addEventListener(type, listener as never, options);
+      },
+      removeEventListener: (type: string, listener: unknown) => {
+        retained.delete(listener);
+        controller.signal.removeEventListener(type, listener as never);
+      },
+    };
+    // With timeout: 0 the call would otherwise stay pending until close().
+    const error = await rejection(bridge.call('a.b', undefined, { signal, timeout: 0 }));
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error.code, ErrorCode.Cancelled);
+    assert.match(error.message, /aborted/);
+    assert.deepEqual(transport.sent, []);
+    assert.equal(retained.size, 0);
+    // The id was consumed before the cancellation, so a late response for it
+    // is unknown, and the bridge keeps working.
+    transport.deliverJson({ id: 'js-1', result: 1 });
+    assert.deepEqual(kinds(diagnostics), ['unknownResponse']);
+    const later = bridge.call('a.c');
+    transport.deliverJson({ id: 'js-2', result: 'ok' });
+    assert.equal(await later, 'ok');
+  });
+
   test('a response settles a call even when removeEventListener throws', async () => {
     const { bridge, transport } = setup();
     const signal: AbortSignalLike = {

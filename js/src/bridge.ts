@@ -682,6 +682,29 @@ export function createBridge(options: BridgeOptions): Bridge {
             detach();
             return;
           }
+          // Registration may also have aborted the signal: a wrapper that
+          // aborts its underlying controller just before forwarding
+          // `addEventListener` fires the abort event before the listener
+          // exists, so `onAbort` never runs and the entry is still pending.
+          // Re-read `aborted` before sending; a throwing getter cannot have
+          // settled the call, so it rejects it and cleans up instead.
+          let reAborted: boolean;
+          try {
+            reAborted = watched.aborted;
+          } catch (error) {
+            pending.delete(id);
+            if (entry.timer !== undefined) clearTimeout(entry.timer);
+            detach();
+            reject(error);
+            return;
+          }
+          if (reAborted) {
+            pending.delete(id);
+            if (entry.timer !== undefined) clearTimeout(entry.timer);
+            detach();
+            reject(abortedError());
+            return;
+          }
         }
         try {
           transmit(text, id);
