@@ -35,6 +35,40 @@ roadmap.
 | Windows | WebView2 | [`windows/`](windows/) (.NET) |
 | Linux | WebKitGTK | [`linux/`](linux/) |
 
+### Supported platforms
+
+| Platform | Minimum |
+| --- | --- |
+| iOS, iPadOS | 18 |
+| macOS | 15 |
+
+The Apple minimums were decided in
+[#12](https://github.com/ProjectFlora/SlimBridge/issues/12) and are declared
+in [`Package.swift`](Package.swift):
+
+- The APIs the adapter needs (`WKScriptMessageHandlerWithReply` and
+  `callAsyncJavaScript`) need only iOS 14 / macOS 11, so the API floor does
+  not decide the minimum
+- iOS 18 and macOS 15 are the oldest generations still receiving Apple
+  security updates. The bridge exposes native functionality to web content,
+  so it does not support OS generations whose WebKit no longer gets security
+  fixes
+- They match the baseline of
+  [NativeOIDC](https://github.com/ProjectFlora/NativeOIDC), so apps that use
+  both ProjectFlora libraries have one floor
+- Their WKWebView is the Safari 18 WebKit, which bounds the JavaScript
+  engines the [`js/`](js/) shim must run on
+
+These are deployment minimums, not a security patch level: SwiftPM lets an
+app built with SlimBridge run on any release of iOS/iPadOS 18 or macOS 15,
+including unpatched ones. Apple ships security fixes in later updates, and
+an update within a generation may be available only for some devices (see
+[Apple security releases](https://support.apple.com/en-us/100100)). Run the
+latest security-patched OS version available for each device.
+
+The minimums follow Apple's security-update window, so they are rechecked
+before 1.0. The minimums for Android, Windows, and Linux are not decided yet.
+
 ## Non-goals
 
 SlimBridge is **not an app framework**:
