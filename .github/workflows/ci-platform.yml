@@ -27,7 +27,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Placeholder for ${{ inputs.platform }}
-        if: inputs.platform != 'js'
+        if: inputs.platform != 'js' && inputs.platform != 'apple'
         run: echo "No build or test commands for ${{ inputs.platform }} yet; see the platform README."
 
       - name: Set up Node.js
@@ -58,10 +58,16 @@ jobs:
         working-directory: js
         run: npm pack --dry-run
 
-      # The only real check until the platform builds land: the SwiftPM
-      # manifest at the root defines the Apple target under apple/.
-      - name: Describe and build the Swift package
+      # The SwiftPM manifest at the root defines the Apple target under apple/.
+      # `swift test` runs the unit tests and the WKWebView integration test on
+      # macOS; the xcodebuild step checks that the package also builds for iOS.
+      - name: Describe, build, and test the Swift package
         if: inputs.platform == 'apple'
         run: |
           swift package describe
           swift build
+          swift test
+
+      - name: Build the Swift package for iOS
+        if: inputs.platform == 'apple'
+        run: xcodebuild build -scheme SlimBridge -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
