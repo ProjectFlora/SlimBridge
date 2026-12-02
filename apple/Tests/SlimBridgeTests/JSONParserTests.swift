@@ -1,0 +1,97 @@
+import XCTest
+@testable import SlimBridge
+
+final class JSONParserTests: XCTestCase {
+    func testParsesEveryKindOfValue() throws {
+        let value = try JSONParser.parse(#" { "a" : [1, -2.5e3, true, false, null, "x"], "b": {} , "c": [] } "#)
+        XCTAssertEqual(value, [
+            "a": [.number("1"), .number("-2.5e3"), true, false, nil, "x"],
+            "b": .object([:]),
+            "c": .array([]),
+        ])
+    }
+
+    func testKeepsNumberText() throws {
+        XCTAssertEqual(try JSONParser.parse("0.80"), .number("0.80"))
+        XCTAssertEqual(try JSONParser.parse("12345678901234567890123"), .number("12345678901234567890123"))
+        XCTAssertEqual(try JSONParser.parse("-0"), .number("-0"))
+        XCTAssertEqual(try JSONParser.parse("1E+2"), .number("1E+2"))
+    }
+
+    func testUnescapesStrings() throws {
+        XCTAssertEqual(try JSONParser.parse(#""a\"b\\c\/d\b\f\n\r\t""#), .string("a\"b\\c/d\u{08}\u{0C}\n\r\t"))
+        XCTAssertEqual(try JSONParser.parse(#""\u00e9\u3042""#), .string("é\u{3042}"))
+        XCTAssertEqual(try JSONParser.parse(#""\ud83d\ude00""#), .string("😀"))
+        XCTAssertEqual(try JSONParser.parse(#""\ud83d""#), .string("\u{FFFD}"))
+        XCTAssertEqual(try JSONParser.parse(#""\ud83dx""#), .string("\u{FFFD}x"))
+        XCTAssertEqual(try JSONParser.parse(#""\ud83d\u0041""#), .string("\u{FFFD}A"))
+        XCTAssertEqual(try JSONParser.parse("\"日本語\""), .string("日本語"))
+    }
+
+    func testRejectsInvalidJSON() {
+        let invalid = [
+            "", " ", "{", "}", "[1,]", "[1 2]", "{\"a\":1,}", "{\"a\" 1}", "{a:1}", "{\"a\":}",
+            "01", "1.", ".5", "-", "+1", "1e", "1e+", "0x10", "NaN", "Infinity",
+            "tru", "nul", "True", "'a'", "\"abc", "\"\\x\"", "\"\\u12\"", "\"\\u12G4\"",
+            "\"a\u{01}b\"", "\"a\nb\"", "1 2", "{} {}", "[1]]", "/* */ 1",
+        ]
+        for text in invalid {
+            XCTAssertThrowsError(try JSONParser.parse(text), "accepted \(text.debugDescription)") { error in
+                guard case .syntax = error as? JSONParseError else {
+                    return XCTFail("unexpected error \(error) for \(text.debugDescription)")
+                }
+            }
+        }
+    }
+
+    func testDetectsDuplicateMembersAtAnyDepth() {
+        let texts = [
+            #"{"a":1,"a":2}"#,
+            #"{"a":1,"b":{"c":1,"c":1}}"#,
+            #"{"a":[{"x":null,"x":null}]}"#,
+            #"[[{"k":1,"k":1}]]"#,
+        ]
+        for text in texts {
+            XCTAssertThrowsError(try JSONParser.parse(text), "accepted \(text)") { error in
+                guard case .duplicateMember = error as? JSONParseError else {
+                    return XCTFail("unexpected error \(error) for \(text)")
+                }
+            }
+        }
+    }
+
+    func testComparesMemberNamesAfterUnescaping() {
+        XCTAssertThrowsError(try JSONParser.parse(#"{"a":1,"\u0061":2}"#)) { error in
+            XCTAssertEqual(error as? JSONParseError, .duplicateMember(name: "a"))
+        }
+        // The same name in different objects is not a duplicate.
+        XCTAssertNoThrow(try JSONParser.parse(#"{"a":{"a":1},"b":{"a":2}}"#))
+        // Names are case-sensitive.
+        XCTAssertNoThrow(try JSONParser.parse(#"{"a":1,"A":2}"#))
+    }
+
+    func testLimitsTheDepth() throws {
+        let ok = String(repeating: "[", count: JSONParser.maxDepth) + String(repeating: "]", count: JSONParser.maxDepth)
+        XCTAssertNoThrow(try JSONParser.parse(ok))
+        let deep = "[" + ok + "]"
+        XCTAssertThrowsError(try JSONParser.parse(deep)) { error in
+            XCTAssertEqual(error as? JSONParseError, .tooDeep)
+        }
+        let deepObjects = String(repeating: #"{"a":"#, count: JSONParser.maxDepth + 1) + "1" + String(repeating: "}", count: JSONParser.maxDepth + 1)
+        XCTAssertThrowsError(try JSONParser.parse(deepObjects)) { error in
+            XCTAssertEqual(error as? JSONParseError, .tooDeep)
+        }
+    }
+
+    func testWritesJSONText() throws {
+        let value: JSONValue = ["b": [1, "x\"\n\u{01}"], "a": nil, "c": true]
+        XCTAssertEqual(value.jsonText, #"{"a":null,"b":[1,"x\"\n\u0001"],"c":true}"#)
+        XCTAssertEqual(try JSONParser.parse(value.jsonText), value)
+    }
+
+    func testCodableRoundTrip() throws {
+        let value: JSONValue = ["n": 3, "f": .number("0.5"), "s": "x", "a": [true, nil], "o": ["k": "v"]]
+        let data = try JSONEncoder().encode(value)
+        XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: data), value)
+    }
+}
