@@ -484,9 +484,10 @@ repository stores no npm token. This needs:
 
 - A trusted publisher on the `slimbridge` package on npmjs.com (package
   settings): GitHub Actions, the repository `ProjectFlora/SlimBridge`, and
-  the workflow file `release-js.yml`. npm does not check these values when
-  they are saved; a mismatch shows up as an authentication error
-  (`ENEEDAUTH`) at publish time
+  the workflow file `release-js.yml`, allowed to publish directly (not
+  only to stage). npm does not check these values when they are saved; a
+  mismatch shows up as an authentication error (`ENEEDAUTH`) at publish
+  time
 - The `id-token: write` permission that the workflow requests
 - npm 11.5.1 or later on the runner (the workflow checks it)
 - `repository.url` in `package.json` matching this repository
@@ -495,7 +496,15 @@ The package's publishing access is set to "Require two-factor
 authentication and disallow tokens", so the workflow is the only way to
 publish.
 
+A newly saved trusted publisher must complete its first successful publish
+within two days, or npm drops it. If a release fails with `ENEEDAUTH`,
+check on npmjs.com that the trusted publisher still exists and matches the
+values above, recreate it if needed, and re-run the failed release workflow
+run for the same tag.
+
 0.1.0, the first version, was published with a short-lived token, because
 npm can add a trusted publisher only to a package that already exists. The
-dry run that the js CI job runs on every change (`npm publish --dry-run`)
-needs no credentials.
+js CI job checks the package contents on every change with
+`npm pack --dry-run`, which needs no credentials. It does not use
+`npm publish --dry-run`, which fails once the version in `package.json` is
+on npm.
