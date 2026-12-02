@@ -474,10 +474,37 @@ To release a version:
    [#46](https://github.com/ProjectFlora/SlimBridge/issues/46) for NuGet).
 3. The [`release-js.yml`](../.github/workflows/release-js.yml) workflow
    verifies that the tag matches the version in `package.json`, runs the
-   type check, tests, shim check, and build, and publishes with provenance
-   (`npm publish --provenance`).
+   type check, tests, shim check, and build, and publishes through npm
+   trusted publishing, with provenance.
 
-The publish step needs an `NPM_TOKEN` repository secret (a token for an npm
-account that can publish `slimbridge`) and the ID-token write permission
-that the workflow requests. The dry run that the js CI job runs on every
-change (`npm publish --dry-run`) needs no credentials.
+The workflow publishes through
+[trusted publishing](https://docs.npmjs.com/trusted-publishers): npm
+exchanges the job's OIDC token for a short-lived publish token, so the
+repository stores no npm token. This needs:
+
+- A trusted publisher on the `slimbridge` package on npmjs.com (package
+  settings): GitHub Actions, the repository `ProjectFlora/SlimBridge`, and
+  the workflow file `release-js.yml`, allowed to publish directly (not
+  only to stage). npm does not check these values when they are saved; a
+  mismatch shows up as an authentication error (`ENEEDAUTH`) at publish
+  time
+- The `id-token: write` permission that the workflow requests
+- npm 11.5.1 or later on the runner (the workflow checks it)
+- `repository.url` in `package.json` matching this repository
+
+The package's publishing access is set to "Require two-factor
+authentication and disallow tokens", so the workflow is the only way to
+publish.
+
+A newly saved trusted publisher must complete its first successful publish
+within two days, or npm drops it. If a release fails with `ENEEDAUTH`,
+check on npmjs.com that the trusted publisher still exists and matches the
+values above, recreate it if needed, and re-run the failed release workflow
+run for the same tag.
+
+0.1.0, the first version, was published with a short-lived token, because
+npm can add a trusted publisher only to a package that already exists. The
+js CI job checks the package contents on every change with
+`npm pack --dry-run`, which needs no credentials. It does not use
+`npm publish --dry-run`, which fails once the version in `package.json` is
+on npm.

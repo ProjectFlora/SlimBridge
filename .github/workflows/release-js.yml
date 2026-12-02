@@ -15,7 +15,7 @@ concurrency:
 
 permissions:
   contents: read
-  id-token: write # npm provenance attestation
+  id-token: write # npm trusted publishing (OIDC) and provenance
 
 jobs:
   publish:
@@ -62,10 +62,23 @@ jobs:
           npm run check:shim
           npm run build
 
-      # Provenance requires both an npm token and the ID-token permission.
-      # Set the NPM_TOKEN repository secret to enable publishing.
-      - name: Publish to npm with provenance
+      # Trusted publishing needs npm 11.5.1 or later. Fail clearly, rather than
+      # with an authentication error, if the runner's npm is older.
+      - name: Check that npm supports trusted publishing
+        run: |
+          required=11.5.1
+          current="$(npm --version)"
+          if [ "$(printf '%s\n' "$required" "$current" | sort -V | head -n 1)" != "$required" ]; then
+            echo "npm $current is older than $required, which trusted publishing needs" >&2
+            exit 1
+          fi
+
+      # Published through npm trusted publishing: npm exchanges this job's
+      # OIDC token (the id-token permission above) for a short-lived publish
+      # token, so no npm token is stored in the repository. npm attaches
+      # provenance automatically. The trusted publisher is configured on
+      # npmjs.com for this repository and this workflow file (see the
+      # "Publishing" section of js/README.md).
+      - name: Publish to npm
         working-directory: js
-        run: npm publish --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish
