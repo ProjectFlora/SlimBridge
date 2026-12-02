@@ -92,10 +92,6 @@ public enum JSONValue: Sendable, Equatable, Hashable {
 
 // MARK: - Literals
 
-extension JSONValue: ExpressibleByNilLiteral {
-    public init(nilLiteral: ()) { self = .null }
-}
-
 extension JSONValue: ExpressibleByBooleanLiteral {
     public init(booleanLiteral value: Bool) { self = .bool(value) }
 }

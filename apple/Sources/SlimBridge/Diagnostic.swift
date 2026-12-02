@@ -1,0 +1,49 @@
+//
+// The diagnostics hook (spec §1): protocol problems reported locally.
+//
+
+/// A protocol problem reported to ``Bridge/Options/onDiagnostic``. Nothing
+/// reported here is sent to the web content.
+public struct Diagnostic: Sendable {
+    /// What happened.
+    public enum Kind: String, Sendable {
+        /// A message is not valid JSON (-32700), or nests too deeply.
+        case parseError
+        /// An object in a message has two members with the same name.
+        case duplicateMember
+        /// A message's top-level value is not an object.
+        case notAnObject
+        /// A message is not valid: not a string, an invalid response or event,
+        /// or no kind.
+        case invalidMessage
+        /// A request has no valid `id`, so it cannot be answered.
+        case missingId
+        /// A received message is larger than the size limit.
+        case messageTooLarge
+        /// An application event arrived before the page's handshake completed.
+        case receivedBeforeHandshake
+        /// A response matches no outstanding request.
+        case unknownResponse
+        /// A message came from a frame other than the main frame.
+        case notMainFrame
+        /// A handler threw an error other than ``BridgeError``, or its result
+        /// could not be encoded. The page receives -32603 without details.
+        case handlerError
+        /// A response was larger than the size limit and was replaced with -32003.
+        case responseTooLarge
+        /// A message to the page could not be delivered.
+        case deliveryError
+    }
+
+    public let kind: Kind
+    /// A description for logs.
+    public let message: String
+    /// The underlying error, if any.
+    public let error: (any Error)?
+
+    public init(kind: Kind, message: String, error: (any Error)? = nil) {
+        self.kind = kind
+        self.message = message
+        self.error = error
+    }
+}

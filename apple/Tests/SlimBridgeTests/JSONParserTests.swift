@@ -5,7 +5,7 @@ final class JSONParserTests: XCTestCase {
     func testParsesEveryKindOfValue() throws {
         let value = try JSONParser.parse(#" { "a" : [1, -2.5e3, true, false, null, "x"], "b": {} , "c": [] } "#)
         XCTAssertEqual(value, [
-            "a": [.number("1"), .number("-2.5e3"), true, false, nil, "x"],
+            "a": [.number("1"), .number("-2.5e3"), true, false, .null, "x"],
             "b": .object([:]),
             "c": .array([]),
         ])
@@ -84,13 +84,13 @@ final class JSONParserTests: XCTestCase {
     }
 
     func testWritesJSONText() throws {
-        let value: JSONValue = ["b": [1, "x\"\n\u{01}"], "a": nil, "c": true]
+        let value: JSONValue = ["b": [1, "x\"\n\u{01}"], "a": .null, "c": true]
         XCTAssertEqual(value.jsonText, #"{"a":null,"b":[1,"x\"\n\u0001"],"c":true}"#)
         XCTAssertEqual(try JSONParser.parse(value.jsonText), value)
     }
 
     func testCodableRoundTrip() throws {
-        let value: JSONValue = ["n": 3, "f": .number("0.5"), "s": "x", "a": [true, nil], "o": ["k": "v"]]
+        let value: JSONValue = ["n": 3, "f": .number("0.5"), "s": "x", "a": [true, .null], "o": ["k": "v"]]
         let data = try JSONEncoder().encode(value)
         XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: data), value)
     }
