@@ -241,14 +241,15 @@ final class BridgeCore {
             report(.invalidMessage, "Dropped an invalid event")
             return
         }
-        // `slimbridge.ready` is never sent to the native side; it and any
-        // other `slimbridge.*` event are dropped as events with no listener.
-        if name.hasPrefix(ProtocolRules.reservedPrefix) { return }
+        // `slimbridge.ready` is never sent to the native side: dropped as an
+        // event with no listener (spec §13.3).
+        if name == "slimbridge.ready" { return }
         guard isHandshakeComplete else {
             report(.receivedBeforeHandshake, "Dropped the event \(name): the handshake is not complete")
             return
         }
-        // No native event listeners exist yet: dropped silently (spec §6).
+        // No native event listeners exist yet, and `slimbridge.*` events never
+        // reach the application: dropped silently (spec §6).
     }
 
     private func processResponse(_ message: [String: JSONValue]) {

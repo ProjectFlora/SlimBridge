@@ -365,18 +365,22 @@ final class BridgeCoreTests: XCTestCase {
         XCTAssertNil(early)
         let ready = try await harness.send(#"{"event":"slimbridge.ready"}"#)
         XCTAssertNil(ready)
-        XCTAssertEqual(harness.kinds, [.receivedBeforeHandshake])
+        let reserved = try await harness.send(#"{"event":"slimbridge.other"}"#)
+        XCTAssertNil(reserved)
+        XCTAssertEqual(harness.kinds, [.receivedBeforeHandshake, .receivedBeforeHandshake])
         try await harness.connect()
         // After it: dropped silently, as events with no listener.
         let later = try await harness.send(#"{"event":"page.changed"}"#)
         XCTAssertNil(later)
-        XCTAssertEqual(harness.kinds, [.receivedBeforeHandshake])
+        let laterReserved = try await harness.send(#"{"event":"slimbridge.other"}"#)
+        XCTAssertNil(laterReserved)
+        XCTAssertEqual(harness.kinds, [.receivedBeforeHandshake, .receivedBeforeHandshake])
         // Invalid events are reported.
         for text in [#"{"id":"x","event":"page.changed"}"#, #"{"event":"changed"}"#, #"{"event":1}"#, #"{"event":"a.b","result":1}"#] {
             let reply = try await harness.send(text)
             XCTAssertNil(reply, text)
         }
-        XCTAssertEqual(harness.kinds.dropFirst(), [.invalidMessage, .invalidMessage, .invalidMessage, .invalidMessage])
+        XCTAssertEqual(harness.kinds.dropFirst(2), [.invalidMessage, .invalidMessage, .invalidMessage, .invalidMessage])
     }
 
     @MainActor
