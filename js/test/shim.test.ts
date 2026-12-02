@@ -517,6 +517,24 @@ describe('two copies of the library in one page', () => {
     secondBridge.close();
   });
 
+  test('share the channel state under the names a bundled copy of the package reads', () => {
+    // The shim build shortens internal property names; the channel state is
+    // shared with copies built without it (src/channels.ts), so its names stay.
+    const channel = messageChannel();
+    const context = vm.createContext({ slimbridge: channel.object, setTimeout, clearTimeout });
+    const { api } = inject(context);
+    const state = vm.runInContext('globalThis[Symbol.for("slimbridge.channels.v1")]', context) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(state).sort(), ['channels', 'listening', 'nextIds']);
+    const realm = (name: string): unknown => vm.runInContext(name, context);
+    assert.ok(state['channels'] instanceof (realm('WeakMap') as WeakMapConstructor));
+    assert.ok(state['listening'] instanceof (realm('WeakSet') as WeakSetConstructor));
+    assert.ok(state['nextIds'] instanceof (realm('WeakMap') as WeakMapConstructor));
+    // The page bridge is listening on the channel, and sent its hello as request 1.
+    assert.equal((state['listening'] as WeakSet<object>).has(channel.object), true);
+    assert.equal((state['nextIds'] as WeakMap<object, number>).get(channel.object), 2);
+    api.bridge?.close();
+  });
+
   test('keep separate state in separate pages', async () => {
     const pages = [messageChannel(), messageChannel()].map((channel) => {
       const { api } = inject(vm.createContext({ slimbridge: channel.object, setTimeout, clearTimeout }));

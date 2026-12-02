@@ -40,6 +40,21 @@ export const SHIM_COPIES: readonly string[] = [
  */
 export const SHIM_SIZE_BUDGET = 24 * 1024;
 
+/**
+ * Internal property names that the shim build shortens (esbuild `mangleProps`).
+ * Each one is on an object that never leaves the bundle: pending calls
+ * (`timer`, `detachAbort`), queue records (`entry`, `text`, `settingUp`),
+ * listener and handler registrations (`listener`, `handler`), and the JSON
+ * duplicate-member scanner (`expectingKey`).
+ *
+ * Never add a name that web content or another copy of the package can see:
+ * anything in the public API or in a diagnostic (such as `kind` or
+ * `hasData`), or the channel registry's `channels`, `listening`, and
+ * `nextIds`, which a bundled copy of the package shares with the shim through
+ * `Symbol.for('slimbridge.channels.v1')` (see src/channels.ts).
+ */
+export const MANGLED_PROPERTIES = /^(?:timer|detachAbort|entry|text|settingUp|listener|handler|expectingKey)$/;
+
 export interface BuildShimOptions {
   /** Overrides {@link SHIM_SIZE_BUDGET}. */
   sizeBudget?: number;
@@ -61,6 +76,7 @@ export async function buildShim(options: BuildShimOptions = {}): Promise<string>
     platform: 'neutral',
     target: 'es2022',
     minify: true,
+    mangleProps: MANGLED_PROPERTIES,
     legalComments: 'none',
     charset: 'utf8',
     banner: { js: banner },
