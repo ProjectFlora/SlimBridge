@@ -618,6 +618,16 @@ Both signals are needed, because either side can come up first:
 A JS-only hello would be lost when the native side attaches late; a
 native-only ready signal would be lost when the JS side is not listening yet.
 
+The recovery by `slimbridge.ready` presumes that the JS side can receive the
+signal and send the new hello, that is, that it has a transport channel. A
+JS-side implementation that starts with no channel and does not detect one
+later (for example, an injected shim on a page whose platform API appears
+only after injection) cannot receive `slimbridge.ready` and cannot send a
+hello: its handshake wait ends in `unavailable` and stays there. An
+application in that situation creates a new bridge once the platform API is
+present; the native side answers its hello as it answers any other, so the
+new bridge completes the handshake without another `slimbridge.ready`.
+
 ### 13.5 JS side states
 
 | State | Entered when | Application messages |
