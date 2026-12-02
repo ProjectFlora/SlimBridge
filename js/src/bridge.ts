@@ -458,8 +458,13 @@ export function createBridge(options: BridgeOptions): Bridge {
       const index = queue.findIndex((item) => item.kind === 'call' && item.entry === entry);
       if (index >= 0) queue.splice(index, 1);
     }
+    release(entry);
+  }
+
+  /** Clears the timer and detaches the abort listener of the call `entry`. */
+  function release(entry: PendingCall): void {
     if (entry.timer !== undefined) clearTimeout(entry.timer);
-    if (entry.detachAbort !== undefined) entry.detachAbort();
+    entry.detachAbort?.();
   }
 
   // ---- Sending ----------------------------------------------------------
@@ -558,9 +563,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       report({ kind: 'unknownResponse', message: `Dropped a response that matches no outstanding request: ${id}` });
       return;
     }
-    pending.delete(id);
-    if (call.timer !== undefined) clearTimeout(call.timer);
-    if (call.detachAbort !== undefined) call.detachAbort();
+    forget(id, call);
     if ('result' in outcome) {
       call.resolve(outcome.result);
     } else {
@@ -635,18 +638,18 @@ export function createBridge(options: BridgeOptions): Bridge {
         report({ kind: 'invalidMessage', message: 'Dropped a message that matches no message kind' });
         return;
       case 'result':
-        if (hellos.has(message.id)) {
-          const { id, result } = message;
+      case 'error': {
+        const { id } = message;
+        const outcome =
+          message.kind === 'result'
+            ? { result: message.result }
+            : { error: message.error, hasData: message.hasData };
+        if (hellos.has(id)) {
           // Answered meanwhile (a duplicate), it is handled like any other unknown response.
-          afterSettling(() => (hellos.has(id) ? handleHelloResponse(id, { result }) : settle(id, { result })));
-        } else settle(message.id, { result: message.result });
+          afterSettling(() => (hellos.has(id) ? handleHelloResponse(id, outcome) : settle(id, outcome)));
+        } else settle(id, outcome);
         return;
-      case 'error':
-        if (hellos.has(message.id)) {
-          const { id, error, hasData } = message;
-          afterSettling(() => (hellos.has(id) ? handleHelloResponse(id, { error }) : settle(id, { error, hasData })));
-        } else settle(message.id, { error: message.error, hasData: message.hasData });
-        return;
+      }
       case 'event':
         if (message.event === READY_EVENT) {
           afterSettling(handleReady);
@@ -975,9 +978,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       if (call && callId !== undefined) {
         // A failed reply ends the call like any other path: no timer and no
         // abort listener may outlive it.
-        pending.delete(callId);
-        if (call.timer !== undefined) clearTimeout(call.timer);
-        if (call.detachAbort !== undefined) call.detachAbort();
+        forget(callId, call);
         call.reject(error);
         return;
       }
@@ -1024,196 +1025,176 @@ export function createBridge(options: BridgeOptions): Bridge {
 
   const bridge: Bridge = {
     call<T = unknown>(method: string, params?: object, options?: CallOptions): Promise<T> {
-      if (closed) return Promise.reject(closedError());
+      // Every check below throws, and the catch at the end turns the throw
+      // into the rejection: nothing may escape `call()` synchronously.
       try {
+        if (closed) throw closedError();
         checkName(method, 'method');
-      } catch (error) {
-        return Promise.reject(error);
-      }
 
-      let timeout = DEFAULT_TIMEOUT;
-      let signal: AbortSignalLike | undefined;
-      if (options !== undefined) {
-        if (!isCallOptions(options)) {
-          return Promise.reject(new TypeError('options must be an object'));
-        }
-        // Read each option property once, inside a try block: a getter may
-        // return a different value on a later read, or throw. A throw must
-        // reject the call, not escape it synchronously, and the call uses
-        // only the captured values, so validation and the call agree on them.
-        try {
+        let timeout = DEFAULT_TIMEOUT;
+        let signal: AbortSignalLike | undefined;
+        if (options !== undefined) {
+          if (!isCallOptions(options)) throw new TypeError('options must be an object');
+          // Read each option property once: a getter may return a different
+          // value on a later read, or throw. The call uses only the captured
+          // values, so validation and the call agree on them.
           const rawTimeout = options.timeout;
           if (rawTimeout !== undefined) {
             if (!isValidTimeout(rawTimeout)) {
-              return Promise.reject(
-                new RangeError(`timeout must be a finite number of milliseconds from 0 to ${MAX_TIMEOUT}, got ${String(rawTimeout)}`),
-              );
+              throw new RangeError(`timeout must be a finite number of milliseconds from 0 to ${MAX_TIMEOUT}, got ${String(rawTimeout)}`);
             }
             timeout = rawTimeout;
           }
           const rawSignal = options.signal;
           if (rawSignal !== undefined) {
             if (!isAbortSignalLike(rawSignal)) {
-              return Promise.reject(
-                new TypeError('signal must be an AbortSignal, such as the signal of an AbortController'),
-              );
+              throw new TypeError('signal must be an AbortSignal, such as the signal of an AbortController');
             }
             signal = rawSignal;
-            if (signal.aborted) return Promise.reject(abortedError());
+            if (signal.aborted) throw abortedError();
           }
-        } catch (error) {
-          return Promise.reject(error);
         }
-      }
 
-      let paramsText: string | undefined;
-      if (params !== undefined) {
-        paramsText =
-          typeof params === 'object' && params !== null && !Array.isArray(params) ? toJsonText(params) : undefined;
-        if (paramsText === undefined || !paramsText.startsWith('{')) {
-          return Promise.reject(new TypeError('params must be an object that serializes to a JSON object'));
+        let paramsText: string | undefined;
+        if (params !== undefined) {
+          paramsText =
+            typeof params === 'object' && params !== null && !Array.isArray(params) ? toJsonText(params) : undefined;
+          if (paramsText === undefined || !paramsText.startsWith('{')) {
+            throw new TypeError('params must be an object that serializes to a JSON object');
+          }
         }
-      }
-      // A getter or toJSON() hook may also have aborted the signal before the
-      // listener below was attached, so its abort event cannot be observed.
-      // A throwing `aborted` getter would escape `call()` synchronously, so a
-      // failed read rejects the call instead.
-      if (signal !== undefined) {
-        let aborted = false;
-        try {
-          aborted = signal.aborted;
-        } catch (error) {
-          return Promise.reject(error);
-        }
-        if (aborted) return Promise.reject(abortedError());
-      }
-      // Reading the options or the params runs getters and toJSON() hooks, which
-      // may have closed the bridge in the meantime.
-      if (closed) return Promise.reject(closedError());
+        // A getter or toJSON() hook may also have aborted the signal before the
+        // listener below was attached, so its abort event cannot be observed.
+        // A throwing `aborted` getter rejects the call.
+        if (signal?.aborted) throw abortedError();
+        // Reading the options or the params runs getters and toJSON() hooks, which
+        // may have closed the bridge in the meantime.
+        if (closed) throw closedError();
 
-      const id = `${idPrefix}${nextRequestNumber(channel)}`;
-      const head = `{"id":${JSON.stringify(id)},"method":${JSON.stringify(method)}`;
-      const text = paramsText === undefined ? `${head}}` : `${head},"params":${paramsText}}`;
-      if (exceedsUtf8Limit(text, maxMessageSize)) {
-        return Promise.reject(
-          new BridgeError(ErrorCode.MessageTooLarge, `Message too large: the request exceeds ${maxMessageSize} bytes`),
-        );
-      }
-
-      // The handshake decides whether the call is sent now, queued, or refused (§13.5, §13.6).
-      if (state === 'unavailable' || state === 'incompatible') return Promise.reject(refusedError());
-
-      return new Promise<T>((resolve, reject) => {
-        const entry: PendingCall = {
-          resolve: resolve as (result: unknown) => void,
-          reject,
-          timer: undefined,
-          detachAbort: undefined,
-        };
-        // Queued until `connected`, and behind any queue still being sent.
-        // While its signal is set up below, the queue does not send it: setup
-        // may deliver the hello result, and an aborted call must never be sent.
-        const record: QueuedMessage | undefined = mustQueue()
-          ? { kind: 'call', id, text, entry, settingUp: signal !== undefined }
-          : undefined;
-        if (record !== undefined) {
-          queuedCalls.set(id, entry);
-          queue.push(record);
-        } else {
-          pending.set(id, entry);
+        const id = `${idPrefix}${nextRequestNumber(channel)}`;
+        const head = `{"id":${JSON.stringify(id)},"method":${JSON.stringify(method)}`;
+        const text = paramsText === undefined ? `${head}}` : `${head},"params":${paramsText}}`;
+        if (exceedsUtf8Limit(text, maxMessageSize)) {
+          throw new BridgeError(ErrorCode.MessageTooLarge, `Message too large: the request exceeds ${maxMessageSize} bytes`);
         }
-        /** Ends the call before it was sent or settled, and rejects it with `error`. */
-        const abandon = (error: unknown): void => {
-          forget(id, entry);
-          reject(error);
-        };
-        // The timeout runs from now, even while the call is queued (§9.3).
-        if (timeout > 0) {
-          entry.timer = setTimeout(() => {
-            if (!isOutstanding(id, entry)) return; // The response arrived first.
-            entry.timer = undefined;
-            forget(id, entry);
-            entry.reject(timeoutError(timeout));
-          }, timeout);
-        }
-        /** Watches the signal; returns once the call is settled or safe to send. */
-        const watch = (watched: AbortSignalLike): void => {
-          const onAbort = (): void => {
-            if (!isOutstanding(id, entry)) return; // Settled first.
-            // A once listener: it has removed itself, so only the timer needs clearing.
-            entry.detachAbort = undefined;
-            forget(id, entry);
-            entry.reject(abortedError());
+
+        // The handshake decides whether the call is sent now, queued, or refused (§13.5, §13.6).
+        if (state === 'unavailable' || state === 'incompatible') throw refusedError();
+
+        return new Promise<T>((resolve, reject) => {
+          const entry: PendingCall = {
+            resolve: resolve as (result: unknown) => void,
+            reject,
+            timer: undefined,
+            detachAbort: undefined,
           };
-          // Detaching is best effort: a structural signal's
-          // removeEventListener may throw, and that must not stop this call
-          // or a later one from settling with its real outcome.
-          const detach = (): void => {
+          // Queued until `connected`, and behind any queue still being sent.
+          // While its signal is set up below, the queue does not send it: setup
+          // may deliver the hello result, and an aborted call must never be sent.
+          const record: QueuedMessage | undefined = mustQueue()
+            ? { kind: 'call', id, text, entry, settingUp: signal !== undefined }
+            : undefined;
+          if (record !== undefined) {
+            queuedCalls.set(id, entry);
+            queue.push(record);
+          } else {
+            pending.set(id, entry);
+          }
+          /** Ends the call before it was sent or settled, and rejects it with `error`. */
+          const abandon = (error: unknown): void => {
+            forget(id, entry);
+            reject(error);
+          };
+          // The timeout runs from now, even while the call is queued (§9.3).
+          if (timeout > 0) {
+            entry.timer = setTimeout(() => {
+              if (!isOutstanding(id, entry)) return; // The response arrived first.
+              entry.timer = undefined;
+              forget(id, entry);
+              entry.reject(timeoutError(timeout));
+            }, timeout);
+          }
+          /** Watches the signal; returns once the call is settled or safe to send. */
+          const watch = (watched: AbortSignalLike): void => {
+            const onAbort = (): void => {
+              if (!isOutstanding(id, entry)) return; // Settled first.
+              // A once listener: it has removed itself, so only the timer needs clearing.
+              entry.detachAbort = undefined;
+              forget(id, entry);
+              entry.reject(abortedError());
+            };
+            // Detaching is best effort: a structural signal's
+            // removeEventListener may throw, and that must not stop this call
+            // or a later one from settling with its real outcome.
+            const detach = (): void => {
+              try {
+                watched.removeEventListener('abort', onAbort);
+              } catch {
+                // The listener may stay attached; the call is settled either way.
+              }
+            };
+            // Set up cleanup before calling into the signal: registration may
+            // throw, and it may synchronously close the bridge (close() detaches
+            // the listener it finds on the entry).
+            entry.detachAbort = detach;
             try {
-              watched.removeEventListener('abort', onAbort);
-            } catch {
-              // The listener may stay attached; the call is settled either way.
+              watched.addEventListener('abort', onAbort, { once: true });
+            } catch (error) {
+              abandon(error); // Also rolls back any registration that did succeed.
+              return;
+            }
+            // Registration may have closed the bridge; close() has already
+            // rejected this call, so its request must not be sent. close() ran
+            // detach before the listener existed, and a wrapper may register the
+            // listener after calling it, so detach once registration is done.
+            if (!isOutstanding(id, entry)) {
+              detach();
+              return;
+            }
+            // Registration may also have aborted the signal: a wrapper that
+            // aborts its underlying controller just before forwarding
+            // `addEventListener` fires the abort event before the listener
+            // exists, so `onAbort` never runs and the entry is still outstanding.
+            // Re-read `aborted` before sending; a throwing getter cannot have
+            // settled the call, so it rejects it and cleans up instead.
+            let reAborted: boolean;
+            try {
+              reAborted = watched.aborted;
+            } catch (error) {
+              abandon(error);
+              return;
+            }
+            // The `aborted` getter may have side effects of its own: it may
+            // call close() or fire the abort listener, settling the call,
+            // while still returning false. Re-check the entry; a settled call
+            // must not send, so detach and return.
+            if (!isOutstanding(id, entry)) {
+              detach();
+              return;
+            }
+            if (reAborted) {
+              abandon(abortedError());
+              return;
             }
           };
-          // Set up cleanup before calling into the signal: registration may
-          // throw, and it may synchronously close the bridge (close() detaches
-          // the listener it finds on the entry).
-          entry.detachAbort = detach;
-          try {
-            watched.addEventListener('abort', onAbort, { once: true });
-          } catch (error) {
-            abandon(error); // Also rolls back any registration that did succeed.
+          if (signal !== undefined) watch(signal);
+          if (record !== undefined) {
+            // A queued call is sent by the queue, once the bridge is `connected`.
+            // Setup is over: release it, and send the queue if it waited for it.
+            record.settingUp = false;
+            if (state === 'connected' && !flushing && !closed) drainQueue();
             return;
           }
-          // Registration may have closed the bridge; close() has already
-          // rejected this call, so its request must not be sent. close() ran
-          // detach before the listener existed, and a wrapper may register the
-          // listener after calling it, so detach once registration is done.
-          if (!isOutstanding(id, entry)) {
-            detach();
-            return;
-          }
-          // Registration may also have aborted the signal: a wrapper that
-          // aborts its underlying controller just before forwarding
-          // `addEventListener` fires the abort event before the listener
-          // exists, so `onAbort` never runs and the entry is still outstanding.
-          // Re-read `aborted` before sending; a throwing getter cannot have
-          // settled the call, so it rejects it and cleans up instead.
-          let reAborted: boolean;
+          if (pending.get(id) !== entry) return;
           try {
-            reAborted = watched.aborted;
+            transmit(text, id);
           } catch (error) {
             abandon(error);
-            return;
           }
-          // The `aborted` getter may have side effects of its own: it may
-          // call close() or fire the abort listener, settling the call,
-          // while still returning false. Re-check the entry; a settled call
-          // must not send, so detach and return.
-          if (!isOutstanding(id, entry)) {
-            detach();
-            return;
-          }
-          if (reAborted) {
-            abandon(abortedError());
-            return;
-          }
-        };
-        if (signal !== undefined) watch(signal);
-        if (record !== undefined) {
-          // A queued call is sent by the queue, once the bridge is `connected`.
-          // Setup is over: release it, and send the queue if it waited for it.
-          record.settingUp = false;
-          if (state === 'connected' && !flushing && !closed) drainQueue();
-          return;
-        }
-        if (pending.get(id) !== entry) return;
-        try {
-          transmit(text, id);
-        } catch (error) {
-          abandon(error);
-        }
-      });
+        });
+      } catch (error) {
+        return Promise.reject(error);
+      }
     },
 
     on(event: string, listener: EventListener): () => void {
@@ -1304,8 +1285,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       const waiters = connectWaiters.splice(0);
       for (const call of calls) {
         // Nothing may outlive the bridge: no timer, no abort listener.
-        if (call.timer !== undefined) clearTimeout(call.timer);
-        if (call.detachAbort !== undefined) call.detachAbort();
+        release(call);
         call.reject(closedError());
       }
       for (const waiter of waiters) waiter.reject(closedError());
