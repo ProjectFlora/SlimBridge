@@ -19,6 +19,7 @@ interface ShimApi {
     call(method: string, params?: object, options?: { timeout?: number }): Promise<unknown>;
     on(event: string, listener: (data: unknown) => void): () => void;
     close(): void;
+    whenConnected(): Promise<void>;
     readonly state: string;
   };
   BridgeError: new (...args: never[]) => Error & { code: number };
@@ -390,6 +391,43 @@ describe('the page bridge (SlimBridge.bridge)', () => {
     );
     assert.equal((closedError as { code: number }).code, -32002);
     assert.throws(() => bridge.emit('demo.changed'));
+  });
+
+  test('a page creates its own bridge when the platform API appears after injection', async () => {
+    const posted: string[] = [];
+    const sandbox = { setTimeout, clearTimeout } as Record<string, unknown>;
+    const context = vm.createContext(sandbox);
+    const { api } = inject(context);
+    const pageBridge = api.bridge;
+    assert.ok(pageBridge, 'Expected the shim to expose a bridge even without a transport');
+    assert.equal(pageBridge.state, 'unavailable');
+
+    // The host registers its channel only after the shim ran (spec §13.4: the
+    // native side attaches after the JS side starts), and the host's ready
+    // signal reaches no channel, so the shim's bridge stays unavailable.
+    sandbox.webkit = { messageHandlers: { slimbridge: { postMessage: (text: string) => void posted.push(text) } } };
+    assert.equal(pageBridge.state, 'unavailable', 'The shim does not re-detect after injection');
+
+    // The page creates its bridge on the channel that appeared; the native
+    // side answers its hello, so it connects without another slimbridge.ready.
+    const transport = api.detectTransport();
+    assert.equal(transport?.kind, 'webkit');
+    const bridge = api.createBridge({ transport: transport as StubTransport });
+    assert.equal(bridge.state, 'connecting');
+    assert.equal(posted.length, 1, 'The sentinel bridge never sent a hello; this is the first one');
+    const connecting = bridge.whenConnected();
+    const hello = JSON.parse(posted[0] ?? '') as { id: string; method: string };
+    assert.equal(hello.method, 'slimbridge.hello');
+    vm.runInContext(`__slimbridgeReceive(${JSON.stringify(JSON.stringify(helloResult(hello.id)))})`, context);
+    await connecting;
+    assert.equal(bridge.state, 'connected');
+
+    const call = bridge.call('demo.echo');
+    const request = JSON.parse(posted[1] ?? '') as { id: string };
+    vm.runInContext(`__slimbridgeReceive(${JSON.stringify(JSON.stringify({ id: request.id, result: 'ok' }))})`, context);
+    assert.equal(await call, 'ok');
+    assert.equal(pageBridge.state, 'unavailable', 'The shim bridge is unchanged by the new one');
+    bridge.close();
   });
 
   test('is created only by the first shim, when the page has a transport', () => {

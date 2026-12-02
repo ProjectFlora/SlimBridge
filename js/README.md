@@ -390,9 +390,27 @@ already `unavailable`, without the 10-second handshake wait, because no
 native side can answer without a transport (spec §13.5 allows ending the wait
 early in that case). `whenConnected()` and `call` reject at once with -32004,
 events are dropped, and `on`/`handle`/`onStateChange` registrations never
-fire, because there is no channel to receive on. The bridge never reconnects
-by itself: a page whose platform API may appear after injection should create
-its bridge itself, once the API is present.
+fire, because there is no channel to receive on.
+
+The automatic bridge supports one startup order: the platform transport
+present when the shim is injected, that is, the native side registers its
+channel before the shim runs (spec §13.4). The shim detects the transport
+once, at injection, and does not re-detect. If the platform API appears only
+after injection, `bridge` stays `unavailable` and never reconnects by itself:
+without a channel it cannot receive the `slimbridge.ready` that would start
+a new handshake (spec §13.4). A page whose platform API may appear after
+injection creates its bridge itself, once the API is present:
+
+```js
+const transport = SlimBridge.detectTransport();
+if (transport !== undefined) {
+  const bridge = SlimBridge.createBridge({ transport });
+  await bridge.whenConnected(); // resolves once the app is reachable
+}
+```
+
+The native side answers that bridge's hello as it answers any other, so the
+bridge connects even when the native side attached late.
 
 **When the channel is already in use** (for example, a bundled copy of this
 package created a bridge on the default channel before the shim was
