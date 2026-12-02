@@ -1,8 +1,8 @@
 name: Release - js
 
-# Publishes the JS package to npm from release tags. The `js-` prefix
-# separates this package's tags from the tags of the other packages in this
-# repository (Maven, #39, and NuGet, #46).
+# Publishes the JS package to npm from release tags, then creates its GitHub
+# Release. The `js-` prefix separates this package's tags from the tags of the
+# other packages in this repository (Maven, #39, and NuGet, #46).
 
 on:
   push:
@@ -82,3 +82,44 @@ jobs:
       - name: Publish to npm
         working-directory: js
         run: npm publish
+
+  github-release:
+    name: Create the GitHub Release
+    needs: publish
+    runs-on: ubuntu-latest
+    # Only this job can write to the repository, and it runs no package code.
+    permissions:
+      contents: write
+    steps:
+      # Notes are generated from the pull requests merged since the previous
+      # js-v* tag, not since the previous release of any package in this
+      # repository. A version with a pre-release part (such as 0.2.0-beta.1)
+      # becomes a pre-release, and never the latest release.
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#js-v}"
+          # Re-running the workflow, for example after a failed publish, must
+          # not fail here because an earlier attempt created the release.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "The release $TAG already exists"
+            exit 0
+          fi
+
+          previous="$(gh api "repos/$GH_REPO/git/matching-refs/tags/js-v" --jq '.[].ref | sub("^refs/tags/"; "")' \
+            | sort -V | awk -v tag="$TAG" '$0 == tag { print last; exit } { last = $0 }')"
+
+          args=(--verify-tag --title "slimbridge $version (JS)" --generate-notes)
+          if [ -n "$previous" ]; then
+            args+=(--notes-start-tag "$previous")
+          fi
+          case "$version" in
+            *-*) args+=(--prerelease --latest=false) ;;
+            *) args+=(--latest) ;;
+          esac
+
+          notes="npm: https://www.npmjs.com/package/slimbridge/v/$version (with provenance)"
+          gh release create "$TAG" "${args[@]}" --notes "$notes"

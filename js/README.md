@@ -476,6 +476,13 @@ To release a version:
    verifies that the tag matches the version in `package.json`, runs the
    type check, tests, shim check, and build, and publishes through npm
    trusted publishing, with provenance.
+4. Once the package is on npm, the same workflow creates the GitHub Release
+   `slimbridge {version} (JS)` for the tag, with notes generated from the
+   pull requests merged since the previous `js-v*` tag and a link to the
+   version on npm. A version with a pre-release part, such as
+   `0.2.0-beta.1`, becomes a GitHub pre-release. Re-running the workflow
+   skips a release that already exists, so edit its notes on GitHub
+   instead.
 
 The workflow publishes through
 [trusted publishing](https://docs.npmjs.com/trusted-publishers): npm
