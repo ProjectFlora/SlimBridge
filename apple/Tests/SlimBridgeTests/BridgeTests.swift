@@ -110,6 +110,19 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testABridgeErrorWithAnInvalidNumberInDataIsAnInternalError() async throws {
+        let log = KindLog()
+        let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
+        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try bridge.register("math.fail") { () async throws -> JSONValue in
+            throw BridgeError(code: 7, message: "Failed", data: ["detail": [.number("NaN")]])
+        }
+        let reply = try await call(bridge, #"{"id":"js-1","method":"math.fail"}"#)
+        XCTAssertEqual(reply, ["id": "js-1", "error": ["code": -32603, "message": "Internal error"]])
+        XCTAssertEqual(log.kinds, [.handlerError])
+    }
+
+    @MainActor
     func testAnUnencodableResultIsAnInternalError() async throws {
         let log = KindLog()
         let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))

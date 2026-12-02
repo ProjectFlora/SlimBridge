@@ -92,7 +92,7 @@ them at document start.
 |---|---|
 | The handler throws a `BridgeError` | That error object (`code`, `message`, `data`) as is |
 | `params` do not decode into `P` | -32602 `Invalid params`, with `data: { "path": "<coding path>" }` |
-| The handler throws any other error, or the result cannot be encoded | -32603 `Internal error`, without details; the error goes to `onDiagnostic` (`handlerError`) |
+| The handler throws any other error, throws a `BridgeError` whose `data` has a number that is not valid JSON number text, or the result cannot be encoded | -32603 `Internal error`, without details; the error goes to `onDiagnostic` (`handlerError`) |
 | The response is larger than the size limit | -32003 `Message too large` |
 | No handler for the method, or a `slimbridge.*` method | -32601 `Method not found` |
 | A request before the page's handshake completes | -32004 `Not connected` |

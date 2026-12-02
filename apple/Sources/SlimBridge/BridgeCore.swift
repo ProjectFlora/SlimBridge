@@ -86,6 +86,12 @@ final class BridgeCore {
                 let resultText = try await handler(params)
                 return finish(ProtocolRules.successResponse(id: id, resultText: resultText), id: id, isError: false)
             } catch let error as BridgeError {
+                // `data` is written as is, so a number that is not valid JSON
+                // number text would make the whole reply unparsable.
+                guard error.data?.hasValidNumbers ?? true else {
+                    report(.handlerError, "The handler threw a BridgeError whose data has a number that is not valid JSON number text; answered with -32603", error)
+                    return errorResponse(id: id, BridgeError(code: ErrorCode.internalError, message: "Internal error"))
+                }
                 return errorResponse(id: id, error)
             } catch {
                 report(.handlerError, "The handler threw an error; answered with -32603", error)

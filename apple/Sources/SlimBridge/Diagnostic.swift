@@ -26,8 +26,10 @@ public struct Diagnostic: Sendable {
         case unknownResponse
         /// A message came from a frame other than the main frame.
         case notMainFrame
-        /// A handler threw an error other than ``BridgeError``, or its result
-        /// could not be encoded. The page receives -32603 without details.
+        /// A handler threw an error other than ``BridgeError``, threw a
+        /// ``BridgeError`` whose `data` has a number that is not valid JSON
+        /// number text, or its result could not be encoded. The page receives
+        /// -32603 without details.
         case handlerError
         /// A response was larger than the size limit and was replaced with -32003.
         case responseTooLarge
