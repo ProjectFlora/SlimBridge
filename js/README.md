@@ -377,10 +377,12 @@ const photo = await SlimBridge.bridge.call('camera.takePhoto', { quality: 0.8 })
 
 The bridge is created with the default [`createBridge`](#createbridgeoptions-bridge)
 options (10-second handshake wait, 1 MiB message limit, `"js-"` ID prefix)
-and has no `onDiagnostic` hook. A page that needs custom options or
-diagnostics creates its own bridge with the exported functions, on a
-*different* channel (a different `name`): the shim's bridge owns the default
-one, and each native channel serves one bridge at a time.
+and has no `onDiagnostic` hook. To use custom options or diagnostics, create a
+bridge on a separate channel registered by the native side. On Android, set
+`name` to the second channel's name. On WebKit, set both `name` and
+`receiveName`, and have the native side call that separate receive function.
+WebView2 has a single channel. To use custom options there, call
+`SlimBridge.bridge.close()` before creating a replacement on that channel.
 
 **When no transport is found** (a browser outside an app, or an app that has
 not registered its channel yet), the shim still creates `bridge`: it is
