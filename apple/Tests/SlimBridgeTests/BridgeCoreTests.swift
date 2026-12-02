@@ -39,7 +39,7 @@ final class BridgeCoreTests: XCTestCase {
     }
 
     private static func error(_ id: String, _ code: Int32, _ message: String, data: JSONValue? = nil) -> JSONValue {
-        var object: [String: JSONValue] = ["code": .number(String(code)), "message": .string(message)]
+        var object: [JSONValue.Key: JSONValue] = ["code": .number(String(code)), "message": .string(message)]
         if let data { object["data"] = data }
         return ["id": .string(id), "error": .object(object)]
     }
@@ -232,6 +232,21 @@ final class BridgeCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testHelloReadsVersionsByValue() async throws {
+        for versions in ["1.0", "1e0", "10E-1", "0.1e1", "1.000e+0"] {
+            let harness = Harness()
+            let text = #"{"id":"js-1","method":"slimbridge.hello","params":{"versions":["# + versions + "]}}"
+            let reply = try await harness.send(text)
+            XCTAssertEqual(reply, ["id": "js-1", "result": ["version": 1]], versions)
+        }
+        // The same value spelled twice is not unique.
+        let harness = Harness()
+        let reply = try await harness.send(#"{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1,1.0]}}"#)
+        XCTAssertEqual(reply, Self.error(
+            "js-1", -32602, "Invalid params: versions must be a non-empty array of unique positive integers"))
+    }
+
+    @MainActor
     func testAcceptsTheLargestVersion() async throws {
         let harness = Harness()
         let reply = try await harness.send(#"{"id":"js-1","method":"slimbridge.hello","params":{"versions":[2147483647,1]}}"#)
@@ -389,16 +404,19 @@ final class BridgeCoreTests: XCTestCase {
         let valid = [
             #"{"id":"native-1","result":null}"#,
             #"{"id":"native-1","error":{"code":-32603,"message":"Internal error","data":{}}}"#,
+            #"{"id":"native-1","error":{"code":-3.2603e4,"message":"Internal error"}}"#,
         ]
         for text in valid {
             let reply = try await harness.send(text)
             XCTAssertNil(reply, text)
         }
-        XCTAssertEqual(harness.kinds, [.unknownResponse, .unknownResponse])
+        XCTAssertEqual(harness.kinds, [.unknownResponse, .unknownResponse, .unknownResponse])
         let invalid = [
             #"{"id":null,"error":{"code":-32700,"message":"Parse error"}}"#,
             #"{"id":"js-1","result":1,"error":{"code":-32603,"message":"Internal error"}}"#,
             #"{"id":"js-1","error":{"code":1.5,"message":"x"}}"#,
+            #"{"id":"js-1","error":{"code":2147483648,"message":"x"}}"#,
+            #"{"id":"js-1","error":{"code":2.147483648e9,"message":"x"}}"#,
             #"{"id":"js-1","error":{"message":"x"}}"#,
             #"{"id":"js-1","error":{"code":1}}"#,
             #"{"id":"js-1","error":"x"}"#,
@@ -409,7 +427,7 @@ final class BridgeCoreTests: XCTestCase {
             let reply = try await harness.send(text)
             XCTAssertNil(reply, text)
         }
-        XCTAssertEqual(Array(harness.kinds.dropFirst(2)), Array(repeating: .invalidMessage, count: invalid.count))
+        XCTAssertEqual(Array(harness.kinds.dropFirst(3)), Array(repeating: .invalidMessage, count: invalid.count))
     }
 
     // MARK: - Spec examples

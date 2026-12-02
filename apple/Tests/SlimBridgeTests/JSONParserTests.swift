@@ -70,6 +70,34 @@ final class JSONParserTests: XCTestCase {
         XCTAssertNoThrow(try JSONParser.parse(#"{"a":1,"A":2}"#))
     }
 
+    func testCanonicallyEquivalentNamesAreDistinct() throws {
+        // U+00E9 and U+0065 U+0301 are equal as Swift Strings, but distinct
+        // JSON names, as in JavaScript.
+        let value = try JSONParser.parse(#"{"\u00e9":1,"e\u0301":2}"#)
+        guard case .object(let members) = value else { return XCTFail("not an object") }
+        XCTAssertEqual(members.count, 2)
+        XCTAssertEqual(members[JSONValue.Key("\u{E9}")], .number("1"))
+        XCTAssertEqual(members[JSONValue.Key("e\u{301}")], .number("2"))
+        XCTAssertEqual(value.jsonText, "{\"e\u{301}\":2,\"\u{E9}\":1}")
+        XCTAssertThrowsError(try JSONParser.parse(#"{"\u00e9":1,"é":2}"#)) { error in
+            XCTAssertEqual(error as? JSONParseError, .duplicateMember(name: "\u{E9}"))
+        }
+    }
+
+    func testReadsIntegersByValue() {
+        let integers: [(String, Int32)] = [
+            ("1", 1), ("1.0", 1), ("1e0", 1), ("10E-1", 1), ("0.1e1", 1), ("-0", 0), ("0e999999999999", 0),
+            ("2147483647", .max), ("-2147483648", .min), ("-2.147483648e9", .min), ("21474836.47e2", .max),
+        ]
+        for (text, expected) in integers {
+            XCTAssertEqual(JSONValue.exactInt32(text), expected, text)
+        }
+        let others = ["1.5", "2147483648", "-2147483649", "2.147483648e9", "1e-1", "1e999999999999", "1e10", "x", "", "01", "1."]
+        for text in others {
+            XCTAssertNil(JSONValue.exactInt32(text), text)
+        }
+    }
+
     func testLimitsTheDepth() throws {
         let ok = String(repeating: "[", count: JSONParser.maxDepth) + String(repeating: "]", count: JSONParser.maxDepth)
         XCTAssertNoThrow(try JSONParser.parse(ok))

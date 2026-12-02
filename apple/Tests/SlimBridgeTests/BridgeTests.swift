@@ -90,6 +90,26 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testJSONValueParamsAndResultsKeepNumberText() async throws {
+        let bridge = try await connectedBridge()
+        try bridge.register("echo.value") { (p: JSONValue) async throws -> JSONValue in p }
+        let text = #"{"id":"js-1","method":"echo.value","params":{"big":18446744073709551617,"exp":1E+2,"pad":0.80}}"#
+        let reply = await bridge.core.receive(text, isMainFrame: true)
+        XCTAssertEqual(reply, #"{"id":"js-1","result":{"big":18446744073709551617,"exp":1E+2,"pad":0.80}}"#)
+    }
+
+    @MainActor
+    func testAJSONValueResultWithAnInvalidNumberIsAnInternalError() async throws {
+        let log = KindLog()
+        let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
+        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try bridge.register("math.bad") { () async throws -> JSONValue in ["n": .number("NaN")] }
+        let reply = try await call(bridge, #"{"id":"js-1","method":"math.bad"}"#)
+        XCTAssertEqual(reply, ["id": "js-1", "error": ["code": -32603, "message": "Internal error"]])
+        XCTAssertEqual(log.kinds, [.handlerError])
+    }
+
+    @MainActor
     func testAnUnencodableResultIsAnInternalError() async throws {
         let log = KindLog()
         let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))

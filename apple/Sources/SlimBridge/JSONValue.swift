@@ -6,7 +6,9 @@
 ///
 /// Numbers keep the exact text they were written with (`.number("0.80")`),
 /// so that no precision is lost between the wire and the application. Object
-/// members are unordered; ``jsonText`` writes them sorted by name.
+/// members are unordered; ``jsonText`` writes them sorted by name. Member
+/// names are ``Key``s, compared by their exact Unicode scalars as JSON text
+/// and JavaScript compare them.
 ///
 /// `JSONValue` is `Codable`, so a handler can take it as its parameters type
 /// (to read `params` without a fixed shape) and return it as its result. It is
@@ -18,7 +20,7 @@ public enum JSONValue: Sendable, Equatable, Hashable {
     case number(String)
     case string(String)
     case array([JSONValue])
-    case object([String: JSONValue])
+    case object([Key: JSONValue])
 
     /// The JSON text of this value, without insignificant whitespace.
     ///
@@ -48,11 +50,11 @@ public enum JSONValue: Sendable, Equatable, Hashable {
             output += "]"
         case .object(let members):
             output += "{"
-            for (index, name) in members.keys.sorted().enumerated() {
+            for (index, key) in members.keys.sorted().enumerated() {
                 if index > 0 { output += "," }
-                JSONValue.writeString(name, to: &output)
+                JSONValue.writeString(key.name, to: &output)
                 output += ":"
-                members[name]!.write(to: &output)
+                members[key]!.write(to: &output)
             }
             output += "}"
         }
@@ -90,6 +92,128 @@ public enum JSONValue: Sendable, Equatable, Hashable {
     }
 }
 
+// MARK: - Member names
+
+extension JSONValue {
+    /// The name of an object member.
+    ///
+    /// Names are compared by their exact Unicode scalars, as JSON text and
+    /// JavaScript compare them. Swift's `String` comparison would treat
+    /// canonically equivalent names, such as `"\u{E9}"` and `"e\u{301}"`, as
+    /// the same name, although they are distinct members.
+    public struct Key: Hashable, Comparable, Sendable, ExpressibleByStringLiteral, CustomStringConvertible {
+        /// The name, unescaped.
+        public let name: String
+
+        public init(_ name: String) {
+            self.name = name
+        }
+
+        public init(stringLiteral value: String) {
+            name = value
+        }
+
+        public var description: String { name }
+
+        public static func == (lhs: Key, rhs: Key) -> Bool {
+            lhs.name.unicodeScalars.elementsEqual(rhs.name.unicodeScalars)
+        }
+
+        public func hash(into hasher: inout Hasher) {
+            for scalar in name.unicodeScalars {
+                hasher.combine(scalar.value)
+            }
+        }
+
+        /// Orders names by their UTF-16 code units, as JavaScript sorts strings.
+        public static func < (lhs: Key, rhs: Key) -> Bool {
+            lhs.name.utf16.lexicographicallyPrecedes(rhs.name.utf16)
+        }
+    }
+}
+
+// MARK: - Validation
+
+extension JSONValue {
+    /// Whether every number in this value is a valid JSON number text, so
+    /// that ``jsonText`` is valid JSON.
+    var hasValidNumbers: Bool {
+        switch self {
+        case .null, .bool, .string:
+            return true
+        case .number(let text):
+            return JSONParser.isNumber(text)
+        case .array(let elements):
+            return elements.allSatisfy(\.hasValidNumbers)
+        case .object(let members):
+            return members.values.allSatisfy(\.hasValidNumbers)
+        }
+    }
+
+    /// The value of the JSON number `text` as an `Int32`, or `nil` when the
+    /// text is not a JSON number or its value is not an integer in the
+    /// `Int32` range.
+    ///
+    /// The value counts, not the spelling: `1`, `1.0`, `1e0`, and `10E-1` are
+    /// all 1, as `Number.isInteger` sees them in JavaScript.
+    static func exactInt32(_ text: String) -> Int32? {
+        guard JSONParser.isNumber(text) else { return nil }
+        let bytes = Array(text.utf8)
+        var index = 0
+        let isNegative = bytes[0] == UInt8(ascii: "-")
+        if isNegative { index += 1 }
+
+        // The significand's digits (0-9), and how many follow the point.
+        var digits: [UInt8] = []
+        var fractionCount = 0
+        var isInFraction = false
+        while index < bytes.count {
+            let byte = bytes[index]
+            if byte == UInt8(ascii: "e") || byte == UInt8(ascii: "E") { break }
+            if byte == UInt8(ascii: ".") {
+                isInFraction = true
+            } else {
+                digits.append(byte - UInt8(ascii: "0"))
+                if isInFraction { fractionCount += 1 }
+            }
+            index += 1
+        }
+
+        // The exponent, capped: any larger one is out of range anyway.
+        var exponent = 0
+        if index < bytes.count {
+            index += 1 // e
+            var isExponentNegative = false
+            if bytes[index] == UInt8(ascii: "+") {
+                index += 1
+            } else if bytes[index] == UInt8(ascii: "-") {
+                isExponentNegative = true
+                index += 1
+            }
+            while index < bytes.count {
+                exponent = min(exponent * 10 + Int(bytes[index] - UInt8(ascii: "0")), 100_000_000)
+                index += 1
+            }
+            if isExponentNegative { exponent = -exponent }
+        }
+
+        // value = significant digits × 10^scale
+        guard let first = digits.firstIndex(where: { $0 != 0 }),
+              let last = digits.lastIndex(where: { $0 != 0 }) else { return 0 }
+        let scale = exponent - fractionCount + (digits.count - 1 - last)
+        let significant = digits[first...last]
+        guard scale >= 0, significant.count + scale <= 10 else { return nil }
+        var magnitude: Int64 = 0
+        for digit in significant {
+            magnitude = magnitude * 10 + Int64(digit)
+        }
+        for _ in 0..<scale {
+            magnitude *= 10
+        }
+        return Int32(exactly: isNegative ? -magnitude : magnitude)
+    }
+}
+
 // MARK: - Literals
 
 extension JSONValue: ExpressibleByBooleanLiteral {
@@ -114,7 +238,7 @@ extension JSONValue: ExpressibleByArrayLiteral {
 
 extension JSONValue: ExpressibleByDictionaryLiteral {
     /// Creates an object. A name given twice keeps the last value.
-    public init(dictionaryLiteral elements: (String, JSONValue)...) {
+    public init(dictionaryLiteral elements: (Key, JSONValue)...) {
         self = .object(Dictionary(elements, uniquingKeysWith: { _, last in last }))
     }
 }
@@ -139,7 +263,7 @@ extension JSONValue: Codable {
         } else if let value = try? container.decode([JSONValue].self) {
             self = .array(value)
         } else if let value = try? container.decode([String: JSONValue].self) {
-            self = .object(value)
+            self = .object(Dictionary(value.map { (Key($0.key), $0.value) }, uniquingKeysWith: { first, _ in first }))
         } else {
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Not a JSON value")
         }
@@ -172,7 +296,11 @@ extension JSONValue: Codable {
         case .array(let elements):
             try container.encode(elements)
         case .object(let members):
-            try container.encode(members)
+            // Encoders key members by `String`, so they keep one of two
+            // canonically equivalent names. The bridge writes `JSONValue`
+            // results with `jsonText` instead, which keeps both.
+            let byName = Dictionary(members.map { ($0.key.name, $0.value) }, uniquingKeysWith: { first, _ in first })
+            try container.encode(byName)
         }
     }
 }

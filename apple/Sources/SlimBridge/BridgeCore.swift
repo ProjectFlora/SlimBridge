@@ -145,7 +145,7 @@ final class BridgeCore {
         return .drop
     }
 
-    private func processRequest(_ message: [String: JSONValue], hasOtherKinds: Bool, isMainFrame: Bool) -> Outcome {
+    private func processRequest(_ message: [JSONValue.Key: JSONValue], hasOtherKinds: Bool, isMainFrame: Bool) -> Outcome {
         guard case .string(let id)? = message["id"], ProtocolRules.isValidId(id) else {
             report(.missingId, "Dropped a request without a valid id")
             return .drop
@@ -222,7 +222,7 @@ final class BridgeCore {
         var versions = Set<Int>()
         for element in elements {
             guard case .number(let text) = element,
-                  let version = Int32(text), version >= 1,
+                  let version = JSONValue.exactInt32(text), version >= 1,
                   versions.insert(Int(version)).inserted else { return nil }
         }
         return versions
@@ -235,7 +235,7 @@ final class BridgeCore {
             data: ["versions": .array(versions.map { .number(String($0)) })])
     }
 
-    private func processEvent(_ message: [String: JSONValue], hasOtherKinds: Bool) {
+    private func processEvent(_ message: [JSONValue.Key: JSONValue], hasOtherKinds: Bool) {
         guard !hasOtherKinds, !message.keys.contains("id"),
               case .string(let name)? = message["event"], ProtocolRules.isValidName(name) else {
             report(.invalidMessage, "Dropped an invalid event")
@@ -252,7 +252,7 @@ final class BridgeCore {
         // reach the application: dropped silently (spec §6).
     }
 
-    private func processResponse(_ message: [String: JSONValue]) {
+    private func processResponse(_ message: [JSONValue.Key: JSONValue]) {
         guard case .string(let id)? = message["id"], ProtocolRules.isValidId(id) else {
             report(.invalidMessage, "Dropped a response without a valid id")
             return
@@ -263,7 +263,7 @@ final class BridgeCore {
         }
         if let error = message["error"] {
             guard case .object(let object) = error,
-                  case .number(let code)? = object["code"], Int32(code) != nil,
+                  case .number(let code)? = object["code"], JSONValue.exactInt32(code) != nil,
                   case .string(_)? = object["message"] else {
                 report(.invalidMessage, "Dropped a response with an invalid error object")
                 return

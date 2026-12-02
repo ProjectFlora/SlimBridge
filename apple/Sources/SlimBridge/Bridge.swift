@@ -247,7 +247,13 @@ public final class Bridge {
 enum HandlerCoding {
     static func decode<P: Decodable>(_ type: P.Type, from params: JSONValue?) throws -> P {
         // An absent `params` is the same as `{}` (spec §4).
-        let text = (params ?? .object([:])).jsonText
+        let value = params ?? .object([:])
+        // A `JSONValue` handler gets the parsed value as is: decoding it
+        // would turn its numbers into Int64, UInt64, or Double.
+        if let value = value as? P {
+            return value
+        }
+        let text = value.jsonText
         do {
             return try JSONDecoder().decode(P.self, from: Data(text.utf8))
         } catch let error as DecodingError {
@@ -256,6 +262,15 @@ enum HandlerCoding {
     }
 
     static func encode<R: Encodable>(_ value: R) throws -> String {
+        // A `JSONValue` result is written as is: encoding it would round
+        // numbers that Int64, UInt64, and Double cannot hold exactly.
+        if let value = value as? JSONValue {
+            guard value.hasValidNumbers else {
+                throw EncodingError.invalidValue(value, EncodingError.Context(
+                    codingPath: [], debugDescription: "The result has a number that is not valid JSON number text"))
+            }
+            return value.jsonText
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         return String(decoding: try encoder.encode(value), as: UTF8.self)

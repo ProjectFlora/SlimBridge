@@ -10,7 +10,8 @@
 enum JSONParseError: Error, Equatable {
     /// The text is not valid JSON. `offset` is the UTF-8 byte offset.
     case syntax(offset: Int, reason: String)
-    /// An object has two members with this name (compared after unescaping).
+    /// An object has two members with this name (compared after unescaping,
+    /// by exact Unicode scalars).
     case duplicateMember(name: String)
     /// Arrays and objects are nested deeper than ``JSONParser/maxDepth``.
     case tooDeep
@@ -28,6 +29,13 @@ struct JSONParser {
 
     private init(_ text: String) {
         bytes = Array(text.utf8)
+    }
+
+    /// Whether `text` is exactly one JSON number, without whitespace.
+    static func isNumber(_ text: String) -> Bool {
+        var parser = JSONParser(text)
+        guard (try? parser.parseNumber()) != nil else { return false }
+        return parser.index == parser.bytes.count
     }
 
     /// Parses `text`, which must hold exactly one JSON value, with optional
@@ -67,7 +75,7 @@ struct JSONParser {
     private mutating func parseObject() throws -> JSONValue {
         try enter()
         index += 1 // {
-        var members: [String: JSONValue] = [:]
+        var members: [JSONValue.Key: JSONValue] = [:]
         skipWhitespace()
         if peek(UInt8(ascii: "}")) {
             index += 1
@@ -82,7 +90,9 @@ struct JSONParser {
             index += 1
             skipWhitespace()
             let value = try parseValue()
-            if members.updateValue(value, forKey: name) != nil {
+            // Compared by exact Unicode scalars (see `JSONValue.Key`), so that
+            // canonically equivalent but distinct names are not duplicates.
+            if members.updateValue(value, forKey: JSONValue.Key(name)) != nil {
                 throw JSONParseError.duplicateMember(name: name)
             }
             skipWhitespace()

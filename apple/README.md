@@ -82,6 +82,7 @@ them at document start.
     right overload is chosen.
   - Handlers run off the main actor.
   - `JSONValue` can be used as `P` or `R` to read or return JSON of any shape.
+    It is passed and written as is, so its numbers keep their exact text.
 - `unregister(_:)`: removes a handler. Later requests get -32601.
 - `attach(to:)`: a `WKWebViewConfiguration` or a `WKWebView`.
 
@@ -115,7 +116,10 @@ contain secrets. Use codes outside -32768...-32000 for application errors
   itself only resets its own handshake: its next requests get -32004 until
   it sends a new hello.
 - Messages are parsed by a strict JSON parser that detects duplicate member
-  names at any depth (spec §2) and limits nesting to 512 levels.
+  names at any depth (spec §2), comparing names by their exact Unicode
+  scalars as JavaScript does, and limits nesting to 512 levels.
+- Integer fields (hello `versions`, error `code`) are read by value, as
+  `Number.isInteger` does: `1.0` and `1e0` are the integer 1.
 
 ## Development
 
