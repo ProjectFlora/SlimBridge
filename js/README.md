@@ -8,10 +8,10 @@ runtime dependencies.
 Status: the core is in place — calls, events, JS handlers that native code
 can call, request correlation, the platform transports with their detection,
 timeouts and cancellation, and the JS side of the [handshake](#handshake) —
-and is also built into an [injectable shim](#injectable-shim) for the native
-packages. Still to come: starting the bridge automatically from the shim
-([#28](https://github.com/ProjectFlora/SlimBridge/issues/28)) and npm
-publishing ([#11](https://github.com/ProjectFlora/SlimBridge/issues/11)).
+and is also built into an [injectable shim](#injectable-shim) that starts
+the page's bridge automatically ([#28](https://github.com/ProjectFlora/SlimBridge/issues/28)).
+Still to come: npm publishing
+([#11](https://github.com/ProjectFlora/SlimBridge/issues/11)).
 
 Supported protocol versions: **1** (spec §13.2). They are exported as
 `PROTOCOL_VERSIONS` and built into the shim.
@@ -53,6 +53,11 @@ bridge.handle('page.getScrollPosition', () => ({ x: window.scrollX, y: window.sc
 // Send an event to native code.
 bridge.emit('page.visibilityChanged', { visible: true });
 ```
+
+If your app injects the [shim](#injectable-shim) instead of bundling the
+package, there is no import to write: the shim creates the page's bridge on
+injection, so use `SlimBridge.bridge` directly (see
+[The page's bridge](#the-pages-bridge)).
 
 ## API
 
@@ -338,13 +343,15 @@ bundles it into `dist/slimbridge.js`: a single IIFE with no `import`,
 naming the package version and the supported protocol versions. The build
 fails if the shim is over its size budget (`SHIM_SIZE_BUDGET` in
 [`scripts/shim-build.ts`](scripts/shim-build.ts), 24 KiB). #27 raised it from
-16 KiB: the shim measured 19,508 bytes with the handshake, and the rest is
-headroom for #28 and later work.
+16 KiB: the shim measured 19,508 bytes with the handshake, and the rest was
+headroom for #28 and later work. #28 measured 21,244 bytes with the
+automatic bridge, within the budget, so it was kept.
 
 The shim defines a read-only `globalThis.SlimBridge`:
 
 | Member | Same as |
 |---|---|
+| `bridge` | The page's bridge, created by the shim on injection. See [The page's bridge](#the-pages-bridge) |
 | `createBridge` | [`createBridge`](#createbridgeoptions-bridge) |
 | `BridgeError` | [`BridgeError`](#bridgeerror) |
 | `ErrorCode` | [`ErrorCode`](#errorcode) |
@@ -355,10 +362,66 @@ The shim defines a read-only `globalThis.SlimBridge`:
 | `detectTransport` | [`detectTransport`](#detecttransportoptions-platformtransport--undefined) |
 | `createWebKitTransport`, `createAndroidTransport`, `createWebView2Transport` | The [built-in transports](#built-in-transports) |
 
+### The page's bridge
+
+On injection, the shim detects the platform transport (in the order WebKit,
+Android, WebView2) and creates the page's bridge on it, exposed as
+`SlimBridge.bridge`. It starts the [handshake](#handshake) at once, as the
+spec requires of the JS side on initialization (spec §13.4), so a page needs
+no bootstrap code:
+
+```js
+await SlimBridge.bridge.whenConnected(); // resolves once the app is reachable
+const photo = await SlimBridge.bridge.call('camera.takePhoto', { quality: 0.8 });
+```
+
+The bridge is created with the default [`createBridge`](#createbridgeoptions-bridge)
+options (10-second handshake wait, 1 MiB message limit, `"js-"` ID prefix)
+and has no `onDiagnostic` hook. To use custom options or diagnostics, create a
+bridge on a separate channel registered by the native side. On Android, set
+`name` to the second channel's name. On WebKit, set both `name` and
+`receiveName`, and have the native side call that separate receive function.
+WebView2 has a single channel. To use custom options there, call
+`SlimBridge.bridge.close()` before creating a replacement on that channel.
+
+**When no transport is found** (a browser outside an app, or an app that has
+not registered its channel yet), the shim still creates `bridge`: it is
+already `unavailable`, without the 10-second handshake wait, because no
+native side can answer without a transport (spec §13.5 allows ending the wait
+early in that case). `whenConnected()` and `call` reject at once with -32004,
+events are dropped, and `on`/`handle`/`onStateChange` registrations never
+fire, because there is no channel to receive on.
+
+The automatic bridge supports one startup order: the platform transport
+present when the shim is injected, that is, the native side registers its
+channel before the shim runs (spec §13.4). The shim detects the transport
+once, at injection, and does not re-detect. If the platform API appears only
+after injection, `bridge` stays `unavailable` and never reconnects by itself:
+without a channel it cannot receive the `slimbridge.ready` that would start
+a new handshake (spec §13.4). A page whose platform API may appear after
+injection creates its bridge itself, once the API is present:
+
+```js
+const transport = SlimBridge.detectTransport();
+if (transport !== undefined) {
+  const bridge = SlimBridge.createBridge({ transport });
+  await bridge.whenConnected(); // resolves once the app is reachable
+}
+```
+
+The native side answers that bridge's hello as it answers any other, so the
+bridge connects even when the native side attached late.
+
+**When the channel is already in use** (for example, a bundled copy of this
+package created a bridge on the default channel before the shim was
+injected), the shim defines the API with `bridge` as `undefined` and logs a
+console error instead of throwing. The page keeps the other copy's bridge;
+the exported `createBridge` and transports remain available for a different
+channel.
+
 If `SlimBridge` is already defined (for example, the shim was injected
-twice), the shim leaves it as it is. A page in an app creates its bridge with
-`SlimBridge.createBridge({ transport: SlimBridge.detectTransport() })`, after
-checking that `detectTransport()` found a transport.
+twice), the shim leaves it as it is, bridge included: the first shim's bridge
+keeps the channel, and a second injection starts no bridge of its own.
 
 The same build copies the shim into each native package. The copies are
 committed, and are listed in `SHIM_COPIES` in
