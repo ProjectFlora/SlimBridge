@@ -81,7 +81,10 @@ public final class Bridge {
     /// answered with -32602 (Invalid params). The result is encoded as the
     /// response's `result`. Throw a ``BridgeError`` to answer with it; any
     /// other error is answered with -32603 (Internal error), without details,
-    /// and reported to ``Options/onDiagnostic``.
+    /// and reported to ``Options/onDiagnostic``. Any error thrown while
+    /// decoding the params, including one from a custom `init(from:)`, is
+    /// answered with -32602; any error thrown while encoding the result,
+    /// including a ``BridgeError``, is answered with -32603.
     ///
     /// The handler runs off the main actor; hop to it yourself when needed.
     ///
@@ -258,6 +261,11 @@ enum HandlerCoding {
             return try JSONDecoder().decode(P.self, from: Data(text.utf8))
         } catch let error as DecodingError {
             throw ProtocolRules.invalidParams(error)
+        } catch {
+            // A custom `init(from:)` rejected the params with its own error
+            // (a `BridgeError` included): the handler never ran, so this is
+            // still -32602, without a coding path.
+            throw BridgeError(code: ErrorCode.invalidParams, message: "Invalid params")
         }
     }
 
@@ -273,8 +281,20 @@ enum HandlerCoding {
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
-        return String(decoding: try encoder.encode(value), as: UTF8.self)
+        do {
+            return String(decoding: try encoder.encode(value), as: UTF8.self)
+        } catch {
+            // Wrapped so that a `BridgeError` thrown by a custom
+            // `encode(to:)` is not sent as the handler's error: the core
+            // answers -32603.
+            throw ResultEncodingError(underlying: error)
+        }
     }
+}
+
+/// A handler's result could not be encoded. The core answers -32603.
+struct ResultEncodingError: Error {
+    let underlying: any Error
 }
 
 /// Receives the page's messages on the `slimbridge` channel and replies.

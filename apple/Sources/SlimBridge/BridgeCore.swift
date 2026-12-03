@@ -93,6 +93,9 @@ final class BridgeCore {
                     return errorResponse(id: id, BridgeError(code: ErrorCode.internalError, message: "Internal error"))
                 }
                 return errorResponse(id: id, error)
+            } catch let error as ResultEncodingError {
+                report(.handlerError, "The handler's result could not be encoded; answered with -32603", error.underlying)
+                return errorResponse(id: id, BridgeError(code: ErrorCode.internalError, message: "Internal error"))
             } catch {
                 report(.handlerError, "The handler threw an error; answered with -32603", error)
                 return errorResponse(id: id, BridgeError(code: ErrorCode.internalError, message: "Internal error"))

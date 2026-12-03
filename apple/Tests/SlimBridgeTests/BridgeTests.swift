@@ -133,6 +133,55 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(log.kinds, [.handlerError])
     }
 
+    struct ValidatedParams: Decodable, Sendable {
+        struct OutOfRange: Error {}
+        var quality: Int
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            quality = try container.decode(Int.self, forKey: .quality)
+            switch quality {
+            case ..<0: throw OutOfRange()
+            case 101...: throw BridgeError(code: 7, message: "Too high")
+            default: break
+            }
+        }
+
+        private enum CodingKeys: String, CodingKey { case quality }
+    }
+
+    struct ThrowingResult: Encodable, Sendable {
+        func encode(to encoder: any Encoder) throws {
+            throw BridgeError(code: 7, message: "Not encodable")
+        }
+    }
+
+    @MainActor
+    func testACustomDecodingErrorIsInvalidParams() async throws {
+        let log = KindLog()
+        let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
+        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try bridge.register("image.save") { (p: ValidatedParams) async throws -> Int in p.quality }
+        let ok = try await call(bridge, #"{"id":"js-1","method":"image.save","params":{"quality":50}}"#)
+        XCTAssertEqual(ok, ["id": "js-1", "result": 50])
+        let custom = try await call(bridge, #"{"id":"js-2","method":"image.save","params":{"quality":-1}}"#)
+        XCTAssertEqual(custom, ["id": "js-2", "error": ["code": -32602, "message": "Invalid params"]])
+        let bridgeError = try await call(bridge, #"{"id":"js-3","method":"image.save","params":{"quality":200}}"#)
+        XCTAssertEqual(bridgeError, ["id": "js-3", "error": ["code": -32602, "message": "Invalid params"]])
+        XCTAssertEqual(log.kinds, [])
+    }
+
+    @MainActor
+    func testABridgeErrorFromEncodingTheResultIsAnInternalError() async throws {
+        let log = KindLog()
+        let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
+        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try bridge.register("app.result") { () async throws -> ThrowingResult in ThrowingResult() }
+        let reply = try await call(bridge, #"{"id":"js-1","method":"app.result"}"#)
+        XCTAssertEqual(reply, ["id": "js-1", "error": ["code": -32603, "message": "Internal error"]])
+        XCTAssertEqual(log.kinds, [.handlerError])
+    }
+
     func testProtocolVersions() {
         XCTAssertEqual(Bridge.protocolVersions, [1])
         XCTAssertEqual(Bridge.defaultMaxMessageSize, 1_048_576)
