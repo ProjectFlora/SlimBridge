@@ -26,22 +26,30 @@ public enum AllowedOrigins: Sendable, Equatable {
 struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
     /// The scheme, in lowercase.
     let scheme: String
-    /// The host, in lowercase; an IPv6 address without brackets.
+    /// The host, in lowercase; an IPv6 address without brackets, in the form
+    /// the URL Standard serializes it (`::1`, not `0:0:0:0:0:0:0:1`).
     let host: String
     /// The port, or `nil` for the scheme's default port.
     let port: Int?
 
     /// Creates an origin from its parts, as `WKSecurityOrigin` reports them.
     ///
-    /// Returns `nil` for an opaque origin (an empty scheme or host) and for a
-    /// port outside 0...65535. A port of 0, or the scheme's default port, is
-    /// stored as `nil`.
+    /// Returns `nil` for an opaque origin (an empty scheme or host), for a
+    /// host with `:` that is not a valid IPv6 address, and for a port outside
+    /// 0...65535. A port of 0, or the scheme's default port, is stored as
+    /// `nil`.
     init?(scheme: String, host: String, port: Int) {
         var host = host
         if host.hasPrefix("["), host.hasSuffix("]"), host.count >= 2 {
             host = String(host.dropFirst().dropLast())
         }
         guard !scheme.isEmpty, !host.isEmpty, (0...65535).contains(port) else { return nil }
+        if host.contains(":") {
+            // The same IPv6 address can be written in many ways; compare the
+            // one form WebKit reports.
+            guard let address = Self.serializedIPv6(host) else { return nil }
+            host = address
+        }
         let scheme = scheme.lowercased()
         self.scheme = scheme
         self.host = host.lowercased()
@@ -140,6 +148,138 @@ struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
         default:
             return false
         }
+    }
+
+    /// Parses `text` as an IPv6 address without brackets and serializes it
+    /// as the URL Standard does: lowercase hexadecimal pieces without leading
+    /// zeros, the first longest run of two or more zero pieces written `::`,
+    /// and an embedded IPv4 address written as two pieces. Returns `nil` if
+    /// `text` is not a valid IPv6 address.
+    ///
+    /// This follows the URL Standard's IPv6 parser, which WebKit implements.
+    static func serializedIPv6(_ text: String) -> String? {
+        let input = Array(text.utf8)
+        let colon = UInt8(ascii: ":"), dot = UInt8(ascii: ".")
+        var address = [UInt16](repeating: 0, count: 8)
+        var pieceIndex = 0
+        var compress: Int?
+        var pointer = 0
+
+        if input.first == colon {
+            guard input.count >= 2, input[1] == colon else { return nil }
+            pointer = 2
+            pieceIndex = 1
+            compress = pieceIndex
+        }
+        while pointer < input.count {
+            guard pieceIndex < 8 else { return nil }
+            if input[pointer] == colon {
+                guard compress == nil else { return nil }
+                pointer += 1
+                pieceIndex += 1
+                compress = pieceIndex
+                continue
+            }
+            var value: UInt16 = 0
+            var length = 0
+            while length < 4, pointer < input.count, let digit = hexValue(input[pointer]) {
+                value = value * 0x10 + digit
+                pointer += 1
+                length += 1
+            }
+            if pointer < input.count, input[pointer] == dot {
+                // An embedded IPv4 address fills the last two pieces.
+                guard length > 0, pieceIndex <= 6 else { return nil }
+                pointer -= length
+                var numbersSeen = 0
+                while pointer < input.count {
+                    if numbersSeen > 0 {
+                        guard input[pointer] == dot, numbersSeen < 4 else { return nil }
+                        pointer += 1
+                    }
+                    guard pointer < input.count, let first = decimalValue(input[pointer]) else { return nil }
+                    var number = first
+                    pointer += 1
+                    while pointer < input.count, let digit = decimalValue(input[pointer]) {
+                        // No leading zeros, and at most 255.
+                        guard number != 0 else { return nil }
+                        number = number * 10 + digit
+                        guard number <= 255 else { return nil }
+                        pointer += 1
+                    }
+                    address[pieceIndex] = address[pieceIndex] * 0x100 + number
+                    numbersSeen += 1
+                    if numbersSeen == 2 || numbersSeen == 4 { pieceIndex += 1 }
+                }
+                guard numbersSeen == 4 else { return nil }
+                break
+            } else if pointer < input.count, input[pointer] == colon {
+                pointer += 1
+                guard pointer < input.count else { return nil }
+            } else if pointer < input.count {
+                return nil
+            }
+            address[pieceIndex] = value
+            pieceIndex += 1
+        }
+
+        if let compress {
+            var swaps = pieceIndex - compress
+            pieceIndex = 7
+            while pieceIndex != 0, swaps > 0 {
+                address.swapAt(pieceIndex, compress + swaps - 1)
+                pieceIndex -= 1
+                swaps -= 1
+            }
+        } else if pieceIndex != 8 {
+            return nil
+        }
+
+        // Find the first longest run of two or more zero pieces.
+        var compressed: Int?
+        var longest = 1
+        var index = 0
+        while index < 8 {
+            guard address[index] == 0 else {
+                index += 1
+                continue
+            }
+            var end = index
+            while end < 8, address[end] == 0 { end += 1 }
+            if end - index > longest {
+                compressed = index
+                longest = end - index
+            }
+            index = end
+        }
+
+        var output = ""
+        var piece = 0
+        while piece < 8 {
+            if piece == compressed {
+                output += piece == 0 ? "::" : ":"
+                piece += longest
+                continue
+            }
+            output += String(address[piece], radix: 16)
+            if piece != 7 { output += ":" }
+            piece += 1
+        }
+        return output
+    }
+
+    private static func hexValue(_ byte: UInt8) -> UInt16? {
+        switch byte {
+        case UInt8(ascii: "0")...UInt8(ascii: "9"): return UInt16(byte - UInt8(ascii: "0"))
+        case UInt8(ascii: "a")...UInt8(ascii: "f"): return UInt16(byte - UInt8(ascii: "a") + 10)
+        case UInt8(ascii: "A")...UInt8(ascii: "F"): return UInt16(byte - UInt8(ascii: "A") + 10)
+        default: return nil
+        }
+    }
+
+    private static func decimalValue(_ byte: UInt8) -> UInt16? {
+        guard byte >= UInt8(ascii: "0"), byte <= UInt8(ascii: "9") else { return nil }
+        return UInt16(byte - UInt8(ascii: "0"))
     }
 
     private static let defaultPorts: [String: Int] = ["http": 80, "https": 443, "ws": 80, "wss": 443]

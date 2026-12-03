@@ -30,6 +30,34 @@ final class OriginTests: XCTestCase {
         XCTAssertNil(WebOrigin(parsing: "https://bücher.example"))
     }
 
+    func testCanonicalizesIPv6Hosts() {
+        // WebKit serializes IPv6 hosts as the URL Standard does, so an entry
+        // written another way must still match.
+        XCTAssertEqual(WebOrigin(parsing: "http://[0:0:0:0:0:0:0:1]:8080")?.description, "http://[::1]:8080")
+        XCTAssertEqual(WebOrigin(parsing: "https://[2001:DB8:0000:0:1:0:0:1]")?.description, "https://[2001:db8::1:0:0:1]")
+        XCTAssertEqual(WebOrigin(parsing: "https://[::ffff:192.168.0.1]")?.description, "https://[::ffff:c0a8:1]")
+
+        let rule = try? OriginRule(.origins(["http://[0:0:0:0:0:0:0:1]:8080"]))
+        XCTAssertEqual(rule?.allows(WebOrigin(scheme: "http", host: "[::1]", port: 8080)), true)
+        XCTAssertEqual(rule?.allows(WebOrigin(scheme: "http", host: "::1", port: 8080)), true)
+        XCTAssertEqual(rule?.allows(WebOrigin(scheme: "http", host: "::2", port: 8080)), false)
+
+        for (text, expected) in [
+            ("::", "::"), ("::1", "::1"), ("1::", "1::"), ("1:0:0:0:0:0:0:0", "1::"),
+            ("1:0:0:2:0:0:0:3", "1:0:0:2::3"), ("1:0:0:2:0:0:3:4", "1::2:0:0:3:4"),
+            ("1:0:2:3:4:5:6:7", "1:0:2:3:4:5:6:7"), ("0001:02:003:4:5:6:7:8", "1:2:3:4:5:6:7:8"),
+            ("::0.0.0.1", "::1"), ("1:2:3:4:5:6:1.2.3.4", "1:2:3:4:5:6:102:304"),
+        ] {
+            XCTAssertEqual(WebOrigin.serializedIPv6(text), expected, text)
+        }
+        for text in [
+            ":", ":1", "1:", "1::2::3", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7::8",
+            "12345::", "::1.2.3", "::1.2.3.4.5", "::1.2.3.256", "::01.2.3.4", "1:2:3:4:5:6:7:1.2.3.4", "::1.2.3.4:5",
+        ] {
+            XCTAssertNil(WebOrigin.serializedIPv6(text), text)
+        }
+    }
+
     func testRejectsEntriesThatAreNotOrigins() {
         for text in [
             "", "app.example", "https://", "https://app.example/path", "https://app.example?q=1",
@@ -39,6 +67,8 @@ final class OriginTests: XCTestCase {
             "https://app.example:", "https://app.example:65536", "https://app.example:99999999999999999999",
             "https://app.example:-1", "https://app.example:+443", "https://app.example:44a",
             "https://app.example:%34%34%33", "http://[::1]:", "http://[::1]:99999999999999999999",
+            // Invalid IPv6 addresses.
+            "http://[1::2::3]", "http://[1:2:3]",
             // Percent-encoded hosts.
             "https://app%2Eexample", "https://%61pp.example",
         ] {
