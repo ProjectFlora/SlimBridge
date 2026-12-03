@@ -29,6 +29,9 @@ final class BridgeCore {
     let maxMessageSize: Int
     private let onDiagnostic: (@MainActor (Diagnostic) -> Void)?
     private var handlers: [String: Handler] = [:]
+    /// The origin allowlist of each module. A module without one is not
+    /// callable from any origin.
+    private var allowedOrigins: [String: OriginRule] = [:]
     private var page = PageState()
 
     init(maxMessageSize: Int, onDiagnostic: (@MainActor (Diagnostic) -> Void)?) {
@@ -56,6 +59,24 @@ final class BridgeCore {
         handlers.removeValue(forKey: method) != nil
     }
 
+    // MARK: - Origins
+
+    /// Replaces the origin allowlist of `module`.
+    ///
+    /// - Throws: ``BridgeRegistrationError`` when the module name is not
+    ///   valid, is `slimbridge`, or an origin is not valid. Nothing changes then.
+    func setAllowedOrigins(_ allowed: AllowedOrigins, forModule module: String) throws {
+        guard ProtocolRules.isValidModuleName(module) else { throw BridgeRegistrationError.invalidModule(module) }
+        guard module + "." != ProtocolRules.reservedPrefix else { throw BridgeRegistrationError.reservedName(module) }
+        allowedOrigins[module] = try OriginRule(allowed)
+    }
+
+    /// Removes the origin allowlist of `module`: no origin may call it.
+    @discardableResult
+    func removeAllowedOrigins(forModule module: String) -> Bool {
+        allowedOrigins.removeValue(forKey: module) != nil
+    }
+
     // MARK: - Pages
 
     /// Starts a new page: its handshake is not complete (spec §13.4).
@@ -75,8 +96,10 @@ final class BridgeCore {
     /// - Parameters:
     ///   - body: the message as WebKit delivers it; only a `String` is valid.
     ///   - isMainFrame: whether it came from the main frame.
-    func receive(_ body: Any?, isMainFrame: Bool) async -> String? {
-        switch process(body, isMainFrame: isMainFrame) {
+    ///   - origin: the security origin of the frame it came from, or `nil`
+    ///     for an opaque origin.
+    func receive(_ body: Any?, isMainFrame: Bool, origin: WebOrigin?) async -> String? {
+        switch process(body, isMainFrame: isMainFrame, origin: origin) {
         case .drop:
             return nil
         case .reply(let text):
@@ -104,7 +127,7 @@ final class BridgeCore {
     }
 
     /// Applies the rows of spec §11, in order, to one message.
-    private func process(_ body: Any?, isMainFrame: Bool) -> Outcome {
+    private func process(_ body: Any?, isMainFrame: Bool, origin: WebOrigin?) -> Outcome {
         guard let text = body as? String else {
             report(.invalidMessage, "Dropped a message that is not a string")
             return .drop
@@ -136,7 +159,8 @@ final class BridgeCore {
         let hasResponseMember = message.keys.contains("result") || message.keys.contains("error")
 
         if hasRequestMember {
-            return processRequest(message, hasOtherKinds: hasEventMember || hasResponseMember, isMainFrame: isMainFrame)
+            return processRequest(
+                message, hasOtherKinds: hasEventMember || hasResponseMember, isMainFrame: isMainFrame, origin: origin)
         }
         if !isMainFrame {
             report(.notMainFrame, "Dropped a message from a frame other than the main frame")
@@ -154,7 +178,9 @@ final class BridgeCore {
         return .drop
     }
 
-    private func processRequest(_ message: [JSONValue.Key: JSONValue], hasOtherKinds: Bool, isMainFrame: Bool) -> Outcome {
+    private func processRequest(
+        _ message: [JSONValue.Key: JSONValue], hasOtherKinds: Bool, isMainFrame: Bool, origin: WebOrigin?
+    ) -> Outcome {
         guard case .string(let id)? = message["id"], ProtocolRules.isValidId(id) else {
             report(.missingId, "Dropped a request without a valid id")
             return .drop
@@ -174,10 +200,15 @@ final class BridgeCore {
                     code: ErrorCode.invalidParams, message: "Invalid params: params must be an object")))
             }
         }
-        // The origin check comes before any method lookup (spec §9.2), hello included.
-        if let denied = accessCheck(isMainFrame: isMainFrame) {
-            return .reply(errorResponse(id: id, denied))
+        // Only the main frame is served, whatever its origin: the page's
+        // handshake state belongs to the main frame. Checked before any
+        // method lookup (spec §9.2), hello included.
+        guard isMainFrame else {
+            report(.notMainFrame, "Answered a request from a frame other than the main frame with -32000")
+            return .reply(errorResponse(id: id, BridgeError(
+                code: ErrorCode.originNotAllowed, message: "Origin not allowed: only the main frame may use the bridge")))
         }
+        // The `slimbridge` module is not subject to the allowlist (spec §13.3).
         if method == "slimbridge.hello" {
             return .reply(hello(id: id, params: params))
         }
@@ -185,21 +216,21 @@ final class BridgeCore {
             return .reply(errorResponse(id: id, BridgeError(
                 code: ErrorCode.notConnected, message: "Not connected: the handshake is not complete")))
         }
-        guard !method.hasPrefix(ProtocolRules.reservedPrefix), let handler = handlers[method] else {
+        let isReserved = method.hasPrefix(ProtocolRules.reservedPrefix)
+        let module = String(ProtocolRules.module(of: method))
+        // The origin check comes before the method lookup (spec §9.2, §11),
+        // so that a disallowed origin cannot learn which methods exist.
+        if !isReserved, !(allowedOrigins[module]?.allows(origin) ?? false) {
+            let originText = origin?.description ?? "null"
+            report(.originNotAllowed, "Answered a request for \(method) from \(originText) with -32000: the origin is not allowed for the module \(module)")
+            return .reply(errorResponse(id: id, BridgeError(
+                code: ErrorCode.originNotAllowed, message: "Origin not allowed: \(originText)")))
+        }
+        guard !isReserved, let handler = handlers[method] else {
             return .reply(errorResponse(id: id, BridgeError(
                 code: ErrorCode.methodNotFound, message: "Method not found: \(method)")))
         }
         return .dispatch(id: id, handler: handler, params: params)
-    }
-
-    /// Decides whether a request may reach a method. Until the per-module
-    /// origin allowlist (#15) replaces it, only the main frame is served.
-    private func accessCheck(isMainFrame: Bool) -> BridgeError? {
-        guard isMainFrame else {
-            report(.notMainFrame, "Answered a request from a frame other than the main frame with -32000")
-            return BridgeError(code: ErrorCode.originNotAllowed, message: "Origin not allowed: only the main frame may use the bridge")
-        }
-        return nil
     }
 
     /// Answers `slimbridge.hello` (spec §13.3, §13.4).

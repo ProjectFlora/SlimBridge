@@ -18,9 +18,6 @@ Not yet available:
 - The bridge and its web view keep each other alive (a retain cycle through
   `WKUserContentController`), and there is no `detach()` yet
   ([#14](https://github.com/ProjectFlora/SlimBridge/issues/14)).
-- No per-module origin allowlist: only the main frame may use the bridge, and
-  requests from other frames are answered with -32000 (Origin not allowed)
-  ([#15](https://github.com/ProjectFlora/SlimBridge/issues/15)).
 - No public native → JS API (events and calls into the page)
   ([#16](https://github.com/ProjectFlora/SlimBridge/issues/16)). Events that
   the page sends to the native side are dropped, as events with no listener.
@@ -42,6 +39,9 @@ struct DeviceInfo: Encodable { var model: String }
 let bridge = Bridge(options: .init(onDiagnostic: { print("SlimBridge:", $0.kind, $0.message) }))
 try bridge.register("math.add") { (p: AddParams) async throws -> Int in p.a + p.b }
 try bridge.register("device.getInfo") { () async throws -> DeviceInfo in DeviceInfo(model: "x") }
+// Nothing is callable until its module allows the page's origin.
+try bridge.setAllowedOrigins(.origins(["https://app.example"]), forModule: "math")
+try bridge.setAllowedOrigins(.origins(["https://app.example"]), forModule: "device")
 
 let configuration = WKWebViewConfiguration()
 bridge.attach(to: configuration)          // before creating the web view
@@ -84,7 +84,61 @@ them at document start.
   - `JSONValue` can be used as `P` or `R` to read or return JSON of any shape.
     It is passed and written as is, so its numbers keep their exact text.
 - `unregister(_:)`: removes a handler. Later requests get -32601.
+- `setAllowedOrigins(_:forModule:)`: sets which origins may call a module's
+  methods (see [Origins and frames](#origins-and-frames)). `.origins([...])`
+  lists exact origins; `.anyOrigin` allows every origin. It replaces the
+  module's previous allowlist. It throws `BridgeRegistrationError` for a
+  module name that is not one lowerCamelCase segment (`invalidModule`), for
+  `slimbridge` (`reservedName`), or for an entry that is not an origin
+  (`invalidOrigin`); the allowlist does not change then.
+- `removeAllowedOrigins(forModule:)`: removes a module's allowlist, so that
+  no origin may call it.
 - `attach(to:)`: a `WKWebViewConfiguration` or a `WKWebView`.
+
+### Origins and frames
+
+The bridge is closed by default. A request reaches a handler only when all of
+the following hold:
+
+- It comes from the **main frame**. Requests from subframes are refused
+  whatever their origin, the main frame's own origin included: the shim runs
+  in the main frame only, and the handshake state belongs to the page.
+- The main frame's **origin** (`WKScriptMessage.frameInfo.securityOrigin`)
+  is on the allowlist of the method's **module**, the first segment of its
+  name (`math` for `math.add`).
+  - A module without an allowlist, or with an empty one, is not callable from
+    any origin.
+  - Entries are exact origins, written `scheme://host` or
+    `scheme://host:port` (a trailing `/` is accepted). There are no
+    wildcards: `https://app.example` does not allow `http://app.example`,
+    `https://www.app.example`, or `https://app.example:8443`. Scheme and host
+    are compared in lowercase, and the scheme's default port (80 for `http`,
+    443 for `https`) may be written or left out. Custom schemes served by a
+    `WKURLSchemeHandler` (such as `app://local`) work the same way: WebKit
+    reports their hosts in lowercase too, so a page at `app://Local/` has
+    the origin `app://local`. A page whose URL has an explicit `:0` port
+    (such as `app://local:0/`, or a `blob:app://local:0/…` URL it
+    creates) is a different origin, which no entry matches. Give
+    internationalized host names in their ASCII (`xn--`) form. IP addresses
+    are compared in the form WebKit reports them, so `http://127.1` matches
+    `http://127.0.0.1` and `http://[0:0:0:0:0:0:0:1]` matches `http://[::1]`.
+  - Opaque origins (a page loaded with `loadHTMLString(_:baseURL: nil)`,
+    `about:blank`, `data:`, `file:`, sandboxed frames) match no entry. They
+    are reported as `null`.
+  - `.anyOrigin` opts a module out of the check: any origin, opaque ones
+    included, may call it. Use it only for modules that are safe to expose
+    to any web content, never for modules that handle credentials or tokens.
+
+A refused request is answered with -32000 (`Origin not allowed: <origin>`, or
+`Origin not allowed: only the main frame may use the bridge`) and reported to
+`onDiagnostic` (`originNotAllowed` or `notMainFrame`). The handler never runs.
+The check comes before the method lookup, so a refused page gets -32000 for
+methods that do not exist too, and cannot learn which ones do.
+
+The handshake (`slimbridge.hello`) is not subject to allowlists: the main
+frame of any origin connects, and then gets -32000 for each module that does
+not allow it. A request before the handshake completes gets -32004, whatever
+its origin.
 
 ### Errors
 
@@ -96,7 +150,8 @@ them at document start.
 | The response is larger than the size limit | -32003 `Message too large` |
 | No handler for the method, or a `slimbridge.*` method | -32601 `Method not found` |
 | A request before the page's handshake completes | -32004 `Not connected` |
-| A request from a frame other than the main frame | -32000 `Origin not allowed` |
+| A request from a frame other than the main frame | -32000 `Origin not allowed: only the main frame may use the bridge` |
+| A request for a module whose allowlist does not include the main frame's origin, or that has no allowlist | -32000 `Origin not allowed: <origin>` (`null` for an opaque origin) |
 
 `BridgeError.message` and `data` reach the web content, so they must not
 contain secrets. Use codes outside -32768...-32000 for application errors
