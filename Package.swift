@@ -9,9 +9,9 @@ import PackageDescription
 // `.iOS`). See "Supported platforms" in README.md for the rationale
 // (issue #12).
 //
-// The target is a placeholder (one source file) so the package resolves;
-// the WKWebView-based bridge core replaces it in a later milestone
-// (issue #13, area:apple).
+// The `SlimBridge` target is the WKWebView adapter (issue #13); its tests
+// live under `apple/Tests/` and include a WKWebView-backed integration test
+// that runs on macOS.
 let package = Package(
     name: "SlimBridge",
     platforms: [
@@ -30,6 +30,11 @@ let package = Package(
             path: "apple/Sources/SlimBridge",
             // The injectable JS shim, generated from js/ (npm run build:shim).
             resources: [.copy("Resources/slimbridge.js")]
+        ),
+        .testTarget(
+            name: "SlimBridgeTests",
+            dependencies: ["SlimBridge"],
+            path: "apple/Tests/SlimBridgeTests"
         ),
     ]
 )

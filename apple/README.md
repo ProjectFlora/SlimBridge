@@ -9,9 +9,128 @@ sources live here. The minimum supported OS versions are iOS/iPadOS 18 and
 macOS 15; see [Supported platforms](../README.md#supported-platforms) for the
 rationale.
 
-The current source tree is a placeholder so the SwiftPM target is non-empty;
-the WKWebView-based bridge core replaces it in a later milestone (issue #13,
-`area:apple`).
+## Status
+
+The bridge core works for JS → native calls: the page calls methods that the
+app registers in Swift, following [the protocol spec](../spec/protocol.md).
+Not yet available:
+
+- The bridge and its web view keep each other alive (a retain cycle through
+  `WKUserContentController`), and there is no `detach()` yet
+  ([#14](https://github.com/ProjectFlora/SlimBridge/issues/14)).
+- No per-module origin allowlist: only the main frame may use the bridge, and
+  requests from other frames are answered with -32000 (Origin not allowed)
+  ([#15](https://github.com/ProjectFlora/SlimBridge/issues/15)).
+- No public native → JS API (events and calls into the page)
+  ([#16](https://github.com/ProjectFlora/SlimBridge/issues/16)). Events that
+  the page sends to the native side are dropped, as events with no listener.
+
+## Protocol versions
+
+This package supports SlimBridge protocol version **1** (`Bridge.protocolVersions`
+is `[1]`). See [Protocol versions and package versions](../spec/protocol.md#132-protocol-versions-and-package-versions).
+
+## Usage
+
+```swift
+import SlimBridge
+import WebKit
+
+struct AddParams: Decodable { var a: Int; var b: Int }
+struct DeviceInfo: Encodable { var model: String }
+
+let bridge = Bridge(options: .init(onDiagnostic: { print("SlimBridge:", $0.kind, $0.message) }))
+try bridge.register("math.add") { (p: AddParams) async throws -> Int in p.a + p.b }
+try bridge.register("device.getInfo") { () async throws -> DeviceInfo in DeviceInfo(model: "x") }
+
+let configuration = WKWebViewConfiguration()
+bridge.attach(to: configuration)          // before creating the web view
+let webView = WKWebView(frame: .zero, configuration: configuration)
+```
+
+In the page:
+
+```js
+const sum = await SlimBridge.bridge.call('math.add', { a: 1, b: 2 }); // 3
+```
+
+`attach(to: webView)` attaches to a web view that already exists: the page
+already loaded gets the shim and the ready signal at once, and later pages get
+them at document start.
+
+### API
+
+- `Bridge(options:)`, on the main actor. One bridge serves one web view, and
+  is attached once.
+  - `maxMessageSize`: the size limit in UTF-8 bytes, at least 1 MiB (the
+    default). Use the same limit on the page's bridge.
+  - `injectsShim`: `true` (the default) injects the JS shim into every page.
+    Set it to `false` for pages that bundle the `slimbridge` npm package.
+  - `onDiagnostic`: receives protocol problems (`Diagnostic`, with a `kind`,
+    a `message`, and the underlying `error`). Nothing reported there reaches
+    the page.
+- `register(_:handler:)`: registers the handler for a method name
+  (`module.member`, lowerCamelCase segments, at most 128 characters). It
+  throws `BridgeRegistrationError` for an invalid name, a name in the reserved
+  `slimbridge` module, or a name that already has a handler. Overloads:
+  - `(P) async throws -> R`: `params` are decoded into `P: Decodable`, and the
+    result is encoded from `R: Encodable`.
+  - `(P) async throws -> Void`, `() async throws -> R`, and
+    `() async throws -> Void`. A handler that returns nothing answers `null`.
+    Handlers that take no parameters ignore any `params` sent.
+  - Give the closure's parameter and return types, as above, so that the
+    right overload is chosen.
+  - Handlers run off the main actor.
+  - `JSONValue` can be used as `P` or `R` to read or return JSON of any shape.
+    It is passed and written as is, so its numbers keep their exact text.
+- `unregister(_:)`: removes a handler. Later requests get -32601.
+- `attach(to:)`: a `WKWebViewConfiguration` or a `WKWebView`.
+
+### Errors
+
+| What happens | The page receives |
+|---|---|
+| The handler throws a `BridgeError` | That error object (`code`, `message`, `data`) as is |
+| `params` do not decode into `P`, or an object in them has two names that are the same Swift `String` (such as `"\ud800"` and `"\ufffd"`, or `"\u00e9"` and `"e\u0301"`), which `JSONDecoder` would merge | -32602 `Invalid params`, with `data: { "path": "<coding path>" }` (for two such names, the path of the later one in UTF-16 order). A `JSONValue` handler gets both members |
+| The handler throws any other error, throws a `BridgeError` whose `data` has a number that is not valid JSON number text, or the result cannot be encoded | -32603 `Internal error`, without details; the error goes to `onDiagnostic` (`handlerError`) |
+| The response is larger than the size limit | -32003 `Message too large` |
+| No handler for the method, or a `slimbridge.*` method | -32601 `Method not found` |
+| A request before the page's handshake completes | -32004 `Not connected` |
+| A request from a frame other than the main frame | -32000 `Origin not allowed` |
+
+`BridgeError.message` and `data` reach the web content, so they must not
+contain secrets. Use codes outside -32768...-32000 for application errors
+(positive codes are recommended); `ErrorCode` lists the reserved ones.
+
+### How it works
+
+- JS → native: the shim's bridge posts each message to the `slimbridge`
+  script message handler (`WKScriptMessageHandlerWithReply`, page content
+  world). A request is answered with the text of its response as the reply.
+  Every other message gets no reply.
+- Native → JS: the adapter calls `window.__slimbridgeReceive(text)` with
+  `callAsyncJavaScript`, passing the message as an argument.
+- Pages: a script injected at document start, before the shim, posts to the
+  `__slimbridgePage` handler. The adapter then starts the page's handshake
+  state and sends `slimbridge.ready`. A page that posts to `__slimbridgePage`
+  itself only resets its own handshake: its next requests get -32004 until
+  it sends a new hello.
+- Messages are parsed by a strict JSON parser that detects duplicate member
+  names at any depth (spec §2), comparing names by their exact Unicode
+  scalars as JavaScript does, and limits nesting to 512 levels.
+- Integer fields (hello `versions`, error `code`) are read by value, as
+  `Number.isInteger` does: `1.0` and `1e0` are the integer 1.
+
+## Development
+
+```sh
+swift build
+swift test                                                       # macOS
+xcodebuild build -scheme SlimBridge -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+```
+
+`swift test` runs the unit tests and a WKWebView-backed integration test
+(macOS only). CI runs all three commands on macOS.
 
 ## JS shim
 
