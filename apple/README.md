@@ -115,7 +115,9 @@ the following hold:
     are compared in lowercase, and the scheme's default port (80 for `http`,
     443 for `https`) may be written or left out. Custom schemes served by a
     `WKURLSchemeHandler` (such as `app://local`) work the same way. Give
-    internationalized host names in their ASCII (`xn--`) form.
+    internationalized host names in their ASCII (`xn--`) form. IP addresses
+    are compared in the form WebKit reports them, so `http://127.1` matches
+    `http://127.0.0.1` and `http://[0:0:0:0:0:0:0:1]` matches `http://[::1]`.
   - Opaque origins (a page loaded with `loadHTMLString(_:baseURL: nil)`,
     `about:blank`, `data:`, `file:`, sandboxed frames) match no entry. They
     are reported as `null`.

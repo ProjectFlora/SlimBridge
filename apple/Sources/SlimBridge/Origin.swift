@@ -26,8 +26,9 @@ public enum AllowedOrigins: Sendable, Equatable {
 struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
     /// The scheme, in lowercase.
     let scheme: String
-    /// The host, in lowercase; an IPv6 address without brackets, in the form
-    /// the URL Standard serializes it (`::1`, not `0:0:0:0:0:0:0:1`).
+    /// The host, in lowercase; an IP address in the form the URL Standard
+    /// serializes it (`127.0.0.1`, not `127.1`; `::1` without brackets, not
+    /// `0:0:0:0:0:0:0:1`).
     let host: String
     /// The port, or `nil` for the scheme's default port.
     let port: Int?
@@ -35,7 +36,9 @@ struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
     /// Creates an origin from its parts, as `WKSecurityOrigin` reports them.
     ///
     /// Returns `nil` for an opaque origin (an empty scheme or host), for a
-    /// host with `:` that is not a valid IPv6 address, and for a port outside
+    /// host with `:` that is not a valid IPv6 address, for a host of a
+    /// special scheme (`http`, `https`, `ws`, `wss`, `ftp`, `file`) that ends
+    /// in a number but is not a valid IPv4 address, and for a port outside
     /// 0...65535. A port of 0, or the scheme's default port, is stored as
     /// `nil`.
     init?(scheme: String, host: String, port: Int) {
@@ -44,13 +47,19 @@ struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
             host = String(host.dropFirst().dropLast())
         }
         guard !scheme.isEmpty, !host.isEmpty, (0...65535).contains(port) else { return nil }
+        let scheme = scheme.lowercased()
         if host.contains(":") {
             // The same IPv6 address can be written in many ways; compare the
             // one form WebKit reports.
             guard let address = Self.serializedIPv6(host) else { return nil }
             host = address
+        } else if Self.specialSchemes.contains(scheme), Self.endsInANumber(host) {
+            // So can an IPv4 address (`127.1`, `0x7f.0.0.1`, `0177.0.0.1`),
+            // in the host of a special scheme. Other schemes have opaque
+            // hosts, which WebKit keeps as written.
+            guard let address = Self.serializedIPv4(host) else { return nil }
+            host = address
         }
-        let scheme = scheme.lowercased()
         self.scheme = scheme
         self.host = host.lowercased()
         self.port = port == 0 || port == Self.defaultPorts[scheme] ? nil : port
@@ -268,6 +277,75 @@ struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
         return output
     }
 
+    /// Whether the host `text` ends in a number, so that the URL Standard
+    /// parses it as an IPv4 address: its last label (a trailing `.` aside)
+    /// is decimal digits, or a number that ``ipv4Number(_:)`` accepts, such
+    /// as `0x7f`.
+    private static func endsInANumber(_ text: String) -> Bool {
+        var parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.last?.isEmpty == true {
+            guard parts.count > 1 else { return false }
+            parts.removeLast()
+        }
+        guard let last = parts.last else { return false }
+        if !last.isEmpty, last.utf8.allSatisfy({ decimalValue($0) != nil }) { return true }
+        return ipv4Number(last) != nil
+    }
+
+    /// Parses `text` as an IPv4 address and serializes it as the URL
+    /// Standard does: four decimal numbers in 0...255 joined by `.`. Returns
+    /// `nil` if `text` is not a valid IPv4 address.
+    ///
+    /// This follows the URL Standard's IPv4 parser, which WebKit implements:
+    /// one to four parts (a trailing `.` aside), each decimal, octal (a
+    /// leading `0`), or hexadecimal (`0x`); every part but the last at most
+    /// 255, and the last filling the remaining bytes, so `127.1` is
+    /// `127.0.0.1`.
+    static func serializedIPv4(_ text: String) -> String? {
+        var parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.last?.isEmpty == true, parts.count > 1 { parts.removeLast() }
+        guard parts.count <= 4 else { return nil }
+        var numbers: [UInt64] = []
+        for part in parts {
+            guard let number = ipv4Number(part) else { return nil }
+            numbers.append(number)
+        }
+        guard let last = numbers.popLast(),
+              numbers.allSatisfy({ $0 <= 255 }),
+              last < UInt64(1) << (8 * (4 - numbers.count)) else {
+            return nil
+        }
+        var address = last
+        for (counter, number) in numbers.enumerated() {
+            address += number << (8 * (3 - counter))
+        }
+        return [24, 16, 8, 0].map { String((address >> $0) & 0xff) }.joined(separator: ".")
+    }
+
+    /// Parses one part of an IPv4 address: decimal, octal after a leading
+    /// `0`, or hexadecimal after `0x` or `0X` (`0x` alone is 0). Returns `nil`
+    /// for an empty part or a digit outside the radix. Values too large for
+    /// any IPv4 address are returned as `1 << 33`, so they never overflow.
+    private static func ipv4Number(_ part: Substring) -> UInt64? {
+        var input = Array(part.utf8)[...]
+        guard !input.isEmpty else { return nil }
+        var radix: UInt64 = 10
+        if input.count >= 2, input[input.startIndex] == UInt8(ascii: "0"),
+           input[input.startIndex + 1] == UInt8(ascii: "x") || input[input.startIndex + 1] == UInt8(ascii: "X") {
+            input = input.dropFirst(2)
+            radix = 16
+        } else if input.count >= 2, input[input.startIndex] == UInt8(ascii: "0") {
+            input = input.dropFirst()
+            radix = 8
+        }
+        var value: UInt64 = 0
+        for byte in input {
+            guard let digit = hexValue(byte).map({ UInt64($0) }), digit < radix else { return nil }
+            value = min(value * radix + digit, 1 << 33)
+        }
+        return value
+    }
+
     private static func hexValue(_ byte: UInt8) -> UInt16? {
         switch byte {
         case UInt8(ascii: "0")...UInt8(ascii: "9"): return UInt16(byte - UInt8(ascii: "0"))
@@ -283,6 +361,10 @@ struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
     }
 
     private static let defaultPorts: [String: Int] = ["http": 80, "https": 443, "ws": 80, "wss": 443]
+
+    /// The URL Standard's special schemes, whose hosts are domains or IP
+    /// addresses rather than opaque text.
+    private static let specialSchemes: Set<String> = ["ftp", "file", "http", "https", "ws", "wss"]
 }
 
 /// The allowlist of one module, with its origins parsed.

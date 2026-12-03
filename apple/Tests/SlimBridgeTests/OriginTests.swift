@@ -58,6 +58,37 @@ final class OriginTests: XCTestCase {
         }
     }
 
+    func testCanonicalizesIPv4Hosts() {
+        // WebKit parses the host of a special scheme that ends in a number as
+        // an IPv4 address and reports it in dotted decimal, so an entry
+        // written another way must still match.
+        XCTAssertEqual(WebOrigin(parsing: "http://127.1:3000")?.description, "http://127.0.0.1:3000")
+        XCTAssertEqual(WebOrigin(parsing: "http://0x7F.0.0.1")?.description, "http://127.0.0.1")
+        XCTAssertEqual(WebOrigin(parsing: "https://0177.0.0.1/")?.description, "https://127.0.0.1")
+        XCTAssertEqual(WebOrigin(parsing: "ws://2130706433")?.description, "ws://127.0.0.1")
+        // Other schemes have opaque hosts, which WebKit keeps as written.
+        XCTAssertEqual(WebOrigin(parsing: "slimbridge-test://127.1")?.description, "slimbridge-test://127.1")
+
+        let rule = try? OriginRule(.origins(["http://127.1:3000"]))
+        XCTAssertEqual(rule?.allows(WebOrigin(scheme: "http", host: "127.0.0.1", port: 3000)), true)
+        XCTAssertEqual(rule?.allows(WebOrigin(scheme: "http", host: "127.0.0.2", port: 3000)), false)
+
+        for (text, expected) in [
+            ("1.2.3.4", "1.2.3.4"), ("127.1", "127.0.0.1"), ("127.0.1", "127.0.0.1"),
+            ("192.168.257", "192.168.1.1"), ("2130706433", "127.0.0.1"), ("0x7F000001", "127.0.0.1"),
+            ("0x7f.1", "127.0.0.1"), ("0177.0.0.1", "127.0.0.1"), ("010.0x10.0", "8.16.0.0"),
+            ("127.0.0.1.", "127.0.0.1"), ("0x", "0.0.0.0"), ("0", "0.0.0.0"), ("255.255.255.255", "255.255.255.255"),
+        ] {
+            XCTAssertEqual(WebOrigin.serializedIPv4(text), expected, text)
+        }
+        for text in [
+            "", ".", "1..2", "1.2.3.4.5", "256.0.0.1", "1.2.3.256", "1.2.65536", "4294967296",
+            "99999999999999999999999", "09.1.1.1", "0x1g", "app.123", "1.2.3.4..",
+        ] {
+            XCTAssertNil(WebOrigin.serializedIPv4(text), text)
+        }
+    }
+
     func testRejectsEntriesThatAreNotOrigins() {
         for text in [
             "", "app.example", "https://", "https://app.example/path", "https://app.example?q=1",
@@ -69,6 +100,9 @@ final class OriginTests: XCTestCase {
             "https://app.example:%34%34%33", "http://[::1]:", "http://[::1]:99999999999999999999",
             // Invalid IPv6 addresses.
             "http://[1::2::3]", "http://[1:2:3]",
+            // Hosts of special schemes that end in a number but are not
+            // valid IPv4 addresses.
+            "http://256.0.0.1", "http://1.2.3.4.5", "https://app.123", "https://09.0.0.1",
             // Percent-encoded hosts.
             "https://app%2Eexample", "https://%61pp.example",
         ] {
