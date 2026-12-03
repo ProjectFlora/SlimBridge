@@ -143,6 +143,18 @@ struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
         return (String(host), port)
     }
 
+    /// Whether the origin of a page at `url` has an explicit `:0` port. A
+    /// `blob:` URL carries the origin that created it in its inner URL
+    /// (`blob:slimbridge-test://app:0/<uuid>`), so its port is read there.
+    static func hasExplicitZeroPort(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        if url.scheme?.lowercased() == "blob" {
+            let inner = url.absoluteString.drop(while: { $0 != ":" }).dropFirst()
+            return URL(string: String(inner))?.port == 0
+        }
+        return url.port == 0
+    }
+
     /// The origin as text: `scheme://host` or `scheme://host:port`.
     var description: String {
         let hostText = host.contains(":") ? "[\(host)]" : host

@@ -43,6 +43,14 @@ final class OriginTests: XCTestCase {
             WebOrigin(scheme: "https", host: "app.example", port: 443, explicitZeroPort: true),
             WebOrigin(parsing: "https://app.example"))
 
+        XCTAssertTrue(WebOrigin.hasExplicitZeroPort(URL(string: "slimbridge-test://app:0/")))
+        XCTAssertTrue(WebOrigin.hasExplicitZeroPort(URL(string: "blob:slimbridge-test://app:0/1234")))
+        XCTAssertFalse(WebOrigin.hasExplicitZeroPort(URL(string: "slimbridge-test://app/")))
+        XCTAssertFalse(WebOrigin.hasExplicitZeroPort(URL(string: "blob:slimbridge-test://app/1234")))
+        XCTAssertFalse(WebOrigin.hasExplicitZeroPort(URL(string: "https://app.example:8443/")))
+        XCTAssertFalse(WebOrigin.hasExplicitZeroPort(URL(string: "about:blank")))
+        XCTAssertFalse(WebOrigin.hasExplicitZeroPort(nil))
+
         let rule = try? OriginRule(.origins(["slimbridge-test://app"]))
         XCTAssertEqual(rule?.allows(explicit), false)
         XCTAssertEqual(try? OriginRule(.anyOrigin).allows(explicit), true)

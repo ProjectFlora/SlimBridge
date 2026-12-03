@@ -275,6 +275,17 @@ final class WebViewIntegrationTests: XCTestCase {
         // `.anyOrigin` still allows it.
         let failed = try await callFromPage("app.fail", in: webView)
         XCTAssertEqual(failed, ["error": ["code": 1001, "message": "Failed on purpose", "data": ["reason": "test"]]])
+
+        // A blob URL the page creates inherits its origin, and the port is
+        // only in the blob URL's inner URL.
+        try await navigate(webView) {
+            $0.evaluateJavaScript(
+                "location.href = URL.createObjectURL(new Blob([document.documentElement.outerHTML], { type: 'text/html' }))",
+                completionHandler: nil)
+        }
+        XCTAssertEqual(webView.url?.scheme, "blob")
+        let fromBlob = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
+        XCTAssertEqual(fromBlob, ["error": ["code": -32000, "message": "Origin not allowed: slimbridge-test://app:0"]])
         withExtendedLifetime(handler) {}
     }
 
