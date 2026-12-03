@@ -175,6 +175,29 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(log.kinds, [.handlerError])
     }
 
+    struct Wrapped: Encodable, Sendable {
+        var value: JSONValue
+    }
+
+    @MainActor
+    func testNestedJSONValueNamesThatMergeAsSwiftStringsAreAnInternalError() async throws {
+        // `JSONEncoder` keys members by `String`, so it would keep only one
+        // member of each pair: answer with an error instead of losing one.
+        let log = KindLog()
+        let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
+        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try bridge.register("wrap.value") { (p: JSONValue) async throws -> Wrapped in Wrapped(value: p) }
+        let canonical = try await call(bridge, #"{"id":"js-1","method":"wrap.value","params":{"é":1,"é":2}}"#)
+        XCTAssertEqual(canonical, ["id": "js-1", "error": ["code": -32603, "message": "Internal error"]])
+        let surrogate = try await call(bridge, #"{"id":"js-2","method":"wrap.value","params":{"\ud800":1,"�":2}}"#)
+        XCTAssertEqual(surrogate, ["id": "js-2", "error": ["code": -32603, "message": "Internal error"]])
+        XCTAssertEqual(log.kinds, [.handlerError, .handlerError])
+
+        // Distinct names still encode.
+        let plain = try await call(bridge, #"{"id":"js-3","method":"wrap.value","params":{"a":1,"b":2}}"#)
+        XCTAssertEqual(plain, ["id": "js-3", "result": ["value": ["a": 1, "b": 2]]])
+    }
+
     struct ValidatedParams: Decodable, Sendable {
         struct OutOfRange: Error {}
         var quality: Int

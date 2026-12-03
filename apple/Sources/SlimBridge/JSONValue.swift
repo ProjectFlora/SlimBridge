@@ -354,11 +354,23 @@ extension JSONValue: Codable {
         case .array(let elements):
             try container.encode(elements)
         case .object(let members):
-            // Encoders key members by `String`, so they keep one of two
+            // Encoders key members by `String`, which cannot keep both of two
             // canonically equivalent names, or of two names that differ only
-            // in a lone surrogate. The bridge writes `JSONValue` results with
-            // `jsonText` instead, which keeps both.
-            let byName = Dictionary(members.map { ($0.key.name, $0.value) }, uniquingKeysWith: { first, _ in first })
+            // in a lone surrogate. Rather than drop a member, fail. The bridge
+            // writes `JSONValue` results with `jsonText` instead, which keeps
+            // both; this path is for a `JSONValue` inside another `Encodable`.
+            var byName: [String: JSONValue] = [:]
+            for (key, value) in members {
+                if byName.updateValue(value, forKey: key.name) != nil {
+                    throw EncodingError.invalidValue(
+                        key.name,
+                        EncodingError.Context(
+                            codingPath: encoder.codingPath,
+                            debugDescription: "Two member names are the same Swift String: \(key.name)"
+                        )
+                    )
+                }
+            }
             try container.encode(byName)
         }
     }
