@@ -20,17 +20,28 @@ final class BridgeTests: XCTestCase {
         var kinds: [Diagnostic.Kind] = []
     }
 
+    /// The origin of the test page; every module the tests use allows it.
+    private static let origin = WebOrigin(parsing: "https://example.com")
+
+    @MainActor
+    private func allowTestModules(_ bridge: Bridge) throws {
+        for module in ["app", "device", "echo", "image", "map", "math", "wrap"] {
+            try bridge.setAllowedOrigins(.origins(["https://example.com"]), forModule: module)
+        }
+    }
+
     @MainActor
     private func connectedBridge() async throws -> Bridge {
         let bridge = Bridge()
-        let reply = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try allowTestModules(bridge)
+        let reply = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
         XCTAssertEqual(reply, #"{"id":"js-0","result":{"version":1}}"#)
         return bridge
     }
 
     @MainActor
     private func call(_ bridge: Bridge, _ text: String) async throws -> JSONValue? {
-        guard let reply = await bridge.core.receive(text, isMainFrame: true) else { return nil }
+        guard let reply = await bridge.core.receive(text, isMainFrame: true, origin: Self.origin) else { return nil }
         return try JSONParser.parse(reply)
     }
 
@@ -46,7 +57,7 @@ final class BridgeTests: XCTestCase {
     func testEncodesStructsWithoutEscapingSlashes() async throws {
         let bridge = try await connectedBridge()
         try bridge.register("device.getInfo") { () async throws -> Info in Info(name: "x", path: "a/b") }
-        let reply = await bridge.core.receive(#"{"id":"js-1","method":"device.getInfo","params":{"ignored":1}}"#, isMainFrame: true)
+        let reply = await bridge.core.receive(#"{"id":"js-1","method":"device.getInfo","params":{"ignored":1}}"#, isMainFrame: true, origin: Self.origin)
         XCTAssertEqual(reply.map { $0.contains(#"a\/b"#) }, false)
         XCTAssertEqual(try reply.map { try JSONParser.parse($0) }, ["id": "js-1", "result": ["name": "x", "path": "a/b"]])
     }
@@ -94,7 +105,7 @@ final class BridgeTests: XCTestCase {
         let bridge = try await connectedBridge()
         try bridge.register("echo.value") { (p: JSONValue) async throws -> JSONValue in p }
         let text = #"{"id":"js-1","method":"echo.value","params":{"big":18446744073709551617,"exp":1E+2,"pad":0.80}}"#
-        let reply = await bridge.core.receive(text, isMainFrame: true)
+        let reply = await bridge.core.receive(text, isMainFrame: true, origin: Self.origin)
         XCTAssertEqual(reply, #"{"id":"js-1","result":{"big":18446744073709551617,"exp":1E+2,"pad":0.80}}"#)
     }
 
@@ -105,7 +116,7 @@ final class BridgeTests: XCTestCase {
         // lone surrogate goes back to the page as an escape.
         let bridge = try await connectedBridge()
         try bridge.register("echo.value") { (p: JSONValue) async throws -> JSONValue in p }
-        let echo = await bridge.core.receive(#"{"id":"js-1","method":"echo.value","params":{"\ud800":1,"\ufffd":2}}"#, isMainFrame: true)
+        let echo = await bridge.core.receive(#"{"id":"js-1","method":"echo.value","params":{"\ud800":1,"\ufffd":2}}"#, isMainFrame: true, origin: Self.origin)
         XCTAssertEqual(echo, "{\"id\":\"js-1\",\"result\":{\"\\ud800\":1,\"\u{FFFD}\":2}}")
 
         // A typed handler still decodes params that have such a name.
@@ -136,7 +147,7 @@ final class BridgeTests: XCTestCase {
 
         // A `JSONValue` handler still gets both members.
         try bridge.register("echo.value") { (p: JSONValue) async throws -> JSONValue in p }
-        let echo = await bridge.core.receive(#"{"id":"js-3","method":"echo.value","params":{"\ud800":1,"\ufffd":2}}"#, isMainFrame: true)
+        let echo = await bridge.core.receive(#"{"id":"js-3","method":"echo.value","params":{"\ud800":1,"\ufffd":2}}"#, isMainFrame: true, origin: Self.origin)
         XCTAssertEqual(echo, "{\"id\":\"js-3\",\"result\":{\"\\ud800\":1,\"\u{FFFD}\":2}}")
     }
 
@@ -144,7 +155,8 @@ final class BridgeTests: XCTestCase {
     func testAJSONValueResultWithAnInvalidNumberIsAnInternalError() async throws {
         let log = KindLog()
         let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
-        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try allowTestModules(bridge)
+        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
         try bridge.register("math.bad") { () async throws -> JSONValue in ["n": .number("NaN")] }
         let reply = try await call(bridge, #"{"id":"js-1","method":"math.bad"}"#)
         XCTAssertEqual(reply, ["id": "js-1", "error": ["code": -32603, "message": "Internal error"]])
@@ -155,7 +167,8 @@ final class BridgeTests: XCTestCase {
     func testABridgeErrorWithAnInvalidNumberInDataIsAnInternalError() async throws {
         let log = KindLog()
         let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
-        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try allowTestModules(bridge)
+        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
         try bridge.register("math.fail") { () async throws -> JSONValue in
             throw BridgeError(code: 7, message: "Failed", data: ["detail": [.number("NaN")]])
         }
@@ -168,7 +181,8 @@ final class BridgeTests: XCTestCase {
     func testAnUnencodableResultIsAnInternalError() async throws {
         let log = KindLog()
         let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
-        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try allowTestModules(bridge)
+        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
         try bridge.register("math.nan") { () async throws -> Double in .nan }
         let reply = try await call(bridge, #"{"id":"js-1","method":"math.nan"}"#)
         XCTAssertEqual(reply, ["id": "js-1", "error": ["code": -32603, "message": "Internal error"]])
@@ -185,7 +199,8 @@ final class BridgeTests: XCTestCase {
         // member of each pair: answer with an error instead of losing one.
         let log = KindLog()
         let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
-        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try allowTestModules(bridge)
+        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
         try bridge.register("wrap.value") { (p: JSONValue) async throws -> Wrapped in Wrapped(value: p) }
         let canonical = try await call(bridge, #"{"id":"js-1","method":"wrap.value","params":{"é":1,"é":2}}"#)
         XCTAssertEqual(canonical, ["id": "js-1", "error": ["code": -32603, "message": "Internal error"]])
@@ -204,7 +219,8 @@ final class BridgeTests: XCTestCase {
         // not JSON numbers: answer with an error, as a direct result does.
         let log = KindLog()
         let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
-        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try allowTestModules(bridge)
+        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
         try bridge.register("wrap.number") { (p: JSONValue) async throws -> Wrapped in
             guard case .object(let members) = p, case .string(let text)? = members["text"] else { throw BridgeError(code: 1, message: "Expected a string") }
             return Wrapped(value: .number(text))
@@ -248,7 +264,8 @@ final class BridgeTests: XCTestCase {
     func testACustomDecodingErrorIsInvalidParams() async throws {
         let log = KindLog()
         let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
-        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try allowTestModules(bridge)
+        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
         try bridge.register("image.save") { (p: ValidatedParams) async throws -> Int in p.quality }
         let ok = try await call(bridge, #"{"id":"js-1","method":"image.save","params":{"quality":50}}"#)
         XCTAssertEqual(ok, ["id": "js-1", "result": 50])
@@ -263,7 +280,8 @@ final class BridgeTests: XCTestCase {
     func testABridgeErrorFromEncodingTheResultIsAnInternalError() async throws {
         let log = KindLog()
         let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
-        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try allowTestModules(bridge)
+        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
         try bridge.register("app.result") { () async throws -> ThrowingResult in ThrowingResult() }
         let reply = try await call(bridge, #"{"id":"js-1","method":"app.result"}"#)
         XCTAssertEqual(reply, ["id": "js-1", "error": ["code": -32603, "message": "Internal error"]])

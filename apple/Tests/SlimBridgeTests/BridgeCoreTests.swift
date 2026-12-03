@@ -6,6 +6,16 @@ import XCTest
 final class BridgeCoreTests: XCTestCase {
     // MARK: - Helpers
 
+    /// Records that a handler ran.
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+
+        func set() { lock.withLock { value = true } }
+
+        var isSet: Bool { lock.withLock { value } }
+    }
+
     @MainActor
     private final class DiagnosticLog {
         var items: [Diagnostic] = []
@@ -16,10 +26,19 @@ final class BridgeCoreTests: XCTestCase {
         private let log: DiagnosticLog
         let core: BridgeCore
 
+        /// The origin of the test page.
+        nonisolated static let origin = WebOrigin(parsing: "https://example.com")
+
         init(maxMessageSize: Int = 1_048_576) {
             let log = DiagnosticLog()
             self.log = log
             core = BridgeCore(maxMessageSize: maxMessageSize, onDiagnostic: { log.items.append($0) })
+            // Every module the tests use allows the test page's origin,
+            // except `wallet`, which the origin tests use as a module without
+            // an allowlist.
+            for module in ["auth", "camera", "device", "file", "math"] {
+                try! core.setAllowedOrigins(.origins(["https://example.com"]), forModule: module)
+            }
         }
 
         var diagnostics: [Diagnostic] { log.items }
@@ -27,8 +46,8 @@ final class BridgeCoreTests: XCTestCase {
         var kinds: [Diagnostic.Kind] { diagnostics.map(\.kind) }
 
         /// Sends `text` and returns the parsed reply, or `nil` for no reply.
-        func send(_ text: String, isMainFrame: Bool = true) async throws -> JSONValue? {
-            guard let reply = await core.receive(text, isMainFrame: isMainFrame) else { return nil }
+        func send(_ text: String, isMainFrame: Bool = true, origin: WebOrigin? = Harness.origin) async throws -> JSONValue? {
+            guard let reply = await core.receive(text, isMainFrame: isMainFrame, origin: origin) else { return nil }
             return try JSONParser.parse(reply)
         }
 
@@ -64,7 +83,7 @@ final class BridgeCoreTests: XCTestCase {
     @MainActor
     func testDropsAMessageThatIsNotAString() async {
         let harness = Harness()
-        let reply = await harness.core.receive(42, isMainFrame: true)
+        let reply = await harness.core.receive(42, isMainFrame: true, origin: Harness.origin)
         XCTAssertNil(reply)
         XCTAssertEqual(harness.kinds, [.invalidMessage])
     }
@@ -354,11 +373,14 @@ final class BridgeCoreTests: XCTestCase {
         }
     }
 
-    // MARK: - Frames
+    // MARK: - Origins and frames
+
+    private static let evil = WebOrigin(parsing: "https://evil.example")
 
     @MainActor
     func testRequestsFromOtherFramesAreNotAllowed() async throws {
         let harness = try await connectedHarness()
+        // A subframe is refused whatever its origin, the allowed one included.
         let call = try await harness.send(#"{"id":"js-1","method":"math.add"}"#, isMainFrame: false)
         XCTAssertEqual(call, Self.error("js-1", -32000, "Origin not allowed: only the main frame may use the bridge"))
         let unknown = try await harness.send(#"{"id":"js-2","method":"camera.zoom"}"#, isMainFrame: false)
@@ -368,6 +390,122 @@ final class BridgeCoreTests: XCTestCase {
         let event = try await harness.send(#"{"event":"page.changed"}"#, isMainFrame: false)
         XCTAssertNil(event)
         XCTAssertEqual(harness.kinds, [.notMainFrame, .notMainFrame, .notMainFrame, .notMainFrame])
+    }
+
+    @MainActor
+    func testRequestsFromCrossOriginSubframesAreNotAllowed() async throws {
+        let ran = Flag()
+        let harness = try await connectedHarness()
+        try harness.core.register("math.mark") { _ in ran.set(); return "null" }
+        for origin in [Self.evil, nil] {
+            let call = try await harness.send(#"{"id":"js-1","method":"math.mark"}"#, isMainFrame: false, origin: origin)
+            XCTAssertEqual(call, Self.error("js-1", -32000, "Origin not allowed: only the main frame may use the bridge"))
+        }
+        XCTAssertFalse(ran.isSet)
+        XCTAssertEqual(harness.kinds, [.notMainFrame, .notMainFrame])
+    }
+
+    @MainActor
+    func testRequestsFromAnAllowedOriginAreDispatched() async throws {
+        let harness = try await connectedHarness()
+        // Origins are normalized: the default port and letter case do not matter.
+        try harness.core.setAllowedOrigins(.origins(["HTTPS://Example.com:443/"]), forModule: "math")
+        let reply = try await harness.send(#"{"id":"js-1","method":"math.add","params":{"a":1,"b":2}}"#)
+        XCTAssertEqual(reply, ["id": "js-1", "result": 3])
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
+    func testRequestsFromADisallowedOriginAreNeverDispatched() async throws {
+        let ran = Flag()
+        let harness = try await connectedHarness()
+        try harness.core.register("math.mark") { _ in ran.set(); return "null" }
+        let call = try await harness.send(#"{"id":"js-1","method":"math.mark"}"#, origin: Self.evil)
+        XCTAssertEqual(call, Self.error("js-1", -32000, "Origin not allowed: https://evil.example"))
+        // The origin check comes before the lookup: an unknown method, in an
+        // allowed module or in a module without an allowlist, gets -32000 too.
+        let unknown = try await harness.send(#"{"id":"js-2","method":"math.zoom"}"#, origin: Self.evil)
+        XCTAssertEqual(unknown, Self.error("js-2", -32000, "Origin not allowed: https://evil.example"))
+        let otherModule = try await harness.send(#"{"id":"js-3","method":"wallet.pay"}"#, origin: Self.evil)
+        XCTAssertEqual(otherModule, Self.error("js-3", -32000, "Origin not allowed: https://evil.example"))
+        // Other ports and schemes are other origins.
+        for text in ["https://example.com:8443", "http://example.com", "https://www.example.com"] {
+            let reply = try await harness.send(#"{"id":"js-4","method":"math.mark"}"#, origin: WebOrigin(parsing: text))
+            XCTAssertEqual(reply, Self.error("js-4", -32000, "Origin not allowed: \(text)"), text)
+        }
+        XCTAssertFalse(ran.isSet)
+        XCTAssertEqual(harness.kinds, Array(repeating: .originNotAllowed, count: 6))
+    }
+
+    @MainActor
+    func testAModuleWithoutAnAllowlistIsNotCallable() async throws {
+        let ran = Flag()
+        let harness = try await connectedHarness()
+        try harness.core.register("wallet.pay") { _ in ran.set(); return "null" }
+        let none = try await harness.send(#"{"id":"js-1","method":"wallet.pay"}"#)
+        XCTAssertEqual(none, Self.error("js-1", -32000, "Origin not allowed: https://example.com"))
+
+        try harness.core.setAllowedOrigins(.origins([]), forModule: "wallet")
+        let empty = try await harness.send(#"{"id":"js-2","method":"wallet.pay"}"#)
+        XCTAssertEqual(empty, Self.error("js-2", -32000, "Origin not allowed: https://example.com"))
+        XCTAssertFalse(ran.isSet)
+
+        // Allowlists are per module: `math` still serves the same origin.
+        let math = try await harness.send(#"{"id":"js-3","method":"math.add","params":{"a":1,"b":1}}"#)
+        XCTAssertEqual(math, ["id": "js-3", "result": 2])
+
+        XCTAssertTrue(harness.core.removeAllowedOrigins(forModule: "math"))
+        XCTAssertFalse(harness.core.removeAllowedOrigins(forModule: "math"))
+        let removed = try await harness.send(#"{"id":"js-4","method":"math.add","params":{"a":1,"b":1}}"#)
+        XCTAssertEqual(removed, Self.error("js-4", -32000, "Origin not allowed: https://example.com"))
+    }
+
+    @MainActor
+    func testOpaqueOriginsMatchOnlyAnyOrigin() async throws {
+        let harness = try await connectedHarness()
+        let exact = try await harness.send(#"{"id":"js-1","method":"math.add","params":{"a":1,"b":2}}"#, origin: nil)
+        XCTAssertEqual(exact, Self.error("js-1", -32000, "Origin not allowed: null"))
+
+        try harness.core.setAllowedOrigins(.anyOrigin, forModule: "math")
+        let opaque = try await harness.send(#"{"id":"js-2","method":"math.add","params":{"a":1,"b":2}}"#, origin: nil)
+        XCTAssertEqual(opaque, ["id": "js-2", "result": 3])
+        let other = try await harness.send(#"{"id":"js-3","method":"math.add","params":{"a":2,"b":2}}"#, origin: Self.evil)
+        XCTAssertEqual(other, ["id": "js-3", "result": 4])
+    }
+
+    @MainActor
+    func testTheSlimbridgeModuleIsNotSubjectToTheAllowlist() async throws {
+        let harness = Harness()
+        // Before the handshake, Not connected comes first (spec §11).
+        let early = try await harness.send(#"{"id":"js-1","method":"wallet.pay"}"#, origin: Self.evil)
+        XCTAssertEqual(early, Self.error("js-1", -32004, "Not connected: the handshake is not complete"))
+        let hello = try await harness.send(#"{"id":"js-2","method":"slimbridge.hello","params":{"versions":[1]}}"#, origin: Self.evil)
+        XCTAssertEqual(hello, ["id": "js-2", "result": ["version": 1]])
+        let reserved = try await harness.send(#"{"id":"js-3","method":"slimbridge.foo"}"#, origin: Self.evil)
+        XCTAssertEqual(reserved, Self.error("js-3", -32601, "Method not found: slimbridge.foo"))
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
+    func testRejectsInvalidAllowlists() async throws {
+        let harness = try await connectedHarness()
+        XCTAssertThrowsError(try harness.core.setAllowedOrigins(.anyOrigin, forModule: "Math")) { error in
+            XCTAssertEqual(error as? BridgeRegistrationError, .invalidModule("Math"))
+        }
+        XCTAssertThrowsError(try harness.core.setAllowedOrigins(.anyOrigin, forModule: "math.add")) { error in
+            XCTAssertEqual(error as? BridgeRegistrationError, .invalidModule("math.add"))
+        }
+        XCTAssertThrowsError(try harness.core.setAllowedOrigins(.anyOrigin, forModule: "slimbridge")) { error in
+            XCTAssertEqual(error as? BridgeRegistrationError, .reservedName("slimbridge"))
+        }
+        // A failed call leaves the previous allowlist in place.
+        XCTAssertThrowsError(try harness.core.setAllowedOrigins(.origins(["https://evil.example", "example.com"]), forModule: "math")) { error in
+            XCTAssertEqual(error as? BridgeRegistrationError, .invalidOrigin("example.com"))
+        }
+        let allowed = try await harness.send(#"{"id":"js-1","method":"math.add","params":{"a":1,"b":2}}"#)
+        XCTAssertEqual(allowed, ["id": "js-1", "result": 3])
+        let denied = try await harness.send(#"{"id":"js-2","method":"math.add","params":{"a":1,"b":2}}"#, origin: Self.evil)
+        XCTAssertEqual(denied, Self.error("js-2", -32000, "Origin not allowed: https://evil.example"))
     }
 
     // MARK: - Events and responses
