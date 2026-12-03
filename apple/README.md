@@ -111,16 +111,17 @@ the following hold:
   - Entries are exact origins, written `scheme://host` or
     `scheme://host:port` (a trailing `/` is accepted). There are no
     wildcards: `https://app.example` does not allow `http://app.example`,
-    `https://www.app.example`, or `https://app.example:8443`. The scheme is
-    compared in lowercase, and the scheme's default port (80 for `http`,
+    `https://www.app.example`, or `https://app.example:8443`. Scheme and host
+    are compared in lowercase, and the scheme's default port (80 for `http`,
     443 for `https`) may be written or left out. Custom schemes served by a
-    `WKURLSchemeHandler` (such as `app://local`) work the same way, except
-    that their hosts are case-sensitive, as WebKit keeps them as written:
-    `app://local` does not allow `app://LOCAL`. The hosts of `http`, `https`,
-    `ws`, and `wss` are compared in lowercase. Give
-    internationalized host names in their ASCII (`xn--`) form. IP addresses
-    are compared in the form WebKit reports them, so `http://127.1` matches
-    `http://127.0.0.1` and `http://[0:0:0:0:0:0:0:1]` matches `http://[::1]`.
+    `WKURLSchemeHandler` (such as `app://local`) work the same way: WebKit
+    reports their hosts in lowercase too, so a page at `app://Local/` has
+    the origin `app://local`. A page whose URL has an explicit `:0` port
+    (such as `app://local:0/`) is a different origin, which no entry
+    matches. Give internationalized host names in their ASCII (`xn--`)
+    form. IP addresses are compared in the form WebKit reports them, so
+    `http://127.1` matches `http://127.0.0.1` and `http://[0:0:0:0:0:0:0:1]`
+    matches `http://[::1]`.
   - Opaque origins (a page loaded with `loadHTMLString(_:baseURL: nil)`,
     `about:blank`, `data:`, `file:`, sandboxed frames) match no entry. They
     are reported as `null`.

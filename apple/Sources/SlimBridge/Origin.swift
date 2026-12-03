@@ -26,13 +26,14 @@ public enum AllowedOrigins: Sendable, Equatable {
 struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
     /// The scheme, in lowercase.
     let scheme: String
-    /// The host: in lowercase for a special scheme (`http`, `https`, `ws`,
-    /// `wss`, `ftp`, `file`), and as written for other schemes, whose opaque
-    /// hosts are case-sensitive; an IP address in the form the URL Standard
-    /// serializes it (`127.0.0.1`, not `127.1`; `::1` without brackets, not
-    /// `0:0:0:0:0:0:0:1`).
+    /// The host, in lowercase, as WebKit reports it for every scheme (a page
+    /// at `app://Local/` has the origin `app://local`); an IP address in the
+    /// form the URL Standard serializes it (`127.0.0.1`, not `127.1`; `::1`
+    /// without brackets, not `0:0:0:0:0:0:0:1`).
     let host: String
-    /// The port, or `nil` for the scheme's default port.
+    /// The port, or `nil` for the scheme's default port. An explicit `:0`,
+    /// which only a frame's URL can show, is kept as 0; no allowlist entry
+    /// has that port.
     let port: Int?
 
     /// Creates an origin from its parts, as `WKSecurityOrigin` reports them.
@@ -42,8 +43,13 @@ struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
     /// special scheme (`http`, `https`, `ws`, `wss`, `ftp`, `file`) that ends
     /// in a number but is not a valid IPv4 address, and for a port outside
     /// 0...65535. A port of 0, or the scheme's default port, is stored as
-    /// `nil`.
-    init?(scheme: String, host: String, port: Int) {
+    /// `nil`, unless `explicitZeroPort` says the frame's URL has `:0`.
+    ///
+    /// - Parameter explicitZeroPort: Whether the port is an explicit `:0`
+    ///   rather than an omitted one. `WKSecurityOrigin` reports both as 0,
+    ///   but WebKit treats them as different origins
+    ///   (`slimbridge-test://app:0` is not `slimbridge-test://app`).
+    init?(scheme: String, host: String, port: Int, explicitZeroPort: Bool = false) {
         var host = host
         if host.hasPrefix("["), host.hasSuffix("]"), host.count >= 2 {
             host = String(host.dropFirst().dropLast())
@@ -58,16 +64,20 @@ struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
         } else if Self.specialSchemes.contains(scheme), Self.endsInANumber(host) {
             // So can an IPv4 address (`127.1`, `0x7f.0.0.1`, `0177.0.0.1`),
             // in the host of a special scheme. Other schemes have opaque
-            // hosts, which WebKit keeps as written.
+            // hosts, which WebKit does not parse as IPv4 addresses.
             guard let address = Self.serializedIPv4(host) else { return nil }
             host = address
         }
         self.scheme = scheme
-        // Only the domains of special schemes are case-insensitive. Other
-        // schemes have opaque hosts, which WebKit keeps as written, so
-        // `slimbridge-test://APP` is not `slimbridge-test://app`.
-        self.host = Self.specialSchemes.contains(scheme) ? host.lowercased() : host
-        self.port = port == 0 || port == Self.defaultPorts[scheme] ? nil : port
+        // WebKit lowercases the host of every origin, custom schemes
+        // included: a page at `slimbridge-test://App/` has the origin
+        // `slimbridge-test://app`.
+        self.host = host.lowercased()
+        if port == 0 {
+            self.port = explicitZeroPort ? 0 : nil
+        } else {
+            self.port = port == Self.defaultPorts[scheme] ? nil : port
+        }
     }
 
     /// Parses an allowlist entry: `scheme://host` or `scheme://host:port`,

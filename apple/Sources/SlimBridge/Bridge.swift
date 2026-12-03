@@ -238,10 +238,16 @@ public final class Bridge {
         }
         let frame = message.frameInfo
         let origin = frame.securityOrigin
+        // `WKSecurityOrigin` reports 0 both for an omitted port and for an
+        // explicit `:0`, which WebKit treats as another origin. The frame's
+        // URL tells them apart; an explicit `:0` matches no allowlist entry.
+        let explicitZeroPort = origin.port == 0 && frame.request.url?.port == 0
         return await core.receive(
             message.body,
             isMainFrame: frame.isMainFrame,
-            origin: WebOrigin(scheme: origin.`protocol`, host: origin.host, port: origin.port))
+            origin: WebOrigin(
+                scheme: origin.`protocol`, host: origin.host, port: origin.port,
+                explicitZeroPort: explicitZeroPort))
     }
 
     /// Handles the page-start message: a new page begins.

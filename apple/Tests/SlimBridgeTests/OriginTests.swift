@@ -19,24 +19,33 @@ final class OriginTests: XCTestCase {
         XCTAssertEqual(WebOrigin(parsing: "http://app.example:65535")?.description, "http://app.example:65535")
     }
 
-    func testKeepsTheCaseOfOpaqueHosts() {
-        // Only the domains of special schemes are case-insensitive. WebKit
-        // keeps the opaque host of another scheme as written, so a mixed-case
-        // host is a different origin.
-        XCTAssertEqual(WebOrigin(parsing: "SlimBridge-Test://APP")?.description, "slimbridge-test://APP")
+    func testLowercasesTheHostsOfEveryScheme() {
+        // WebKit lowercases the host of every origin it reports, custom
+        // schemes included, so entries are compared in lowercase too.
+        XCTAssertEqual(WebOrigin(parsing: "SlimBridge-Test://APP")?.description, "slimbridge-test://app")
         XCTAssertEqual(WebOrigin(parsing: "HTTPS://APP.example")?.description, "https://app.example")
 
-        let rule = try? OriginRule(.origins(["slimbridge-test://app"]))
+        let rule = try? OriginRule(.origins(["slimbridge-test://App"]))
         XCTAssertEqual(rule?.allows(WebOrigin(scheme: "slimbridge-test", host: "app", port: 0)), true)
-        XCTAssertEqual(rule?.allows(WebOrigin(scheme: "slimbridge-test", host: "APP", port: 0)), false)
-        XCTAssertEqual(rule?.allows(WebOrigin(scheme: "slimbridge-test", host: "App", port: 0)), false)
-
-        let mixed = try? OriginRule(.origins(["slimbridge-test://App"]))
-        XCTAssertEqual(mixed?.allows(WebOrigin(scheme: "slimbridge-test", host: "App", port: 0)), true)
-        XCTAssertEqual(mixed?.allows(WebOrigin(scheme: "slimbridge-test", host: "app", port: 0)), false)
+        XCTAssertEqual(rule?.allows(WebOrigin(scheme: "slimbridge-test", host: "other", port: 0)), false)
 
         let special = try? OriginRule(.origins(["https://app.example"]))
         XCTAssertEqual(special?.allows(WebOrigin(scheme: "https", host: "APP.example", port: 443)), true)
+    }
+
+    func testKeepsAnExplicitZeroPortApart() {
+        // WKSecurityOrigin reports 0 both for an omitted port and for an
+        // explicit `:0`, which WebKit treats as another origin.
+        let explicit = WebOrigin(scheme: "slimbridge-test", host: "app", port: 0, explicitZeroPort: true)
+        XCTAssertEqual(explicit?.description, "slimbridge-test://app:0")
+        XCTAssertNotEqual(explicit, WebOrigin(scheme: "slimbridge-test", host: "app", port: 0))
+        XCTAssertEqual(
+            WebOrigin(scheme: "https", host: "app.example", port: 443, explicitZeroPort: true),
+            WebOrigin(parsing: "https://app.example"))
+
+        let rule = try? OriginRule(.origins(["slimbridge-test://app"]))
+        XCTAssertEqual(rule?.allows(explicit), false)
+        XCTAssertEqual(try? OriginRule(.anyOrigin).allows(explicit), true)
     }
 
     func testKeepsInternationalizedHostsInTheirASCIIForm() {
@@ -86,7 +95,8 @@ final class OriginTests: XCTestCase {
         XCTAssertEqual(WebOrigin(parsing: "http://0x7F.0.0.1")?.description, "http://127.0.0.1")
         XCTAssertEqual(WebOrigin(parsing: "https://0177.0.0.1/")?.description, "https://127.0.0.1")
         XCTAssertEqual(WebOrigin(parsing: "ws://2130706433")?.description, "ws://127.0.0.1")
-        // Other schemes have opaque hosts, which WebKit keeps as written.
+        // Other schemes have opaque hosts, which WebKit does not parse as
+        // IPv4 addresses.
         XCTAssertEqual(WebOrigin(parsing: "slimbridge-test://127.1")?.description, "slimbridge-test://127.1")
 
         let rule = try? OriginRule(.origins(["http://127.1:3000"]))

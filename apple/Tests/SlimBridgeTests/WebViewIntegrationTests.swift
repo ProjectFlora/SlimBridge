@@ -225,14 +225,17 @@ final class WebViewIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testCustomSchemeHostsMatchWithTheirCase() async throws {
-        // A custom scheme has an opaque host, which WebKit reports in
-        // `frameInfo.securityOrigin` as written. Only the entry with the same
-        // case matches the main frame.
+    func testCustomSchemeHostsMatchInLowercase() async throws {
+        // WebKit reports the host of a custom scheme in lowercase in
+        // `frameInfo.securityOrigin`, as it does for http(s): a page at
+        // `slimbridge-test://App/` has the origin `slimbridge-test://app`.
+        // An entry of either case matches it.
         let handler = PageSchemeHandler(pages: ["slimbridge-test://App/": Self.html])
         let bridge = try makeBridge()
         try bridge.setAllowedOrigins(.origins(["slimbridge-test://App"]), forModule: "math")
         try bridge.setAllowedOrigins(.origins(["slimbridge-test://app"]), forModule: "app")
+        try bridge.setAllowedOrigins(.origins(["slimbridge-test://other"]), forModule: "camera")
+        try bridge.register("camera.snap") { () async throws -> Int in 1 }
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(handler, forURLScheme: PageSchemeHandler.scheme)
         bridge.attach(to: configuration)
@@ -242,8 +245,36 @@ final class WebViewIntegrationTests: XCTestCase {
         let added = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
         XCTAssertEqual(added, ["result": 3])
 
-        let refused = try await callFromPage("app.fail", in: webView)
-        XCTAssertEqual(refused, ["error": ["code": -32000, "message": "Origin not allowed: slimbridge-test://App"]])
+        let failed = try await callFromPage("app.fail", in: webView)
+        XCTAssertEqual(failed, ["error": ["code": 1001, "message": "Failed on purpose", "data": ["reason": "test"]]])
+
+        let refused = try await callFromPage("camera.snap", in: webView)
+        XCTAssertEqual(refused, ["error": ["code": -32000, "message": "Origin not allowed: slimbridge-test://app"]])
+        withExtendedLifetime(handler) {}
+    }
+
+    @MainActor
+    func testAnExplicitZeroPortIsAnotherOrigin() async throws {
+        // `WKSecurityOrigin` reports port 0 both for `slimbridge-test://app`
+        // and for `slimbridge-test://app:0`, but WebKit treats them as
+        // different origins. A page at the latter must not use the former's
+        // allowlist.
+        let handler = PageSchemeHandler(pages: ["slimbridge-test://app:0/": Self.html])
+        let bridge = try makeBridge()
+        try bridge.setAllowedOrigins(.origins(["slimbridge-test://app"]), forModule: "math")
+        try bridge.setAllowedOrigins(.anyOrigin, forModule: "app")
+        let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(handler, forURLScheme: PageSchemeHandler.scheme)
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await navigate(webView) { $0.load(URLRequest(url: URL(string: "slimbridge-test://app:0/")!)) }
+
+        let refused = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
+        XCTAssertEqual(refused, ["error": ["code": -32000, "message": "Origin not allowed: slimbridge-test://app:0"]])
+
+        // `.anyOrigin` still allows it.
+        let failed = try await callFromPage("app.fail", in: webView)
+        XCTAssertEqual(failed, ["error": ["code": 1001, "message": "Failed on purpose", "data": ["reason": "test"]]])
         withExtendedLifetime(handler) {}
     }
 
