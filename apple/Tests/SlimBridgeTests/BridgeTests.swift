@@ -99,6 +99,22 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testMemberNamesWithLoneSurrogatesStayDistinct() async throws {
+        // `JSON.stringify` writes these two distinct JavaScript names as
+        // `"\ud800"` and `"\ufffd"`: the handler gets both members, and the
+        // lone surrogate goes back to the page as an escape.
+        let bridge = try await connectedBridge()
+        try bridge.register("echo.value") { (p: JSONValue) async throws -> JSONValue in p }
+        let echo = await bridge.core.receive(#"{"id":"js-1","method":"echo.value","params":{"\ud800":1,"\ufffd":2}}"#, isMainFrame: true)
+        XCTAssertEqual(echo, "{\"id\":\"js-1\",\"result\":{\"\\ud800\":1,\"\u{FFFD}\":2}}")
+
+        // A typed handler still decodes params that have such a name.
+        try bridge.register("math.add") { (p: AddParams) async throws -> Int in p.a + p.b }
+        let sum = try await call(bridge, #"{"id":"js-2","method":"math.add","params":{"a":1,"b":2,"\udc00":3}}"#)
+        XCTAssertEqual(sum, ["id": "js-2", "result": 3])
+    }
+
+    @MainActor
     func testAJSONValueResultWithAnInvalidNumberIsAnInternalError() async throws {
         let log = KindLog()
         let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))

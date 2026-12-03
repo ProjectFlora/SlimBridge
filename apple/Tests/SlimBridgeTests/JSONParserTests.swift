@@ -84,6 +84,30 @@ final class JSONParserTests: XCTestCase {
         }
     }
 
+    func testNamesThatDifferOnlyInALoneSurrogateAreDistinct() throws {
+        // JavaScript keeps "\ud800" and "\ufffd" as distinct names, although
+        // a Swift `String` shows both as U+FFFD.
+        let value = try JSONParser.parse(#"{"\ud800":1,"\ufffd":2}"#)
+        guard case .object(let members) = value else { return XCTFail("not an object") }
+        XCTAssertEqual(members.count, 2)
+        XCTAssertEqual(members[JSONValue.Key("\u{FFFD}")], .number("2"))
+        XCTAssertEqual(members.keys.map(\.name), ["\u{FFFD}", "\u{FFFD}"])
+        // The lone surrogate is written back as an escape, so the text
+        // parses to the same value.
+        XCTAssertEqual(value.jsonText, "{\"\\ud800\":1,\"\u{FFFD}\":2}")
+        XCTAssertEqual(try JSONParser.parse(value.jsonText), value)
+        XCTAssertEqual(value.jsonTextReplacingLoneSurrogates, "{\"\u{FFFD}\":1,\"\u{FFFD}\":2}")
+
+        // The same lone surrogate twice is still a duplicate.
+        XCTAssertThrowsError(try JSONParser.parse(#"{"\ud800":1,"\uD800":2}"#)) { error in
+            XCTAssertEqual(error as? JSONParseError, .duplicateMember(name: "\u{FFFD}"))
+        }
+        // A pair of escapes is the same name as the character itself.
+        XCTAssertThrowsError(try JSONParser.parse("{\"\\ud83d\\ude00\":1,\"😀\":2}")) { error in
+            XCTAssertEqual(error as? JSONParseError, .duplicateMember(name: "😀"))
+        }
+    }
+
     func testReadsIntegersByValue() {
         let integers: [(String, Int32)] = [
             ("1", 1), ("1.0", 1), ("1e0", 1), ("10E-1", 1), ("0.1e1", 1), ("-0", 0), ("0e999999999999", 0),

@@ -11,7 +11,7 @@ enum JSONParseError: Error, Equatable {
     /// The text is not valid JSON. `offset` is the UTF-8 byte offset.
     case syntax(offset: Int, reason: String)
     /// An object has two members with this name (compared after unescaping,
-    /// by exact Unicode scalars).
+    /// by exact UTF-16 code units). A lone surrogate in `name` is U+FFFD.
     case duplicateMember(name: String)
     /// Arrays and objects are nested deeper than ``JSONParser/maxDepth``.
     case tooDeep
@@ -84,16 +84,17 @@ struct JSONParser {
         }
         while true {
             guard peek(UInt8(ascii: "\"")) else { throw syntaxError("expected a member name") }
-            let name = try parseString()
+            let name = JSONValue.Key(codeUnits: try parseStringCodeUnits())
             skipWhitespace()
             guard peek(UInt8(ascii: ":")) else { throw syntaxError("expected ':'") }
             index += 1
             skipWhitespace()
             let value = try parseValue()
-            // Compared by exact Unicode scalars (see `JSONValue.Key`), so that
-            // canonically equivalent but distinct names are not duplicates.
-            if members.updateValue(value, forKey: JSONValue.Key(name)) != nil {
-                throw JSONParseError.duplicateMember(name: name)
+            // Compared by exact UTF-16 code units (see `JSONValue.Key`), so
+            // that canonically equivalent names, and names that differ only
+            // in a lone surrogate, are not duplicates.
+            if members.updateValue(value, forKey: name) != nil {
+                throw JSONParseError.duplicateMember(name: name.name)
             }
             skipWhitespace()
             guard index < bytes.count else { throw syntaxError("unexpected end of text in an object") }
@@ -172,24 +173,34 @@ struct JSONParser {
     }
 
     /// Parses a string literal and returns its unescaped value.
+    ///
+    /// A lone surrogate escape (`"\ud800"`) is valid JSON but has no Unicode
+    /// scalar value: it becomes U+FFFD, as when JavaScript text is encoded as
+    /// UTF-8.
     private mutating func parseString() throws -> String {
+        String(decoding: try parseStringCodeUnits(), as: UTF16.self)
+    }
+
+    /// Parses a string literal and returns its unescaped UTF-16 code units,
+    /// as JavaScript reads it: lone surrogates are kept.
+    private mutating func parseStringCodeUnits() throws -> [UInt16] {
         index += 1 // opening quote
-        var buffer: [UInt8] = []
+        var units: [UInt16] = []
         var runStart = index
         while true {
             guard index < bytes.count else { throw syntaxError("unterminated string") }
             let byte = bytes[index]
             if byte == UInt8(ascii: "\"") {
-                buffer.append(contentsOf: bytes[runStart..<index])
+                appendRun(runStart..<index, to: &units)
                 index += 1
-                return String(decoding: buffer, as: UTF8.self)
+                return units
             }
             if byte < 0x20 {
                 throw syntaxError("control character in a string")
             }
             if byte == UInt8(ascii: "\\") {
-                buffer.append(contentsOf: bytes[runStart..<index])
-                try parseEscape(into: &buffer)
+                appendRun(runStart..<index, to: &units)
+                try parseEscape(into: &units)
                 runStart = index
                 continue
             }
@@ -197,55 +208,45 @@ struct JSONParser {
         }
     }
 
-    private mutating func parseEscape(into buffer: inout [UInt8]) throws {
+    /// Appends the UTF-16 code units of unescaped text. A run ends only at
+    /// an ASCII byte, so it never splits a UTF-8 sequence.
+    private func appendRun(_ range: Range<Int>, to units: inout [UInt16]) {
+        guard !range.isEmpty else { return }
+        units.append(contentsOf: String(decoding: bytes[range], as: UTF8.self).utf16)
+    }
+
+    private mutating func parseEscape(into units: inout [UInt16]) throws {
         index += 1 // backslash
         guard index < bytes.count else { throw syntaxError("unterminated escape") }
         let byte = bytes[index]
         index += 1
         switch byte {
-        case UInt8(ascii: "\""): buffer.append(UInt8(ascii: "\""))
-        case UInt8(ascii: "\\"): buffer.append(UInt8(ascii: "\\"))
-        case UInt8(ascii: "/"): buffer.append(UInt8(ascii: "/"))
-        case UInt8(ascii: "b"): buffer.append(0x08)
-        case UInt8(ascii: "f"): buffer.append(0x0C)
-        case UInt8(ascii: "n"): buffer.append(0x0A)
-        case UInt8(ascii: "r"): buffer.append(0x0D)
-        case UInt8(ascii: "t"): buffer.append(0x09)
-        case UInt8(ascii: "u"):
-            var scalar = try parseHex4()
-            if (0xD800...0xDBFF).contains(scalar),
-               index + 6 <= bytes.count,
-               bytes[index] == UInt8(ascii: "\\"),
-               bytes[index + 1] == UInt8(ascii: "u") {
-                let saved = index
-                index += 2
-                let low = try parseHex4()
-                if (0xDC00...0xDFFF).contains(low) {
-                    scalar = 0x10000 + ((scalar - 0xD800) << 10) + (low - 0xDC00)
-                } else {
-                    // Not a pair: the low escape is read again on its own.
-                    index = saved
-                }
-            }
-            // A lone surrogate is valid JSON but has no Unicode scalar value:
-            // it becomes U+FFFD, as when JavaScript text is encoded as UTF-8.
-            let value = Unicode.Scalar(scalar) ?? "\u{FFFD}"
-            buffer.append(contentsOf: Array(String(Character(value)).utf8))
+        case UInt8(ascii: "\""): units.append(0x22)
+        case UInt8(ascii: "\\"): units.append(0x5C)
+        case UInt8(ascii: "/"): units.append(0x2F)
+        case UInt8(ascii: "b"): units.append(0x08)
+        case UInt8(ascii: "f"): units.append(0x0C)
+        case UInt8(ascii: "n"): units.append(0x0A)
+        case UInt8(ascii: "r"): units.append(0x0D)
+        case UInt8(ascii: "t"): units.append(0x09)
+        // A `\u` escape is one UTF-16 code unit: the two escapes of a
+        // surrogate pair form the pair again in `units`.
+        case UInt8(ascii: "u"): units.append(try parseHex4())
         default:
             throw syntaxError("invalid escape")
         }
     }
 
-    private mutating func parseHex4() throws -> UInt32 {
+    private mutating func parseHex4() throws -> UInt16 {
         guard index + 4 <= bytes.count else { throw syntaxError("invalid \\u escape") }
-        var value: UInt32 = 0
+        var value: UInt16 = 0
         for _ in 0..<4 {
             let byte = bytes[index]
-            let digit: UInt32
+            let digit: UInt16
             switch byte {
-            case UInt8(ascii: "0")...UInt8(ascii: "9"): digit = UInt32(byte - UInt8(ascii: "0"))
-            case UInt8(ascii: "a")...UInt8(ascii: "f"): digit = UInt32(byte - UInt8(ascii: "a") + 10)
-            case UInt8(ascii: "A")...UInt8(ascii: "F"): digit = UInt32(byte - UInt8(ascii: "A") + 10)
+            case UInt8(ascii: "0")...UInt8(ascii: "9"): digit = UInt16(byte - UInt8(ascii: "0"))
+            case UInt8(ascii: "a")...UInt8(ascii: "f"): digit = UInt16(byte - UInt8(ascii: "a") + 10)
+            case UInt8(ascii: "A")...UInt8(ascii: "F"): digit = UInt16(byte - UInt8(ascii: "A") + 10)
             default: throw syntaxError("invalid \\u escape")
             }
             value = value << 4 | digit

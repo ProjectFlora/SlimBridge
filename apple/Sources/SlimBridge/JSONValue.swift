@@ -25,13 +25,24 @@ public enum JSONValue: Sendable, Equatable, Hashable {
     /// The JSON text of this value, without insignificant whitespace.
     ///
     /// Object members are written sorted by name, so the text is stable.
+    /// A member name with a lone surrogate is written with a `\uXXXX`
+    /// escape, as `JSON.stringify` writes it, so that it stays distinct.
     public var jsonText: String {
         var output = ""
-        write(to: &output)
+        write(to: &output, keepsLoneSurrogates: true)
         return output
     }
 
-    private func write(to output: inout String) {
+    /// ``jsonText``, but with lone surrogates in member names written as
+    /// U+FFFD, for parsers that reject lone surrogate escapes, such as
+    /// Foundation's `JSONDecoder`.
+    var jsonTextReplacingLoneSurrogates: String {
+        var output = ""
+        write(to: &output, keepsLoneSurrogates: false)
+        return output
+    }
+
+    private func write(to output: inout String, keepsLoneSurrogates: Bool) {
         switch self {
         case .null:
             output += "null"
@@ -45,16 +56,20 @@ public enum JSONValue: Sendable, Equatable, Hashable {
             output += "["
             for (index, element) in elements.enumerated() {
                 if index > 0 { output += "," }
-                element.write(to: &output)
+                element.write(to: &output, keepsLoneSurrogates: keepsLoneSurrogates)
             }
             output += "]"
         case .object(let members):
             output += "{"
             for (index, key) in members.keys.sorted().enumerated() {
                 if index > 0 { output += "," }
-                JSONValue.writeString(key.name, to: &output)
+                if keepsLoneSurrogates {
+                    JSONValue.writeString(codeUnits: key.codeUnits, to: &output)
+                } else {
+                    JSONValue.writeString(key.name, to: &output)
+                }
                 output += ":"
-                members[key]!.write(to: &output)
+                members[key]!.write(to: &output, keepsLoneSurrogates: keepsLoneSurrogates)
             }
             output += "}"
         }
@@ -64,24 +79,54 @@ public enum JSONValue: Sendable, Equatable, Hashable {
     static func writeString(_ value: String, to output: inout String) {
         output += "\""
         for scalar in value.unicodeScalars {
-            switch scalar {
-            case "\"": output += "\\\""
-            case "\\": output += "\\\\"
-            case "\n": output += "\\n"
-            case "\r": output += "\\r"
-            case "\t": output += "\\t"
-            case "\u{08}": output += "\\b"
-            case "\u{0C}": output += "\\f"
-            default:
-                if scalar.value < 0x20 {
-                    let hex = String(scalar.value, radix: 16)
-                    output += "\\u" + String(repeating: "0", count: 4 - hex.count) + hex
-                } else {
-                    output.unicodeScalars.append(scalar)
-                }
+            writeEscaped(scalar, to: &output)
+        }
+        output += "\""
+    }
+
+    /// Writes UTF-16 code units as a JSON string literal. A lone surrogate is
+    /// written as a `\uXXXX` escape, which JSON allows.
+    static func writeString(codeUnits units: [UInt16], to output: inout String) {
+        output += "\""
+        var index = 0
+        while index < units.count {
+            let unit = units[index]
+            if let scalar = Unicode.Scalar(unit) {
+                writeEscaped(scalar, to: &output)
+                index += 1
+            } else if UTF16.isLeadSurrogate(unit), index + 1 < units.count, UTF16.isTrailSurrogate(units[index + 1]) {
+                let value = 0x10000 + (UInt32(unit - 0xD800) << 10) + UInt32(units[index + 1] - 0xDC00)
+                output.unicodeScalars.append(Unicode.Scalar(value)!)
+                index += 2
+            } else {
+                writeUnicodeEscape(UInt32(unit), to: &output)
+                index += 1
             }
         }
         output += "\""
+    }
+
+    private static func writeEscaped(_ scalar: Unicode.Scalar, to output: inout String) {
+        switch scalar {
+        case "\"": output += "\\\""
+        case "\\": output += "\\\\"
+        case "\n": output += "\\n"
+        case "\r": output += "\\r"
+        case "\t": output += "\\t"
+        case "\u{08}": output += "\\b"
+        case "\u{0C}": output += "\\f"
+        default:
+            if scalar.value < 0x20 {
+                writeUnicodeEscape(scalar.value, to: &output)
+            } else {
+                output.unicodeScalars.append(scalar)
+            }
+        }
+    }
+
+    private static func writeUnicodeEscape(_ value: UInt32, to output: inout String) {
+        let hex = String(value, radix: 16)
+        output += "\\u" + String(repeating: "0", count: 4 - hex.count) + hex
     }
 
     /// `value` as a JSON string literal.
@@ -97,37 +142,50 @@ public enum JSONValue: Sendable, Equatable, Hashable {
 extension JSONValue {
     /// The name of an object member.
     ///
-    /// Names are compared by their exact Unicode scalars, as JSON text and
-    /// JavaScript compare them. Swift's `String` comparison would treat
-    /// canonically equivalent names, such as `"\u{E9}"` and `"e\u{301}"`, as
-    /// the same name, although they are distinct members.
+    /// Names are compared by their exact UTF-16 code units, as JavaScript
+    /// compares them. Swift's `String` comparison would treat canonically
+    /// equivalent names, such as `"\u{E9}"` and `"e\u{301}"`, as the same
+    /// name, although they are distinct members.
+    ///
+    /// A name read from a message keeps any lone surrogate escape
+    /// (`"\ud800"`), which a Swift `String` cannot hold, so that it stays
+    /// distinct from other names, such as `"�"`. ``name`` shows such a
+    /// surrogate as U+FFFD, and ``JSONValue/jsonText`` writes it back as an
+    /// escape.
     public struct Key: Hashable, Comparable, Sendable, ExpressibleByStringLiteral, CustomStringConvertible {
-        /// The name, unescaped.
+        /// The name, unescaped. A lone surrogate appears as U+FFFD.
         public let name: String
+
+        /// The name's UTF-16 code units, lone surrogates included.
+        let codeUnits: [UInt16]
 
         public init(_ name: String) {
             self.name = name
+            codeUnits = Array(name.utf16)
         }
 
         public init(stringLiteral value: String) {
-            name = value
+            self.init(value)
+        }
+
+        init(codeUnits: [UInt16]) {
+            name = String(decoding: codeUnits, as: UTF16.self)
+            self.codeUnits = codeUnits
         }
 
         public var description: String { name }
 
         public static func == (lhs: Key, rhs: Key) -> Bool {
-            lhs.name.unicodeScalars.elementsEqual(rhs.name.unicodeScalars)
+            lhs.codeUnits == rhs.codeUnits
         }
 
         public func hash(into hasher: inout Hasher) {
-            for scalar in name.unicodeScalars {
-                hasher.combine(scalar.value)
-            }
+            hasher.combine(codeUnits)
         }
 
         /// Orders names by their UTF-16 code units, as JavaScript sorts strings.
         public static func < (lhs: Key, rhs: Key) -> Bool {
-            lhs.name.utf16.lexicographicallyPrecedes(rhs.name.utf16)
+            lhs.codeUnits.lexicographicallyPrecedes(rhs.codeUnits)
         }
     }
 }
@@ -297,8 +355,9 @@ extension JSONValue: Codable {
             try container.encode(elements)
         case .object(let members):
             // Encoders key members by `String`, so they keep one of two
-            // canonically equivalent names. The bridge writes `JSONValue`
-            // results with `jsonText` instead, which keeps both.
+            // canonically equivalent names, or of two names that differ only
+            // in a lone surrogate. The bridge writes `JSONValue` results with
+            // `jsonText` instead, which keeps both.
             let byName = Dictionary(members.map { ($0.key.name, $0.value) }, uniquingKeysWith: { first, _ in first })
             try container.encode(byName)
         }

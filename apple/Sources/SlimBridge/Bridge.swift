@@ -256,7 +256,9 @@ enum HandlerCoding {
         if let value = value as? P {
             return value
         }
-        let text = value.jsonText
+        // `JSONDecoder` rejects a lone surrogate escape, which a member name
+        // may hold: such a name reaches the decoder as U+FFFD instead.
+        let text = value.jsonTextReplacingLoneSurrogates
         do {
             return try JSONDecoder().decode(P.self, from: Data(text.utf8))
         } catch let error as DecodingError {
