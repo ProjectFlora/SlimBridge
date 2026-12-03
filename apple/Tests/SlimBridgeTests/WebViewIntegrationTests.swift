@@ -225,6 +225,29 @@ final class WebViewIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testCustomSchemeHostsMatchWithTheirCase() async throws {
+        // A custom scheme has an opaque host, which WebKit reports in
+        // `frameInfo.securityOrigin` as written. Only the entry with the same
+        // case matches the main frame.
+        let handler = PageSchemeHandler(pages: ["slimbridge-test://App/": Self.html])
+        let bridge = try makeBridge()
+        try bridge.setAllowedOrigins(.origins(["slimbridge-test://App"]), forModule: "math")
+        try bridge.setAllowedOrigins(.origins(["slimbridge-test://app"]), forModule: "app")
+        let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(handler, forURLScheme: PageSchemeHandler.scheme)
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await navigate(webView) { $0.load(URLRequest(url: URL(string: "slimbridge-test://App/")!)) }
+
+        let added = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
+        XCTAssertEqual(added, ["result": 3])
+
+        let refused = try await callFromPage("app.fail", in: webView)
+        XCTAssertEqual(refused, ["error": ["code": -32000, "message": "Origin not allowed: slimbridge-test://App"]])
+        withExtendedLifetime(handler) {}
+    }
+
+    @MainActor
     func testANewPageRunsANewHandshake() async throws {
         let bridge = try makeBridge()
         let configuration = WKWebViewConfiguration()
