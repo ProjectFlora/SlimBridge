@@ -198,6 +198,29 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(plain, ["id": "js-3", "result": ["value": ["a": 1, "b": 2]]])
     }
 
+    @MainActor
+    func testNestedJSONValueWithInvalidNumberTextIsAnInternalError() async throws {
+        // Swift's number initializers accept `01`, `+1`, and `0x10`, which are
+        // not JSON numbers: answer with an error, as a direct result does.
+        let log = KindLog()
+        let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
+        _ = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true)
+        try bridge.register("wrap.number") { (p: JSONValue) async throws -> Wrapped in
+            guard case .object(let members) = p, case .string(let text)? = members["text"] else { throw BridgeError(code: 1, message: "Expected a string") }
+            return Wrapped(value: .number(text))
+        }
+        for (index, text) in ["01", "+1", "0x10", "1."].enumerated() {
+            let id = "js-\(index + 1)"
+            let reply = try await call(bridge, #"{"id":"\#(id)","method":"wrap.number","params":{"text":"\#(text)"}}"#)
+            XCTAssertEqual(reply, ["id": .string(id), "error": ["code": -32603, "message": "Internal error"]], text)
+        }
+        XCTAssertEqual(log.kinds, [.handlerError, .handlerError, .handlerError, .handlerError])
+
+        // Valid number text still encodes.
+        let plain = try await call(bridge, #"{"id":"js-9","method":"wrap.number","params":{"text":"2.5"}}"#)
+        XCTAssertEqual(plain, ["id": "js-9", "result": ["value": 2.5]])
+    }
+
     struct ValidatedParams: Decodable, Sendable {
         struct OutOfRange: Error {}
         var quality: Int

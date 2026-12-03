@@ -336,7 +336,15 @@ extension JSONValue: Codable {
             try container.encode(value)
         case .number(let text):
             // Encoders have no way to write a number's text as is: use the
-            // closest type that represents it exactly, if any.
+            // closest type that represents it exactly, if any. Swift's
+            // number initializers also accept text that is not JSON, such as
+            // `01`, `+1`, or `0x10`, so check the JSON grammar first.
+            guard JSONParser.isNumber(text) else {
+                throw EncodingError.invalidValue(
+                    text,
+                    EncodingError.Context(codingPath: encoder.codingPath, debugDescription: "Not valid JSON number text: \(text)")
+                )
+            }
             if let value = Int64(text) {
                 try container.encode(value)
             } else if let value = UInt64(text) {
