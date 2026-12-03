@@ -14,6 +14,20 @@ final class OriginTests: XCTestCase {
         XCTAssertEqual(WebOrigin(parsing: "https://app.example:80")?.description, "https://app.example:80")
         XCTAssertEqual(WebOrigin(parsing: "slimbridge-test://app")?.description, "slimbridge-test://app")
         XCTAssertEqual(WebOrigin(parsing: "http://127.0.0.1:3000")?.description, "http://127.0.0.1:3000")
+        XCTAssertEqual(WebOrigin(parsing: "http://[::1]:8080")?.description, "http://[::1]:8080")
+        XCTAssertEqual(WebOrigin(parsing: "https://[::1]:443/")?.description, "https://[::1]")
+        XCTAssertEqual(WebOrigin(parsing: "http://app.example:65535")?.description, "http://app.example:65535")
+    }
+
+    func testKeepsInternationalizedHostsInTheirASCIIForm() {
+        // WebKit reports the ASCII (Punycode) form, which Foundation would
+        // decode to Unicode.
+        XCTAssertEqual(WebOrigin(parsing: "https://xn--bcher-kva.example")?.description, "https://xn--bcher-kva.example")
+        XCTAssertEqual(
+            WebOrigin(parsing: "https://XN--Bcher-KVA.example:8443/"),
+            WebOrigin(scheme: "https", host: "xn--bcher-kva.example", port: 8443)
+        )
+        XCTAssertNil(WebOrigin(parsing: "https://bücher.example"))
     }
 
     func testRejectsEntriesThatAreNotOrigins() {
@@ -21,6 +35,12 @@ final class OriginTests: XCTestCase {
             "", "app.example", "https://", "https://app.example/path", "https://app.example?q=1",
             "https://app.example#top", "https://user@app.example", "https://user:pw@app.example",
             "https://app.example:0", "https://*.app.example", "*", "about:blank", "mailto:a@app.example",
+            // Explicit ports must be digits in 1...65535.
+            "https://app.example:", "https://app.example:65536", "https://app.example:99999999999999999999",
+            "https://app.example:-1", "https://app.example:+443", "https://app.example:44a",
+            "https://app.example:%34%34%33", "http://[::1]:", "http://[::1]:99999999999999999999",
+            // Percent-encoded hosts.
+            "https://app%2Eexample", "https://%61pp.example",
         ] {
             XCTAssertNil(WebOrigin(parsing: text), text)
         }
@@ -58,6 +78,9 @@ final class OriginTests: XCTestCase {
     func testRulesRejectInvalidEntries() {
         XCTAssertThrowsError(try OriginRule(.origins(["https://app.example", "app.example"]))) { error in
             XCTAssertEqual(error as? BridgeRegistrationError, .invalidOrigin("app.example"))
+        }
+        XCTAssertThrowsError(try OriginRule(.origins(["https://app.example:99999999999999999999"]))) { error in
+            XCTAssertEqual(error as? BridgeRegistrationError, .invalidOrigin("https://app.example:99999999999999999999"))
         }
     }
 

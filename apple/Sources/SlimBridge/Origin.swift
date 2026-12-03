@@ -50,22 +50,65 @@ struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
 
     /// Parses an allowlist entry: `scheme://host` or `scheme://host:port`,
     /// optionally followed by `/`. Returns `nil` for anything else, such as
-    /// a missing scheme or host, a user, a path, a query, or a fragment.
+    /// a missing scheme or host, a user, a path, a query, a fragment, or a
+    /// port outside 1...65535.
     init?(parsing text: String) {
         guard let components = URLComponents(string: text),
               let scheme = components.scheme,
-              let host = components.percentEncodedHost,
-              host.unicodeScalars.allSatisfy(Self.isHostCharacter),
+              components.percentEncodedHost != nil,
               components.percentEncodedUser == nil,
               components.percentEncodedPassword == nil,
               components.percentEncodedQuery == nil,
               components.percentEncodedFragment == nil,
-              components.percentEncodedPath.isEmpty || components.percentEncodedPath == "/" else {
+              components.percentEncodedPath.isEmpty || components.percentEncodedPath == "/",
+              let authority = Self.hostAndPort(of: text) else {
             return nil
         }
-        // Port 0 means "the default port" only in what WebKit reports.
-        if let port = components.port, port <= 0 { return nil }
-        self.init(scheme: scheme, host: host, port: components.port ?? 0)
+        self.init(scheme: scheme, host: authority.host, port: authority.port ?? 0)
+    }
+
+    /// Takes the host and the port (`nil` when none is written) from the text
+    /// of an entry that `URLComponents` has already checked.
+    ///
+    /// They come from the text itself, not from `URLComponents`: Foundation
+    /// decodes an ASCII (`xn--`) host to Unicode, which WebKit never reports,
+    /// and reads a port that overflows `Int` as no port at all.
+    private static func hostAndPort(of text: String) -> (host: String, port: Int?)? {
+        guard let separator = text.range(of: "://") else { return nil }
+        var authority = text[separator.upperBound...]
+        if authority.hasSuffix("/") { authority = authority.dropLast() }
+
+        let host: Substring
+        let portText: Substring?
+        if authority.hasPrefix("[") {
+            guard let close = authority.firstIndex(of: "]") else { return nil }
+            let address = authority[authority.index(after: authority.startIndex)..<close]
+            guard !address.isEmpty, address.unicodeScalars.allSatisfy(isIPv6Character) else { return nil }
+            host = authority[...close]
+            let rest = authority[authority.index(after: close)...]
+            if rest.isEmpty {
+                portText = nil
+            } else if rest.hasPrefix(":") {
+                portText = rest.dropFirst()
+            } else {
+                return nil
+            }
+        } else {
+            let colon = authority.firstIndex(of: ":")
+            host = authority[..<(colon ?? authority.endIndex)]
+            portText = colon.map { authority[authority.index(after: $0)...] }
+            guard !host.isEmpty, host.unicodeScalars.allSatisfy(isHostCharacter) else { return nil }
+        }
+
+        guard let portText else { return (String(host), nil) }
+        // An explicit port must be digits in 1...65535. Port 0 means "the
+        // default port" only in what WebKit reports.
+        guard !portText.isEmpty,
+              portText.utf8.allSatisfy({ $0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9") }),
+              let port = Int(portText), (1...65535).contains(port) else {
+            return nil
+        }
+        return (String(host), port)
     }
 
     /// The origin as text: `scheme://host` or `scheme://host:port`.
@@ -75,13 +118,24 @@ struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
         return "\(scheme)://\(hostText):\(port)"
     }
 
-    /// Whether `scalar` may appear in an allowlist entry's host: an ASCII
-    /// letter or digit, `-`, `.`, `_`, or the `[`, `]`, and `:` of an IPv6
-    /// address. This rejects wildcards (`*`) and percent-encoding, which no
-    /// origin that WebKit reports contains.
+    /// Whether `scalar` may appear in an allowlist entry's host name or IPv4
+    /// address: an ASCII letter or digit, `-`, `.`, or `_`. This rejects
+    /// wildcards (`*`), Unicode, and percent-encoding, which no origin that
+    /// WebKit reports contains.
     private static func isHostCharacter(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar {
-        case "a"..."z", "A"..."Z", "0"..."9", "-", ".", "_", "[", "]", ":":
+        case "a"..."z", "A"..."Z", "0"..."9", "-", ".", "_":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Whether `scalar` may appear between the brackets of an IPv6 address:
+    /// a hexadecimal digit, `:`, or the `.` of an embedded IPv4 address.
+    private static func isIPv6Character(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar {
+        case "a"..."f", "A"..."F", "0"..."9", ":", ".":
             return true
         default:
             return false

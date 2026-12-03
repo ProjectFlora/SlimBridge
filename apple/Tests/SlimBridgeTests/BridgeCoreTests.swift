@@ -506,6 +506,26 @@ final class BridgeCoreTests: XCTestCase {
         XCTAssertEqual(allowed, ["id": "js-1", "result": 3])
         let denied = try await harness.send(#"{"id":"js-2","method":"math.add","params":{"a":1,"b":2}}"#, origin: Self.evil)
         XCTAssertEqual(denied, Self.error("js-2", -32000, "Origin not allowed: https://evil.example"))
+
+        // A port that overflows is not read as the default port.
+        XCTAssertThrowsError(try harness.core.setAllowedOrigins(.origins(["https://evil.example:99999999999999999999"]), forModule: "math")) { error in
+            XCTAssertEqual(error as? BridgeRegistrationError, .invalidOrigin("https://evil.example:99999999999999999999"))
+        }
+        let stillAllowed = try await harness.send(#"{"id":"js-3","method":"math.add","params":{"a":1,"b":2}}"#)
+        XCTAssertEqual(stillAllowed, ["id": "js-3", "result": 3])
+        let stillDenied = try await harness.send(#"{"id":"js-4","method":"math.add","params":{"a":1,"b":2}}"#, origin: Self.evil)
+        XCTAssertEqual(stillDenied, Self.error("js-4", -32000, "Origin not allowed: https://evil.example"))
+    }
+
+    @MainActor
+    func testInternationalizedHostsMatchInTheirASCIIForm() async throws {
+        let harness = try await connectedHarness()
+        try harness.core.setAllowedOrigins(.origins(["https://xn--bcher-kva.example"]), forModule: "math")
+        // WebKit reports the host in its ASCII form.
+        let idn = WebOrigin(scheme: "https", host: "xn--bcher-kva.example", port: 0)
+        let reply = try await harness.send(#"{"id":"js-1","method":"math.add","params":{"a":1,"b":2}}"#, origin: idn)
+        XCTAssertEqual(reply, ["id": "js-1", "result": 3])
+        XCTAssertEqual(harness.kinds, [])
     }
 
     // MARK: - Events and responses
