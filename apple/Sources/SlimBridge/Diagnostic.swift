@@ -33,6 +33,13 @@ public struct Diagnostic: Sendable {
         case handlerError
         /// A response was larger than the size limit and was replaced with -32003.
         case responseTooLarge
+        /// An event was larger than the size limit and was not sent.
+        /// ``Bridge/emit`` also returns -32003 for it.
+        case eventTooLarge
+        /// An event that was queued for the page was dropped because the page
+        /// went away (spec §13.6). Events never carry a reply, so the drop is
+        /// only visible here.
+        case eventDropped
         /// A message to the page could not be delivered.
         case deliveryError
     }
