@@ -26,7 +26,9 @@ public enum AllowedOrigins: Sendable, Equatable {
 struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
     /// The scheme, in lowercase.
     let scheme: String
-    /// The host, in lowercase; an IP address in the form the URL Standard
+    /// The host: in lowercase for a special scheme (`http`, `https`, `ws`,
+    /// `wss`, `ftp`, `file`), and as written for other schemes, whose opaque
+    /// hosts are case-sensitive; an IP address in the form the URL Standard
     /// serializes it (`127.0.0.1`, not `127.1`; `::1` without brackets, not
     /// `0:0:0:0:0:0:0:1`).
     let host: String
@@ -61,7 +63,10 @@ struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
             host = address
         }
         self.scheme = scheme
-        self.host = host.lowercased()
+        // Only the domains of special schemes are case-insensitive. Other
+        // schemes have opaque hosts, which WebKit keeps as written, so
+        // `slimbridge-test://APP` is not `slimbridge-test://app`.
+        self.host = Self.specialSchemes.contains(scheme) ? host.lowercased() : host
         self.port = port == 0 || port == Self.defaultPorts[scheme] ? nil : port
     }
 

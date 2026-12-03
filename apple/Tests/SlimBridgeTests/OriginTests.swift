@@ -19,6 +19,26 @@ final class OriginTests: XCTestCase {
         XCTAssertEqual(WebOrigin(parsing: "http://app.example:65535")?.description, "http://app.example:65535")
     }
 
+    func testKeepsTheCaseOfOpaqueHosts() {
+        // Only the domains of special schemes are case-insensitive. WebKit
+        // keeps the opaque host of another scheme as written, so a mixed-case
+        // host is a different origin.
+        XCTAssertEqual(WebOrigin(parsing: "SlimBridge-Test://APP")?.description, "slimbridge-test://APP")
+        XCTAssertEqual(WebOrigin(parsing: "HTTPS://APP.example")?.description, "https://app.example")
+
+        let rule = try? OriginRule(.origins(["slimbridge-test://app"]))
+        XCTAssertEqual(rule?.allows(WebOrigin(scheme: "slimbridge-test", host: "app", port: 0)), true)
+        XCTAssertEqual(rule?.allows(WebOrigin(scheme: "slimbridge-test", host: "APP", port: 0)), false)
+        XCTAssertEqual(rule?.allows(WebOrigin(scheme: "slimbridge-test", host: "App", port: 0)), false)
+
+        let mixed = try? OriginRule(.origins(["slimbridge-test://App"]))
+        XCTAssertEqual(mixed?.allows(WebOrigin(scheme: "slimbridge-test", host: "App", port: 0)), true)
+        XCTAssertEqual(mixed?.allows(WebOrigin(scheme: "slimbridge-test", host: "app", port: 0)), false)
+
+        let special = try? OriginRule(.origins(["https://app.example"]))
+        XCTAssertEqual(special?.allows(WebOrigin(scheme: "https", host: "APP.example", port: 443)), true)
+    }
+
     func testKeepsInternationalizedHostsInTheirASCIIForm() {
         // WebKit reports the ASCII (Punycode) form, which Foundation would
         // decode to Unicode.
