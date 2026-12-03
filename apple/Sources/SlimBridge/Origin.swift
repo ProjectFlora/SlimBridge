@@ -42,13 +42,10 @@ struct WebOrigin: Hashable, Sendable, CustomStringConvertible {
             host = String(host.dropFirst().dropLast())
         }
         guard !scheme.isEmpty, !host.isEmpty, (0...65535).contains(port) else { return nil }
-        self.scheme = scheme.lowercased()
+        let scheme = scheme.lowercased()
+        self.scheme = scheme
         self.host = host.lowercased()
-        if port == 0 || port == Self.defaultPorts[self.scheme] {
-            self.port = nil
-        } else {
-            self.port = port
-        }
+        self.port = port == 0 || port == Self.defaultPorts[scheme] ? nil : port
     }
 
     /// Parses an allowlist entry: `scheme://host` or `scheme://host:port`,

@@ -119,7 +119,7 @@ enum ProtocolRules {
 
     /// The module of a valid method or event name: its first segment.
     static func module(of name: String) -> Substring {
-        name.prefix { $0 != "." }
+        name.prefix(while: { $0 != "." })
     }
 
     /// Whether `id` is a valid ID (spec §7): 1 to 64 characters from U+0021 to U+007E.
