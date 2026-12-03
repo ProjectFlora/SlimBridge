@@ -1,0 +1,74 @@
+import Foundation
+import XCTest
+@testable import SlimBridge
+
+/// Parsing, normalization, and matching of origins for the per-module
+/// allowlist.
+final class OriginTests: XCTestCase {
+    func testParsesAndNormalizesAllowlistEntries() {
+        XCTAssertEqual(WebOrigin(parsing: "https://app.example")?.description, "https://app.example")
+        XCTAssertEqual(WebOrigin(parsing: "https://app.example/")?.description, "https://app.example")
+        XCTAssertEqual(WebOrigin(parsing: "HTTPS://App.EXAMPLE:443")?.description, "https://app.example")
+        XCTAssertEqual(WebOrigin(parsing: "http://app.example:80")?.description, "http://app.example")
+        XCTAssertEqual(WebOrigin(parsing: "http://app.example:8080")?.description, "http://app.example:8080")
+        XCTAssertEqual(WebOrigin(parsing: "https://app.example:80")?.description, "https://app.example:80")
+        XCTAssertEqual(WebOrigin(parsing: "slimbridge-test://app")?.description, "slimbridge-test://app")
+        XCTAssertEqual(WebOrigin(parsing: "http://127.0.0.1:3000")?.description, "http://127.0.0.1:3000")
+    }
+
+    func testRejectsEntriesThatAreNotOrigins() {
+        for text in [
+            "", "app.example", "https://", "https://app.example/path", "https://app.example?q=1",
+            "https://app.example#top", "https://user@app.example", "https://user:pw@app.example",
+            "https://app.example:0", "https://*.app.example", "*", "about:blank", "mailto:a@app.example",
+        ] {
+            XCTAssertNil(WebOrigin(parsing: text), text)
+        }
+    }
+
+    func testCreatesOriginsFromWebKitParts() {
+        // WKSecurityOrigin reports port 0 for the scheme's default port.
+        XCTAssertEqual(WebOrigin(scheme: "https", host: "app.example", port: 0), WebOrigin(parsing: "https://app.example"))
+        XCTAssertEqual(WebOrigin(scheme: "https", host: "app.example", port: 443), WebOrigin(parsing: "https://app.example"))
+        XCTAssertEqual(WebOrigin(scheme: "http", host: "app.example", port: 8080)?.description, "http://app.example:8080")
+        XCTAssertEqual(WebOrigin(scheme: "http", host: "[::1]", port: 8080)?.description, "http://[::1]:8080")
+        XCTAssertEqual(WebOrigin(scheme: "http", host: "::1", port: 8080), WebOrigin(scheme: "http", host: "[::1]", port: 8080))
+        // Opaque origins.
+        XCTAssertNil(WebOrigin(scheme: "", host: "", port: 0))
+        XCTAssertNil(WebOrigin(scheme: "file", host: "", port: 0))
+    }
+
+    func testRulesMatchExactOrigins() throws {
+        let rule = try OriginRule(.origins(["https://app.example", "http://localhost:3000"]))
+        XCTAssertTrue(rule.allows(WebOrigin(scheme: "https", host: "app.example", port: 0)))
+        XCTAssertTrue(rule.allows(WebOrigin(scheme: "http", host: "localhost", port: 3000)))
+        XCTAssertFalse(rule.allows(WebOrigin(scheme: "http", host: "app.example", port: 0)))
+        XCTAssertFalse(rule.allows(WebOrigin(scheme: "https", host: "www.app.example", port: 0)))
+        XCTAssertFalse(rule.allows(WebOrigin(scheme: "https", host: "app.example", port: 8443)))
+        XCTAssertFalse(rule.allows(WebOrigin(scheme: "http", host: "localhost", port: 0)))
+        XCTAssertFalse(rule.allows(nil))
+
+        XCTAssertFalse(try OriginRule(.origins([])).allows(WebOrigin(scheme: "https", host: "app.example", port: 0)))
+
+        let any = try OriginRule(.anyOrigin)
+        XCTAssertTrue(any.allows(WebOrigin(scheme: "https", host: "evil.example", port: 0)))
+        XCTAssertTrue(any.allows(nil))
+    }
+
+    func testRulesRejectInvalidEntries() {
+        XCTAssertThrowsError(try OriginRule(.origins(["https://app.example", "app.example"]))) { error in
+            XCTAssertEqual(error as? BridgeRegistrationError, .invalidOrigin("app.example"))
+        }
+    }
+
+    func testModuleNames() {
+        XCTAssertTrue(ProtocolRules.isValidModuleName("math"))
+        XCTAssertTrue(ProtocolRules.isValidModuleName("myModule2"))
+        XCTAssertFalse(ProtocolRules.isValidModuleName(""))
+        XCTAssertFalse(ProtocolRules.isValidModuleName("Math"))
+        XCTAssertFalse(ProtocolRules.isValidModuleName("math.add"))
+        XCTAssertFalse(ProtocolRules.isValidModuleName("my-module"))
+        XCTAssertEqual(ProtocolRules.module(of: "math.add"), "math")
+        XCTAssertEqual(ProtocolRules.module(of: "a.b.c"), "a")
+    }
+}
