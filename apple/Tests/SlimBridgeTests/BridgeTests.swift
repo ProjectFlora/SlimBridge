@@ -115,6 +115,32 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    private final class CallCount {
+        var count = 0
+    }
+
+    @MainActor
+    func testNamesThatMergeAsSwiftStringsAreInvalidParamsForTypedHandlers() async throws {
+        // `JSONDecoder` would see each pair as one member and drop a value.
+        let bridge = try await connectedBridge()
+        let calls = CallCount()
+        try bridge.register("map.sum") { (p: [String: Int]) async throws -> Int in
+            await MainActor.run { calls.count += 1 }
+            return p.values.reduce(0, +)
+        }
+        let surrogate = try await call(bridge, #"{"id":"js-1","method":"map.sum","params":{"\ud800":1,"\ufffd":2}}"#)
+        XCTAssertEqual(surrogate, ["id": "js-1", "error": ["code": -32602, "message": "Invalid params", "data": ["path": "\u{FFFD}"]]])
+        let canonical = try await call(bridge, #"{"id":"js-2","method":"map.sum","params":{"x":{"\u00e9":1,"e\u0301":2}}}"#)
+        XCTAssertEqual(canonical, ["id": "js-2", "error": ["code": -32602, "message": "Invalid params", "data": ["path": "x.\u{E9}"]]])
+        XCTAssertEqual(calls.count, 0)
+
+        // A `JSONValue` handler still gets both members.
+        try bridge.register("echo.value") { (p: JSONValue) async throws -> JSONValue in p }
+        let echo = await bridge.core.receive(#"{"id":"js-3","method":"echo.value","params":{"\ud800":1,"\ufffd":2}}"#, isMainFrame: true)
+        XCTAssertEqual(echo, "{\"id\":\"js-3\",\"result\":{\"\\ud800\":1,\"\u{FFFD}\":2}}")
+    }
+
+    @MainActor
     func testAJSONValueResultWithAnInvalidNumberIsAnInternalError() async throws {
         let log = KindLog()
         let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))

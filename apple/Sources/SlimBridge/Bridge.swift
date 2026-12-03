@@ -258,6 +258,13 @@ enum HandlerCoding {
         }
         // `JSONDecoder` rejects a lone surrogate escape, which a member name
         // may hold: such a name reaches the decoder as U+FFFD instead.
+        // Distinct names that become the same Swift `String` that way, or
+        // by canonical equivalence (`"\u00e9"` and `"e\u0301"`), would reach the
+        // decoder as one member and lose a value, so they are rejected.
+        if let path = value.firstNameCollisionPath() {
+            throw ProtocolRules.invalidParams(.dataCorrupted(DecodingError.Context(
+                codingPath: path, debugDescription: "Distinct member names are the same Swift string")))
+        }
         let text = value.jsonTextReplacingLoneSurrogates
         do {
             return try JSONDecoder().decode(P.self, from: Data(text.utf8))
@@ -331,5 +338,61 @@ private final class PageStartHandler: NSObject, @preconcurrency WKScriptMessageH
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         bridge.pageStart(message)
+    }
+}
+
+extension JSONValue {
+    /// The coding path of the first member whose name, as a Swift `String`,
+    /// equals the name of another member of the same object, or `nil` if
+    /// there is none. Members are checked in ``Key`` order, so the result
+    /// is stable.
+    func firstNameCollisionPath() -> [any CodingKey]? {
+        switch self {
+        case .null, .bool, .number, .string:
+            return nil
+        case .array(let elements):
+            for (index, element) in elements.enumerated() {
+                if let path = element.firstNameCollisionPath() {
+                    return [PathKey(index: index)] + path
+                }
+            }
+            return nil
+        case .object(let members):
+            let keys = members.keys.sorted()
+            var names = Set<String>()
+            for key in keys where !names.insert(key.name).inserted {
+                return [PathKey(name: key.name)]
+            }
+            for key in keys {
+                if let path = members[key]!.firstNameCollisionPath() {
+                    return [PathKey(name: key.name)] + path
+                }
+            }
+            return nil
+        }
+    }
+}
+
+/// A coding path element for errors that `JSONDecoder` did not raise.
+private struct PathKey: CodingKey {
+    let stringValue: String
+    let intValue: Int?
+
+    init(name: String) {
+        stringValue = name
+        intValue = nil
+    }
+
+    init(index: Int) {
+        stringValue = String(index)
+        intValue = index
+    }
+
+    init?(stringValue: String) {
+        self.init(name: stringValue)
+    }
+
+    init?(intValue: Int) {
+        self.init(index: intValue)
     }
 }

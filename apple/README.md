@@ -91,7 +91,7 @@ them at document start.
 | What happens | The page receives |
 |---|---|
 | The handler throws a `BridgeError` | That error object (`code`, `message`, `data`) as is |
-| `params` do not decode into `P` | -32602 `Invalid params`, with `data: { "path": "<coding path>" }` |
+| `params` do not decode into `P`, or an object in them has two names that are the same Swift `String` (such as `"\ud800"` and `"\ufffd"`, or `"\u00e9"` and `"e\u0301"`), which `JSONDecoder` would merge | -32602 `Invalid params`, with `data: { "path": "<coding path>" }` (for two such names, the path of the later one in UTF-16 order). A `JSONValue` handler gets both members |
 | The handler throws any other error, throws a `BridgeError` whose `data` has a number that is not valid JSON number text, or the result cannot be encoded | -32603 `Internal error`, without details; the error goes to `onDiagnostic` (`handlerError`) |
 | The response is larger than the size limit | -32003 `Message too large` |
 | No handler for the method, or a `slimbridge.*` method | -32601 `Method not found` |
