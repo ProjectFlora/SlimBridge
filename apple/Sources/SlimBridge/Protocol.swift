@@ -75,6 +75,37 @@ public enum BridgeRegistrationError: Error, Sendable, Equatable {
     case alreadyRegistered(String)
 }
 
+/// Why a `Bridge.call` or `Bridge.emit` was refused before anything was sent.
+///
+/// These are local validation failures of the caller's own inputs, like the
+/// `TypeError`s the `slimbridge` npm package throws for them: they are not
+/// protocol errors, so they are not a ``BridgeError``, and nothing reaches
+/// the page for them.
+public enum BridgeValidationError: Error, Sendable, Equatable {
+    /// The method or event name does not follow spec §8: two or more
+    /// lowerCamelCase segments separated by `.`, at most 128 characters.
+    case invalidName(String)
+    /// The name is in the `slimbridge` module, which the protocol reserves
+    /// (spec §8).
+    case reservedName(String)
+    /// The `params` of a `call` are present, but they are not a JSON object
+    /// (spec §4).
+    case paramsNotAnObject
+    /// The `params` of a `call` could not be serialized as JSON. The
+    /// associated value describes the failure.
+    case paramsEncodingFailed(String)
+    /// The `data` of an `emit` holds a number that is not valid JSON number
+    /// text, so the event cannot be written as JSON.
+    case invalidData
+    /// The `timeout` of a `call` is negative. `nil` uses the 30 second
+    /// default (spec §9.3) and `.zero` disables the timeout.
+    case invalidTimeout
+    /// The page answered a `call` with a result that does not decode into
+    /// the caller's result type. The associated value is the coding path,
+    /// as the handler's -32602 answers with its `data.path`.
+    case invalidResult(String)
+}
+
 /// Protocol-level rules shared by the core and its API.
 enum ProtocolRules {
     /// The protocol versions this package supports (spec §13.2).
@@ -146,5 +177,38 @@ enum ProtocolRules {
         }
         let text = path.map { key in key.intValue.map { String($0) } ?? key.stringValue }.joined(separator: ".")
         return BridgeError(code: ErrorCode.invalidParams, message: "Invalid params", data: ["path": .string(text)])
+    }
+
+    // MARK: - Outgoing messages (native → JS)
+
+    /// The default call timeout: 30 seconds (spec §9.3).
+    static let defaultCallTimeout: Duration = .seconds(30)
+
+    /// The prefix of the IDs the native side generates (spec §7). At most
+    /// 7 visible ASCII characters, so every ID stays within the 64 character
+    /// limit; the number comes from a per-page counter that is never reused.
+    static let requestIdPrefix = "native-"
+
+    /// The JSON text of a request to the page (spec §4). `params` must be
+    /// `nil` (absent) or an object.
+    static func request(id: String, method: String, params: JSONValue?) -> String {
+        var text = #"{"id":\#(JSONValue.quoted(id)),"method":\#(JSONValue.quoted(method))"#
+        if let params {
+            guard case .object = params else {
+                preconditionFailure("params must be nil or an object")
+            }
+            text += #","params":\#(params.jsonText)"#
+        }
+        return text + "}"
+    }
+
+    /// The JSON text of an event to the page (spec §6). `data` of `nil`
+    /// omits the member; any other value, including `.null`, is written.
+    static func event(_ name: String, data: JSONValue?) -> String {
+        var text = #"{"event":\#(JSONValue.quoted(name))"#
+        if let data {
+            text += #","data":\#(data.jsonText)"#
+        }
+        return text + "}"
     }
 }
