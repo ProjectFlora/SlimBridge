@@ -334,7 +334,20 @@ are never sent to the other side (spec §1). Exceptions it throws are ignored.
 A bad message never throws out of the bridge or stops later messages from
 being handled (spec §11).
 
-## Injectable shim
+
+## Build Details
+
+The injectable shim is built for ES2022 (`target: 'es2022'` in `js/scripts/shim-build.ts`), matching the package's `tsconfig.json`.
+
+This target is compatible with:
+- **WKWebView** (iOS 18, macOS 15)
+- **Android System WebView** (modern versions)
+- **WebView2** (Windows)
+- **WebKitGTK** (2.40+)
+
+Lowering the target would increase bundle size without providing significant compatibility benefits for the supported platforms.
+
+
 
 Native adapters inject the package into the WebView as one script, so that
 every platform ships the same code. `npm run build` (or `npm run build:shim`)
