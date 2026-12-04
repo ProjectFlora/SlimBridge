@@ -26,6 +26,9 @@ public struct Diagnostic: Sendable {
         case unknownResponse
         /// A message came from a frame other than the main frame.
         case notMainFrame
+        /// A request came from an origin that the method's module does not
+        /// allow. The page receives -32000.
+        case originNotAllowed
         /// A handler threw an error other than ``BridgeError``, threw a
         /// ``BridgeError`` whose `data` has a number that is not valid JSON
         /// number text, or its result could not be encoded. The page receives

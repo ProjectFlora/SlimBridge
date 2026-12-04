@@ -73,6 +73,11 @@ public enum BridgeRegistrationError: Error, Sendable, Equatable {
     case reservedName(String)
     /// A handler is already registered for this name.
     case alreadyRegistered(String)
+    /// The module name is not one lowerCamelCase segment (spec §8).
+    case invalidModule(String)
+    /// An allowlist entry is not an origin of the form `scheme://host` or
+    /// `scheme://host:port`.
+    case invalidOrigin(String)
 }
 
 /// Why a `Bridge.call` or `Bridge.emit` was refused before anything was sent.
@@ -135,6 +140,17 @@ enum ProtocolRules {
             index += 1
         }
         return segments >= 2
+    }
+
+    /// Whether `module` is a valid module name: the first segment of a valid
+    /// method or event name (spec §8).
+    static func isValidModuleName(_ module: String) -> Bool {
+        !module.contains(".") && isValidName(module + ".a")
+    }
+
+    /// The module of a valid method or event name: its first segment.
+    static func module(of name: String) -> Substring {
+        name.prefix(while: { $0 != "." })
     }
 
     /// Whether `id` is a valid ID (spec §7): 1 to 64 characters from U+0021 to U+007E.

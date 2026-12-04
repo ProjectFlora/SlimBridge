@@ -7,14 +7,16 @@ import WebKit
 
 /// The native side of SlimBridge for a `WKWebView` (iOS, iPadOS, macOS).
 ///
-/// Register handlers, then attach the bridge to the web view's configuration
-/// before creating the web view (or to a web view that already exists):
+/// Register handlers, allow origins for their modules, then attach the bridge
+/// to the web view's configuration before creating the web view (or to a web
+/// view that already exists):
 ///
 /// ```swift
 /// struct AddParams: Decodable { var a: Int; var b: Int }
 ///
 /// let bridge = Bridge()
 /// try bridge.register("math.add") { (p: AddParams) in p.a + p.b }
+/// try bridge.setAllowedOrigins(.origins(["https://app.example"]), forModule: "math")
 /// bridge.attach(to: configuration)
 /// let webView = WKWebView(frame: .zero, configuration: configuration)
 /// ```
@@ -23,8 +25,13 @@ import WebKit
 ///
 /// One bridge serves one web view. It injects the JS shim (unless
 /// ``Options/injectsShim`` is `false`), runs the handshake in every page, and
-/// answers the page's requests. Only the main frame may use it; requests from
-/// other frames get -32000 (Origin not allowed).
+/// answers the page's requests.
+///
+/// Access is denied by default: a module (the first segment of a method name)
+/// is callable only from the origins on its allowlist
+/// (``setAllowedOrigins(_:forModule:)``), and only from the main frame.
+/// Requests from other origins and from any subframe get -32000 (Origin not
+/// allowed) and never reach a handler.
 @MainActor
 public final class Bridge {
     /// Options for a ``Bridge``.
@@ -142,6 +149,35 @@ public final class Bridge {
         core.unregister(method)
     }
 
+    // MARK: - Origins
+
+    /// Sets the origins that may call the methods of `module`, the first
+    /// segment of their names (`"math"` for `math.add`). It replaces the
+    /// module's previous allowlist and applies to the next request.
+    ///
+    /// A module without an allowlist is not callable from any origin. Only
+    /// the main frame's origin is checked: requests from subframes are always
+    /// refused. The `slimbridge` module (the handshake) is not subject to
+    /// allowlists.
+    ///
+    /// - Throws: ``BridgeRegistrationError/invalidModule(_:)`` when `module`
+    ///   is not one lowerCamelCase segment,
+    ///   ``BridgeRegistrationError/reservedName(_:)`` for `slimbridge`, and
+    ///   ``BridgeRegistrationError/invalidOrigin(_:)`` when an origin is not
+    ///   `scheme://host` or `scheme://host:port`. The allowlist does not
+    ///   change then.
+    public func setAllowedOrigins(_ allowed: AllowedOrigins, forModule module: String) throws {
+        try core.setAllowedOrigins(allowed, forModule: module)
+    }
+
+    /// Removes the allowlist of `module`: no origin may call it anymore.
+    ///
+    /// - Returns: whether the module had an allowlist.
+    @discardableResult
+    public func removeAllowedOrigins(forModule module: String) -> Bool {
+        core.removeAllowedOrigins(forModule: module)
+    }
+
     // MARK: - Attaching
 
     /// Attaches the bridge to a configuration, before a web view is created
@@ -200,7 +236,18 @@ public final class Bridge {
         if webView == nil, let view = message.webView {
             webView = view
         }
-        return await core.receive(message.body, isMainFrame: message.frameInfo.isMainFrame)
+        let frame = message.frameInfo
+        let origin = frame.securityOrigin
+        // `WKSecurityOrigin` reports 0 both for an omitted port and for an
+        // explicit `:0`, which WebKit treats as another origin. The frame's
+        // URL tells them apart; an explicit `:0` matches no allowlist entry.
+        let explicitZeroPort = origin.port == 0 && WebOrigin.hasExplicitZeroPort(frame.request.url)
+        return await core.receive(
+            message.body,
+            isMainFrame: frame.isMainFrame,
+            origin: WebOrigin(
+                scheme: origin.`protocol`, host: origin.host, port: origin.port,
+                explicitZeroPort: explicitZeroPort))
     }
 
     /// Handles the page-start message: a new page begins.
