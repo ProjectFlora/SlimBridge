@@ -308,6 +308,66 @@ final class WebViewIntegrationTests: XCTestCase {
         XCTAssertEqual(afterLoad, ["result": 5])
     }
 
+    /// A stand-in for a view controller that owns a bridge: it holds the
+    /// bridge and the web view, and registers a handler whose closure
+    /// captures the owner, the way app code often does.
+    @MainActor
+    private final class BridgeOwner {
+        let bridge: Bridge
+        let webView: WKWebView
+        var calls = 0
+
+        init(bridge: Bridge, webView: WKWebView) throws {
+            self.bridge = bridge
+            self.webView = webView
+            // A weak capture: the helper also holds the bridge strongly, so a
+            // strong one would form a cycle that no web view retention could
+            // be blamed for (and that the weak proxy cannot break).
+            try bridge.register("app.tick") { [weak self] () async throws -> Int in
+                guard let self else { return 0 }
+                await MainActor.run { self.calls += 1 }
+                return await MainActor.run { self.calls }
+            }
+        }
+    }
+
+    @MainActor
+    func testTheBridgeAndItsOwnerAreDeallocatedAfterTheWebViewIsReleased() async throws {
+        // The configuration is kept alive here, as an app that reuses a
+        // configuration keeps it. It must not be enough to keep the bridge,
+        // its owner, and the web view alive.
+        let configuration = WKWebViewConfiguration()
+        weak var weakOwner: BridgeOwner?
+        weak var weakBridge: Bridge?
+        weak var weakWebView: WKWebView?
+
+        do {
+            let bridge = try makeBridge()
+            bridge.attach(to: configuration)
+            let webView = WKWebView(frame: .zero, configuration: configuration)
+            let owner = try BridgeOwner(bridge: bridge, webView: webView)
+            weakOwner = owner
+            weakBridge = bridge
+            weakWebView = webView
+
+            try await load(webView)
+            let added = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
+            XCTAssertEqual(added, ["result": 3])
+            let ticked = try await callFromPage("app.tick", in: webView)
+            XCTAssertEqual(ticked, ["result": 1])
+        }
+        // The owner, the bridge, and the web view are all released here.
+
+        // WebKit tears the web view down asynchronously; give it time.
+        for _ in 0..<500 where weakOwner != nil || weakBridge != nil || weakWebView != nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertNil(weakOwner)
+        XCTAssertNil(weakBridge)
+        XCTAssertNil(weakWebView)
+    }
+
     @MainActor
     func testAttachesToALoadedPage() async throws {
         let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
