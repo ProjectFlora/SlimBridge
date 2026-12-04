@@ -12,11 +12,43 @@ final class BridgeCore {
     /// the JSON text of the result. Throws a ``BridgeError`` to answer with it.
     typealias Handler = @Sendable (JSONValue?) async throws -> String
 
+    /// Delivers one message to the page (native → JS).
+    ///
+    /// `Bridge` sets it in `install()`, backed by
+    /// `WKWebView.callAsyncJavaScript`; the tests set it to a stub.
+    /// `callId` is the ID of the request the message carries, or `nil` for
+    /// events and `slimbridge.ready`. `completion` runs on the main actor
+    /// when the delivery finishes, with `false` and the error when the page
+    /// did not receive the message.
+    var deliver: (@MainActor (String, String?, @MainActor (Bool, (any Error)?) -> Void) -> Void)?
+
     /// The state of the current page (spec §13.4).
     private struct PageState {
         /// The version fixed by the first hello result; `nil` until the
         /// handshake is complete.
         var version: Int?
+        /// The next native request ID (spec §7): a per-page counter that is
+        /// never reused within a page and starts over with each new page.
+        var nextRequestNumber = 0
+        /// The application requests and events made before the handshake
+        /// completed, in the order they were made (spec §13.6).
+        var queue: [QueuedMessage] = []
+        /// The requests delivered to the page and not answered yet.
+        var outstanding: [String: PendingCall] = [:]
+    }
+
+    /// One call's record, both while it waits in the queue and while it is
+    /// outstanding: the request text, what settles it, and its timeout.
+    private struct PendingCall {
+        var text: String
+        var continuation: CheckedContinuation<JSONValue, any Error>
+        var timer: Task<Void, Never>?
+    }
+
+    /// One message waiting in the queue (spec §13.6).
+    private enum QueuedMessage {
+        case call(id: String, PendingCall)
+        case event(name: String, text: String)
     }
 
     /// What `process` decided for a message.
@@ -59,8 +91,237 @@ final class BridgeCore {
     // MARK: - Pages
 
     /// Starts a new page: its handshake is not complete (spec §13.4).
+    ///
+    /// The page that is gone keeps no state: its queued and outstanding
+    /// calls are rejected with Not connected (-32004), its queued events are
+    /// dropped, and its request ID counter starts over (spec §7, §13.6).
     func resetPage() {
+        let gone = BridgeError(code: ErrorCode.notConnected, message: "Not connected: the page went away")
+        for pending in page.outstanding.values {
+            pending.timer?.cancel()
+            resume(pending, with: .failure(gone))
+        }
+        for message in page.queue {
+            switch message {
+            case .call(_, let pending):
+                pending.timer?.cancel()
+                resume(pending, with: .failure(gone))
+            case .event(let name, _):
+                report(.eventDropped, "Dropped the event \(name): the page went away")
+            }
+        }
         page = PageState()
+    }
+
+    // MARK: - Sending (native → JS)
+
+    /// Runs a method the page registered (spec §4, §9.3).
+    ///
+    /// The request is sent when the page's handshake is complete; calls made
+    /// before that wait in the queue and are sent, in order, right after the
+    /// hello result (spec §13.6).
+    ///
+    /// - Parameters:
+    ///   - method: a valid, non-reserved method name (spec §8).
+    ///   - params: the `params` object, or `nil` for none (spec §4).
+    ///   - timeout: how long to wait for the response. It runs from when the
+    ///     call is made, even while the request is still queued (spec §9.3).
+    ///     `nil` uses the 30 second default; `.zero` disables it.
+    ///
+    /// - Returns: the page's `result`, which may be `null`.
+    /// - Throws: a ``BridgeError`` with the page's error object, or -32001
+    ///   (Timeout) when the timeout ends, or -32004 (Not connected) when the
+    ///   page goes away or the request was not delivered. Cancelling the
+    ///   calling task fails the call with -32002 (Cancelled) (spec §9.3).
+    func call(_ method: String, params: JSONValue?, timeout: Duration?) async throws -> JSONValue {
+        // The ID and the size check happen when the call is made, before the
+        // request is queued (spec §7, §10.1).
+        page.nextRequestNumber += 1
+        let id = ProtocolRules.requestIdPrefix + String(page.nextRequestNumber)
+        let text = ProtocolRules.request(id: id, method: method, params: params)
+        guard text.utf8.count <= maxMessageSize else {
+            throw BridgeError(
+                code: ErrorCode.messageTooLarge,
+                message: "Message too large: the request exceeds \(maxMessageSize) bytes")
+        }
+
+        return try await withTaskCancellationHandler {
+            // The operation runs on the main actor (it inherits it from `call`),
+            // and suspends here until the call is settled.
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, any Error>) in
+                MainActor.assumeIsolated {
+                    self.adopt(id: id, text: text, timeout: timeout, continuation: continuation)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                self.settleCall(id, .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
+            }
+        }
+    }
+
+    /// Registers the call's pending state, then queues it or sends it.
+    ///
+    /// Runs on the main actor, between the ID being generated and the call
+    /// suspending: no response or other message can arrive in between, so
+    /// nothing is lost.
+    private func adopt(id: String, text: String, timeout: Duration?, continuation: CheckedContinuation<JSONValue, any Error>) {
+        let effective = timeout ?? ProtocolRules.defaultCallTimeout
+        let timer = effective > .zero ? startTimeout(id: id, duration: effective) : nil
+        let pending = PendingCall(text: text, continuation: continuation, timer: timer)
+        if isHandshakeComplete {
+            page.outstanding[id] = pending
+            send(pending.text, callId: id)
+        } else {
+            page.queue.append(.call(id: id, pending))
+        }
+    }
+
+    /// Sends an event to the page (spec §6).
+    ///
+    /// The event is fire and forget: it is never answered, so this returns
+    /// when the event is queued or handed to the transport, not when the page
+    /// received it. Events made before the handshake completes wait in the
+    /// queue and are sent, in order, right after the hello result (spec
+    /// §13.6).
+    ///
+    /// - Parameters:
+    ///   - event: a valid, non-reserved event name (spec §8).
+    ///   - data: the payload. `nil` omits the member; `.null` sends an
+    ///     explicit `null` (spec §6).
+    /// - Throws: a ``BridgeError`` with -32003 (Message too large) when the
+    ///   event exceeds the size limit (spec §10.1).
+    func emit(_ event: String, data: JSONValue?) throws {
+        let text = ProtocolRules.event(event, data: data)
+        guard text.utf8.count <= maxMessageSize else {
+            report(.eventTooLarge, "Did not send the event \(event): it is \(text.utf8.count) bytes; the limit is \(maxMessageSize)")
+            throw BridgeError(
+                code: ErrorCode.messageTooLarge,
+                message: "Message too large: the event exceeds \(maxMessageSize) bytes")
+        }
+        if isHandshakeComplete {
+            send(text, callId: nil)
+        } else {
+            page.queue.append(.event(name: event, text: text))
+        }
+    }
+
+    /// Sends `slimbridge.ready` (spec §13.3, §13.4): the page's bridge
+    /// starts its handshake wait, or sends a new hello.
+    func sendReady() {
+        send(ProtocolRules.event("slimbridge.ready", data: nil), callId: nil)
+    }
+
+    // MARK: - Delivery
+
+    /// Hands one outgoing message to the transport.
+    ///
+    /// WebKit runs `callAsyncJavaScript` jobs in the order they are issued,
+    /// which is what keeps the hello result, the queue, and later messages in
+    /// order on the page (spec §13.7).
+    private func send(_ text: String, callId: String?) {
+        guard let deliver else {
+            // No transport is installed (a `BridgeCore` without a `Bridge`):
+            // the page never receives the message. A request that is not
+            // delivered can never be answered, so settle it with Not connected
+            // (-32004). Nothing is reported: there is no delivery that failed.
+            if let callId {
+                settleCall(callId, .failure(BridgeError(
+                    code: ErrorCode.notConnected,
+                    message: "Not connected: the message was not delivered to the page")))
+            }
+            return
+        }
+        deliver(text, callId) { [weak self] succeeded, error in
+            self?.deliveryCompleted(callId: callId, succeeded: succeeded, error: error)
+        }
+    }
+
+    /// Handles the result of a delivery by the transport.
+    ///
+    /// A request the page never receives can never be answered, so a failed
+    /// delivery reports `deliveryError` and settles the request with Not
+    /// connected (-32004) (spec §13.6).
+    func deliveryCompleted(callId: String?, succeeded: Bool, error: (any Error)?) {
+        guard !succeeded else { return }
+        report(.deliveryError, "Could not deliver a message to the page", error)
+        if let callId {
+            settleCall(callId, .failure(BridgeError(
+                code: ErrorCode.notConnected,
+                message: "Not connected: the message was not delivered to the page")))
+        }
+    }
+
+    /// Sends the whole queue, in order (spec §13.6).
+    ///
+    /// Runs synchronously on the main actor, so no new message can join while
+    /// it runs; one made while the web view is still running the jobs is
+    /// delivered after them, and WebKit's in-order execution keeps the order
+    /// on the page.
+    private func flushQueue() {
+        while let message = page.queue.first {
+            page.queue.removeFirst()
+            switch message {
+            case .call(let id, let pending):
+                page.outstanding[id] = pending
+                send(pending.text, callId: id)
+            case .event(_, let text):
+                send(text, callId: nil)
+            }
+        }
+    }
+
+    /// Settles the call `id` with `result` if it is still queued or
+    /// outstanding.
+    ///
+    /// Every settlement path — a response, the timeout, cancellation, the
+    /// page going away, or a failed delivery — goes through here. Only the
+    /// first one settles the call, because it removes it from the state
+    /// (spec §9.3).
+    private func settleCall(_ id: String, _ result: Result<JSONValue, any Error>) {
+        if let pending = page.outstanding.removeValue(forKey: id) {
+            pending.timer?.cancel()
+            resume(pending, with: result)
+            return
+        }
+        if let index = page.queue.firstIndex(where: {
+            if case .call(let queuedId, _) = $0 { return queuedId == id }
+            return false
+        }), case .call(_, let pending) = page.queue.remove(at: index) {
+            pending.timer?.cancel()
+            resume(pending, with: result)
+        }
+        // Already settled (a late response, or a duplicate signal): the
+        // request is no longer outstanding, so there is nothing to do.
+    }
+
+    /// Resumes `pending`'s continuation with `result`.
+    private func resume(_ pending: PendingCall, with result: Result<JSONValue, any Error>) {
+        switch result {
+        case .success(let value):
+            pending.continuation.resume(returning: value)
+        case .failure(let error):
+            pending.continuation.resume(throwing: error)
+        }
+    }
+
+    /// Starts the call's timeout (spec §9.3).
+    ///
+    /// The timeout runs from when the call was made, so it can end while the
+    /// request is still queued. The task is a child of the calling task, so
+    /// cancelling that task ends it; it is also cancelled whenever the call
+    /// is settled by another path.
+    private func startTimeout(id: String, duration: Duration) -> Task<Void, Never> {
+        let deadline = ContinuousClock().now.advanced(by: duration)
+        return Task { [weak self] in
+            try? await ContinuousClock().sleep(until: deadline)
+            guard !Task.isCancelled else { return }
+            self?.settleCall(
+                id,
+                .failure(BridgeError(
+                    code: ErrorCode.timeout,
+                    message: "Timeout: no response within \(duration)")))
+        }
     }
 
     // MARK: - Receiving
@@ -221,7 +482,15 @@ final class BridgeCore {
             return errorResponse(id: id, Self.versionMismatch(ProtocolRules.supportedVersions))
         }
         page.version = version
-        return ProtocolRules.successResponse(id: id, resultText: #"{"version":\#(version)}"#)
+        let result = ProtocolRules.successResponse(id: id, resultText: #"{"version":\#(version)}"#)
+        // The page must be connected before it receives queued application
+        // messages, or it would answer them with -32004 (spec §13.6, §13.7):
+        // the hello result also goes over the delivery channel, ahead of the
+        // queue. WebKit runs `callAsyncJavaScript` jobs in issue order, and
+        // the page ignores the duplicate once it is connected (spec §13.5).
+        send(result, callId: nil)
+        flushQueue()
+        return result
     }
 
     /// The versions in a hello, or `nil` when they are not a non-empty array of
@@ -278,7 +547,27 @@ final class BridgeCore {
                 return
             }
         }
-        // The native side sends no requests yet, so no response can match one.
+        // A response to one of the requests this side sent settles the call
+        // (spec §5). A response to a request that is still queued cannot be
+        // matched, because the page has not received it yet.
+        if let pending = page.outstanding.removeValue(forKey: id) {
+            pending.timer?.cancel()
+            let result: Result<JSONValue, any Error> = if let result = message["result"] {
+                .success(result)
+            } else if case .some(.object(let object)) = message["error"],
+                      case .number(let code)? = object["code"],
+                      let code = JSONValue.exactInt32(code),
+                      case .string(let message)? = object["message"] {
+                .failure(BridgeError(code: code, message: message, data: object["data"]))
+            } else {
+                // Unreachable: the error object's shape was validated above.
+                fatalError("SlimBridge: an invalid error object reached processResponse")
+            }
+            resume(pending, with: result)
+            return
+        }
+        // No outstanding request: a late response to a call that timed out or
+        // was cancelled, or a response the page made on its own (spec §9.3).
         report(.unknownResponse, "Dropped a response that matches no outstanding request: \(id)")
     }
 
