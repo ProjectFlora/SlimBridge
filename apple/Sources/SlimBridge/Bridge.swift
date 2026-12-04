@@ -178,6 +178,138 @@ public final class Bridge {
         core.removeAllowedOrigins(forModule: module)
     }
 
+    // MARK: - Sending (native → JS)
+
+    /// Sends an event to the page (spec §6).
+    ///
+    /// The event is fire and forget: this returns when the event is queued or
+    /// handed to the transport, not when the page received it. Events made
+    /// before the page's handshake completes wait in the queue and are sent,
+    /// in order, right after the hello result (spec §13.6, §13.7).
+    ///
+    /// - Parameters:
+    ///   - event: a valid, non-reserved event name (spec §8).
+    ///   - data: the payload. `nil` omits the member; `.null` sends an
+    ///     explicit `null` (spec §6).
+    ///
+    /// - Throws: a ``BridgeValidationError`` when the name is invalid or
+    ///   reserved, or when `data` holds a number that is not valid JSON number
+    ///   text. A ``BridgeError`` with -32003 (Message too large) when the
+    ///   event exceeds the size limit (spec §10.1).
+    public func emit(_ event: String, data: JSONValue? = nil) throws {
+        try Self.validateName(event)
+        if let data {
+            guard data.hasValidNumbers else {
+                throw BridgeValidationError.invalidData
+            }
+        }
+        try core.emit(event, data: data)
+    }
+
+    /// Runs a method the page registered (with `SlimBridge.bridge.handle`),
+    /// and returns its result (spec §4, §9.3).
+    ///
+    /// The request is sent when the page's handshake is complete; calls made
+    /// before that wait in the queue and are sent, in order, right after the
+    /// hello result (spec §13.6, §13.7).
+    ///
+    /// - Parameters:
+    ///   - method: a valid, non-reserved method name (spec §8).
+    ///   - params: the `params` object, or `nil` for none (spec §4). A
+    ///     `JSONValue` that is not an object, or that holds a number that is
+    ///     not valid JSON number text, is refused.
+    ///   - timeout: how long to wait for the response. It runs from when the
+    ///     call was made, even while the request is still queued (spec §9.3).
+    ///     `nil` uses the 30 second default; `.zero` disables the timeout.
+    ///
+    /// - Returns: the page's `result`, which may be `null`.
+    ///
+    /// - Throws: a ``BridgeValidationError`` when the name is invalid or
+    ///   reserved, when `params` is not a JSON object, or when `timeout` is
+    ///   negative. A ``BridgeError`` with the page's error object, with
+    ///   -32001 (Timeout) when the timeout ends, -32002 (Cancelled) when the
+    ///   calling task is cancelled, and -32004 (Not connected) when the page
+    ///   goes away or the request was not delivered (spec §9.3, §13.6).
+    public func call(
+        _ method: String, params: JSONValue? = nil, timeout: Duration? = nil
+    ) async throws -> JSONValue {
+        try Self.validateName(method)
+        try CallCoding.validateTimeout(timeout)
+        let params = try CallCoding.encode(JSONValue.self, params: params)
+        return try await core.call(method, params: params, timeout: timeout)
+    }
+
+    /// Runs a method the page registered, like ``call(_:params:timeout:)``,
+    /// encoding `params` as the request's `params` object and decoding the
+    /// page's `result` into `R`.
+    ///
+    /// - Throws: a ``BridgeValidationError/paramsNotAnObject`` when `params`
+    ///   encodes to a JSON value that is not an object, a
+    ///   ``BridgeValidationError/paramsEncodingFailed(_:)`` when it cannot be
+    ///   encoded at all, and a ``BridgeValidationError/invalidResult(_:)``
+    ///   when the page's result does not decode into `R` — in addition to the
+    ///   errors of ``call(_:params:timeout:)``.
+    public func call<P: Encodable, R: Decodable>(
+        _ method: String, params: P, timeout: Duration? = nil
+    ) async throws -> R {
+        try Self.validateName(method)
+        try CallCoding.validateTimeout(timeout)
+        let params = try CallCoding.encode(P.self, params: params)
+        let result = try await core.call(method, params: params, timeout: timeout)
+        return try CallCoding.decode(R.self, from: result)
+    }
+
+    /// Runs a method the page registered that returns nothing: the page's
+    /// `result` is ignored.
+    ///
+    /// - Throws: as ``call(_:params:timeout:)``, plus a
+    ///   ``BridgeValidationError/paramsNotAnObject`` or a
+    ///   ``BridgeValidationError/paramsEncodingFailed(_:)`` for `params`.
+    public func call<P: Encodable>(
+        _ method: String, params: P, timeout: Duration? = nil
+    ) async throws {
+        try Self.validateName(method)
+        try CallCoding.validateTimeout(timeout)
+        let params = try CallCoding.encode(P.self, params: params)
+        _ = try await core.call(method, params: params, timeout: timeout)
+    }
+
+    /// Runs a method the page registered that takes no `params`, and decodes
+    /// the page's `result` into `R`.
+    ///
+    /// - Throws: as ``call(_:params:timeout:)``, plus a
+    ///   ``BridgeValidationError/invalidResult(_:)`` when the result does not
+    ///   decode into `R`.
+    public func call<R: Decodable>(
+        _ method: String, timeout: Duration? = nil
+    ) async throws -> R {
+        try Self.validateName(method)
+        try CallCoding.validateTimeout(timeout)
+        let result = try await core.call(method, params: nil, timeout: timeout)
+        return try CallCoding.decode(R.self, from: result)
+    }
+
+    /// Runs a method the page registered that takes no `params` and returns
+    /// nothing: the page's `result` is ignored.
+    public func call(
+        _ method: String, timeout: Duration? = nil
+    ) async throws {
+        try Self.validateName(method)
+        try CallCoding.validateTimeout(timeout)
+        _ = try await core.call(method, params: nil, timeout: timeout)
+    }
+
+    /// Local validation of a method or event name for the sending side: the
+    /// Swift counterpart of the page's `TypeError`s for them (spec §8).
+    private static func validateName(_ name: String) throws {
+        guard ProtocolRules.isValidName(name) else {
+            throw BridgeValidationError.invalidName(name)
+        }
+        guard !name.hasPrefix(ProtocolRules.reservedPrefix) else {
+            throw BridgeValidationError.reservedName(name)
+        }
+    }
+
     // MARK: - Attaching
 
     /// Attaches the bridge to a configuration, before a web view is created
@@ -226,6 +358,35 @@ public final class Bridge {
         for script in Shim.userScripts(injectsShim: options.injectsShim) {
             controller.addUserScript(script)
         }
+        installDelivery()
+    }
+
+    /// The core's delivery transport (native → JS), backed by
+    /// `WKWebView.callAsyncJavaScript` in the `.page` content world of the
+    /// main frame.
+    ///
+    /// WebKit runs the jobs in issue order, which is what keeps the hello
+    /// result, the queue, and later messages in order on the page (spec
+    /// §13.7). The core reports a failed delivery and settles a failed
+    /// request with -32004 (spec §13.6).
+    private func installDelivery() {
+        core.deliver = { [weak self] text, callId, completion in
+            guard let self, let webView = self.webView else {
+                completion(false, NoWebViewError())
+                return
+            }
+            webView.callAsyncJavaScript(
+                Shim.deliverSource,
+                arguments: ["receiveName": Shim.receiveName, "message": text],
+                in: nil,
+                in: .page
+            ) { [weak self] result in
+                let failure: (any Error)? = if case .failure(let error) = result { error } else { nil }
+                MainActor.assumeIsolated {
+                    self?.core.deliveryCompleted(callId: callId, succeeded: failure == nil, error: failure)
+                }
+            }
+        }
     }
 
     // MARK: - Messages
@@ -269,27 +430,16 @@ public final class Bridge {
     }
 
     private func sendReady() {
-        deliver(#"{"event":"slimbridge.ready"}"#)
+        core.sendReady()
     }
+}
 
-    /// Sends one message to the page's bridge (native → JS).
-    func deliver(_ text: String) {
-        guard let webView else {
-            core.report(.deliveryError, "Could not deliver a message: no web view is known yet")
-            return
-        }
-        webView.callAsyncJavaScript(
-            Shim.deliverSource,
-            arguments: ["receiveName": Shim.receiveName, "message": text],
-            in: nil,
-            in: .page
-        ) { [weak self] result in
-            let failure: (any Error)? = if case .failure(let error) = result { error } else { nil }
-            guard let failure else { return }
-            MainActor.assumeIsolated {
-                self?.core.report(.deliveryError, "Could not deliver a message to the page", failure)
-            }
-        }
+/// A delivery the bridge could not hand to the web view, because it knows no
+/// web view (it was attached to a configuration that created none yet, or the
+/// web view was deallocated).
+private struct NoWebViewError: Error, LocalizedError {
+    var errorDescription: String? {
+        "No web view is known to the bridge"
     }
 }
 
@@ -345,6 +495,94 @@ enum HandlerCoding {
             // answers -32603.
             throw ResultEncodingError(underlying: error)
         }
+    }
+}
+
+/// Encodes params and decodes results for the `call` overloads: the
+/// sending-side counterpart of ``HandlerCoding``.
+enum CallCoding {
+    /// The `params` object the request carries, or `nil` for no `params`
+    /// member (spec §4).
+    static func encode<P: Encodable>(_ type: P.Type, params: P?) throws -> JSONValue? {
+        guard let params else { return nil }
+        // A `JSONValue` params is written as is: encoding it would round
+        // numbers that Int64, UInt64, and Double cannot hold exactly.
+        if let value = params as? JSONValue {
+            guard case .object = value else {
+                throw BridgeValidationError.paramsNotAnObject
+            }
+            guard value.hasValidNumbers else {
+                throw BridgeValidationError.paramsEncodingFailed(
+                    "The params have a number that is not valid JSON number text")
+            }
+            return value
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        do {
+            let text = String(decoding: try encoder.encode(params), as: UTF8.self)
+            let value = try JSONParser.parse(text)
+            guard case .object = value else {
+                throw BridgeValidationError.paramsNotAnObject
+            }
+            return value
+        } catch let error as BridgeValidationError {
+            throw error
+        } catch {
+            // A throwing `encode(to:)` (a `BridgeError` included) fails the
+            // call locally: nothing is sent.
+            throw BridgeValidationError.paramsEncodingFailed(String(describing: error))
+        }
+    }
+
+    /// The response's `result`, decoded into the caller's result type.
+    static func decode<R: Decodable>(_ type: R.Type, from result: JSONValue) throws -> R {
+        // A `JSONValue` result is the parsed value as is: decoding it would
+        // round numbers that Int64, UInt64, and Double cannot hold exactly.
+        if let result = result as? R {
+            return result
+        }
+        // The same two guards as `HandlerCoding.decode`: a lone-surrogate
+        // member name would make the text unparsable by `JSONDecoder`, and
+        // two canonically equivalent names would reach it as one member and
+        // lose a value.
+        if let path = result.firstNameCollisionPath() {
+            throw BridgeValidationError.invalidResult(Self.codingPathText(path))
+        }
+        let text = result.jsonTextReplacingLoneSurrogates
+        do {
+            return try JSONDecoder().decode(R.self, from: Data(text.utf8))
+        } catch let error as DecodingError {
+            throw BridgeValidationError.invalidResult(Self.codingPathText(Self.codingPath(of: error)))
+        } catch {
+            // A custom `init(from:)` rejected the result with its own error.
+            throw BridgeValidationError.invalidResult(String(describing: error))
+        }
+    }
+
+    /// Rejects a negative `timeout`. `nil` (the 30 second default) and
+    /// `.zero` (no timeout) are valid (spec §9.3).
+    static func validateTimeout(_ timeout: Duration?) throws {
+        guard let timeout, timeout < .zero else { return }
+        throw BridgeValidationError.invalidTimeout
+    }
+
+    /// The path of a `DecodingError`, as `ProtocolRules.invalidParams` writes
+    /// it to the page.
+    private static func codingPath(of error: DecodingError) -> [any CodingKey] {
+        switch error {
+        case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context):
+            return context.codingPath
+        case .keyNotFound(let key, let context):
+            return context.codingPath + [key]
+        @unknown default:
+            return []
+        }
+    }
+
+    /// The dot-separated text of a coding path, as the -32602 `data.path`.
+    private static func codingPathText(_ path: [any CodingKey]) -> String {
+        path.map { key in key.intValue.map { String($0) } ?? key.stringValue }.joined(separator: ".")
     }
 }
 
