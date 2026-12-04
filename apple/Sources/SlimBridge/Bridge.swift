@@ -219,8 +219,8 @@ public final class Bridge {
     private func install(into controller: WKUserContentController) {
         precondition(!isAttached, "SlimBridge: a Bridge can be attached only once")
         isAttached = true
-        // The handlers keep the bridge alive for as long as the controller
-        // exists (a retain cycle until #14 adds a weak proxy).
+        // The handlers hold the bridge weakly: a user content controller that
+        // outlives the bridge does not keep it alive.
         controller.addScriptMessageHandler(MessageHandler(bridge: self), contentWorld: .page, name: Shim.channelName)
         controller.add(PageStartHandler(bridge: self), contentWorld: .page, name: Shim.pageStartName)
         for script in Shim.userScripts(injectsShim: options.injectsShim) {
@@ -354,9 +354,15 @@ struct ResultEncodingError: Error {
 }
 
 /// Receives the page's messages on the `slimbridge` channel and replies.
+///
+/// Holds the bridge weakly, so that a user content controller (or the
+/// configuration that owns one) that outlives the bridge does not keep it
+/// alive. When the bridge is already released, a request gets no reply, which
+/// the page's bridge treats as an unanswered request; nothing more is
+/// possible, because a diagnostic would need the very bridge that is gone.
 @MainActor
 private final class MessageHandler: NSObject, @preconcurrency WKScriptMessageHandlerWithReply {
-    let bridge: Bridge
+    weak var bridge: Bridge?
 
     init(bridge: Bridge) {
         self.bridge = bridge
@@ -369,22 +375,27 @@ private final class MessageHandler: NSObject, @preconcurrency WKScriptMessageHan
         // Never an error message: a WebKit error string is not a spec error
         // object. A request is answered with its response text; anything
         // else with `nil`, which the page's bridge treats as no reply.
+        guard let bridge else { return (nil, nil) }
         let reply = await bridge.receive(message)
         return (reply, nil)
     }
 }
 
 /// Receives the page-start message that each page posts before the shim runs.
+///
+/// Holds the bridge weakly, so that a user content controller (or the
+/// configuration that owns one) that outlives the bridge does not keep it
+/// alive. When the bridge is already released, the message is ignored.
 @MainActor
 private final class PageStartHandler: NSObject, @preconcurrency WKScriptMessageHandler {
-    let bridge: Bridge
+    weak var bridge: Bridge?
 
     init(bridge: Bridge) {
         self.bridge = bridge
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        bridge.pageStart(message)
+        bridge?.pageStart(message)
     }
 }
 
