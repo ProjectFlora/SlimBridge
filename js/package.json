@@ -34,6 +34,8 @@
     "build": "tsc --project tsconfig.build.json && node scripts/shim.ts",
     "build:shim": "node scripts/shim.ts",
     "check:shim": "node scripts/shim.ts --check",
+    "check:pack": "node scripts/check-pack.ts",
+    "prepack": "node scripts/license.ts",
     "typecheck": "tsc --project tsconfig.json",
     "test": "node --test \"test/**/*.test.ts\""
   },
