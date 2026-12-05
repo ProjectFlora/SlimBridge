@@ -21,6 +21,8 @@ obj/
 # Node / JavaScript
 node_modules/
 **/dist/
+# Copied from the root LICENSE when the npm package is packed (js/scripts/license.ts)
+js/LICENSE
 npm-debug.log*
 
 # Editors / OS
