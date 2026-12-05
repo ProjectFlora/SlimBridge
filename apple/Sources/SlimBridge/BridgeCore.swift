@@ -45,12 +45,41 @@ final class BridgeCore {
         var outstanding: [String: PendingCall] = [:]
     }
 
+    /// A thread-safe signal that a call's task was cancelled (spec §9.3).
+    ///
+    /// The `onCancel` handler that sets it may run on any thread (the caller
+    /// may cancel the task from anywhere), and the main actor reads it when
+    /// it settles or flushes the call.
+    private final class CancelSignal: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _cancelled = false
+
+        var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return _cancelled
+        }
+
+        func markCancelled() {
+            lock.lock()
+            _cancelled = true
+            lock.unlock()
+        }
+    }
+
     /// One call's record, both while it waits in the queue and while it is
-    /// outstanding: the request text, what settles it, and its timeout.
+    /// outstanding: the request text, what settles it, its timeout, and the
+    /// cancellation signal its task sets.
     private struct PendingCall {
         var text: String
         var continuation: CheckedContinuation<JSONValue, any Error>
         var timer: Task<Void, Never>?
+        /// The deadline the timeout runs until (spec §9.3): it runs from when
+        /// the call was made, even while the request is still queued. `nil`
+        /// when the timeout is `.zero`.
+        var deadline: ContinuousClock.Instant?
+        var timeout: Duration
+        var signal: CancelSignal
     }
 
     /// One message waiting in the queue (spec §13.6).
@@ -144,14 +173,12 @@ final class BridgeCore {
         let goneState = page
         page = PageState()
         for pending in goneState.outstanding.values {
-            pending.timer?.cancel()
-            resume(pending, with: .failure(gone))
+            settle(pending, with: .failure(gone))
         }
         for message in goneState.queue {
             switch message {
             case .call(_, let pending):
-                pending.timer?.cancel()
-                resume(pending, with: .failure(gone))
+                settle(pending, with: .failure(gone))
             case .event(let name, _):
                 report(.eventDropped, "Dropped the event \(name): the page went away")
             }
@@ -194,6 +221,11 @@ final class BridgeCore {
         // with each new page (spec §7), so a cancellation that outlived its
         // page must not settle the new page's call with the same ID.
         let generation = pageGeneration
+        // The signal the `onCancel` handler sets synchronously: the
+        // settlement it schedules runs later, and a call that is still queued
+        // when the handshake completes must not be sent for a cancelled
+        // caller (spec §9.3, §13.6).
+        let signal = CancelSignal()
 
         return try await withTaskCancellationHandler {
             // The operation runs on the main actor (it inherits it from `call`),
@@ -208,10 +240,11 @@ final class BridgeCore {
                         continuation.resume(throwing: BridgeError(code: ErrorCode.cancelled, message: "Cancelled"))
                         return
                     }
-                    self.adopt(id: id, text: text, timeout: timeout, continuation: continuation)
+                    self.adopt(id: id, text: text, timeout: timeout, continuation: continuation, signal: signal)
                 }
             }
         } onCancel: {
+            signal.markCancelled()
             Task { @MainActor in
                 self.settleCall(id, generation: generation, .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
             }
@@ -223,13 +256,16 @@ final class BridgeCore {
     /// Runs on the main actor, between the ID being generated and the call
     /// suspending: no response or other message can arrive in between, so
     /// nothing is lost.
-    private func adopt(id: String, text: String, timeout: Duration?, continuation: CheckedContinuation<JSONValue, any Error>) {
+    private func adopt(id: String, text: String, timeout: Duration?, continuation: CheckedContinuation<JSONValue, any Error>, signal: CancelSignal) {
         let effective = timeout ?? ProtocolRules.defaultCallTimeout
-        // The timeout task runs later; it settles by ID, so it carries the
-        // page generation it was started on (the current one: this runs in
-        // the same turn as `call`).
-        let timer = effective > .zero ? startTimeout(id: id, duration: effective, generation: pageGeneration) : nil
-        let pending = PendingCall(text: text, continuation: continuation, timer: timer)
+        // The timeout runs from when the call was made, so the deadline is
+        // fixed here, and the pending call and the timeout task share it.
+        // The timeout task runs later; it settles by ID, so it also carries
+        // the page generation it was started on (the current one: this runs
+        // in the same turn as `call`).
+        let deadline = effective > .zero ? ContinuousClock().now.advanced(by: effective) : nil
+        let timer = deadline.map { startTimeout(id: id, duration: effective, deadline: $0, generation: pageGeneration) }
+        let pending = PendingCall(text: text, continuation: continuation, timer: timer, deadline: deadline, timeout: effective, signal: signal)
         if isHandshakeComplete {
             page.outstanding[id] = pending
             send(pending.text, callId: id, failOnMissingReceiver: true)
@@ -328,17 +364,46 @@ final class BridgeCore {
     /// it runs; one made while the web view is still running the jobs is
     /// delivered after them, and WebKit's in-order execution keeps the order
     /// on the page.
+    ///
+    /// A queued call is rechecked before it is sent (spec §9.3): the hello
+    /// that triggers the flush can be processed after the caller cancelled
+    /// the call, or after its deadline elapsed, while the settlement job that
+    /// the cancellation or the timeout scheduled is still waiting for the
+    /// main actor. Such a call is settled here instead, so the page does not
+    /// run a request that is cancelled, or expired, with side effects it must
+    /// not have.
     private func flushQueue() {
         while let message = page.queue.first {
             page.queue.removeFirst()
             switch message {
             case .call(let id, let pending):
+                if pending.signal.isCancelled {
+                    settle(pending, with: .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
+                    continue
+                }
+                if let deadline = pending.deadline, ContinuousClock().now >= deadline {
+                    settle(pending, with: .failure(BridgeError(
+                        code: ErrorCode.timeout,
+                        message: "Timeout: no response within \(pending.timeout)")))
+                    continue
+                }
                 page.outstanding[id] = pending
                 send(pending.text, callId: id, failOnMissingReceiver: true)
             case .event(_, let text):
                 send(text, callId: nil, failOnMissingReceiver: true)
             }
         }
+    }
+
+    /// Settles `pending` with `result`: cancels its timeout and resumes its
+    /// continuation.
+    ///
+    /// The caller removes it from the state it was in first, before calling:
+    /// a settlement removes the call from the state (spec §9.3), and only the
+    /// first one settles it.
+    private func settle(_ pending: PendingCall, with result: Result<JSONValue, any Error>) {
+        pending.timer?.cancel()
+        resume(pending, with: result)
     }
 
     /// Settles the call `id` with `result` if it is still queued or
@@ -353,16 +418,14 @@ final class BridgeCore {
     private func settleCall(_ id: String, generation: Int, _ result: Result<JSONValue, any Error>) {
         guard generation == pageGeneration else { return }
         if let pending = page.outstanding.removeValue(forKey: id) {
-            pending.timer?.cancel()
-            resume(pending, with: result)
+            settle(pending, with: result)
             return
         }
         if let index = page.queue.firstIndex(where: {
             if case .call(let queuedId, _) = $0 { return queuedId == id }
             return false
         }), case .call(_, let pending) = page.queue.remove(at: index) {
-            pending.timer?.cancel()
-            resume(pending, with: result)
+            settle(pending, with: result)
         }
         // Already settled (a late response, or a duplicate signal): the
         // request is no longer outstanding, so there is nothing to do.
@@ -384,9 +447,8 @@ final class BridgeCore {
     /// request is still queued. The task is a child of the calling task, so
     /// cancelling that task ends it; it is also cancelled whenever the call
     /// is settled by another path.
-    private func startTimeout(id: String, duration: Duration, generation: Int) -> Task<Void, Never> {
-        let deadline = ContinuousClock().now.advanced(by: duration)
-        return Task { [weak self, generation] in
+    private func startTimeout(id: String, duration: Duration, deadline: ContinuousClock.Instant, generation: Int) -> Task<Void, Never> {
+        return Task { [weak self, generation, deadline] in
             try? await ContinuousClock().sleep(until: deadline)
             guard !Task.isCancelled else { return }
             self?.settleCall(
@@ -638,7 +700,6 @@ final class BridgeCore {
         // (spec §5). A response to a request that is still queued cannot be
         // matched, because the page has not received it yet.
         if let pending = page.outstanding.removeValue(forKey: id) {
-            pending.timer?.cancel()
             let result: Result<JSONValue, any Error> = if let result = message["result"] {
                 .success(result)
             } else if case .some(.object(let object)) = message["error"],
@@ -650,7 +711,7 @@ final class BridgeCore {
                 // Unreachable: the error object's shape was validated above.
                 fatalError("SlimBridge: an invalid error object reached processResponse")
             }
-            resume(pending, with: result)
+            settle(pending, with: result)
             return
         }
         // No outstanding request: a late response to a call that timed out or

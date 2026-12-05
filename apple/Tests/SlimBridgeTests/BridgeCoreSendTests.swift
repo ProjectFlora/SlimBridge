@@ -119,7 +119,7 @@ final class BridgeCoreSendTests: XCTestCase {
         }
 
         /// The text of the hello the page sends.
-        private static let hello = #"{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}"#
+        static let hello = #"{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}"#
 
         /// Completes the page's handshake, like the page does.
         func connect() async throws {
@@ -267,6 +267,40 @@ final class BridgeCoreSendTests: XCTestCase {
     }
 
     @MainActor
+    func testAnExpiredQueuedCallIsSettledWithoutBeingSentWhenHelloWinsTheRace() async throws {
+        let harness = Harness()
+        // A short timeout: its deadline is fixed when the call is made, and
+        // the call is made before the handshake, so it waits in the queue.
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .milliseconds(5))
+        }
+        await Task.yield() // Let it queue its request and start its timeout.
+        // The main actor is kept busy until after the deadline, so that the
+        // hello — scheduled before the deadline — is processed after it,
+        // while the timeout's settlement job, scheduled at the deadline, still
+        // waits in the main actor's queue behind the hello. A tight loop only
+        // runs longer on a busy machine, never shorter, so the ordering is
+        // stable.
+        let spinner = Task { @MainActor in
+            let busyUntil = ContinuousClock().now.advanced(by: .milliseconds(30))
+            while ContinuousClock().now < busyUntil {}
+        }
+        let hello = Task { @MainActor in
+            _ = try? await harness.connect()
+        }
+        _ = await hello.value
+        do {
+            _ = try await call.value
+            XCTFail("The call should have timed out")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.timeout)
+        }
+        // The page received the hello result, but never the request.
+        XCTAssertEqual(harness.transport.callIds, [nil])
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
     func testATimeoutAfterTheSendEndsTheCallAndADelayedResponseIsDropped() async throws {
         let harness = Harness()
         harness.pageMethods["math.add"] = { _ in .silent }
@@ -307,6 +341,36 @@ final class BridgeCoreSendTests: XCTestCase {
         // The delayed response matches no outstanding request.
         _ = await harness.core.receive(#"{"id":"native-1","result":7}"#, isMainFrame: true, origin: nil)
         XCTAssertEqual(harness.kinds, [.unknownResponse])
+    }
+
+    @MainActor
+    func testACancelledQueuedCallIsSettledWithoutBeingSentWhenHelloWinsTheRace() async throws {
+        let harness = Harness()
+        // No timeout: only cancellation can end the call. It is made before
+        // the handshake, so it waits in the queue.
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .zero)
+        }
+        await Task.yield() // Let it queue its request.
+        // The hello is processed before the cancellation's settlement job:
+        // the main actor runs jobs in the order they were scheduled, and the
+        // settlement job is scheduled only when the task is cancelled, after
+        // the hello was scheduled.
+        let hello = Task { @MainActor in
+            _ = try? await harness.connect()
+        }
+        call.cancel()
+        _ = await hello.value
+        await Task.yield() // Let the settlement job run: the call is gone, so it settles nothing.
+        do {
+            _ = try await call.value
+            XCTFail("The call should have been cancelled")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.cancelled)
+        }
+        // The page received the hello result, but never the request.
+        XCTAssertEqual(harness.transport.callIds, [nil])
+        XCTAssertEqual(harness.kinds, [])
     }
 
     // MARK: - Page reset
