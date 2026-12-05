@@ -196,6 +196,28 @@ orca_open_threads() {
         and ((.body // \"\") | startswith(\"<!-- orca-bot -->\"))) | \"open\""
 }
 
+# active_claim <issue>: succeeds when the latest claim on the issue (agent
+# post, not withdrawn) is neither released nor expired, so another run is
+# working on it ("Claiming an issue" in issue-to-pr.md). Any read failure
+# or unreadable claim counts as no claim, so that it never skips the run.
+active_claim() {
+  local issue="$1" claims latest until now
+  [ -z "$issue" ] && return 1
+  claims="$(gh api --paginate "repos/$repo/issues/$issue/comments?per_page=100" \
+    --jq ".[] | select($is_agent)"' | select(.body | startswith("<!-- agent-workflow:claim"))
+      | select(.body | startswith("<!-- agent-workflow:claim-withdrawn") | not)
+      | "\(.created_at) \(.body | split("\n")[0])"' 2>/dev/null)" || return 1
+  latest="$(sort <<< "$claims" | tail -n 1)"
+  [ -z "$latest" ] && return 1
+  case "$latest" in
+    *"agent-workflow:claim-released"*) return 1 ;;
+  esac
+  until="$(sed -n 's/.* until=\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z\).*/\1/p' <<< "$latest")"
+  [ -z "$until" ] && return 1
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [[ "$until" > "$now" ]]
+}
+
 # The PR filters use the linked issue; a PR without one cannot be filtered.
 pr_candidate() {
   local pr="$1" issue="$2" reason="$3"
@@ -208,6 +230,12 @@ pr_candidate() {
 if has_phase pr && [ -n "$prs" ]; then
   while read -r number mergeable issue; do
     [ -z "$number" ] && continue
+    # Another run holds the issue: leave the PR to it ("Claiming an issue",
+    # item 8). It comes back once the claim is released or expires.
+    if active_claim "$issue"; then
+      echo "precheck: PR #$number skipped: issue #$issue has an active claim"
+      continue
+    fi
     # A PR whose issue is agent-in-progress is in the PR phase: CI, feedback,
     # a resumed pause, or the final report may need the run, and telling
     # which one applies takes the full workflow rules. Always start the run
@@ -233,9 +261,14 @@ if has_phase pr && [ -n "$prs" ]; then
       pr_candidate "$number" "$issue" "PR #$number conflicts with the base branch"
       continue
     fi
+    # gh pr checks exits 0 when every check passed and 8 while some are
+    # pending, which is not a regression. Any other status is a failed check
+    # or a failed lookup (for example, 4 when authentication is required),
+    # and either one wakes the run.
     gh pr checks "$number" -R "$repo" >/dev/null 2>&1
-    if [ $? -eq 1 ]; then
-      pr_candidate "$number" "$issue" "PR #$number has failing checks"
+    checks_status=$?
+    if [ "$checks_status" -ne 0 ] && [ "$checks_status" -ne 8 ]; then
+      pr_candidate "$number" "$issue" "PR #$number has failing checks, or its checks could not be read (gh pr checks exit $checks_status)"
       continue
     fi
     # An incomplete read could hide feedback, so it wakes the run.

@@ -44,7 +44,7 @@ Only posts identified as "Me" count as my instructions or answers. This also app
 - When you post a plan (step 2), start the comment with this line instead:
   `<!-- agent-workflow:plan flow={end-to-end or split} -->`
 - When you claim an issue to work on it, start the comment with this line instead (see "Claiming an issue" in [issue-to-pr.md](issue-to-pr.md)):
-  `<!-- agent-workflow:claim phase={plan or implement} flow={end-to-end or split} run={run id} until={UTC time, e.g. 2026-11-24T03:00:00Z} -->`
+  `<!-- agent-workflow:claim phase={plan, implement, or pr} flow={end-to-end or split} run={run id} until={UTC time, e.g. 2026-11-24T03:00:00Z} -->`
   - `run`: an id unique to this run, such as the start time plus a few random characters
   - A claim you lose is edited to start with `<!-- agent-workflow:claim-withdrawn -->` instead
   - A claim whose phase ended is edited to start with `<!-- agent-workflow:claim-released next-label={label} -->` instead, where `next-label` is the issue label the run is about to set

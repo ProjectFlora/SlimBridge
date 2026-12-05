@@ -95,7 +95,7 @@ Example: Claude takes Urgent and High work and every issue with Very High effort
 
 Set the automation's precheck to `scripts/agent-precheck.sh` with the same phases and filters as its prompt. It skips the run when there is clearly no matching work, among the issues whose Priority and Effort pass the filters: no issue to start, no agent PR in the PR phase (its linked issue labeled `agent-in-progress`, or `agent-ready` for a legacy pause; see "Pauses posted before the phase split"), no other agent PR with failing checks, conflicts, or new activity, no reported PR that regressed, and no stalled issue.
 
-The precheck errs toward starting the run: a run that finds nothing to do is acceptable, but a run must never be skipped while work is waiting. It checks only what is cheap to read, and leaves the full rules (handled feedback IDs, the final-report criteria) to the run. A PR in the PR phase therefore always starts the run, even while it waits for CI or a review.
+The precheck errs toward starting the run: a run that finds nothing to do is acceptable, but a run must never be skipped while work is waiting. It checks only what is cheap to read, and leaves the full rules (handled feedback IDs, the final-report criteria) to the run. A PR in the PR phase therefore starts the run, even while it waits for CI or a review, unless another run holds an active claim on its issue (see "Claiming an issue", item 8); a claim that cannot be read never skips the run.
 
 | Prompt | Precheck option |
 |---|---|
@@ -209,7 +209,7 @@ When resuming any issue, read the comments posted after your last agent-marker c
 Whenever you start working on a chosen issue, claim it first (see "Claiming an issue" below), and change its label to `agent-in-progress` only after your claim wins. A run that stops between the two leaves the issue on its previous label with an active claim, which a later run handles normally once the claim expires. Because the new claim is always the latest one, a claim released by an earlier phase is never mistaken for an unfinished handoff.
 
 ### Claiming an issue
-A claim keeps two runs from working on the same issue, and tells later runs whether the worker is still active. Plan and implement work in scheduled mode always runs under a claim.
+A claim keeps two runs from working on the same issue, and tells later runs whether the worker is still active. Plan, implement, and PR work in scheduled mode always runs under a claim, posted on the issue (for PR work, the issue the PR closes).
 
 **The latest claim** is the claim comment with the newest creation time among those that are not withdrawn. Withdrawn claims are ignored by every rule that looks at the latest claim (stalled work, unfinished handoffs, and the flow to keep), because a withdrawn claim never did any work.
 
@@ -217,13 +217,15 @@ A claim keeps two runs from working on the same issue, and tells later runs whet
 2. Read the issue comments again. Among the **active** claims (not withdrawn, not released, and `until` not yet past), the one with the smallest comment ID wins
 3. If yours did not win, edit it to start with `<!-- agent-workflow:claim-withdrawn -->`, do no work on this issue, and continue with the next line of "Choosing a target"
 4. If you find that your own claim's `until` has already passed, do not renew it: an expired claim belongs to scheduled recovery. Stop writing to the issue and its branch, leave the expired claim as it is, and end the run. A later run resumes from what was pushed. (If you must keep working in the same run, post a fresh claim with a new `run` id and compete under step 2 like any other run; never revive the expired one)
-5. While you work, keep the claim alive: edit your claim comment to move `until` to 2 hours from now after each pushed plan step, and before any action you expect to take more than 30 minutes. If one action may take longer than 2 hours, set `until` far enough to cover it
+5. While you work, keep the claim alive: edit your claim comment to move `until` to 2 hours from now after each pushed plan step (in the PR phase: after each push and after each batch of review replies), and before any action you expect to take more than 30 minutes. If one action may take longer than 2 hours, set `until` far enough to cover it
 6. When your phase ends, hand the claim over in one of two ways:
    - **Release** it when the run ends the phase and stops working on the issue (PR opened, split-flow plan posted, or paused). Do the writes in this order, so that a run that stops between them can be finished by a later run ("Unfinished handoff" under "Stalled work"):
      1. Post what the next step needs: the PR, the plan comment, or the pause comment
      2. Edit the claim to start with `<!-- agent-workflow:claim-released next-label={label} -->`, with the label you are about to set (`agent-in-progress` when a PR was opened, `agent-plan-review`, or `agent-needs-input`)
      3. Change the label
-   - **Transfer** it when the same run continues into the next phase (end-to-end: plan, then implement): edit the same claim comment to `phase=implement` and move `until` to 2 hours from now. Do not post a second claim
+   - **Transfer** it when the same run continues into the next phase (end-to-end: plan, then implement): edit the same claim comment to the new `phase` and move `until` to 2 hours from now. Do not post a second claim
+7. **PR phase**: a PR-phase run (lines 0 and 1 of "Choosing a target") claims the issue with `phase=pr` before any write to the PR or the issue, including the recheck of a reported PR, where it claims before changing the label from `agent-done`. Each PR-phase run handles what is available now and then stops, so it releases its claim at the end of every run, with the label it leaves: `agent-in-progress` (more work later), `agent-done` (final report posted), or `agent-needs-input` (paused). If the run stops after releasing with `agent-done` but before changing the label, the issue stays `agent-in-progress`, and a later run finds the final-report criteria met and reports again; nothing is lost
+8. Lines 0 and 1 of "Choosing a target" skip a PR whose issue has an active claim (not withdrawn, not released, and `until` not yet past) from another run. It is picked up again once that claim is released or expires
 
 ### Pauses posted before the phase split
 Older `needs-input` markers have only `step` and `pr`, without `phase` or `resume-label`. Those issues were all in the end-to-end flow, and I resume them with `agent-ready`. When a target's last agent-marker comment is such a marker:
