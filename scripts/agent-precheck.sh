@@ -82,6 +82,10 @@ if ! [[ "$agent_login" =~ ^[A-Za-z0-9-]+$ ]]; then
   work_found "the gh account name could not be read; the run will report it"
 fi
 is_agent="((.user.login // \"\") == \"$agent_login\" and ((.body // \"\") | startswith(\"<!-- agent-workflow\")))"
+# Agent posts that end what came before. Claim lifecycle comments (claim,
+# claim-withdrawn, claim-released) are bookkeeping and never mark earlier
+# feedback as seen ("Claim lifecycle comments" in common-rules.md).
+is_agent_post="($is_agent and ((.body // \"\") | startswith(\"<!-- agent-workflow:claim\") | not))"
 
 filters_set=0
 [ -n "$priorities$efforts$implement_efforts" ] && filters_set=1
@@ -164,12 +168,13 @@ capped "$prs" "the open agent PRs"
 pr_issues="$(awk '{ if ($3 != "") print $3 }' <<< "$prs")"
 
 # newest <path> <time field> <agent: true|false>: the newest time of agent
-# posts (true) or of other posts (false) across every page of a list.
+# posts other than claim lifecycle comments (true) or of posts that are not
+# from the agent (false) across every page of a list.
 # --paginate applies the filter per page, so take the maximum of the pages.
 # Fails when any page cannot be read (pipefail keeps gh's status).
 newest() {
   gh api --paginate "repos/$repo/$1?per_page=100" \
-    --jq "[.[] | select($is_agent == $3) | .$2] | max // empty" | sort | tail -n 1
+    --jq "[.[] | select(if $3 then $is_agent_post else ($is_agent | not) end) | .$2] | max // empty" | sort | tail -n 1
 }
 
 # Newest agent post (true) or other post (false) on a PR: issue comments,

@@ -52,6 +52,9 @@ Only posts identified as "Me" count as my instructions or answers. This also app
   `<!-- agent-workflow:final-report head={PR head SHA, all 40 characters} -->`
   - `head`: the PR head SHA in the report's evidence. The **latest final report** is the final-report comment with the newest creation time; "Rechecking reported PRs" in [issue-to-pr.md](issue-to-pr.md) compares its `head` with the current head
 
+### Claim lifecycle comments
+Claim, withdrawn-claim, and released-claim comments (`<!-- agent-workflow:claim`, `<!-- agent-workflow:claim-withdrawn`, `<!-- agent-workflow:claim-released`) are bookkeeping. Every rule that looks for "your last agent-marker comment" or "your last agent-marker post", or that compares my comments with your latest post, ignores them. A claim posted after my comment therefore never makes that comment look handled or answered; only a real agent post (a reply, a report, a plan, a pause) does.
+
 ### Reading plan comments
 - A **plan comment** is an agent post (see "Telling posters apart") whose first line starts with `<!-- agent-workflow:plan`. Both forms count: the current `<!-- agent-workflow:plan flow=… -->` and the older `<!-- agent-workflow:plan -->` without `flow`
 - The **latest plan** is the plan comment with the newest creation time. Each phase (plan, implement, PR) and "Choosing a target" use this same rule

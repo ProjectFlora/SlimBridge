@@ -152,8 +152,8 @@ Check the following lines in the target order (see "Target order" above; by defa
 
 0. **Reported PR that regressed** (needs `pr`): see "Rechecking reported PRs" below
 1. **PR phase** (needs `pr`): an open PR labeled `agent-pr` whose linked issue is labeled `agent-in-progress`, and that meets any of the following
-   - The issue's last agent-marker comment is a `needs-input` marker with `phase=pr` for this PR (I answered and set the label back)
-   - The issue or the PR has a comment from me posted after your last agent-marker post on either of them (for example, more work requested after the final report)
+   - The issue's last agent-marker comment (ignoring claim lifecycle comments; see [common-rules.md](common-rules.md)) is a `needs-input` marker with `phase=pr` for this PR, and a comment from me follows it (I answered and set the label back). If no comment from me follows it, the pause was interrupted before its label write: finish it instead (see "Claiming an issue", item 7) and do not resume
+   - The issue or the PR has a comment from me posted after your last agent-marker post on either of them, ignoring claim lifecycle comments (for example, more work requested after the final report)
    - Has unhandled feedback (including new replies on threads you already replied to)
    - Has failing CI
    - Has conflicts with the base branch
@@ -179,7 +179,7 @@ Check the following lines in the target order (see "Target order" above; by defa
    → Follow [phase-implement.md](phase-implement.md)
 4. **End-to-end issue** (needs `plan` and `implement`): the oldest open issue labeled `agent-ready`
    - If it has no agent-marker comment: follow [phase-plan.md](phase-plan.md), then [phase-implement.md](phase-implement.md)
-   - If its last agent-marker comment is a `needs-input` marker: resume from its `phase` and `step`, continuing its `pr` if one is recorded
+   - If its last agent-marker comment (ignoring claim lifecycle comments) is a `needs-input` marker: resume from its `phase` and `step`, continuing its `pr` if one is recorded
    - Otherwise, if it has a linked open `agent-pr`: change the label to `agent-in-progress` and end the run, so that the PR phase picks it up
    - Otherwise: resume from the plan phase, reusing the latest plan comment unless my later comments ask for changes
 5. **Plan phase** (needs `plan`): the oldest open issue labeled `agent-plan`
@@ -204,7 +204,7 @@ A final report can stop being true before I merge: a review arrives late, CI sta
 - If a result cannot be retrieved, change no label. Post a PR comment saying what could not be confirmed, unless you already posted the same note for the same head SHA
 - If nothing regressed, change nothing and continue with line 1 of "Choosing a target"
 
-When resuming any issue, read the comments posted after your last agent-marker comment. Only comments identified as "Me" (see "Post Markers" in [common-rules.md](common-rules.md)) count as my answers or instructions. If there is none, treat the label change itself as "continue as is".
+When resuming any issue, read the comments posted after your last agent-marker comment, ignoring claim lifecycle comments (see [common-rules.md](common-rules.md)). Only comments identified as "Me" (see "Post Markers" in [common-rules.md](common-rules.md)) count as my answers or instructions. If there is none, treat the label change itself as "continue as is".
 
 Whenever you start working on a chosen issue, claim it first (see "Claiming an issue" below), and change its label to `agent-in-progress` only after your claim wins. A run that stops between the two leaves the issue on its previous label with an active claim, which a later run handles normally once the claim expires. Because the new claim is always the latest one, a claim released by an earlier phase is never mistaken for an unfinished handoff.
 
@@ -224,11 +224,19 @@ A claim keeps two runs from working on the same issue, and tells later runs whet
      2. Edit the claim to start with `<!-- agent-workflow:claim-released next-label={label} -->`, with the label you are about to set (`agent-in-progress` when a PR was opened, `agent-plan-review`, or `agent-needs-input`)
      3. Change the label
    - **Transfer** it when the same run continues into the next phase (end-to-end: plan, then implement): edit the same claim comment to the new `phase` and move `until` to 2 hours from now. Do not post a second claim
-7. **PR phase**: a PR-phase run (lines 0 and 1 of "Choosing a target") claims the issue with `phase=pr` before any write to the PR or the issue, including the recheck of a reported PR, where it claims before changing the label from `agent-done`. Each PR-phase run handles what is available now and then stops, so it releases its claim at the end of every run, with the label it leaves: `agent-in-progress` (more work later), `agent-done` (final report posted), or `agent-needs-input` (paused). If the run stops after releasing with `agent-done` but before changing the label, the issue stays `agent-in-progress`, and a later run finds the final-report criteria met and reports again; nothing is lost
+7. **PR phase**: a PR-phase run (lines 0 and 1 of "Choosing a target") claims the issue with `phase=pr` before any write to the PR or the issue, including the recheck of a reported PR, where it claims before changing the label from `agent-done`. Each PR-phase run handles what is available now and then stops, so it gives up its claim at the end of every run. Unlike item 6, it keeps the claim through the label write, so that no other run can act on the old label:
+   1. Post what the run leaves: the final report, the pause comment, or nothing when more work comes later
+   2. Change the label: `agent-done` (final report), `agent-needs-input` (paused), or leave `agent-in-progress`
+   3. Edit the claim to start with `<!-- agent-workflow:claim-released next-label={the label now set} -->`
+
+   Recovery when the run stops between these writes (other runs skip the issue until the claim expires):
+   - After step 1 of a pause, before step 2: the issue is still `agent-in-progress`, and its last agent-marker comment (ignoring claim lifecycle comments) is the `phase=pr` pause with no comment from me after it. Line 1 of "Choosing a target" treats this as an interrupted pause, never as a resume: claim the issue, set `agent-needs-input`, release the claim, and end
+   - After step 1 of a final report, before step 2: the issue is still `agent-in-progress`, and a later run finds the final-report criteria met and reports again; nothing is lost
+   - After step 2, before step 3: the label is already right; the claim simply expires
 8. Lines 0 and 1 of "Choosing a target" skip a PR whose issue has an active claim (not withdrawn, not released, and `until` not yet past) from another run. It is picked up again once that claim is released or expires
 
 ### Pauses posted before the phase split
-Older `needs-input` markers have only `step` and `pr`, without `phase` or `resume-label`. Those issues were all in the end-to-end flow, and I resume them with `agent-ready`. When a target's last agent-marker comment is such a marker:
+Older `needs-input` markers have only `step` and `pr`, without `phase` or `resume-label`. Those issues were all in the end-to-end flow, and I resume them with `agent-ready`. When a target's last agent-marker comment (ignoring claim lifecycle comments) is such a marker:
 
 - Take the phase from the marker: `pr` recorded or `step` 6–7 → `pr`; `step` 3–5 → `implement`; `step` 1–2 → `plan`
 - If the phase is `pr`: the PR phase handles it. A run with `pr` also treats an issue labeled `agent-ready` with such a marker as a "PR phase" target (line 1 above), and changes the label to `agent-in-progress` first
