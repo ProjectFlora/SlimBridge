@@ -1,0 +1,663 @@
+//
+// The core's sending side (native → JS), through a stub transport that
+// simulates the page.
+//
+
+import Foundation
+import os
+import XCTest
+@testable import SlimBridge
+
+final class BridgeCoreSendTests: XCTestCase {
+    // MARK: - Simulated page
+
+    /// A delivery the stub transport reported as failed.
+    private struct DeliveryFailure: Error {}
+
+    /// The response the simulated page sends for one request.
+    private enum PageResponse {
+        case result(JSONValue)
+        case error(code: Int32, message: String, data: JSONValue?)
+        /// The page receives the request but never answers (a hung method).
+        case silent
+    }
+
+    /// A clock the tests advance by hand, on top of the real clock: a test
+    /// that advances it makes a deadline elapse without waiting, while a test
+    /// that never advances it sees the real clock, so timeouts that were
+    /// meant to run in real time still do.
+    private final class TestClock: SlimBridgeClock, @unchecked Sendable {
+        /// The manual advance, on top of the real clock.
+        private let advance = OSAllocatedUnfairLock<Duration>(initialState: .zero)
+
+        var now: ContinuousClock.Instant {
+            advance.withLock { offset in
+                ContinuousClock().now.advanced(by: offset)
+            }
+        }
+
+        func sleep(until deadline: ContinuousClock.Instant) async {
+            let remaining = advance.withLock { offset in
+                deadline - ContinuousClock().now - offset
+            }
+            // A deadline the advance brought into the past has passed.
+            guard remaining > .zero else { return }
+            try? await ContinuousClock().sleep(for: remaining)
+        }
+
+        /// Advances the clock, so that a deadline elapses.
+        func advance(by duration: Duration) {
+            self.advance.withLock { $0 += duration }
+        }
+    }
+
+    /// Records what the transport hands to the page, in order.
+    @MainActor
+    private final class Transport {
+        private(set) var delivered: [JSONValue] = []
+        private(set) var callIds: [String?] = []
+        /// Whether the page still has a receive function.
+        var missingReceiver = false
+        private(set) var failOnMissingReceivers: [Bool] = []
+        /// Makes the next delivery fail.
+        var failsNext = false
+        /// Holds the next delivery's completion, for a delivery that finishes late.
+        var holdsNext = false
+        private var heldCompletion: (@MainActor (Bool, (any Error)?) -> Void)?
+        var onMessage: (@MainActor (String) -> Void)?
+
+        func install(into core: BridgeCore) {
+            core.deliver = { [weak self] text, callId, failOnMissingReceiver, completion in
+                guard let self else { return }
+                self.delivered.append((try? JSONParser.parse(text)) ?? .null)
+                self.callIds.append(callId)
+                self.failOnMissingReceivers.append(failOnMissingReceiver)
+                if self.missingReceiver {
+                    // Like the delivery script: a failed delivery only when
+                    // `failOnMissingReceiver` is set; otherwise a silent
+                    // no-op, and the page never sees the message.
+                    if failOnMissingReceiver {
+                        completion(false, DeliveryFailure())
+                    } else {
+                        completion(true, nil)
+                    }
+                    return
+                }
+                if self.holdsNext {
+                    self.holdsNext = false
+                    self.heldCompletion = completion
+                    return
+                }
+                if self.failsNext {
+                    self.failsNext = false
+                    completion(false, DeliveryFailure())
+                    return
+                }
+                completion(true, nil)
+                self.onMessage?(text)
+            }
+        }
+
+        /// Releases the held completion, so that the late delivery finishes.
+        func releaseHeld(succeeded: Bool) {
+            heldCompletion?(succeeded, succeeded ? nil : DeliveryFailure())
+            heldCompletion = nil
+        }
+    }
+
+    @MainActor
+    private final class DiagnosticLog {
+        var items: [Diagnostic] = []
+        /// Runs after each diagnostic is recorded.
+        var onItem: ((Diagnostic) -> Void)?
+    }
+
+    /// Drives the core: a stub transport, a simulated page, the diagnostics,
+    /// and a clock the tests advance by hand.
+    @MainActor
+    private final class Harness {
+        let core: BridgeCore
+        let transport: Transport
+        let testClock: TestClock
+        private let log: DiagnosticLog
+
+        /// The methods the simulated page registered, by name. An absent
+        /// method makes the page answer -32601, like the JS bridge.
+        var pageMethods: [String: @MainActor (JSONValue?) -> PageResponse] = [:]
+
+        init(maxMessageSize: Int = 1_048_576) {
+            let log = DiagnosticLog()
+            self.log = log
+            testClock = TestClock()
+            core = BridgeCore(
+                maxMessageSize: maxMessageSize,
+                onDiagnostic: { [log] diagnostic in
+                    log.items.append(diagnostic)
+                    log.onItem?(diagnostic)
+                },
+                clock: testClock)
+            transport = Transport()
+            transport.install(into: core)
+            transport.onMessage = { [core, self] text in
+                Self.pageResponds(to: text, pageMethods: self.pageMethods, core: core)
+            }
+        }
+
+        var diagnostics: [Diagnostic] { log.items }
+
+        var kinds: [Diagnostic.Kind] { diagnostics.map(\.kind) }
+
+        /// A callback that runs after each diagnostic is recorded.
+        var onDiagnosticItem: ((Diagnostic) -> Void)? {
+            get { log.onItem }
+            set { log.onItem = newValue }
+        }
+
+        /// The text of the hello the page sends.
+        private static let hello = #"{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}"#
+
+        /// Completes the page's handshake, like the page does.
+        func connect() async throws {
+            guard let reply = await core.receive(Self.hello, isMainFrame: true, origin: nil) else {
+                return XCTFail("The hello was not answered")
+            }
+            XCTAssertEqual(try JSONParser.parse(reply), ["id": "js-1", "result": ["version": 1]])
+        }
+
+        /// Answers a delivered request, like the page's bridge would: through
+        /// the message channel, on the main actor.
+        private static func pageResponds(
+            to text: String, pageMethods: [String: @MainActor (JSONValue?) -> PageResponse], core: BridgeCore
+        ) {
+            guard let value = try? JSONParser.parse(text), case .object(let members) = value,
+                  !members.keys.contains("result"), !members.keys.contains("error"),
+                  case .string(let id)? = members["id"],
+                  case .string(let method)? = members["method"] else {
+                // Events and the hello result the page received: the page
+                // bridge answers neither here.
+                return
+            }
+            let response: String
+            if let handler = pageMethods[method] {
+                switch handler(members["params"]) {
+                case .result(let value):
+                    response = ProtocolRules.successResponse(id: id, resultText: value.jsonText)
+                case .error(let code, let message, let data):
+                    response = ProtocolRules.errorResponse(
+                        id: id, error: BridgeError(code: code, message: message, data: data))
+                case .silent:
+                    return
+                }
+            } else {
+                // A method the page did not register: -32601, like the JS bridge.
+                response = ProtocolRules.errorResponse(
+                    id: id,
+                    error: BridgeError(code: ErrorCode.methodNotFound, message: "Method not found: \(method)"))
+            }
+            Task { @MainActor in
+                _ = await core.receive(response, isMainFrame: true, origin: nil)
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// The object of the delivered message `index`, or `nil` if there is none.
+    @MainActor
+    private func delivered(_ harness: Harness, _ index: Int) -> [JSONValue.Key: JSONValue]? {
+        guard harness.transport.delivered.indices.contains(index) else { return nil }
+        guard case .object(let object) = harness.transport.delivered[index] else { return nil }
+        return object
+    }
+
+    /// `object[name]` as a string, or `nil` if it is absent or not a string.
+    @MainActor
+    private func stringMember(_ object: [JSONValue.Key: JSONValue]?, _ name: String) -> String? {
+        guard case .string(let text)? = object?[JSONValue.Key(name)] else { return nil }
+        return text
+    }
+
+    /// Runs `math.add` on `harness`, with no timeout.
+    @MainActor
+    private func callMathAdd(_ harness: Harness, params: JSONValue? = nil) async throws -> JSONValue {
+        try await harness.core.call("math.add", params: params, timeout: .zero)
+    }
+
+    // MARK: - Hello result on the delivery channel
+
+    @MainActor
+    func testTheHelloResultGoesOnTheDeliveryChannel() async throws {
+        let harness = Harness()
+        try await harness.connect()
+        // The hello result went over the delivery channel, ahead of anything else.
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+        XCTAssertEqual(delivered(harness, 0), ["id": "js-1", "result": ["version": 1]])
+        // It is not a request, so it settles nothing.
+        XCTAssertEqual(harness.transport.callIds, [nil])
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    // MARK: - Queue and flush
+
+    @MainActor
+    func testQueuesCallsAndEventsUntilTheHandshakeAndFlushesThemInOrder() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { params in
+            guard case .object(let members)? = params,
+                  case .number(let a)? = members["a"], case .number(let b)? = members["b"],
+                  let a = Int(a), let b = Int(b) else {
+                return .error(code: ErrorCode.invalidParams, message: "Invalid params", data: nil)
+            }
+            return .result(.number(String(a + b)))
+        }
+        // Made before the handshake: both wait in the queue, in the order made.
+        try harness.core.emit("page.changed", data: ["n": 1])
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: ["a": 1, "b": 2], timeout: .zero)
+        }
+        // Let the call run so that it is queued too.
+        await Task.yield()
+        // Nothing is sent until the handshake completes.
+        XCTAssertEqual(harness.transport.delivered.count, 0)
+        try await harness.connect()
+        // The hello result, then the queued messages, in the order made.
+        XCTAssertEqual(delivered(harness, 0), ["id": "js-1", "result": ["version": 1]])
+        XCTAssertEqual(delivered(harness, 1), ["event": "page.changed", "data": ["n": 1]])
+        XCTAssertEqual(delivered(harness, 2), ["id": "native-1", "method": "math.add", "params": ["a": 1, "b": 2]])
+        XCTAssertEqual(harness.transport.callIds, [nil, nil, "native-1"])
+        let result = try await call.value
+        XCTAssertEqual(result, 3)
+    }
+
+    @MainActor
+    func testACallAfterTheHandshakeIsSentImmediately() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .result(3) }
+        try await harness.connect()
+        let result = try await callMathAdd(harness, params: ["a": 1, "b": 2])
+        XCTAssertEqual(result, 3)
+        XCTAssertEqual(delivered(harness, 1), ["id": "native-1", "method": "math.add", "params": ["a": 1, "b": 2]])
+        // An event made after the handshake goes out, too.
+        try harness.core.emit("page.changed", data: nil)
+        XCTAssertEqual(delivered(harness, 2), ["event": "page.changed"])
+    }
+
+    // MARK: - Timeout
+
+    @MainActor
+    func testATimeoutWhileQueuedEndsTheCallBeforeItIsSent() async throws {
+        let harness = Harness()
+        // Queued, and its timeout runs from when it was made, even before it is sent.
+        do {
+            _ = try await harness.core.call("math.add", params: nil, timeout: .milliseconds(50))
+            XCTFail("The call should have timed out")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.timeout)
+        }
+        // The queue is empty now, so the flush sends nothing but the hello result.
+        try await harness.connect()
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+        XCTAssertEqual(delivered(harness, 0), ["id": "js-1", "result": ["version": 1]])
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
+    func testAnExpiredQueuedCallIsSettledWithoutBeingSentWhenHelloWinsTheRace() async throws {
+        let harness = Harness()
+        // A 5 ms timeout on the test clock: the deadline is fixed when the
+        // call is made, and the call is made before the handshake, so it
+        // waits in the queue.
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .milliseconds(5))
+        }
+        await Task.yield() // Let it queue its request and start its timeout.
+        // Observed: the handshake is not complete, so the request was not
+        // sent; the call is queued, and its timeout waits on the test clock.
+        XCTAssertEqual(harness.transport.delivered.count, 0)
+        // The hello result goes over the delivery channel, and the stub's
+        // callback runs synchronously with the delivery, before
+        // `flushQueue()`, in the same turn: advancing the clock there makes
+        // the deadline elapse before the flush, without yielding to the
+        // timeout's settlement job, which can only run after the turn.
+        harness.transport.onMessage = { [clock = harness.testClock] _ in
+            clock.advance(by: .milliseconds(10))
+        }
+        try await harness.connect()
+        do {
+            _ = try await call.value
+            XCTFail("The call should have timed out")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.timeout)
+        }
+        // The page received the hello result, but never the request.
+        XCTAssertEqual(harness.transport.callIds, [nil])
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
+    func testATimeoutAfterTheSendEndsTheCallAndADelayedResponseIsDropped() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .silent }
+        try await harness.connect()
+        do {
+            _ = try await harness.core.call("math.add", params: nil, timeout: .milliseconds(50))
+            XCTFail("The call should have timed out")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.timeout)
+        }
+        // The delayed response matches no outstanding request.
+        _ = await harness.core.receive(#"{"id":"native-1","result":7}"#, isMainFrame: true, origin: nil)
+        XCTAssertEqual(harness.kinds, [.unknownResponse])
+    }
+
+    // MARK: - Cancellation
+
+    @MainActor
+    func testACancelledCallEndsWithCancelledAndADelayedResponseIsDropped() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .silent }
+        try await harness.connect()
+        // No timeout: only cancellation can end the call. The task is
+        // cancelled before its body runs, so the page must never receive the
+        // request.
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .zero)
+        }
+        call.cancel()
+        do {
+            _ = try await call.value
+            XCTFail("The call should have been cancelled")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.cancelled)
+        }
+        // The request was never sent: only the hello result was delivered.
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+        // The delayed response matches no outstanding request.
+        _ = await harness.core.receive(#"{"id":"native-1","result":7}"#, isMainFrame: true, origin: nil)
+        XCTAssertEqual(harness.kinds, [.unknownResponse])
+    }
+
+    @MainActor
+    func testACancelledQueuedCallIsSettledWithoutBeingSentWhenHelloWinsTheRace() async throws {
+        let harness = Harness()
+        // No timeout: only cancellation can end the call. It is made before
+        // the handshake, so it waits in the queue.
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .zero)
+        }
+        await Task.yield() // Let it queue its request.
+        // Observed: the handshake is not complete, so the request was not
+        // sent; the call is queued, waiting for the hello.
+        XCTAssertEqual(harness.transport.delivered.count, 0)
+        // The hello result goes over the delivery channel, and the stub's
+        // callback runs synchronously with the delivery, before
+        // `flushQueue()`, in the same turn: cancelling there sets the signal
+        // before the flush, without yielding to the settlement job, which can
+        // only run after the turn.
+        harness.transport.onMessage = { [call] _ in
+            call.cancel()
+        }
+        try await harness.connect()
+        do {
+            _ = try await call.value
+            XCTFail("The call should have been cancelled")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.cancelled)
+        }
+        // The page received the hello result, but never the request.
+        XCTAssertEqual(harness.transport.callIds, [nil])
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    // MARK: - Page reset
+
+    @MainActor
+    func testAPageResetRejectsTheCallsAndDropsTheEvents() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .silent }
+        try await harness.connect()
+        // Page one: an outstanding call the page never answers.
+        let first = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .zero)
+        }
+        await Task.yield() // Let it make its request, while page one is connected.
+        // Page two begins: the old call is rejected with Not connected.
+        harness.core.resetPage()
+        do {
+            _ = try await first.value
+            XCTFail("The old call should have been rejected")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.notConnected)
+        }
+        // Page two: a new call queues, and an event queues behind it.
+        let second = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .zero)
+        }
+        await Task.yield()
+        try harness.core.emit("page.changed", data: nil)
+        // Page three begins: the queued call is rejected, the queued event is dropped.
+        harness.core.resetPage()
+        do {
+            _ = try await second.value
+            XCTFail("The queued call should have been rejected")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.notConnected)
+        }
+        XCTAssertEqual(harness.kinds, [.eventDropped])
+        // The new page needs a new handshake, and its request IDs start over.
+        try await harness.connect()
+        harness.pageMethods["math.add"] = { _ in .result(0) }
+        let result = try await callMathAdd(harness)
+        XCTAssertEqual(result, 0)
+        XCTAssertEqual(stringMember(delivered(harness, harness.transport.delivered.count - 1), "id"), "native-1")
+    }
+
+    // MARK: - Request IDs
+
+    @MainActor
+    func testALateDeliveryFromAPreviousPageDoesNotSettleTheNewPage() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .silent }
+        try await harness.connect()
+        // Page one: a call whose delivery completion is held until later.
+        harness.transport.holdsNext = true
+        // Page one's call: it is rejected with -32004 when the page goes away.
+        _ = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .zero)
+        }
+        await Task.yield() // Let page one send its request (the completion is held).
+        // Page two starts before page one's delivery finishes.
+        harness.core.resetPage()
+        try await harness.connect()
+        // Page two's first call reuses the request ID, and the page never
+        // answers: it is outstanding while page one's delivery is in flight.
+        let second = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .zero)
+        }
+        await Task.yield()
+        // Page one's delivery now fails, late.
+        harness.transport.releaseHeld(succeeded: false)
+        // The failure is reported, but it settles nothing on page two:
+        XCTAssertEqual(harness.kinds, [.deliveryError])
+        // Page two's call still receives the page's answer.
+        _ = await harness.core.receive(#"{"id":"native-1","result":9}"#, isMainFrame: true, origin: nil)
+        let result = try await second.value
+        XCTAssertEqual(result, 9)
+    }
+
+    @MainActor
+    func testMessagesMadeByADiagnosticCallbackDuringAPageResetJoinTheNewPage() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .result(0) }
+        // The page's handshake never completes, so that its queued event is
+        // reported when the page goes away.
+        try harness.core.emit("page.changed", data: nil)
+        // The diagnostic callback makes an event and a call while the old
+        // page's queued event is reported as dropped.
+        harness.onDiagnosticItem = { [weak harness] diagnostic in
+            guard diagnostic.kind == .eventDropped else { return }
+            try? harness?.core.emit("page.followup", data: nil)
+            Task { @MainActor in
+                _ = try? await harness?.core.call("math.add", params: nil, timeout: .seconds(5))
+            }
+        }
+        harness.core.resetPage()
+        // The follow-up messages belong to the new page: they wait in its
+        // queue and are sent, in order, right after the hello result, instead
+        // of being discarded with the old state (or, for the call, never
+        // settling).
+        try await harness.connect()
+        await Task.yield() // Let the callback's call register.
+        XCTAssertEqual(harness.kinds, [.eventDropped])
+        XCTAssertEqual(harness.transport.delivered.count, 3)
+        XCTAssertEqual(delivered(harness, 0), ["id": "js-1", "result": ["version": 1]])
+        XCTAssertEqual(delivered(harness, 1), ["event": "page.followup"])
+        XCTAssertEqual(delivered(harness, 2), ["id": "native-1", "method": "math.add"])
+    }
+
+    // MARK: - A missing receive function
+
+    @MainActor
+    func testReadyDoesNotFailWhenTheReceiveFunctionIsMissing() async throws {
+        let harness = Harness()
+        try await harness.connect()
+        // The page loses its receive function.
+        harness.transport.missingReceiver = true
+        // A ready to such a page is a no-op, not a delivery failure: the
+        // page's own hello completes the handshake (spec §13.3).
+        harness.core.sendReady()
+        XCTAssertEqual(harness.kinds, [])
+        // The hello result and the ready were both sent with
+        // `failOnMissingReceiver` false.
+        XCTAssertEqual(harness.transport.failOnMissingReceivers, [false, false])
+    }
+
+    @MainActor
+    func testACallToAPageWithoutAReceiveFunctionFailsWithNotConnected() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .silent }
+        try await harness.connect()
+        harness.transport.missingReceiver = true
+        do {
+            _ = try await callMathAdd(harness)
+            XCTFail("The call should have failed with Not connected")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.notConnected)
+        }
+        XCTAssertEqual(harness.kinds, [.deliveryError])
+    }
+
+    @MainActor
+    func testRequestIDsCountUpPerPage() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .result(0) }
+        try await harness.connect()
+        _ = try await callMathAdd(harness)
+        _ = try await callMathAdd(harness)
+        // The hello result, then the two requests.
+        XCTAssertEqual(harness.transport.callIds, [nil, "native-1", "native-2"])
+        // A new page starts the count over.
+        harness.core.resetPage()
+        try await harness.connect()
+        _ = try await callMathAdd(harness)
+        // The hello result is a delivered message too: the request is last.
+        XCTAssertEqual(stringMember(delivered(harness, 4), "id"), "native-1")
+        XCTAssertEqual(harness.transport.callIds[4], "native-1")
+    }
+
+    // MARK: - Failed delivery
+
+    @MainActor
+    func testAFailedDeliveryReportsAndSettlesWithNotConnected() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .silent }
+        try await harness.connect()
+        harness.transport.failsNext = true
+        do {
+            _ = try await callMathAdd(harness)
+            XCTFail("The call should have failed")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.notConnected)
+        }
+        XCTAssertEqual(harness.kinds, [.deliveryError])
+        XCTAssertTrue(harness.diagnostics.first?.error is DeliveryFailure)
+        // The page never received the request, so a delayed response is dropped.
+        _ = await harness.core.receive(#"{"id":"native-1","result":7}"#, isMainFrame: true, origin: nil)
+        XCTAssertEqual(harness.kinds, [.deliveryError, .unknownResponse])
+    }
+
+    // MARK: - Size limit
+
+    @MainActor
+    func testAnOversizedRequestIsRefusedWithoutBeingQueued() async throws {
+        let harness = Harness(maxMessageSize: 1_048_576)
+        try await harness.connect()
+        let big: JSONValue = ["pad": .string(String(repeating: "x", count: 1_048_576))]
+        do {
+            _ = try await callMathAdd(harness, params: big)
+            XCTFail("The call should have been refused")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.messageTooLarge)
+        }
+        // Only the hello result was ever delivered.
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
+    func testAnOversizedEventReportsAndIsRefused() async throws {
+        let harness = Harness(maxMessageSize: 1_048_576)
+        try await harness.connect()
+        let big: JSONValue = ["pad": .string(String(repeating: "x", count: 1_048_576))]
+        XCTAssertThrowsError(try harness.core.emit("page.changed", data: big)) { error in
+            XCTAssertEqual((error as? BridgeError)?.code, ErrorCode.messageTooLarge)
+        }
+        XCTAssertEqual(harness.kinds, [.eventTooLarge])
+        // The event was not queued and was never delivered.
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+    }
+
+    // MARK: - Responses
+
+    @MainActor
+    func testAResponseSettlesTheCallWithItsResultOrError() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .result(["sum": "3 + 4"]) }
+        harness.pageMethods["camera.fail"] = { _ in .error(code: 1001, message: "Camera busy", data: ["camera": "front"]) }
+        try await harness.connect()
+        // The page answers through the simulated transport; the call settles.
+        let result = try await harness.core.call("math.add", params: nil, timeout: .zero)
+        XCTAssertEqual(result, ["sum": "3 + 4"])
+        do {
+            _ = try await harness.core.call("camera.fail", params: nil, timeout: .zero)
+            XCTFail("The call should have failed")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, 1001)
+            XCTAssertEqual(error.message, "Camera busy")
+            XCTAssertEqual(error.data, ["camera": "front"])
+        }
+        // A second response for the same ID matches no outstanding request.
+        _ = await harness.core.receive(#"{"id":"native-1","result":1}"#, isMainFrame: true, origin: nil)
+        XCTAssertEqual(harness.kinds, [.unknownResponse])
+    }
+
+    @MainActor
+    func testAnInvalidResponseIsDroppedUntilAValidOneArrives() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .silent }
+        try await harness.connect()
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .zero)
+        }
+        await Task.yield() // Let it send its request; the page stays silent.
+        // The response lacks both result and error: dropped, not a crash.
+        _ = await harness.core.receive(#"{"id":"native-1"}"#, isMainFrame: true, origin: nil)
+        // An invalid error object is dropped, too.
+        _ = await harness.core.receive(#"{"id":"native-1","error":{"code":1.5,"message":"x"}}"#, isMainFrame: true, origin: nil)
+        XCTAssertEqual(harness.kinds, [.invalidMessage, .invalidMessage])
+        // The call is still outstanding: a valid response settles it.
+        _ = await harness.core.receive(#"{"id":"native-1","result":1}"#, isMainFrame: true, origin: nil)
+        let result = try await call.value
+        XCTAssertEqual(result, 1)
+    }
+}

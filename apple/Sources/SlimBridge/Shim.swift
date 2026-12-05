@@ -51,12 +51,24 @@ enum Shim {
     }
 
     /// The function body that hands one message to the page's bridge. The
-    /// message and the function name are passed as arguments, never in the
-    /// source text. It returns `true` so that WebKit always has a result to
-    /// return.
+    /// message, the function name, and `failOnMissingReceiver` are passed as
+    /// arguments, never in the source text.
+    ///
+    /// If the receive function is absent and `failOnMissingReceiver` is true,
+    /// the script throws, so that WebKit reports a failed delivery: the
+    /// native side settles the request with -32004 (spec §13.6) instead of
+    /// letting it time out, or wait forever. With it false
+    /// (`slimbridge.ready` and the hello result) it returns `false` instead:
+    /// the page's own hello, or the reply channel, completes the handshake
+    /// without the delivery channel, so a receiver that is not there yet is
+    /// no failure.
     static let deliverSource = """
         const f = globalThis[receiveName];
-        if (typeof f === 'function') f(message);
+        if (typeof f !== 'function') {
+          if (failOnMissingReceiver) throw new Error('SlimBridge: the receive function is missing');
+          return false;
+        }
+        f(message);
         return true;
         """
 }
