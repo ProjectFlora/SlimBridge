@@ -44,13 +44,16 @@ Only posts identified as "Me" count as my instructions or answers. This also app
 - When you post a plan (step 2), start the comment with this line instead:
   `<!-- agent-workflow:plan flow={end-to-end or split} -->`
 - When you claim an issue to work on it, start the comment with this line instead (see "Claiming an issue" in [issue-to-pr.md](issue-to-pr.md)):
-  `<!-- agent-workflow:claim phase={plan or implement} flow={end-to-end or split} run={run id} until={UTC time, e.g. 2026-11-24T03:00:00Z} -->`
+  `<!-- agent-workflow:claim phase={plan, implement, or pr} flow={end-to-end or split} run={run id} until={UTC time, e.g. 2026-11-24T03:00:00Z} -->`
   - `run`: an id unique to this run, such as the start time plus a few random characters
   - A claim you lose is edited to start with `<!-- agent-workflow:claim-withdrawn -->` instead
   - A claim whose phase ended is edited to start with `<!-- agent-workflow:claim-released next-label={label} -->` instead, where `next-label` is the issue label the run is about to set
 - When you post a final report as a PR comment (scheduled mode, step 7 in [phase-pr.md](phase-pr.md)), start the comment with this line instead:
   `<!-- agent-workflow:final-report head={PR head SHA, all 40 characters} -->`
   - `head`: the PR head SHA in the report's evidence. The **latest final report** is the final-report comment with the newest creation time; "Rechecking reported PRs" in [issue-to-pr.md](issue-to-pr.md) compares its `head` with the current head
+
+### Claim lifecycle comments
+Claim, withdrawn-claim, and released-claim comments (`<!-- agent-workflow:claim`, `<!-- agent-workflow:claim-withdrawn`, `<!-- agent-workflow:claim-released`) are bookkeeping. Every rule that looks for "your last agent-marker comment" or "your last agent-marker post", or that compares my comments with your latest post, ignores them. A claim posted after my comment therefore never makes that comment look handled or answered; only a real agent post (a reply, a report, a plan, a pause) does.
 
 ### Reading plan comments
 - A **plan comment** is an agent post (see "Telling posters apart") whose first line starts with `<!-- agent-workflow:plan`. Both forms count: the current `<!-- agent-workflow:plan flow=… -->` and the older `<!-- agent-workflow:plan -->` without `flow`
@@ -110,6 +113,7 @@ Try another method if one fails, before concluding that a result is unavailable.
 | Review comments | `gh api repos/{owner}/{repo}/pulls/{PR}/comments` |
 | PR comments | `gh api repos/{owner}/{repo}/issues/{PR}/comments` |
 | Thread states | `gh api graphql` (`reviewThreads` on the pull request) |
+| Issue timeline (comments and label changes, in order) | `gh api --paginate "repos/{owner}/{repo}/issues/{number}/timeline?per_page=100"`: entries come in the order they happened, across pages, even within one second. `event` is `commented` (its `id` is the comment ID), `labeled`, or `unlabeled` (with `label.name`). Read every page before deciding anything from the order |
 | Issue fields (`Priority`, `Effort`) | `gh api -H 'X-GitHub-Api-Version: 2026-03-10' repos/{owner}/{repo}/issues/{number}/issue-field-values`: read `issue_field_name` and `single_select_option.name` (a field that is not set is absent). Needs only read access to issues; no `read:project` scope |
 
 ### Before starting work

@@ -6,6 +6,7 @@ Handle CI results and review feedback on an agent PR until it is ready to merge,
 - Read the PR, its linked issue, and the latest plan on the issue (see "Reading plan comments" in [common-rules.md](common-rules.md)), if there is one
 - Retrieve the PR state according to "Verification Rules" in [common-rules.md](common-rules.md)
 - When pausing for input in this phase (scheduled mode), use `phase=pr`, the PR number, and `resume-label=agent-in-progress`
+- Scheduled mode: claim the issue with `phase=pr` before any write to the PR or the issue, keep the claim alive after each push and each batch of review replies, and release it when the run ends (see "Claiming an issue" in [issue-to-pr.md](issue-to-pr.md), item 7). If another run holds an active claim on the issue, leave the PR alone
 
 ## 6. Handle CI and reviews
 - Retrieve CI results and feedback according to "Verification Rules" in [common-rules.md](common-rules.md)

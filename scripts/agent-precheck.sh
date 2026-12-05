@@ -82,6 +82,10 @@ if ! [[ "$agent_login" =~ ^[A-Za-z0-9-]+$ ]]; then
   work_found "the gh account name could not be read; the run will report it"
 fi
 is_agent="((.user.login // \"\") == \"$agent_login\" and ((.body // \"\") | startswith(\"<!-- agent-workflow\")))"
+# Agent posts that end what came before. Claim lifecycle comments (claim,
+# claim-withdrawn, claim-released) are bookkeeping and never mark earlier
+# feedback as seen ("Claim lifecycle comments" in common-rules.md).
+is_agent_post="($is_agent and ((.body // \"\") | startswith(\"<!-- agent-workflow:claim\") | not))"
 
 filters_set=0
 [ -n "$priorities$efforts$implement_efforts" ] && filters_set=1
@@ -164,12 +168,13 @@ capped "$prs" "the open agent PRs"
 pr_issues="$(awk '{ if ($3 != "") print $3 }' <<< "$prs")"
 
 # newest <path> <time field> <agent: true|false>: the newest time of agent
-# posts (true) or of other posts (false) across every page of a list.
+# posts other than claim lifecycle comments (true) or of posts that are not
+# from the agent (false) across every page of a list.
 # --paginate applies the filter per page, so take the maximum of the pages.
 # Fails when any page cannot be read (pipefail keeps gh's status).
 newest() {
   gh api --paginate "repos/$repo/$1?per_page=100" \
-    --jq "[.[] | select($is_agent == $3) | .$2] | max // empty" | sort | tail -n 1
+    --jq "[.[] | select(if $3 then $is_agent_post else ($is_agent | not) end) | .$2] | max // empty" | sort | tail -n 1
 }
 
 # Newest agent post (true) or other post (false) on a PR: issue comments,
@@ -196,6 +201,28 @@ orca_open_threads() {
         and ((.body // \"\") | startswith(\"<!-- orca-bot -->\"))) | \"open\""
 }
 
+# active_claim <issue>: succeeds when the latest claim on the issue (agent
+# post, not withdrawn) is neither released nor expired, so another run is
+# working on it ("Claiming an issue" in issue-to-pr.md). Any read failure
+# or unreadable claim counts as no claim, so that it never skips the run.
+active_claim() {
+  local issue="$1" claims latest until now
+  [ -z "$issue" ] && return 1
+  claims="$(gh api --paginate "repos/$repo/issues/$issue/comments?per_page=100" \
+    --jq ".[] | select($is_agent)"' | select(.body | startswith("<!-- agent-workflow:claim"))
+      | select(.body | startswith("<!-- agent-workflow:claim-withdrawn") | not)
+      | "\(.created_at) \(.body | split("\n")[0])"' 2>/dev/null)" || return 1
+  latest="$(sort <<< "$claims" | tail -n 1)"
+  [ -z "$latest" ] && return 1
+  case "$latest" in
+    *"agent-workflow:claim-released"*) return 1 ;;
+  esac
+  until="$(sed -n 's/.* until=\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z\).*/\1/p' <<< "$latest")"
+  [ -z "$until" ] && return 1
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [[ "$until" > "$now" ]]
+}
+
 # The PR filters use the linked issue; a PR without one cannot be filtered.
 pr_candidate() {
   local pr="$1" issue="$2" reason="$3"
@@ -208,6 +235,12 @@ pr_candidate() {
 if has_phase pr && [ -n "$prs" ]; then
   while read -r number mergeable issue; do
     [ -z "$number" ] && continue
+    # Another run holds the issue: leave the PR to it ("Claiming an issue",
+    # item 8). It comes back once the claim is released or expires.
+    if active_claim "$issue"; then
+      echo "precheck: PR #$number skipped: issue #$issue has an active claim"
+      continue
+    fi
     # A PR whose issue is agent-in-progress is in the PR phase: CI, feedback,
     # a resumed pause, or the final report may need the run, and telling
     # which one applies takes the full workflow rules. Always start the run
@@ -233,9 +266,14 @@ if has_phase pr && [ -n "$prs" ]; then
       pr_candidate "$number" "$issue" "PR #$number conflicts with the base branch"
       continue
     fi
+    # gh pr checks exits 0 when every check passed and 8 while some are
+    # pending, which is not a regression. Any other status is a failed check
+    # or a failed lookup (for example, 4 when authentication is required),
+    # and either one wakes the run.
     gh pr checks "$number" -R "$repo" >/dev/null 2>&1
-    if [ $? -eq 1 ]; then
-      pr_candidate "$number" "$issue" "PR #$number has failing checks"
+    checks_status=$?
+    if [ "$checks_status" -ne 0 ] && [ "$checks_status" -ne 8 ]; then
+      pr_candidate "$number" "$issue" "PR #$number has failing checks, or its checks could not be read (gh pr checks exit $checks_status)"
       continue
     fi
     # An incomplete read could hide feedback, so it wakes the run.
