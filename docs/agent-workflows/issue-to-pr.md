@@ -152,7 +152,9 @@ Check the following lines in the target order (see "Target order" above; by defa
 
 0. **Reported PR that regressed** (needs `pr`): see "Rechecking reported PRs" below
 1. **PR phase** (needs `pr`): an open PR labeled `agent-pr` whose linked issue is labeled `agent-in-progress`, and that meets any of the following
-   - The issue's last agent-marker comment (ignoring claim lifecycle comments; see [common-rules.md](common-rules.md)) is a `needs-input` marker with `phase=pr` for this PR, and a comment from me follows it (I answered and set the label back). If no comment from me follows it, the pause was interrupted before its label write: finish it instead (see "Claiming an issue", item 7) and do not resume
+   - The issue's last agent-marker comment (ignoring claim lifecycle comments; see [common-rules.md](common-rules.md)) is a `needs-input` marker with `phase=pr` for this PR. Decide from the issue's label events after that pause comment, not from comments (see "Pause or resume" under "Claiming an issue", item 7):
+     - `agent-needs-input` was added after the pause comment: the pause completed, and the issue is `agent-in-progress` again because I resumed it. Resume, with or without a comment from me (a label change alone means "continue as is")
+     - `agent-needs-input` was never added after the pause comment: the pause was interrupted before its label write. Finish it instead and do not resume, even if I commented in the meantime (the comment is read when I resume). This case takes precedence over every other condition of this line: none of them may resume an interrupted pause
    - The issue or the PR has a comment from me posted after your last agent-marker post on either of them, ignoring claim lifecycle comments (for example, more work requested after the final report)
    - Has unhandled feedback (including new replies on threads you already replied to)
    - Has failing CI
@@ -230,7 +232,17 @@ A claim keeps two runs from working on the same issue, and tells later runs whet
    3. Edit the claim to start with `<!-- agent-workflow:claim-released next-label={the label now set} -->`
 
    Recovery when the run stops between these writes (other runs skip the issue until the claim expires):
-   - After step 1 of a pause, before step 2: the issue is still `agent-in-progress`, and its last agent-marker comment (ignoring claim lifecycle comments) is the `phase=pr` pause with no comment from me after it. Line 1 of "Choosing a target" treats this as an interrupted pause, never as a resume: claim the issue, set `agent-needs-input`, release the claim, and end
+   - After step 1 of a pause, before step 2: the issue is still `agent-in-progress`, its last agent-marker comment (ignoring claim lifecycle comments) is the `phase=pr` pause, and no `agent-needs-input` label event follows that comment. Line 1 of "Choosing a target" treats this as an interrupted pause, never as a resume, even if I commented after the pause: claim the issue, set `agent-needs-input`, release the claim, and end
+
+   **Pause or resume**: only the issue's label events tell an interrupted pause from a resume, because both leave the issue `agent-in-progress` after a `phase=pr` pause comment. Read them with `gh api repos/{owner}/{repo}/issues/{number}/events` (`event` = `labeled` or `unlabeled`, `label.name`, `created_at`):
+
+   | Label events after the pause comment | Meaning | Action |
+   |---|---|---|
+   | None for `agent-needs-input` | Interrupted before the label write | Finish the pause: set `agent-needs-input`, release, end |
+   | `agent-needs-input` added, then removed (now `agent-in-progress`) | I resumed it, with or without a comment | Resume from step 6, reading my comments after the pause |
+   | `agent-needs-input` added and still present | Waiting for me | Not a target |
+
+   If the events cannot be read, do not resume and do not change the label: say so in the run's output and leave the issue for a later run
    - After step 1 of a final report, before step 2: the issue is still `agent-in-progress`, and a later run finds the final-report criteria met and reports again; nothing is lost
    - After step 2, before step 3: the label is already right; the claim simply expires
 8. Lines 0 and 1 of "Choosing a target" skip a PR whose issue has an active claim (not withdrawn, not released, and `until` not yet past) from another run. It is picked up again once that claim is released or expires
