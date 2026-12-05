@@ -313,10 +313,13 @@ final class BridgeTests: XCTestCase {
 
         init(bridge: Bridge) {
             self.bridge = bridge
-            bridge.core.deliver = { [weak self, bridge] text, callId, completion in
+            bridge.core.deliver = { [weak self, bridge] text, callId, failOnMissingReceiver, completion in
                 guard let self else { return }
                 self.delivered.append(text)
                 // The stub cannot fail a delivery; the page received it.
+                // (A missing receive function is the real transport's concern;
+                // `failOnMissingReceiver` is ignored here.)
+                _ = failOnMissingReceiver
                 completion(true, nil)
                 if let reply = Self.reply(to: text, methods: self.methods) {
                     // A response: the page sends it through the message

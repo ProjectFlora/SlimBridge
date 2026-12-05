@@ -370,20 +370,27 @@ public final class Bridge {
     /// §13.7). The core reports a failed delivery and settles a failed
     /// request with -32004 (spec §13.6).
     private func installDelivery() {
-        core.deliver = { [weak self] text, callId, completion in
+        core.deliver = { [weak self] text, callId, failOnMissingReceiver, completion in
             guard let self, let webView = self.webView else {
                 completion(false, NoWebViewError())
                 return
             }
             webView.callAsyncJavaScript(
                 Shim.deliverSource,
-                arguments: ["receiveName": Shim.receiveName, "message": text],
+                arguments: [
+                    "receiveName": Shim.receiveName,
+                    "message": text,
+                    "failOnMissingReceiver": failOnMissingReceiver,
+                ],
                 in: nil,
                 in: .page
-            ) { [weak self] result in
+            ) { result in
+                // The completion carries the page generation the message was
+                // sent to, so a delivery that outlives its page settles
+                // nothing on the new page (spec §7).
                 let failure: (any Error)? = if case .failure(let error) = result { error } else { nil }
                 MainActor.assumeIsolated {
-                    self?.core.deliveryCompleted(callId: callId, succeeded: failure == nil, error: failure)
+                    completion(failure == nil, failure)
                 }
             }
         }

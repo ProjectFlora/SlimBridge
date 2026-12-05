@@ -435,6 +435,30 @@ final class WebViewIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testACallFailsWithNotConnectedWhenThePageLosesItsReceiver() async throws {
+        let bridge = try makeBridge()
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await load(webView)
+        try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: webView)
+
+        // The connected page deletes its own receive function.
+        let deleted = try await evaluate("delete globalThis.__slimbridgeReceive; return 'deleted';", in: webView)
+        XCTAssertEqual(deleted, "deleted")
+
+        // The request is not delivered, so the call fails with Not connected
+        // (-32004) instead of waiting for its timeout, or forever with
+        // `.zero`.
+        do {
+            _ = try await bridge.call("math.add", params: ["a": 1, "b": 2], timeout: .zero)
+            XCTFail("The call should have failed with Not connected")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.notConnected)
+        }
+    }
+
+    @MainActor
     func testANewPageRunsANewHandshake() async throws {
         let bridge = try makeBridge()
         let configuration = WKWebViewConfiguration()

@@ -17,10 +17,18 @@ final class BridgeCore {
     /// `Bridge` sets it in `install()`, backed by
     /// `WKWebView.callAsyncJavaScript`; the tests set it to a stub.
     /// `callId` is the ID of the request the message carries, or `nil` for
-    /// events and `slimbridge.ready`. `completion` runs on the main actor
-    /// when the delivery finishes, with `false` and the error when the page
-    /// did not receive the message.
-    var deliver: (@MainActor (String, String?, @MainActor (Bool, (any Error)?) -> Void) -> Void)?
+    /// events and `slimbridge.ready`.
+    /// `failOnMissingReceiver` tells the delivery script to report a failed
+    /// delivery when the page has no receive function. It is `true` for calls
+    /// and application events: a connected page that lost its receiver must
+    /// not make a request wait for its timeout, or forever, instead of
+    /// settling with -32004. It is `false` for `slimbridge.ready` and the
+    /// hello result: the page's own hello, or the reply channel, completes
+    /// the handshake without the delivery channel, so a receiver that is not
+    /// there yet is not a failure.
+    /// `completion` runs on the main actor when the delivery finishes, with
+    /// `false` and the error when the page did not receive the message.
+    var deliver: (@MainActor (String, String?, Bool, @escaping @MainActor (Bool, (any Error)?) -> Void) -> Void)?
 
     /// The state of the current page (spec §13.4).
     private struct PageState {
@@ -65,6 +73,15 @@ final class BridgeCore {
     /// callable from any origin.
     private var allowedOrigins: [String: OriginRule] = [:]
     private var page = PageState()
+    /// The generation of the current page: zero at start, and one more after
+    /// every `resetPage()` (spec §13.4).
+    ///
+    /// Request IDs start over with each new page (spec §7), so a completion
+    /// or a cancellation task that outlived its page cannot identify a call
+    /// by its ID alone. Settlements carry the generation they belong to and
+    /// are checked against this, so an old page's callbacks settle nothing
+    /// on the new page.
+    private var pageGeneration = 0
 
     init(maxMessageSize: Int, onDiagnostic: (@MainActor (Diagnostic) -> Void)?) {
         self.maxMessageSize = maxMessageSize
@@ -118,11 +135,19 @@ final class BridgeCore {
     /// dropped, and its request ID counter starts over (spec §7, §13.6).
     func resetPage() {
         let gone = BridgeError(code: ErrorCode.notConnected, message: "Not connected: the page went away")
-        for pending in page.outstanding.values {
+        // A new page is a new generation, and the new state is in place
+        // before the old one is settled and reported: a diagnostic callback
+        // that makes a call or an event while the report runs belongs to the
+        // new page, where it waits for the handshake, instead of being
+        // discarded with the old state (or, for a call, never settling).
+        pageGeneration += 1
+        let goneState = page
+        page = PageState()
+        for pending in goneState.outstanding.values {
             pending.timer?.cancel()
             resume(pending, with: .failure(gone))
         }
-        for message in page.queue {
+        for message in goneState.queue {
             switch message {
             case .call(_, let pending):
                 pending.timer?.cancel()
@@ -131,7 +156,6 @@ final class BridgeCore {
                 report(.eventDropped, "Dropped the event \(name): the page went away")
             }
         }
-        page = PageState()
     }
 
     // MARK: - Sending (native → JS)
@@ -166,17 +190,30 @@ final class BridgeCore {
                 message: "Message too large: the request exceeds \(maxMessageSize) bytes")
         }
 
+        // The page generation the call belongs to: request IDs start over
+        // with each new page (spec §7), so a cancellation that outlived its
+        // page must not settle the new page's call with the same ID.
+        let generation = pageGeneration
+
         return try await withTaskCancellationHandler {
             // The operation runs on the main actor (it inherits it from `call`),
             // and suspends here until the call is settled.
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, any Error>) in
                 MainActor.assumeIsolated {
+                    if Task.isCancelled {
+                        // The caller cancelled before the call was registered:
+                        // settle it without touching the page, so that a
+                        // cancelled caller cannot make the page run a request
+                        // with side effects and then fail with -32002.
+                        continuation.resume(throwing: BridgeError(code: ErrorCode.cancelled, message: "Cancelled"))
+                        return
+                    }
                     self.adopt(id: id, text: text, timeout: timeout, continuation: continuation)
                 }
             }
         } onCancel: {
             Task { @MainActor in
-                self.settleCall(id, .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
+                self.settleCall(id, generation: generation, .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
             }
         }
     }
@@ -188,11 +225,14 @@ final class BridgeCore {
     /// nothing is lost.
     private func adopt(id: String, text: String, timeout: Duration?, continuation: CheckedContinuation<JSONValue, any Error>) {
         let effective = timeout ?? ProtocolRules.defaultCallTimeout
-        let timer = effective > .zero ? startTimeout(id: id, duration: effective) : nil
+        // The timeout task runs later; it settles by ID, so it carries the
+        // page generation it was started on (the current one: this runs in
+        // the same turn as `call`).
+        let timer = effective > .zero ? startTimeout(id: id, duration: effective, generation: pageGeneration) : nil
         let pending = PendingCall(text: text, continuation: continuation, timer: timer)
         if isHandshakeComplete {
             page.outstanding[id] = pending
-            send(pending.text, callId: id)
+            send(pending.text, callId: id, failOnMissingReceiver: true)
         } else {
             page.queue.append(.call(id: id, pending))
         }
@@ -221,7 +261,7 @@ final class BridgeCore {
                 message: "Message too large: the event exceeds \(maxMessageSize) bytes")
         }
         if isHandshakeComplete {
-            send(text, callId: nil)
+            send(text, callId: nil, failOnMissingReceiver: true)
         } else {
             page.queue.append(.event(name: event, text: text))
         }
@@ -230,7 +270,11 @@ final class BridgeCore {
     /// Sends `slimbridge.ready` (spec §13.3, §13.4): the page's bridge
     /// starts its handshake wait, or sends a new hello.
     func sendReady() {
-        send(ProtocolRules.event("slimbridge.ready", data: nil), callId: nil)
+        // The page's own hello completes the handshake without the delivery
+        // channel, and a page that bundles its own shim defines its receive
+        // function after document start: a missing receiver is not a failed
+        // delivery for ready.
+        send(ProtocolRules.event("slimbridge.ready", data: nil), callId: nil, failOnMissingReceiver: false)
     }
 
     // MARK: - Delivery
@@ -240,37 +284,42 @@ final class BridgeCore {
     /// WebKit runs `callAsyncJavaScript` jobs in the order they are issued,
     /// which is what keeps the hello result, the queue, and later messages in
     /// order on the page (spec §13.7).
-    private func send(_ text: String, callId: String?) {
+    private func send(_ text: String, callId: String?, failOnMissingReceiver: Bool) {
         guard let deliver else {
             // No transport is installed (a `BridgeCore` without a `Bridge`):
             // the page never receives the message. A request that is not
             // delivered can never be answered, so settle it with Not connected
             // (-32004). Nothing is reported: there is no delivery that failed.
             if let callId {
-                settleCall(callId, .failure(BridgeError(
+                settleCall(callId, generation: pageGeneration, .failure(BridgeError(
                     code: ErrorCode.notConnected,
                     message: "Not connected: the message was not delivered to the page")))
             }
             return
         }
-        deliver(text, callId) { [weak self] succeeded, error in
-            self?.deliveryCompleted(callId: callId, succeeded: succeeded, error: error)
+        // The page generation the message was sent to: if the page goes away
+        // before the delivery finishes, the completion must not settle the
+        // new page's call that reuses the request ID (spec §7).
+        let generation = pageGeneration
+        deliver(text, callId, failOnMissingReceiver) { [weak self] succeeded, error in
+            self?.deliveryCompleted(callId: callId, generation: generation, succeeded: succeeded, error: error)
         }
     }
 
     /// Handles the result of a delivery by the transport.
     ///
-    /// A request the page never receives can never be answered, so a failed
+    /// `generation` is the page generation the message was sent to. A failed
     /// delivery reports `deliveryError` and settles the request with Not
-    /// connected (-32004) (spec §13.6).
-    func deliveryCompleted(callId: String?, succeeded: Bool, error: (any Error)?) {
+    /// connected (-32004) (spec §13.6) — unless the page went away in the
+    /// meantime: the new page's request IDs start over (spec §7), so the
+    /// completion must not settle the new page's call with the same ID.
+    func deliveryCompleted(callId: String?, generation: Int, succeeded: Bool, error: (any Error)?) {
         guard !succeeded else { return }
         report(.deliveryError, "Could not deliver a message to the page", error)
-        if let callId {
-            settleCall(callId, .failure(BridgeError(
-                code: ErrorCode.notConnected,
-                message: "Not connected: the message was not delivered to the page")))
-        }
+        guard let callId, generation == pageGeneration else { return }
+        settleCall(callId, generation: generation, .failure(BridgeError(
+            code: ErrorCode.notConnected,
+            message: "Not connected: the message was not delivered to the page")))
     }
 
     /// Sends the whole queue, in order (spec §13.6).
@@ -285,21 +334,24 @@ final class BridgeCore {
             switch message {
             case .call(let id, let pending):
                 page.outstanding[id] = pending
-                send(pending.text, callId: id)
+                send(pending.text, callId: id, failOnMissingReceiver: true)
             case .event(_, let text):
-                send(text, callId: nil)
+                send(text, callId: nil, failOnMissingReceiver: true)
             }
         }
     }
 
     /// Settles the call `id` with `result` if it is still queued or
-    /// outstanding.
+    /// outstanding, and `generation` is the current page's.
     ///
     /// Every settlement path — a response, the timeout, cancellation, the
-    /// page going away, or a failed delivery — goes through here. Only the
-    /// first one settles the call, because it removes it from the state
-    /// (spec §9.3).
-    private func settleCall(_ id: String, _ result: Result<JSONValue, any Error>) {
+    /// page going away, or a failed delivery — goes through here. Request
+    /// IDs start over with each new page (spec §7), so a settlement from an
+    /// older generation settles nothing. Only the first settlement on the
+    /// call's own generation settles the call, because it removes it from
+    /// the state (spec §9.3).
+    private func settleCall(_ id: String, generation: Int, _ result: Result<JSONValue, any Error>) {
+        guard generation == pageGeneration else { return }
         if let pending = page.outstanding.removeValue(forKey: id) {
             pending.timer?.cancel()
             resume(pending, with: result)
@@ -332,13 +384,14 @@ final class BridgeCore {
     /// request is still queued. The task is a child of the calling task, so
     /// cancelling that task ends it; it is also cancelled whenever the call
     /// is settled by another path.
-    private func startTimeout(id: String, duration: Duration) -> Task<Void, Never> {
+    private func startTimeout(id: String, duration: Duration, generation: Int) -> Task<Void, Never> {
         let deadline = ContinuousClock().now.advanced(by: duration)
-        return Task { [weak self] in
+        return Task { [weak self, generation] in
             try? await ContinuousClock().sleep(until: deadline)
             guard !Task.isCancelled else { return }
             self?.settleCall(
                 id,
+                generation: generation,
                 .failure(BridgeError(
                     code: ErrorCode.timeout,
                     message: "Timeout: no response within \(duration)")))
@@ -519,7 +572,10 @@ final class BridgeCore {
         // the hello result also goes over the delivery channel, ahead of the
         // queue. WebKit runs `callAsyncJavaScript` jobs in issue order, and
         // the page ignores the duplicate once it is connected (spec §13.5).
-        send(result, callId: nil)
+        // The page that sent the hello reached the native side through the
+        // message channel, and the duplicate is answered there too, so a
+        // missing receive function is not a failed delivery for it.
+        send(result, callId: nil, failOnMissingReceiver: false)
         flushQueue()
         return result
     }
