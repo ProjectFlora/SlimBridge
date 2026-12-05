@@ -6,6 +6,21 @@
 
 import Foundation
 
+/// A clock the core uses for call deadlines (spec §9.3).
+///
+/// The production bridge uses `ContinuousClock`; the tests substitute one
+/// they advance by hand, so that a deadline elapses deterministically.
+protocol SlimBridgeClock: Sendable {
+    var now: ContinuousClock.Instant { get }
+    func sleep(until deadline: ContinuousClock.Instant) async
+}
+
+extension ContinuousClock: SlimBridgeClock {
+    func sleep(until deadline: ContinuousClock.Instant) async {
+        try? await sleep(until: deadline, tolerance: nil)
+    }
+}
+
 @MainActor
 final class BridgeCore {
     /// A type-erased handler: takes `params` (absent is `nil`) and returns
@@ -97,6 +112,7 @@ final class BridgeCore {
 
     let maxMessageSize: Int
     private let onDiagnostic: (@MainActor (Diagnostic) -> Void)?
+    private let clock: any SlimBridgeClock
     private var handlers: [String: Handler] = [:]
     /// The origin allowlist of each module. A module without one is not
     /// callable from any origin.
@@ -112,9 +128,14 @@ final class BridgeCore {
     /// on the new page.
     private var pageGeneration = 0
 
-    init(maxMessageSize: Int, onDiagnostic: (@MainActor (Diagnostic) -> Void)?) {
+    init(
+        maxMessageSize: Int,
+        onDiagnostic: (@MainActor (Diagnostic) -> Void)?,
+        clock: any SlimBridgeClock = ContinuousClock()
+    ) {
         self.maxMessageSize = maxMessageSize
         self.onDiagnostic = onDiagnostic
+        self.clock = clock
     }
 
     /// Whether the current page's handshake is complete.
@@ -263,7 +284,7 @@ final class BridgeCore {
         // The timeout task runs later; it settles by ID, so it also carries
         // the page generation it was started on (the current one: this runs
         // in the same turn as `call`).
-        let deadline = effective > .zero ? ContinuousClock().now.advanced(by: effective) : nil
+        let deadline = effective > .zero ? clock.now.advanced(by: effective) : nil
         let timer = deadline.map { startTimeout(id: id, duration: effective, deadline: $0, generation: pageGeneration) }
         let pending = PendingCall(text: text, continuation: continuation, timer: timer, deadline: deadline, timeout: effective, signal: signal)
         if isHandshakeComplete {
@@ -381,7 +402,7 @@ final class BridgeCore {
                     settle(pending, with: .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
                     continue
                 }
-                if let deadline = pending.deadline, ContinuousClock().now >= deadline {
+                if let deadline = pending.deadline, clock.now >= deadline {
                     settle(pending, with: .failure(BridgeError(
                         code: ErrorCode.timeout,
                         message: "Timeout: no response within \(pending.timeout)")))
@@ -449,7 +470,7 @@ final class BridgeCore {
     /// is settled by another path.
     private func startTimeout(id: String, duration: Duration, deadline: ContinuousClock.Instant, generation: Int) -> Task<Void, Never> {
         return Task { [weak self, generation, deadline] in
-            try? await ContinuousClock().sleep(until: deadline)
+            await self?.clock.sleep(until: deadline)
             guard !Task.isCancelled else { return }
             self?.settleCall(
                 id,

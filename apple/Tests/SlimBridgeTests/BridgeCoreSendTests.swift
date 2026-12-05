@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import os
 import XCTest
 @testable import SlimBridge
 
@@ -19,6 +20,35 @@ final class BridgeCoreSendTests: XCTestCase {
         case error(code: Int32, message: String, data: JSONValue?)
         /// The page receives the request but never answers (a hung method).
         case silent
+    }
+
+    /// A clock the tests advance by hand, on top of the real clock: a test
+    /// that advances it makes a deadline elapse without waiting, while a test
+    /// that never advances it sees the real clock, so timeouts that were
+    /// meant to run in real time still do.
+    private final class TestClock: SlimBridgeClock, @unchecked Sendable {
+        /// The manual advance, on top of the real clock.
+        private let advance = OSAllocatedUnfairLock<Duration>(initialState: .zero)
+
+        var now: ContinuousClock.Instant {
+            advance.withLock { offset in
+                ContinuousClock().now.advanced(by: offset)
+            }
+        }
+
+        func sleep(until deadline: ContinuousClock.Instant) async {
+            let remaining = advance.withLock { offset in
+                deadline - ContinuousClock().now - offset
+            }
+            // A deadline the advance brought into the past has passed.
+            guard remaining > .zero else { return }
+            try? await ContinuousClock().sleep(for: remaining)
+        }
+
+        /// Advances the clock, so that a deadline elapses.
+        func advance(by duration: Duration) {
+            self.advance.withLock { $0 += duration }
+        }
     }
 
     /// Records what the transport hands to the page, in order.
@@ -82,12 +112,13 @@ final class BridgeCoreSendTests: XCTestCase {
         var onItem: ((Diagnostic) -> Void)?
     }
 
-    /// Drives the core: a stub transport, a simulated page, and the
-    /// diagnostics.
+    /// Drives the core: a stub transport, a simulated page, the diagnostics,
+    /// and a clock the tests advance by hand.
     @MainActor
     private final class Harness {
         let core: BridgeCore
         let transport: Transport
+        let testClock: TestClock
         private let log: DiagnosticLog
 
         /// The methods the simulated page registered, by name. An absent
@@ -97,10 +128,14 @@ final class BridgeCoreSendTests: XCTestCase {
         init(maxMessageSize: Int = 1_048_576) {
             let log = DiagnosticLog()
             self.log = log
-            core = BridgeCore(maxMessageSize: maxMessageSize, onDiagnostic: { [log] diagnostic in
-                log.items.append(diagnostic)
-                log.onItem?(diagnostic)
-            })
+            testClock = TestClock()
+            core = BridgeCore(
+                maxMessageSize: maxMessageSize,
+                onDiagnostic: { [log] diagnostic in
+                    log.items.append(diagnostic)
+                    log.onItem?(diagnostic)
+                },
+                clock: testClock)
             transport = Transport()
             transport.install(into: core)
             transport.onMessage = { [core, self] text in
@@ -119,7 +154,7 @@ final class BridgeCoreSendTests: XCTestCase {
         }
 
         /// The text of the hello the page sends.
-        static let hello = #"{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}"#
+        private static let hello = #"{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}"#
 
         /// Completes the page's handshake, like the page does.
         func connect() async throws {
@@ -269,26 +304,25 @@ final class BridgeCoreSendTests: XCTestCase {
     @MainActor
     func testAnExpiredQueuedCallIsSettledWithoutBeingSentWhenHelloWinsTheRace() async throws {
         let harness = Harness()
-        // A short timeout: its deadline is fixed when the call is made, and
-        // the call is made before the handshake, so it waits in the queue.
+        // A 5 ms timeout on the test clock: the deadline is fixed when the
+        // call is made, and the call is made before the handshake, so it
+        // waits in the queue.
         let call = Task { @MainActor in
             try await harness.core.call("math.add", params: nil, timeout: .milliseconds(5))
         }
         await Task.yield() // Let it queue its request and start its timeout.
-        // The main actor is kept busy until after the deadline, so that the
-        // hello — scheduled before the deadline — is processed after it,
-        // while the timeout's settlement job, scheduled at the deadline, still
-        // waits in the main actor's queue behind the hello. A tight loop only
-        // runs longer on a busy machine, never shorter, so the ordering is
-        // stable.
-        let spinner = Task { @MainActor in
-            let busyUntil = ContinuousClock().now.advanced(by: .milliseconds(30))
-            while ContinuousClock().now < busyUntil {}
+        // Observed: the handshake is not complete, so the request was not
+        // sent; the call is queued, and its timeout waits on the test clock.
+        XCTAssertEqual(harness.transport.delivered.count, 0)
+        // The hello result goes over the delivery channel, and the stub's
+        // callback runs synchronously with the delivery, before
+        // `flushQueue()`, in the same turn: advancing the clock there makes
+        // the deadline elapse before the flush, without yielding to the
+        // timeout's settlement job, which can only run after the turn.
+        harness.transport.onMessage = { [clock = harness.testClock] _ in
+            clock.advance(by: .milliseconds(10))
         }
-        let hello = Task { @MainActor in
-            _ = try? await harness.connect()
-        }
-        _ = await hello.value
+        try await harness.connect()
         do {
             _ = try await call.value
             XCTFail("The call should have timed out")
@@ -352,16 +386,18 @@ final class BridgeCoreSendTests: XCTestCase {
             try await harness.core.call("math.add", params: nil, timeout: .zero)
         }
         await Task.yield() // Let it queue its request.
-        // The hello is processed before the cancellation's settlement job:
-        // the main actor runs jobs in the order they were scheduled, and the
-        // settlement job is scheduled only when the task is cancelled, after
-        // the hello was scheduled.
-        let hello = Task { @MainActor in
-            _ = try? await harness.connect()
+        // Observed: the handshake is not complete, so the request was not
+        // sent; the call is queued, waiting for the hello.
+        XCTAssertEqual(harness.transport.delivered.count, 0)
+        // The hello result goes over the delivery channel, and the stub's
+        // callback runs synchronously with the delivery, before
+        // `flushQueue()`, in the same turn: cancelling there sets the signal
+        // before the flush, without yielding to the settlement job, which can
+        // only run after the turn.
+        harness.transport.onMessage = { [call] _ in
+            call.cancel()
         }
-        call.cancel()
-        _ = await hello.value
-        await Task.yield() // Let the settlement job run: the call is gone, so it settles nothing.
+        try await harness.connect()
         do {
             _ = try await call.value
             XCTFail("The call should have been cancelled")
