@@ -62,6 +62,12 @@ jobs:
           npm run check:shim
           npm run build
 
+      # The tarball must ship the license text (Apache-2.0 Section 4(a)),
+      # which the prepack script copies from the root LICENSE.
+      - name: Check the files the package would contain
+        working-directory: js
+        run: npm run check:pack
+
       # Trusted publishing needs npm 11.5.1 or later. Fail clearly, rather than
       # with an authentication error, if the runner's npm is older.
       - name: Check that npm supports trusted publishing

@@ -48,15 +48,16 @@ jobs:
           npm run check:shim
           npm run build
 
-      # Builds the package tarball without writing it, to check what would be
-      # published. Not `npm publish --dry-run`: that fails whenever the
-      # version in package.json is already on npm, which is the case for
-      # every change between releases (see the "Publishing" section of
-      # js/README.md).
-      - name: Dry-run the npm pack
+      # Lists the package tarball without writing it (`npm pack --dry-run`),
+      # and fails if LICENSE or another required file would be left out (see
+      # js/scripts/check-pack.ts). Not `npm publish --dry-run`: that fails
+      # whenever the version in package.json is already on npm, which is the
+      # case for every change between releases (see the "Publishing" section
+      # of js/README.md).
+      - name: Dry-run the npm pack and check its files
         if: inputs.platform == 'js'
         working-directory: js
-        run: npm pack --dry-run
+        run: npm run check:pack
 
       # The SwiftPM manifest at the root defines the Apple target under apple/.
       # `swift test` runs the unit tests and the WKWebView integration test on
