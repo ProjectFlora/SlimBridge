@@ -766,9 +766,12 @@ final class BridgeCoreSendTests: XCTestCase {
         // The follow-up messages belong to the new page: they wait in its
         // queue and are sent, in order, right after the hello result, instead
         // of being discarded with the old state (or, for the call, never
-        // settling).
+        // settling). Observed explicitly before the handshake: a bare
+        // `Task.yield()` does not guarantee that the callback's call has
+        // registered, and the test would also pass when the call registers
+        // after hello and is sent immediately, bypassing the queue it covers.
+        await waitForQueued(harness, 2)
         try await harness.connect()
-        await Task.yield() // Let the callback's call register.
         XCTAssertEqual(harness.kinds, [.eventDropped])
         XCTAssertEqual(harness.transport.delivered.count, 3)
         XCTAssertEqual(delivered(harness, 0), ["id": "js-1", "result": ["version": 1]])
