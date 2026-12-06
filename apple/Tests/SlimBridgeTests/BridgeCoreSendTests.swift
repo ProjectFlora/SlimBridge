@@ -409,8 +409,12 @@ final class BridgeCoreSendTests: XCTestCase {
         let call = Task { @MainActor in
             try await harness.core.call("math.add", params: ["a": 1, "b": 2], timeout: .zero)
         }
-        // Let the call run so that it is queued too.
-        await Task.yield()
+        // Observed explicitly: the call is queued behind the event, so the
+        // flush below sends a queued call. A bare yield would not guarantee
+        // that: if the call task started after the hello, it would take the
+        // immediate-send path, and this test would pass even if flushing
+        // queued calls were broken.
+        await waitForQueued(harness, 2)
         // Nothing is sent until the handshake completes.
         XCTAssertEqual(harness.transport.delivered.count, 0)
         try await harness.connect()
@@ -632,7 +636,9 @@ final class BridgeCoreSendTests: XCTestCase {
         _ = Task { @MainActor in
             try await harness.core.call("math.add", params: nil, timeout: .zero)
         }
-        await Task.yield() // Let page one send its request (the completion is held).
+        // Observed explicitly: page one's call is outstanding, so its request
+        // was sent and captured the held completion before the reset below.
+        await waitForOutstanding(harness, 1)
         // Page two starts before page one's delivery finishes.
         harness.core.resetPage()
         try await harness.connect()
@@ -641,14 +647,17 @@ final class BridgeCoreSendTests: XCTestCase {
         let second = Task { @MainActor in
             try await harness.core.call("math.add", params: nil, timeout: .zero)
         }
-        await Task.yield()
+        // Observed explicitly: page two's call is outstanding before the
+        // late failure below, so the injected answer matches it instead of
+        // being dropped as unknown.
+        await waitForOutstanding(harness, 1)
         // Page one's delivery now fails, late.
         harness.transport.releaseHeld(succeeded: false)
         // The failure is reported, but it settles nothing on page two:
         XCTAssertEqual(harness.kinds, [.deliveryError])
-        // Page two's call still receives the page's answer.
+        // Page two's call still receives the page's answer; the await is bounded.
         _ = await harness.core.receive(#"{"id":"native-1","result":9}"#, isMainFrame: true, origin: nil)
-        let result = try await second.value
+        let result = try await awaitSettled(second, "page two's call")
         XCTAssertEqual(result, 9)
     }
 
@@ -816,7 +825,10 @@ final class BridgeCoreSendTests: XCTestCase {
         let call = Task { @MainActor in
             try await harness.core.call("math.add", params: nil, timeout: .zero)
         }
-        await Task.yield() // Let it send its request; the page stays silent.
+        // Observed explicitly: the call is outstanding before the responses
+        // below are injected, so its valid answer matches it instead of being
+        // dropped; the page stays silent.
+        await waitForOutstanding(harness, 1)
         // The response lacks both result and error: dropped, not a crash.
         _ = await harness.core.receive(#"{"id":"native-1"}"#, isMainFrame: true, origin: nil)
         // An invalid error object is dropped, too.
@@ -824,7 +836,8 @@ final class BridgeCoreSendTests: XCTestCase {
         XCTAssertEqual(harness.kinds, [.invalidMessage, .invalidMessage])
         // The call is still outstanding: a valid response settles it.
         _ = await harness.core.receive(#"{"id":"native-1","result":1}"#, isMainFrame: true, origin: nil)
-        let result = try await call.value
+        // The await is bounded.
+        let result = try await awaitSettled(call, "the call settled by the valid response")
         XCTAssertEqual(result, 1)
     }
 }
