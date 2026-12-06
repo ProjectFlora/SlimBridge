@@ -26,28 +26,74 @@ final class BridgeCoreSendTests: XCTestCase {
     /// that advances it makes a deadline elapse without waiting, while a test
     /// that never advances it sees the real clock, so timeouts that were
     /// meant to run in real time still do.
+    ///
+    /// A test that freezes it fixes the instant the clock reads: from then
+    /// on, a deadline elapses, and a sleep waiting on one ends, only when the
+    /// test advances the clock past it, never on the wall clock.
     private final class TestClock: SlimBridgeClock, @unchecked Sendable {
-        /// The manual advance, on top of the real clock.
-        private let advance = OSAllocatedUnfairLock<Duration>(initialState: .zero)
+        private struct State {
+            /// The manual advance, on top of the real clock.
+            var offset: Duration = .zero
+            /// The instant the clock was frozen at, or `nil` while it follows
+            /// the real clock.
+            var frozenAt: ContinuousClock.Instant?
+            /// The sleeps that wait on a frozen clock.
+            var sleepers: [(ContinuousClock.Instant, CheckedContinuation<Void, Never>)] = []
+
+            /// The instant the clock reads: the frozen instant, or the real
+            /// clock, plus the manual advance.
+            var now: ContinuousClock.Instant {
+                (frozenAt ?? ContinuousClock().now).advanced(by: offset)
+            }
+        }
+
+        private let state = OSAllocatedUnfairLock<State>(initialState: State())
 
         var now: ContinuousClock.Instant {
-            advance.withLock { offset in
-                ContinuousClock().now.advanced(by: offset)
-            }
+            state.withLock { $0.now }
         }
 
         func sleep(until deadline: ContinuousClock.Instant) async {
-            let remaining = advance.withLock { offset in
-                deadline - ContinuousClock().now - offset
+            // A deadline that has passed: the sleep runs for nothing.
+            guard state.withLock({ deadline > $0.now }) else { return }
+            // A frozen clock does not run in real time: the sleep ends only
+            // when an advance brings the deadline into the past.
+            if state.withLock({ $0.frozenAt != nil }) {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    state.withLock { $0.sleepers.append((deadline, continuation)) }
+                }
+                return
             }
-            // A deadline the advance brought into the past has passed.
-            guard remaining > .zero else { return }
-            try? await ContinuousClock().sleep(for: remaining)
+            try? await ContinuousClock().sleep(for: state.withLock { deadline - $0.now })
         }
 
-        /// Advances the clock, so that a deadline elapses.
+        /// The sleeps whose deadlines have arrived, removed from the list.
+        private func endedSleepers() -> [(ContinuousClock.Instant, CheckedContinuation<Void, Never>)] {
+            state.withLock { s in
+                let sleepers = s.sleepers
+                let ended = sleepers.filter { $0.0 <= s.now }
+                s.sleepers = sleepers.filter { $0.0 > s.now }
+                return ended
+            }
+        }
+
+        /// Freezes the clock, so that a deadline elapses, and a sleep ends,
+        /// only on a manual advance. A sleep whose deadline the freeze brings
+        /// into the past ends at once.
+        func freeze() {
+            state.withLock { $0.frozenAt = ContinuousClock().now }
+            for sleeper in endedSleepers() {
+                sleeper.1.resume()
+            }
+        }
+
+        /// Advances the clock, so that a deadline elapses, and the sleeps that
+        /// wait on a frozen clock end.
         func advance(by duration: Duration) {
-            self.advance.withLock { $0 += duration }
+            state.withLock { $0.offset += duration }
+            for sleeper in endedSleepers() {
+                sleeper.1.resume()
+            }
         }
     }
 
@@ -217,6 +263,21 @@ final class BridgeCoreSendTests: XCTestCase {
         return text
     }
 
+    /// Waits until the core's queue holds `count` messages (spec §13.6), or
+    /// fails: an explicit registration signal, so that a test can rely on a
+    /// call being queued instead of assuming it after a yield.
+    @MainActor
+    private func waitForQueued(_ harness: Harness, _ count: Int) async {
+        let clock = ContinuousClock()
+        let limit = clock.now.advanced(by: .seconds(5))
+        while harness.core.queuedMessageCount != count {
+            guard clock.now < limit else {
+                return XCTFail("The queue holds \(harness.core.queuedMessageCount) message(s); expected \(count)")
+            }
+            await Task.yield()
+        }
+    }
+
     /// Runs `math.add` on `harness`, with no timeout.
     @MainActor
     private func callMathAdd(_ harness: Harness, params: JSONValue? = nil) async throws -> JSONValue {
@@ -304,15 +365,20 @@ final class BridgeCoreSendTests: XCTestCase {
     @MainActor
     func testAnExpiredQueuedCallIsSettledWithoutBeingSentWhenHelloWinsTheRace() async throws {
         let harness = Harness()
-        // A 5 ms timeout on the test clock: the deadline is fixed when the
-        // call is made, and the call is made before the handshake, so it
+        // The test clock does not run: frozen before the call, its 5 ms
+        // deadline, fixed when the call is made, elapses only when the hello
+        // callback advances it past, never on the wall clock, so the
+        // timeout's settlement job cannot end the call before the flush.
+        harness.testClock.freeze()
+        // A 5 ms timeout: the call is made before the handshake, so it
         // waits in the queue.
         let call = Task { @MainActor in
             try await harness.core.call("math.add", params: nil, timeout: .milliseconds(5))
         }
-        await Task.yield() // Let it queue its request and start its timeout.
-        // Observed: the handshake is not complete, so the request was not
-        // sent; the call is queued, and its timeout waits on the test clock.
+        // Observed explicitly: the call is registered in the queue, and the
+        // handshake is not complete, so the request was not sent; the call
+        // is queued, and its timeout waits on the frozen clock.
+        await waitForQueued(harness, 1)
         XCTAssertEqual(harness.transport.delivered.count, 0)
         // The hello result goes over the delivery channel, and the stub's
         // callback runs synchronously with the delivery, before
@@ -385,9 +451,11 @@ final class BridgeCoreSendTests: XCTestCase {
         let call = Task { @MainActor in
             try await harness.core.call("math.add", params: nil, timeout: .zero)
         }
-        await Task.yield() // Let it queue its request.
-        // Observed: the handshake is not complete, so the request was not
-        // sent; the call is queued, waiting for the hello.
+        // Observed explicitly: the call is registered in the queue — so that,
+        // when the hello is delivered, only the flush can settle it, not the
+        // pre-registration cancellation guard — and the handshake is not
+        // complete, so the request was not sent; the call waits for the hello.
+        await waitForQueued(harness, 1)
         XCTAssertEqual(harness.transport.delivered.count, 0)
         // The hello result goes over the delivery channel, and the stub's
         // callback runs synchronously with the delivery, before

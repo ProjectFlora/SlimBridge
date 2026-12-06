@@ -144,6 +144,13 @@ final class BridgeCore {
     /// The protocol version fixed for the current page, if any.
     var pageVersion: Int? { page.version }
 
+    /// The number of messages waiting in the current page's queue (spec §13.6).
+    ///
+    /// A call made before the handshake is complete registers in the queue
+    /// when it is made, before it suspends: the tests read this to observe
+    /// that registration explicitly, instead of assuming it after a yield.
+    var queuedMessageCount: Int { page.queue.count }
+
     // MARK: - Registration
 
     func register(_ method: String, handler: @escaping Handler) throws {
