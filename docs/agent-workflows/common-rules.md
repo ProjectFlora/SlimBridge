@@ -47,7 +47,7 @@ Only posts identified as "Me" count as my instructions or answers. This also app
   `<!-- agent-workflow:claim phase={plan, implement, or pr} flow={end-to-end or split} run={run id} until={UTC time, e.g. 2026-11-24T03:00:00Z} -->`
   - `run`: an id unique to this run, such as the start time plus a few random characters
   - A claim you lose is edited to start with `<!-- agent-workflow:claim-withdrawn -->` instead
-  - A claim whose phase ended is edited to start with `<!-- agent-workflow:claim-released next-label={label} -->` instead, where `next-label` is the issue label the run is about to set
+  - A claim whose phase ended is edited to start with `<!-- agent-workflow:claim-released next-label={label} -->` instead, where `next-label` is the issue label the run is about to set. A PR-phase run that only waited (see "Claiming an issue", item 7, in [issue-to-pr.md](issue-to-pr.md)) adds ` outcome=waited` before ` -->`
 - When you post a final report as a PR comment (scheduled mode, step 7 in [phase-pr.md](phase-pr.md)), start the comment with this line instead:
   `<!-- agent-workflow:final-report head={PR head SHA, all 40 characters} -->`
   - `head`: the PR head SHA in the report's evidence. The **latest final report** is the final-report comment with the newest creation time; "Rechecking reported PRs" in [issue-to-pr.md](issue-to-pr.md) compares its `head` with the current head
@@ -136,8 +136,12 @@ Repeating the same thing without progress usually means a wrong assumption, not 
      - Scheduled mode: follow "Pausing for input" in [issue-to-pr.md](issue-to-pr.md)
 
 ### Across scheduled runs
-- Progress on an issue is any of: a new commit on its issue branch, a new plan comment, a PR opened, a post with a `Handled:` line, a final report, or a label change to a different label by an agent
-- Before working on an issue, count the agent claims on it (not withdrawn) since its last progress. If there are already 5, do not repeat the work. Sort out what those runs did, using their claim comments, posts, commits, and the PR and CI history, investigate why they made no progress, and pause with that summary (scheduled mode: "Pausing for input" in [issue-to-pr.md](issue-to-pr.md))
+- **Progress** on an issue is any of: a new commit on its issue branch, a new plan comment, a PR opened, a post with a `Handled:` line, a final report, or a handoff label set by an agent (`agent-plan-review`, `agent-done`, or `agent-needs-input`). Changing the label to `agent-in-progress` when starting or resuming work is not progress
+- **Counted claims** are agent claims on the issue that are not withdrawn and not released with `outcome=waited` (a run that only found CI or a review still pending and did nothing else; see "Claiming an issue", item 7, in [issue-to-pr.md](issue-to-pr.md))
+- The check happens after your claim wins, during the revalidation in "Claiming an issue", item 3, in [issue-to-pr.md](issue-to-pr.md), leaving your own claim out. If 5 counted claims already exist since the last progress, do not repeat the work:
+  1. Change the label to `agent-in-progress` as usual for the line you chose (this is not progress)
+  2. Sort out what those runs did, using their claim comments, posts, commits, and the PR and CI history, and investigate why they made no progress
+  3. Pause with that summary under your claim ("Pausing for input" in [issue-to-pr.md](issue-to-pr.md)), with `phase` set to the phase you would have run
 - A pause, by this rule or any other, ends the count; after I resume the issue, counting starts again from zero
 
 ---
