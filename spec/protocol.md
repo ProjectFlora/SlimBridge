@@ -345,10 +345,13 @@ Examples of reserved codes in error responses:
   deeper limit of its own; both sides of a bridge SHOULD then use the same
   limit. An implementation MUST NOT enforce a limit below 512 levels.
 - A message nested deeper than an implementation's limit is dropped like an
-  oversized message ([10.2 Receiving](#102-receiving)): the receiver drops
-  it without parsing it and reports it to the diagnostics hook. It does not
-  answer, because it cannot read the `id` without parsing; a caller whose
-  request is dropped this way sees a timeout (-32001). RFC 8259 §9 allows
+  oversized message ([10.2 Receiving](#102-receiving)): the receiver stops
+  processing it when it detects the excessive nesting, drops it without
+  completing the parse, and reports it to the diagnostics hook. It does not
+  answer, because it cannot read the `id` without completing the parse; a
+  caller whose request is dropped this way receives -32001 (Timeout) when
+  its configured timeout expires ([9.3 Call timeout and
+  cancellation](#93-call-timeout-and-cancellation)). RFC 8259 §9 allows
   implementations to set nesting limits, so this limit is part of the
   protocol for interoperability: a message within the size limit but deeper
   than an implementation's limit is not "not valid JSON", and receivers

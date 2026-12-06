@@ -7,7 +7,7 @@
 public struct Diagnostic: Sendable {
     /// What happened.
     public enum Kind: String, Sendable {
-        /// A message is not valid JSON (-32700), or is not a string.
+        /// A message is not valid JSON (-32700).
         case parseError
         /// A message's arrays and objects nest deeper than the implementation's
         /// depth limit (spec §10). Dropped without parsing, like an oversized
