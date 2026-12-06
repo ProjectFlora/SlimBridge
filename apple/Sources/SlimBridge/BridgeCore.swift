@@ -145,6 +145,11 @@ final class BridgeCore {
         } catch JSONParseError.duplicateMember(let name) {
             report(.duplicateMember, "Dropped a message with a duplicate member name: \(name)")
             return .drop
+        } catch JSONParseError.tooDeep {
+            // Spec §10: deeper than the implementation's limit, dropped like
+            // an oversized message. Not a parse error: the text is valid JSON.
+            report(.tooDeep, "Dropped a message nested deeper than \(JSONParser.maxDepth) levels")
+            return .drop
         } catch {
             report(.parseError, "Dropped a message that is not valid JSON (-32700)", error)
             return .drop
