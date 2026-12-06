@@ -58,6 +58,12 @@ final class BridgeCore {
         var queue: [QueuedMessage] = []
         /// The requests delivered to the page and not answered yet.
         var outstanding: [String: PendingCall] = [:]
+        /// Whether `flushQueue()` is currently draining the queue. When
+        /// true, messages made by a diagnostic callback during the flush
+        /// join the queue instead of being sent immediately, so that they
+        /// are delivered after the messages that were already queued (the
+        /// FIFO order of spec §13.6 is preserved).
+        var flushing = false
     }
 
     /// A thread-safe signal that a call's task was cancelled (spec §9.3).
@@ -301,7 +307,7 @@ final class BridgeCore {
         let deadline = effective > .zero ? clock.now.advanced(by: effective) : nil
         let timer = deadline.map { startTimeout(id: id, duration: effective, deadline: $0, generation: pageGeneration) }
         let pending = PendingCall(text: text, continuation: continuation, timer: timer, deadline: deadline, timeout: effective, signal: signal)
-        if isHandshakeComplete {
+        if isHandshakeComplete && !page.flushing {
             page.outstanding[id] = pending
             send(pending.text, callId: id, failOnMissingReceiver: true)
         } else {
@@ -331,7 +337,7 @@ final class BridgeCore {
                 code: ErrorCode.messageTooLarge,
                 message: "Message too large: the event exceeds \(maxMessageSize) bytes")
         }
-        if isHandshakeComplete {
+        if isHandshakeComplete && !page.flushing {
             send(text, callId: nil, failOnMissingReceiver: true)
         } else {
             page.queue.append(.event(name: event, text: text))
@@ -395,10 +401,12 @@ final class BridgeCore {
 
     /// Sends the whole queue, in order (spec §13.6).
     ///
-    /// Runs synchronously on the main actor, so no new message can join while
-    /// it runs; one made while the web view is still running the jobs is
-    /// delivered after them, and WebKit's in-order execution keeps the order
-    /// on the page.
+    /// Runs synchronously on the main actor. A message made while the flush
+    /// runs — by a diagnostic callback that a synchronous delivery failure
+    /// invokes — joins the queue (`page.flushing` is set), and the drain picks
+    /// it up, so the FIFO order of spec §13.6 is kept. The drain is linear in
+    /// the number of messages: each batch leaves the queue in one step, instead
+    /// of one `removeFirst()` (which shifts the rest) per message.
     ///
     /// A queued call is rechecked before it is sent (spec §9.3): the hello
     /// that triggers the flush can be processed after the caller cancelled
@@ -408,24 +416,27 @@ final class BridgeCore {
     /// run a request that is cancelled, or expired, with side effects it must
     /// not have.
     private func flushQueue() {
-        while let message = page.queue.first {
-            page.queue.removeFirst()
-            switch message {
-            case .call(let id, let pending):
-                if pending.signal.isCancelled {
-                    settle(pending, with: .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
-                    continue
+        while !page.queue.isEmpty {
+            let batch = page.queue
+            page.queue.removeAll(keepingCapacity: true)
+            for message in batch {
+                switch message {
+                case .call(let id, let pending):
+                    if pending.signal.isCancelled {
+                        settle(pending, with: .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
+                        continue
+                    }
+                    if let deadline = pending.deadline, clock.now >= deadline {
+                        settle(pending, with: .failure(BridgeError(
+                            code: ErrorCode.timeout,
+                            message: "Timeout: no response within \(pending.timeout)")))
+                        continue
+                    }
+                    page.outstanding[id] = pending
+                    send(pending.text, callId: id, failOnMissingReceiver: true)
+                case .event(_, let text):
+                    send(text, callId: nil, failOnMissingReceiver: true)
                 }
-                if let deadline = pending.deadline, clock.now >= deadline {
-                    settle(pending, with: .failure(BridgeError(
-                        code: ErrorCode.timeout,
-                        message: "Timeout: no response within \(pending.timeout)")))
-                    continue
-                }
-                page.outstanding[id] = pending
-                send(pending.text, callId: id, failOnMissingReceiver: true)
-            case .event(_, let text):
-                send(text, callId: nil, failOnMissingReceiver: true)
             }
         }
     }
@@ -672,8 +683,16 @@ final class BridgeCore {
         // The page that sent the hello reached the native side through the
         // message channel, and the duplicate is answered there too, so a
         // missing receive function is not a failed delivery for it.
+        //
+        // The flush is marked pending before the hello result is delivered:
+        // a synchronous delivery failure reports a diagnostic, and a message
+        // made by the diagnostic callback joins the queue instead of being
+        // sent ahead of the queued messages, so the FIFO order of spec §13.6
+        // is kept.
+        page.flushing = true
         send(result, callId: nil, failOnMissingReceiver: false)
         flushQueue()
+        page.flushing = false
         return result
     }
 
@@ -735,6 +754,23 @@ final class BridgeCore {
         // (spec §5). A response to a request that is still queued cannot be
         // matched, because the page has not received it yet.
         if let pending = page.outstanding.removeValue(forKey: id) {
+            // Recheck cancellation and the deadline before accepting the
+            // response (spec §9.3): the caller may have cancelled the call, or
+            // its deadline may have elapsed, while the settlement job that the
+            // cancellation or the timeout scheduled is still waiting for the
+            // main actor. Such a call is no longer accepted: it is settled here
+            // with the error it must end with, so a late response cannot make
+            // a cancelled or expired call look like it succeeded.
+            if pending.signal.isCancelled {
+                settle(pending, with: .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
+                return
+            }
+            if let deadline = pending.deadline, clock.now >= deadline {
+                settle(pending, with: .failure(BridgeError(
+                    code: ErrorCode.timeout,
+                    message: "Timeout: no response within \(pending.timeout)")))
+                return
+            }
             let result: Result<JSONValue, any Error> = if let result = message["result"] {
                 .success(result)
             } else if case .some(.object(let object)) = message["error"],

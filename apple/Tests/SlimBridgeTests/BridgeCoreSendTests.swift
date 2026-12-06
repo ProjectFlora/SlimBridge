@@ -432,6 +432,32 @@ final class BridgeCoreSendTests: XCTestCase {
     }
 
     @MainActor
+    func testAMessageMadeByADiagnosticCallbackDuringAFlushJoinsTheQueue() async throws {
+        let harness = Harness()
+        // Two events are made before the handshake: they wait in the queue, in
+        // the order made.
+        try harness.core.emit("event.first", data: nil)
+        try harness.core.emit("event.third", data: nil)
+        // The hello result's delivery fails synchronously, which reports a
+        // diagnostic; the callback makes another event while the flush is
+        // pending. Without the flush being marked pending, that event would see
+        // the completed handshake and be sent ahead of the queued events.
+        harness.transport.failsNext = true
+        harness.onDiagnosticItem = { [weak harness] diagnostic in
+            guard diagnostic.kind == .deliveryError else { return }
+            try? harness?.core.emit("event.second", data: nil)
+        }
+        try await harness.connect()
+        // The callback's event joins the queue and is delivered after the events
+        // that were already queued, keeping the FIFO order of spec §13.6.
+        XCTAssertEqual(harness.transport.delivered.count, 4)
+        XCTAssertEqual(delivered(harness, 0), ["id": "js-1", "result": ["version": 1]])
+        XCTAssertEqual(delivered(harness, 1), ["event": "event.first"])
+        XCTAssertEqual(delivered(harness, 2), ["event": "event.third"])
+        XCTAssertEqual(delivered(harness, 3), ["event": "event.second"])
+    }
+
+    @MainActor
     func testACallAfterTheHandshakeIsSentImmediately() async throws {
         let harness = Harness()
         harness.pageMethods["math.add"] = { _ in .result(3) }
@@ -517,6 +543,34 @@ final class BridgeCoreSendTests: XCTestCase {
         XCTAssertEqual(harness.kinds, [.unknownResponse])
     }
 
+    @MainActor
+    func testAResponseInjectedBeforeTheTimeoutSettlementEndsTheCallWithTimeout() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .silent }
+        try await harness.connect()
+        // The test clock is frozen, so the call's deadline does not end on the
+        // wall clock: it ends only when the test advances the clock past it.
+        harness.testClock.freeze()
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .milliseconds(50))
+        }
+        // Observed explicitly: the call is outstanding before its deadline ends.
+        await waitForOutstanding(harness, 1)
+        // Advancing the clock ends the deadline and schedules the timeout's
+        // settlement job, which can only run after the turn. The response is
+        // injected in the same turn, while the call is still outstanding and
+        // already expired: the core rechecks the deadline before accepting it,
+        // so the call ends with -32001, not with the response's result.
+        harness.testClock.advance(by: .milliseconds(100))
+        _ = await harness.core.receive(#"{"id":"native-1","result":7}"#, isMainFrame: true, origin: nil)
+        do {
+            let result = try await awaitSettled(call, "the expired call")
+            XCTFail("The call should have timed out, but it settled with \(result)")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.timeout)
+        }
+    }
+
     // MARK: - Cancellation
 
     @MainActor
@@ -577,6 +631,33 @@ final class BridgeCoreSendTests: XCTestCase {
         // The page received the hello result, but never the request.
         XCTAssertEqual(harness.transport.callIds, [nil])
         XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
+    func testAResponseInjectedBeforeTheCancellationSettlementEndsTheCallWithCancelled() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .silent }
+        try await harness.connect()
+        // No timeout: only cancellation can end the call. It is made after the
+        // handshake, so it is sent and becomes outstanding.
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .zero)
+        }
+        // Observed explicitly: the call is outstanding before it is cancelled.
+        await waitForOutstanding(harness, 1)
+        // Cancelling sets the signal synchronously; the settlement job it
+        // schedules can only run after the turn. The response is injected in the
+        // same turn, while the call is still outstanding and already cancelled:
+        // the core rechecks the signal before accepting it, so the call ends with
+        // -32002, not with the response's result.
+        call.cancel()
+        _ = await harness.core.receive(#"{"id":"native-1","result":7}"#, isMainFrame: true, origin: nil)
+        do {
+            let result = try await awaitSettled(call, "the cancelled call")
+            XCTFail("The call should have been cancelled, but it settled with \(result)")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.cancelled)
+        }
     }
 
     // MARK: - Page reset
