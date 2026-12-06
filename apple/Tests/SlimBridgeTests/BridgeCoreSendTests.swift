@@ -423,7 +423,11 @@ final class BridgeCoreSendTests: XCTestCase {
         XCTAssertEqual(delivered(harness, 1), ["event": "page.changed", "data": ["n": 1]])
         XCTAssertEqual(delivered(harness, 2), ["id": "native-1", "method": "math.add", "params": ["a": 1, "b": 2]])
         XCTAssertEqual(harness.transport.callIds, [nil, nil, "native-1"])
-        let result = try await call.value
+        // Bounded: if a regression leaves the call queued after the hello,
+        // the transport assertions above fail but the test would still hang
+        // here on the `.zero` timeout, so the wait is bounded like every
+        // other await of a call the test expects to settle.
+        let result = try await awaitSettled(call, "the FIFO call")
         XCTAssertEqual(result, 3)
     }
 
