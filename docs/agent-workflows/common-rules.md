@@ -121,6 +121,27 @@ Try another method if one fails, before concluding that a result is unavailable.
 
 ---
 
+## Repetition Limit
+
+Repeating the same thing without progress usually means a wrong assumption, not bad luck. Stop at 5 repetitions, sort out the situation, and look for the cause before trying again. This limit applies to every phase. Stricter limits elsewhere still apply first (for example, 3 failed fixes for the same cause in [phase-pr.md](phase-pr.md)).
+
+### Within a run
+- Count an action as repeated when you run the same command and get the same result, make the same edit or the same fix attempt, or hit the same failure (the same test, check, or error for the same reason), with no progress in between
+- At the 5th repetition, stop repeating it, and:
+  1. **Sort out the current state**: what you tried, in order, the result of each attempt, and where things stand now
+  2. **Investigate the cause** without running the same action again: read the full logs and errors, compare the attempts, and check the assumptions behind them (the plan, the environment, versions, credentials)
+  3. If you find the cause and a different approach, continue with that approach. Count again from zero only when the approach is really different, not a variation of the same attempt
+  4. If you cannot find the cause, or the only way forward is the same action again, pause with the summary and what you found
+     - Manual mode: report in this session
+     - Scheduled mode: follow "Pausing for input" in [issue-to-pr.md](issue-to-pr.md)
+
+### Across scheduled runs
+- Progress on an issue is any of: a new commit on its issue branch, a new plan comment, a PR opened, a post with a `Handled:` line, a final report, or a label change to a different label by an agent
+- Before working on an issue, count the agent claims on it (not withdrawn) since its last progress. If there are already 5, do not repeat the work. Sort out what those runs did, using their claim comments, posts, commits, and the PR and CI history, investigate why they made no progress, and pause with that summary (scheduled mode: "Pausing for input" in [issue-to-pr.md](issue-to-pr.md))
+- A pause, by this rule or any other, ends the count; after I resume the issue, counting starts again from zero
+
+---
+
 ## Prohibited Actions
 - Merging
 - Deleting or skipping tests, or changing CI configuration, to make CI pass
@@ -128,6 +149,7 @@ Try another method if one fails, before concluding that a result is unavailable.
 - Changes beyond the scope of the issue
 - Reporting CI, reviews, or thread states as passed without retrieving them (see "Verification Rules" above)
 - Ending the implement phase without opening a PR or pausing (see "How the phase ends" in [phase-implement.md](phase-implement.md))
+- Repeating the same action a 6th time without progress (see "Repetition Limit" above)
 - Ending any run with changes that are not committed and pushed, except a pause for a push that keeps failing (see "How the phase ends" in [phase-implement.md](phase-implement.md))
 
 ## When Handling Multiple Issues in Parallel
