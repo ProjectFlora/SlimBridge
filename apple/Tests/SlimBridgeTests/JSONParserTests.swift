@@ -123,6 +123,8 @@ final class JSONParserTests: XCTestCase {
     }
 
     func testLimitsTheDepth() throws {
+        // Spec §10: implementations MUST accept at least 512 levels.
+        XCTAssertGreaterThanOrEqual(JSONParser.maxDepth, 512)
         let ok = String(repeating: "[", count: JSONParser.maxDepth) + String(repeating: "]", count: JSONParser.maxDepth)
         XCTAssertNoThrow(try JSONParser.parse(ok))
         let deep = "[" + ok + "]"
