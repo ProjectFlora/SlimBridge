@@ -134,6 +134,24 @@ final class BridgeCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testDropsAMessageNestedDeeperThanTheLimit() async throws {
+        let harness = try await connectedHarness()
+        // Spec §10: deeper than the implementation's limit, dropped like an
+        // oversized message, and not reported as a parse error (-32700).
+        let deep = String(repeating: "[", count: JSONParser.maxDepth + 1)
+            + String(repeating: "]", count: JSONParser.maxDepth + 1)
+        let reply = try await harness.send(deep)
+        XCTAssertNil(reply)
+        XCTAssertEqual(harness.kinds, [.tooDeep])
+        // The same message within the limit is accepted.
+        let ok = String(repeating: "[", count: JSONParser.maxDepth)
+            + String(repeating: "]", count: JSONParser.maxDepth)
+        let accepted = try await harness.send(ok)
+        XCTAssertNil(accepted)
+        XCTAssertEqual(harness.kinds, [.tooDeep, .notAnObject])
+    }
+
+    @MainActor
     func testDropsARequestWithoutAValidId() async throws {
         let harness = try await connectedHarness()
         let texts = [
