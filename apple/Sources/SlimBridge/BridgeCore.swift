@@ -151,6 +151,13 @@ final class BridgeCore {
     /// that registration explicitly, instead of assuming it after a yield.
     var queuedMessageCount: Int { page.queue.count }
 
+    /// The number of the current page's calls the page has not answered yet.
+    ///
+    /// The counterpart of ``queuedMessageCount`` for a call the core has
+    /// already sent: the tests read this to observe that a call became
+    /// outstanding, instead of assuming it after a yield.
+    var outstandingCallCount: Int { page.outstanding.count }
+
     // MARK: - Registration
 
     func register(_ method: String, handler: @escaping Handler) throws {
