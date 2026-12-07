@@ -139,7 +139,7 @@ final class BridgeCore {
     private var allowedOrigins: [String: OriginRule] = [:]
     private var page = PageState()
     /// The generation of the current page: zero at start, and one more after
-    /// every `resetPage()` (spec §13.4).
+    /// every page change, `startPage(token:)` or `restorePage(token:)` (spec §13.4).
     ///
     /// Request IDs start over with each new page (spec §7), so a completion
     /// or a cancellation task that outlived its page cannot identify a call
