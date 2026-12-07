@@ -166,6 +166,9 @@ if ! prs="$(gh pr list -R "$repo" --state open --label agent-pr --limit "$list_l
 fi
 capped "$prs" "the open agent PRs"
 pr_issues="$(awk '{ if ($3 != "") print $3 }' <<< "$prs")"
+# Issues whose PR the PR scan skipped for an active claim: another run is
+# working on them, so the issue-reply scan below leaves them to that run too.
+claimed_pr_issues=""
 
 # newest <path> <time field> <agent: true|false>: the newest time of agent
 # posts other than claim lifecycle comments (true) or of posts that are not
@@ -239,6 +242,7 @@ if has_phase pr && [ -n "$prs" ]; then
     # item 8). It comes back once the claim is released or expires.
     if active_claim "$issue"; then
       echo "precheck: PR #$number skipped: issue #$issue has an active claim"
+      claimed_pr_issues="$claimed_pr_issues $issue"
       continue
     fi
     # A PR whose issue is agent-in-progress is in the PR phase: CI, feedback,
@@ -335,8 +339,15 @@ fi
 
 # Answers on the issues of PRs in progress (for example, after a PR-phase
 # pause): a comment on the issue newer than the last agent comment there.
+# Issues the PR scan skipped for an active claim are left to the run that
+# holds the claim ("Claiming an issue", item 8 in issue-to-pr.md): a claim
+# that cannot be read counts as no claim, so a failed read still wakes the
+# run.
 if has_phase pr && [ -n "$pr_issues" ]; then
   for number in $pr_issues; do
+    case " $claimed_pr_issues " in
+      *" $number "*) continue ;;
+    esac
     if ! last_agent="$(newest "issues/$number/comments" created_at true)" ||
       ! last_other="$(newest "issues/$number/comments" created_at false)"; then
       candidate "$number" efforts "issue #$number: the comments could not be read"
