@@ -646,7 +646,11 @@ final class WebViewIntegrationTests: XCTestCase {
     @MainActor
     func testAReplyThatFinishesAfterADetachDoesNotReachThePage() async throws {
         // WebKit accepted the request before the detach, so its reply
-        // callback is still live: the bridge must drop the reply itself.
+        // callback is still live: the bridge must drop the reply itself. The
+        // test posts the request to the handler directly and awaits WebKit's
+        // raw reply, so it observes the reply itself instead of racing the
+        // page bridge's timeout. A 10-second deadline in the page bounds the
+        // wait.
         let gate = HandlerGate()
         let bridge = try makeBridge()
         try bridge.register("app.slow") { () async throws -> Int in
@@ -658,13 +662,25 @@ final class WebViewIntegrationTests: XCTestCase {
         let webView = WKWebView(frame: .zero, configuration: configuration)
         try await load(webView)
 
-        // The page's call times out after 2 seconds unless a reply arrives.
-        _ = try await evaluate("""
-            window.__slow = SlimBridge.bridge.call("app.slow", undefined, { timeout: 2000 }).then(
-                (result) => JSON.stringify({ result }),
-                (e) => JSON.stringify({ error: { code: e.code } }));
-            return "started";
-            """, in: webView)
+        /// Posts `request` to the `slimbridge` handler and keeps WebKit's raw
+        /// reply (`null` for no reply) in `window[slot]`.
+        func post(_ request: String, into slot: String) async throws {
+            _ = try await evaluate("""
+                const deadline = new Promise((resolve) => setTimeout(() => resolve("deadline"), 10000));
+                const reply = window.webkit.messageHandlers.slimbridge.postMessage(\(JSONValue.quoted(request))).then(
+                    (r) => JSON.stringify({ reply: r ?? null }),
+                    (e) => JSON.stringify({ rejected: String(e) }));
+                window[\(JSONValue.quoted(slot))] = Promise.race([reply, deadline]);
+                return "posted";
+                """, in: webView)
+        }
+
+        // The raw channel answers a request that finishes before any detach.
+        try await post(#"{"id":"js-raw-1","method":"math.add","params":{"a":1,"b":2}}"#, into: "__added")
+        let added = try await evaluate("return await window.__added", in: webView)
+        XCTAssertEqual(added, #"{"reply":"{\"id\":\"js-raw-1\",\"result\":3}"}"#)
+
+        try await post(#"{"id":"js-raw-2","method":"app.slow"}"#, into: "__slow")
         let clock = ContinuousClock()
         let limit = clock.now.advanced(by: .seconds(5))
         while !(await gate.hasEntered) {
@@ -678,8 +694,9 @@ final class WebViewIntegrationTests: XCTestCase {
         bridge.detach()
         await gate.open()
 
-        let outcome = try await evaluate("return await window.__slow", in: webView)
-        XCTAssertEqual(try outcome.map { try JSONParser.parse($0) }, ["error": ["code": -32001]])
+        // WebKit's reply for the request arrives, and it carries no response.
+        let slow = try await evaluate("return await window.__slow", in: webView)
+        XCTAssertEqual(slow, #"{"reply":null}"#)
     }
 
     @MainActor
