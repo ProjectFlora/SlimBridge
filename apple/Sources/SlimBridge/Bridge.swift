@@ -29,6 +29,14 @@ import WebKit
 /// bridge's script message handlers, and a detached bridge cannot be
 /// re-attached.
 ///
+/// Keep a strong reference to the bridge for as long as the web view uses it,
+/// for example in a property next to the web view. WebKit holds the bridge
+/// only weakly: a bridge that is released stops answering, and the page's
+/// bridge never connects. A released bridge also leaves both handler names
+/// registered, so call ``detach()`` before releasing it when its
+/// configuration will be reused; otherwise attaching the next bridge to that
+/// configuration raises an exception in WebKit.
+///
 /// Access is denied by default: a module (the first segment of a method name)
 /// is callable only from the origins on its allowlist
 /// (``setAllowedOrigins(_:forModule:)``), and only from the main frame.
@@ -189,6 +197,9 @@ public final class Bridge {
     /// Attaches the bridge to a configuration, before a web view is created
     /// with it. Every page of that web view gets the bridge.
     ///
+    /// The configuration holds the bridge only weakly: keep a strong
+    /// reference to the bridge for as long as the web view uses it.
+    ///
     /// - Precondition: the bridge is not attached yet.
     public func attach(to configuration: WKWebViewConfiguration) {
         install(into: configuration.userContentController)
@@ -197,6 +208,9 @@ public final class Bridge {
     /// Attaches the bridge to a web view that already exists. The page that
     /// is already loaded gets the shim and the ready signal now; later pages
     /// get them at document start.
+    ///
+    /// The web view holds the bridge only weakly: keep a strong reference to
+    /// the bridge for as long as the web view uses it.
     ///
     /// - Precondition: the bridge is not attached yet.
     public func attach(to webView: WKWebView) {
