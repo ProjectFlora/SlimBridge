@@ -656,7 +656,7 @@ final class BridgeCoreSendTests: XCTestCase {
         // state instead of racing its registration.
         await waitForOutstanding(harness, 1)
         // Page two begins: the old call is rejected with Not connected.
-        harness.core.resetPage()
+        harness.core.startPage(token: nil)
         do {
             _ = try await awaitSettled(first, "page one's call")
             XCTFail("The old call should have been rejected")
@@ -673,7 +673,7 @@ final class BridgeCoreSendTests: XCTestCase {
         await waitForQueued(harness, 1)
         try harness.core.emit("page.changed", data: nil)
         // Page three begins: the queued call is rejected, the queued event is dropped.
-        harness.core.resetPage()
+        harness.core.startPage(token: nil)
         do {
             _ = try await awaitSettled(second, "page two's queued call")
             XCTFail("The queued call should have been rejected")
@@ -687,6 +687,126 @@ final class BridgeCoreSendTests: XCTestCase {
         let result = try await callMathAdd(harness)
         XCTAssertEqual(result, 0)
         XCTAssertEqual(stringMember(delivered(harness, harness.transport.delivered.count - 1), "id"), "native-1")
+    }
+
+    // MARK: - Pages restored from the back/forward cache
+
+    @MainActor
+    func testARestoredPageGetsItsOwnHandshakeStateBack() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .result(0) }
+        // Page A connects and makes two calls: native-1 and native-2.
+        harness.core.startPage(token: "a")
+        try await harness.connect()
+        _ = try await callMathAdd(harness)
+        _ = try await callMathAdd(harness)
+        // Page B starts and never sends a hello: its handshake is not complete.
+        harness.core.startPage(token: "b")
+        XCTAssertFalse(harness.core.isHandshakeComplete)
+        // A comes back from the back/forward cache, without a new hello: its
+        // handshake is complete with its fixed version (spec §13.4).
+        XCTAssertTrue(harness.core.restorePage(token: "a"))
+        XCTAssertTrue(harness.core.isHandshakeComplete)
+        XCTAssertEqual(harness.core.pageVersion, 1)
+        // A's calls are sent at once, and its request IDs continue: an ID is
+        // never reused within a page (spec §7).
+        let delivered = harness.transport.delivered.count
+        _ = try await callMathAdd(harness)
+        XCTAssertEqual(stringMember(self.delivered(harness, delivered), "id"), "native-3")
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
+    func testLeavingAPageForARestoredOneSettlesWhatItLeft() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .silent }
+        harness.core.startPage(token: "a")
+        try await harness.connect()
+        harness.core.startPage(token: "b")
+        try await harness.connect()
+        // Page B has an outstanding call when A is restored. The task is
+        // cancelled on cleanup: its timeout is disabled, so a regression that
+        // never settles it must not hang the CI job.
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .zero)
+        }
+        defer { call.cancel() }
+        await waitForOutstanding(harness, 1)
+        harness.core.restorePage(token: "a")
+        do {
+            _ = try await awaitSettled(call, "page B's call")
+            XCTFail("Page B's call should have been rejected")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.notConnected)
+        }
+        XCTAssertEqual(harness.core.outstandingCallCount, 0)
+        // B is kept in turn, and comes back connected too.
+        XCTAssertTrue(harness.core.restorePage(token: "b"))
+        XCTAssertTrue(harness.core.isHandshakeComplete)
+    }
+
+    @MainActor
+    func testAPageRestoredBeforeItConnectedStillNeedsItsHandshake() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .result(0) }
+        harness.core.startPage(token: "a")
+        harness.core.startPage(token: "b")
+        try await harness.connect()
+        XCTAssertTrue(harness.core.restorePage(token: "a"))
+        XCTAssertFalse(harness.core.isHandshakeComplete)
+        try await harness.connect()
+        XCTAssertEqual(harness.core.pageVersion, 1)
+    }
+
+    @MainActor
+    func testRestoringAnUnknownPageStartsANewOne() async throws {
+        let harness = Harness()
+        harness.core.startPage(token: "a")
+        try await harness.connect()
+        XCTAssertFalse(harness.core.restorePage(token: "unknown"))
+        XCTAssertFalse(harness.core.isHandshakeComplete)
+        // A restore of the current page changes nothing.
+        try await harness.connect()
+        XCTAssertTrue(harness.core.restorePage(token: "unknown"))
+        XCTAssertTrue(harness.core.isHandshakeComplete)
+        // A page is restored once: its saved state is used up.
+        harness.core.startPage(token: "b")
+        XCTAssertTrue(harness.core.restorePage(token: "a"))
+        harness.core.startPage(token: "c")
+        XCTAssertTrue(harness.core.restorePage(token: "a"))
+        XCTAssertTrue(harness.core.isHandshakeComplete)
+    }
+
+    @MainActor
+    func testAnAdoptedPageIsKeptWithoutAReset() async throws {
+        let harness = Harness()
+        // The page loaded before the bridge attached connects, then gets its
+        // token: its handshake stays complete.
+        try await harness.connect()
+        harness.core.adoptPage(token: "loaded")
+        XCTAssertTrue(harness.core.isHandshakeComplete)
+        // A page that has a token keeps it.
+        harness.core.adoptPage(token: "other")
+        harness.core.startPage(token: "b")
+        XCTAssertFalse(harness.core.restorePage(token: "other"))
+        harness.core.startPage(token: "c")
+        XCTAssertTrue(harness.core.restorePage(token: "loaded"))
+        XCTAssertTrue(harness.core.isHandshakeComplete)
+    }
+
+    @MainActor
+    func testTheSavedPagesAreBounded() async throws {
+        let harness = Harness()
+        let limit = BridgeCore.savedPageLimit
+        for index in 0...limit {
+            harness.core.startPage(token: "page-\(index)")
+        }
+        harness.core.startPage(token: "last")
+        XCTAssertEqual(harness.core.savedPageCount, limit)
+        // The oldest page is dropped first; the newer ones are kept.
+        XCTAssertTrue(harness.core.restorePage(token: "page-\(limit)"))
+        XCTAssertTrue(harness.core.restorePage(token: "page-1"))
+        XCTAssertFalse(harness.core.restorePage(token: "page-0"))
     }
 
     // MARK: - Request IDs
@@ -709,7 +829,7 @@ final class BridgeCoreSendTests: XCTestCase {
         // was sent and captured the held completion before the reset below.
         await waitForOutstanding(harness, 1)
         // Page two starts before page one's delivery finishes.
-        harness.core.resetPage()
+        harness.core.startPage(token: nil)
         try await harness.connect()
         // Page two's first call reuses the request ID, and the page never
         // answers: it is outstanding while page one's delivery is in flight.
@@ -746,7 +866,7 @@ final class BridgeCoreSendTests: XCTestCase {
                 _ = try? await harness?.core.call("math.add", params: nil, timeout: .seconds(5))
             }
         }
-        harness.core.resetPage()
+        harness.core.startPage(token: nil)
         // The follow-up messages belong to the new page: they wait in its
         // queue and are sent, in order, right after the hello result, instead
         // of being discarded with the old state (or, for the call, never
@@ -805,7 +925,7 @@ final class BridgeCoreSendTests: XCTestCase {
         // The hello result, then the two requests.
         XCTAssertEqual(harness.transport.callIds, [nil, "native-1", "native-2"])
         // A new page starts the count over.
-        harness.core.resetPage()
+        harness.core.startPage(token: nil)
         try await harness.connect()
         _ = try await callMathAdd(harness)
         // The hello result is a delivered message too: the request is last.

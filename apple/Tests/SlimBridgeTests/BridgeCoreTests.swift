@@ -299,7 +299,7 @@ final class BridgeCoreTests: XCTestCase {
     @MainActor
     func testANewPageNeedsANewHandshake() async throws {
         let harness = try await connectedHarness()
-        harness.core.resetPage()
+        harness.core.startPage(token: nil)
         let reply = try await harness.send(#"{"id":"js-1","method":"math.add","params":{"a":1,"b":2}}"#)
         XCTAssertEqual(reply, Self.error("js-1", -32004, "Not connected: the handshake is not complete"))
         try await harness.connect()
