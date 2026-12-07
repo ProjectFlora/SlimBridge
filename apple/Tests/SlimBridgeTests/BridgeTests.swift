@@ -495,7 +495,15 @@ final class BridgeTests: XCTestCase {
         }
 
         // The request keeps the params as given, and the result comes back.
-        let result = try await bridge.call("echo.value", params: ["a": 1, "b": "x"])
+        // Each call whose timeout is disabled is made in a task that is
+        // cancelled on cleanup and awaited with the shared `awaitSettled`: a
+        // regression that never settles it must fail the test within the test
+        // deadline instead of hanging the CI job.
+        let echo = Task { @MainActor in
+            try await bridge.call("echo.value", params: ["a": 1, "b": "x"])
+        }
+        defer { echo.cancel() }
+        let result = try await awaitSettled(echo, "the echo.value call")
         XCTAssertEqual(result, ["a": 1, "b": "x"])
         XCTAssertEqual(
             page.delivered.last,
@@ -503,13 +511,21 @@ final class BridgeTests: XCTestCase {
 
         // No params member for no params; a handler that returns nothing
         // answers null, which comes back as `null`.
-        let null: JSONValue = try await bridge.call("app.ping", params: nil)
+        let ping = Task { @MainActor in
+            try await bridge.call("app.ping", params: JSONValue?.none)
+        }
+        defer { ping.cancel() }
+        let null: JSONValue = try await awaitSettled(ping, "the app.ping call")
         XCTAssertEqual(null, .null)
         XCTAssertEqual(page.delivered.last, #"{"id":"native-2","method":"app.ping"}"#)
 
         // The page's error object, data included, becomes the thrown error.
+        let fail = Task { @MainActor in
+            try await bridge.call("app.fail", params: nil, timeout: .zero)
+        }
+        defer { fail.cancel() }
         do {
-            _ = try await bridge.call("app.fail", params: nil, timeout: .zero)
+            _ = try await awaitSettled(fail, "the app.fail call")
             XCTFail("The page answered with an error")
         } catch let error as BridgeError {
             XCTAssertEqual(error, BridgeError(code: 1001, message: "Failed on purpose", data: ["reason": "test"]))
@@ -518,8 +534,12 @@ final class BridgeTests: XCTestCase {
 
         // A method the page did not register is answered -32601, like the
         // JS bridge.
+        let zoom = Task { @MainActor in
+            try await bridge.call("camera.zoom", params: nil, timeout: .zero)
+        }
+        defer { zoom.cancel() }
         do {
-            _ = try await bridge.call("camera.zoom", params: nil, timeout: .zero)
+            _ = try await awaitSettled(zoom, "the camera.zoom call")
             XCTFail("The page should have answered Method not found")
         } catch let error as BridgeError {
             XCTAssertEqual(error, BridgeError(code: ErrorCode.methodNotFound, message: "Method not found: camera.zoom"))
@@ -542,21 +562,46 @@ final class BridgeTests: XCTestCase {
         page.methods["echo.value"] = { params in .result(params ?? .object([:])) }
         page.methods["app.info"] = { _ in .result(["name": "bridge", "path": "a/b"]) }
 
-        let echoed: Echoed = try await bridge.call("echo.value", params: Echoed(text: "x", count: 1), timeout: .zero)
+        // Each call whose timeout is disabled is made in a task that is
+        // cancelled on cleanup and awaited with the shared `awaitSettled`: a
+        // regression that never settles it must fail the test within the test
+        // deadline instead of hanging the CI job.
+        let echo = Task { @MainActor in
+            // The annotation picks the `(P: Encodable, R: Decodable)` overload:
+            // inside the task, the result type is not inferred from outside.
+            let echoed: Echoed = try await bridge.call("echo.value", params: Echoed(text: "x", count: 1), timeout: .zero)
+            return echoed
+        }
+        defer { echo.cancel() }
+        let echoed: Echoed = try await awaitSettled(echo, "the echo.value call")
         XCTAssertEqual(echoed, Echoed(text: "x", count: 1))
         XCTAssertEqual(
             page.delivered.last,
             #"{"id":"native-1","method":"echo.value","params":{"count":1,"text":"x"}}"#)
 
-        let profile: Profile = try await bridge.call("app.info", timeout: .zero)
+        let info = Task { @MainActor in
+            // The annotation picks the `(R: Decodable)` overload: inside the
+            // task, the result type is not inferred from outside.
+            let profile: Profile = try await bridge.call("app.info", timeout: .zero)
+            return profile
+        }
+        defer { info.cancel() }
+        let profile: Profile = try await awaitSettled(info, "the app.info call")
         XCTAssertEqual(profile, Profile(name: "bridge", path: "a/b"))
 
         // A result that does not decode is a local validation failure, with
         // the coding path, like the handler side's -32602 `data.path`.
         page.methods["app.info"] = { _ in .result(["name": 5]) }
+        let bad = Task { @MainActor in
+            // The annotation picks the `(R: Decodable)` overload: inside the
+            // task, the result type is not inferred from outside.
+            let decoded: Profile = try await bridge.call("app.info", timeout: .zero)
+            return decoded
+        }
+        defer { bad.cancel() }
         do {
-            let bad: Profile = try await bridge.call("app.info", timeout: .zero)
-            _ = bad
+            let decoded: Profile = try await awaitSettled(bad, "the undecodable result call")
+            _ = decoded
             XCTFail("The result should not have decoded")
         } catch let error as BridgeValidationError {
             XCTAssertEqual(error, .invalidResult("name"))
@@ -564,8 +609,16 @@ final class BridgeTests: XCTestCase {
 
         // A void call ignores the page's result.
         page.methods["app.info"] = { _ in .result(.string("ignored")) }
-        try await bridge.call("app.info", params: ["ignored": true], timeout: .zero)
+        let ignored = Task { @MainActor in
+            try await bridge.call("app.info", params: ["ignored": true], timeout: .zero)
+        }
+        defer { ignored.cancel() }
+        try await awaitSettled(ignored, "the void app.info call")
         page.methods["app.ping"] = { _ in .result(.string("ignored")) }
-        try await bridge.call("app.ping", timeout: .zero)
+        let ignoredPing = Task { @MainActor in
+            try await bridge.call("app.ping", timeout: .zero)
+        }
+        defer { ignoredPing.cancel() }
+        try await awaitSettled(ignoredPing, "the void app.ping call")
     }
 }

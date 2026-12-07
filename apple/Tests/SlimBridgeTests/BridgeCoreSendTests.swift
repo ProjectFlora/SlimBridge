@@ -322,59 +322,18 @@ final class BridgeCoreSendTests: XCTestCase {
         }
     }
 
-    /// The test bound fired: the call the test waits for never settled.
-    private struct TestBoundExceeded: Error {}
-
-    /// A flag an observer task raises when a task settles: the way a test
-    /// observes that a task has completed without awaiting it, which would
-    /// suspend forever when the task never settles.
-    private final class SettledFlag: @unchecked Sendable {
-        private let settled = OSAllocatedUnfairLock<Bool>(initialState: false)
-
-        var isSettled: Bool {
-            settled.withLock { $0 }
-        }
-
-        func markSettled() {
-            settled.withLock { $0 = true }
-        }
-    }
-
-    /// Waits until the call `task` has settled, or fails after 5 seconds: a
-    /// bound on every await of a call the test expects to settle, so that a
-    /// regression fails the test instead of hanging the CI job.
-    @MainActor
-    private func awaitSettled<T>(
-        _ task: Task<T, any Error>,
-        _ expectation: String,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) async throws -> T {
-        // An observer task raises the flag when the call settles: awaiting
-        // `task.result` here would suspend forever when the call never
-        // settles, which is exactly the regression this bounds.
-        let flag = SettledFlag()
-        Task.detached {
-            _ = await task.result
-            flag.markSettled()
-        }
-        let clock = ContinuousClock()
-        let limit = clock.now.advanced(by: .seconds(5))
-        while !flag.isSettled {
-            guard clock.now < limit else {
-                XCTFail("The call did not settle within 5 seconds: \(expectation)", file: file, line: line)
-                throw TestBoundExceeded()
-            }
-            await Task.yield()
-        }
-        // Settled: the await below returns or throws at once.
-        return try await task.value
-    }
-
-    /// Runs `math.add` on `harness`, with no timeout.
+    /// Runs `math.add` on `harness`, with no timeout. The call is made in a
+    /// task that the caller cancels on cleanup, and its await is bounded with
+    /// the shared `awaitSettled`: a timeout-disabled call never settles on
+    /// its own, so a regression must fail the test within the test deadline
+    /// instead of hanging the CI job.
     @MainActor
     private func callMathAdd(_ harness: Harness, params: JSONValue? = nil) async throws -> JSONValue {
-        try await harness.core.call("math.add", params: params, timeout: .zero)
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: params, timeout: .zero)
+        }
+        defer { call.cancel() }
+        return try await awaitSettled(call, "the math.add call")
     }
 
     // MARK: - Hello result on the delivery channel
@@ -667,10 +626,13 @@ final class BridgeCoreSendTests: XCTestCase {
         let harness = Harness()
         harness.pageMethods["math.add"] = { _ in .silent }
         try await harness.connect()
-        // Page one: an outstanding call the page never answers.
+        // Page one: an outstanding call the page never answers. The tasks are
+        // cancelled on cleanup: their timeouts are disabled, so a regression
+        // that never settles them must not hang the CI job.
         let first = Task { @MainActor in
             try await harness.core.call("math.add", params: nil, timeout: .zero)
         }
+        defer { first.cancel() }
         // Observed explicitly: the call registered while page one is
         // connected, so the reset below settles it from the outstanding
         // state instead of racing its registration.
@@ -687,6 +649,7 @@ final class BridgeCoreSendTests: XCTestCase {
         let second = Task { @MainActor in
             try await harness.core.call("math.add", params: nil, timeout: .zero)
         }
+        defer { second.cancel() }
         // Observed explicitly: the call registered on page two before the
         // reset settles it from the queue.
         await waitForQueued(harness, 1)
@@ -718,9 +681,12 @@ final class BridgeCoreSendTests: XCTestCase {
         // Page one: a call whose delivery completion is held until later.
         harness.transport.holdsNext = true
         // Page one's call: it is rejected with -32004 when the page goes away.
-        _ = Task { @MainActor in
+        // The task is cancelled on cleanup: its timeout is disabled, so a
+        // regression that never settles it must not hang the CI job.
+        let first = Task { @MainActor in
             try await harness.core.call("math.add", params: nil, timeout: .zero)
         }
+        defer { first.cancel() }
         // Observed explicitly: page one's call is outstanding, so its request
         // was sent and captured the held completion before the reset below.
         await waitForOutstanding(harness, 1)
@@ -890,10 +856,22 @@ final class BridgeCoreSendTests: XCTestCase {
         harness.pageMethods["camera.fail"] = { _ in .error(code: 1001, message: "Camera busy", data: ["camera": "front"]) }
         try await harness.connect()
         // The page answers through the simulated transport; the call settles.
-        let result = try await harness.core.call("math.add", params: nil, timeout: .zero)
+        // Each call is made in a task that is cancelled on cleanup and awaited
+        // with the shared `awaitSettled`: their timeouts are disabled, so a
+        // regression that never settles them must fail the test within the
+        // test deadline instead of hanging the CI job.
+        let sum = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .zero)
+        }
+        defer { sum.cancel() }
+        let result = try await awaitSettled(sum, "the math.add call")
         XCTAssertEqual(result, ["sum": "3 + 4"])
+        let camera = Task { @MainActor in
+            try await harness.core.call("camera.fail", params: nil, timeout: .zero)
+        }
+        defer { camera.cancel() }
         do {
-            _ = try await harness.core.call("camera.fail", params: nil, timeout: .zero)
+            _ = try await awaitSettled(camera, "the camera.fail call")
             XCTFail("The call should have failed")
         } catch let error as BridgeError {
             XCTAssertEqual(error.code, 1001)

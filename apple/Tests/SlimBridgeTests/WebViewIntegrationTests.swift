@@ -223,8 +223,19 @@ final class WebViewIntegrationTests: XCTestCase {
         XCTAssertEqual(echoed, ["text": .string(Self.trickyText)])
 
         // A typed round trip: params encode to the page, the result decodes.
+        // The call is made in a task that is cancelled on cleanup and awaited
+        // with the shared `awaitSettled`: its timeout is disabled, so a
+        // regression that never settles it must fail the test within the test
+        // deadline instead of hanging the CI job.
         let expected = Greeting(text: Self.trickyText, count: 3)
-        let greeting: Greeting = try await bridge.call("app.greeting", params: expected, timeout: .zero)
+        let greetingCall = Task { @MainActor in
+            // The annotation picks the `(P: Encodable, R: Decodable)` overload:
+            // inside the task, the result type is not inferred from outside.
+            let greeting: Greeting = try await bridge.call("app.greeting", params: expected, timeout: .zero)
+            return greeting
+        }
+        defer { greetingCall.cancel() }
+        let greeting: Greeting = try await awaitSettled(greetingCall, "the app.greeting call")
         XCTAssertEqual(greeting, expected)
     }
 
@@ -238,9 +249,17 @@ final class WebViewIntegrationTests: XCTestCase {
         try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: webView)
 
         // The page registered no such method: it answers -32601, and the
-        // call throws the page's error object.
+        // call throws the page's error object. The call is made in a task
+        // that is cancelled on cleanup and awaited with the shared
+        // `awaitSettled`: its timeout is disabled, so a regression that
+        // never settles it must fail the test within the test deadline
+        // instead of hanging the CI job.
+        let zoom = Task { @MainActor in
+            try await bridge.call("camera.zoom", params: nil, timeout: .zero)
+        }
+        defer { zoom.cancel() }
         do {
-            _ = try await bridge.call("camera.zoom", params: nil, timeout: .zero)
+            _ = try await awaitSettled(zoom, "the not-found call")
             XCTFail("The page should have answered Method not found")
         } catch let error as BridgeError {
             XCTAssertEqual(error, BridgeError(code: ErrorCode.methodNotFound, message: "Method not found: camera.zoom"))
@@ -474,9 +493,18 @@ final class WebViewIntegrationTests: XCTestCase {
 
         // The request is not delivered, so the call fails with Not connected
         // (-32004) instead of waiting for its timeout, or forever with
-        // `.zero`.
+        // `.zero`. The call is made in a task that is cancelled on cleanup
+        // and awaited with the shared `awaitSettled`: if the shim regressed
+        // to treating a missing receiver as a successful delivery, no response
+        // would arrive and the `.zero` call would never settle on its own, so
+        // the bound fails the test within the test deadline instead of hanging
+        // the CI job.
+        let call = Task { @MainActor in
+            try await bridge.call("math.add", params: ["a": 1, "b": 2], timeout: .zero)
+        }
+        defer { call.cancel() }
         do {
-            _ = try await bridge.call("math.add", params: ["a": 1, "b": 2], timeout: .zero)
+            _ = try await awaitSettled(call, "the not-connected call")
             XCTFail("The call should have failed with Not connected")
         } catch let error as BridgeError {
             XCTAssertEqual(error.code, ErrorCode.notConnected)
