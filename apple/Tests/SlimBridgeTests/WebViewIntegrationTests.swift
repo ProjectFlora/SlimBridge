@@ -370,11 +370,16 @@ final class WebViewIntegrationTests: XCTestCase {
 
     @MainActor
     func testDetachRemovesTheHandlers() async throws {
-        // detach() removes the two named handlers. WebKit has no public API to
-        // enumerate the registered handlers, so the removal is asserted
-        // behaviorally: a page loaded after the detach finds no handler, its
-        // page-start script no-ops, and its shim becomes an unavailable
-        // bridge whose calls are refused.
+        // detach() removes the two named handlers. WebKit has no native API to
+        // enumerate the registered handlers, so the page content world is
+        // asked for each name. The removal is also asserted behaviorally: a
+        // page loaded after the detach finds no handler, its page-start
+        // script no-ops, and its shim becomes an unavailable bridge whose
+        // calls are refused.
+        let handlerTypes = """
+            return [typeof window.webkit?.messageHandlers?.slimbridge,
+                    typeof window.webkit?.messageHandlers?.__slimbridgePage].join(",")
+            """
         let bridge = try makeBridge()
         let configuration = WKWebViewConfiguration()
         bridge.attach(to: configuration)
@@ -382,10 +387,14 @@ final class WebViewIntegrationTests: XCTestCase {
         try await load(webView)
         let added = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
         XCTAssertEqual(added, ["result": 3])
+        let attachedTypes = try await evaluate(handlerTypes, in: webView)
+        XCTAssertEqual(attachedTypes, "object,object")
 
         bridge.detach()
 
         try await load(webView)
+        let detachedTypes = try await evaluate(handlerTypes, in: webView)
+        XCTAssertEqual(detachedTypes, "undefined,undefined")
         let state = try await evaluate("return SlimBridge.bridge.state", in: webView)
         XCTAssertEqual(state, "unavailable")
         let refused = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
