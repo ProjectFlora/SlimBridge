@@ -434,9 +434,17 @@ final class BridgeCoreSendTests: XCTestCase {
     @MainActor
     func testATimeoutWhileQueuedEndsTheCallBeforeItIsSent() async throws {
         let harness = Harness()
-        // Queued, and its timeout runs from when it was made, even before it is sent.
+        // Queued, and its timeout runs from when it was made, even before it is
+        // sent. The call is made in a task that is cancelled on cleanup and
+        // awaited with the shared `awaitSettled`: the production timer ends the
+        // call, but a broken timer must fail the test within the test deadline
+        // instead of stalling CI.
+        let queued = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .milliseconds(50))
+        }
+        defer { queued.cancel() }
         do {
-            _ = try await harness.core.call("math.add", params: nil, timeout: .milliseconds(50))
+            _ = try await awaitSettled(queued, "the queued call")
             XCTFail("The call should have timed out")
         } catch let error as BridgeError {
             XCTAssertEqual(error.code, ErrorCode.timeout)
@@ -491,8 +499,16 @@ final class BridgeCoreSendTests: XCTestCase {
         let harness = Harness()
         harness.pageMethods["math.add"] = { _ in .silent }
         try await harness.connect()
+        // The production timer ends the call, but a broken timer must fail the
+        // test within the test deadline instead of stalling CI: the call is made
+        // in a task that is cancelled on cleanup and awaited with the shared
+        // `awaitSettled`.
+        let sent = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .milliseconds(50))
+        }
+        defer { sent.cancel() }
         do {
-            _ = try await harness.core.call("math.add", params: nil, timeout: .milliseconds(50))
+            _ = try await awaitSettled(sent, "the sent call")
             XCTFail("The call should have timed out")
         } catch let error as BridgeError {
             XCTAssertEqual(error.code, ErrorCode.timeout)
@@ -539,13 +555,15 @@ final class BridgeCoreSendTests: XCTestCase {
         try await harness.connect()
         // No timeout: only cancellation can end the call. The task is
         // cancelled before its body runs, so the page must never receive the
-        // request.
+        // request. The await is bounded with the shared `awaitSettled`: if
+        // cancellation stops resuming the call, the bound fails the test within
+        // the test deadline instead of stalling CI.
         let call = Task { @MainActor in
             try await harness.core.call("math.add", params: nil, timeout: .zero)
         }
         call.cancel()
         do {
-            _ = try await call.value
+            _ = try await awaitSettled(call, "the cancelled call")
             XCTFail("The call should have been cancelled")
         } catch let error as BridgeError {
             XCTAssertEqual(error.code, ErrorCode.cancelled)

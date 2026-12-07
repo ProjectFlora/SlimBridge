@@ -380,8 +380,17 @@ final class BridgeTests: XCTestCase {
             String(repeating: "a", count: 129) + ".b",
         ]
         for name in invalidNames {
+            // The call is made in a task that is cancelled on cleanup and awaited
+            // with the shared `awaitSettled`: the name must be refused by
+            // validation, and a regression that lets the call reach the queue (a
+            // fresh bridge, no page, no timeout) must fail the test within the
+            // test deadline instead of stalling CI.
+            let call = Task { @MainActor in
+                try await bridge.call(name, timeout: .zero)
+            }
+            defer { call.cancel() }
             do {
-                _ = try await bridge.call(name, timeout: .zero)
+                _ = try await awaitSettled(call, "the refused call")
                 XCTFail("call(\"\(name)\") should have been refused")
             } catch let error as BridgeValidationError {
                 XCTAssertEqual(error, .invalidName(name))
@@ -391,8 +400,14 @@ final class BridgeTests: XCTestCase {
             }
         }
         for name in ["slimbridge.anything", "slimbridge.ready"] {
+            // Bounded like the loop above: a regression that lets a reserved name
+            // reach the queue must fail the test instead of stalling CI.
+            let call = Task { @MainActor in
+                try await bridge.call(name, timeout: .zero)
+            }
+            defer { call.cancel() }
             do {
-                _ = try await bridge.call(name, timeout: .zero)
+                _ = try await awaitSettled(call, "the refused call")
                 XCTFail("call(\"\(name)\") should have been refused")
             } catch let error as BridgeValidationError {
                 XCTAssertEqual(error, .reservedName(name))
@@ -406,9 +421,18 @@ final class BridgeTests: XCTestCase {
     @MainActor
     func testACallRefusesParamsThatAreNotAnObject() async throws {
         let bridge = Bridge()
+        // Each call is made in a task that is cancelled on cleanup and awaited
+        // with the shared `awaitSettled`: the params must be refused by
+        // validation, and a regression that lets a call reach the queue (a fresh
+        // bridge, no page, no timeout) must fail the test within the test
+        // deadline instead of stalling CI.
         for params in [JSONValue.string("x"), .number("1"), .bool(true), .array([.number("1")]), .null] {
+            let call = Task { @MainActor in
+                try await bridge.call("math.add", params: params, timeout: .zero)
+            }
+            defer { call.cancel() }
             do {
-                _ = try await bridge.call("math.add", params: params, timeout: .zero)
+                _ = try await awaitSettled(call, "the refused call")
                 XCTFail("call with params \(params.jsonText) should have been refused")
             } catch let error as BridgeValidationError {
                 XCTAssertEqual(error, .paramsNotAnObject)
@@ -416,7 +440,11 @@ final class BridgeTests: XCTestCase {
         }
         // A `Codable` type that encodes to something other than an object.
         do {
-            _ = try await bridge.call("math.add", params: [1, 2], timeout: .zero)
+            let call = Task { @MainActor in
+                try await bridge.call("math.add", params: [1, 2], timeout: .zero)
+            }
+            defer { call.cancel() }
+            _ = try await awaitSettled(call, "the refused call")
             XCTFail("call with array params should have been refused")
         } catch let error as BridgeValidationError {
             XCTAssertEqual(error, .paramsNotAnObject)
@@ -428,7 +456,11 @@ final class BridgeTests: XCTestCase {
             }
         }
         do {
-            _ = try await bridge.call("math.add", params: Failing(), timeout: .zero)
+            let call = Task { @MainActor in
+                try await bridge.call("math.add", params: Failing(), timeout: .zero)
+            }
+            defer { call.cancel() }
+            _ = try await awaitSettled(call, "the refused call")
             XCTFail("call with unencodable params should have been refused")
         } catch let error as BridgeValidationError {
             guard case .paramsEncodingFailed = error else {
@@ -440,14 +472,27 @@ final class BridgeTests: XCTestCase {
     @MainActor
     func testACallRefusesANegativeTimeout() async throws {
         let bridge = Bridge()
+        // Each call is made in a task that is cancelled on cleanup and awaited
+        // with the shared `awaitSettled`: the timeout must be refused by
+        // validation, and a regression that lets a call reach the queue (a fresh
+        // bridge, no page, and a negative timeout schedules no timer) must fail
+        // the test within the test deadline instead of stalling CI.
         do {
-            _ = try await bridge.call("math.add", timeout: .seconds(-1))
+            let call = Task { @MainActor in
+                try await bridge.call("math.add", timeout: .seconds(-1))
+            }
+            defer { call.cancel() }
+            _ = try await awaitSettled(call, "the refused call")
             XCTFail("call with a negative timeout should have been refused")
         } catch let error as BridgeValidationError {
             XCTAssertEqual(error, .invalidTimeout)
         }
         do {
-            _ = try await bridge.call("math.add", params: ["a": 1], timeout: .milliseconds(-1))
+            let call = Task { @MainActor in
+                try await bridge.call("math.add", params: ["a": 1], timeout: .milliseconds(-1))
+            }
+            defer { call.cancel() }
+            _ = try await awaitSettled(call, "the refused call")
             XCTFail("call with a negative timeout should have been refused")
         } catch let error as BridgeValidationError {
             XCTAssertEqual(error, .invalidTimeout)
