@@ -230,9 +230,10 @@ public final class Bridge {
         // outlives the bridge does not keep it alive.
         controller.addScriptMessageHandler(MessageHandler(bridge: self), contentWorld: .page, name: Shim.channelName)
         controller.add(PageStartHandler(bridge: self), contentWorld: .page, name: Shim.pageStartName)
-        // A reused configuration (two bridges, such as a popup sharing one)
-        // must not get duplicate scripts: skip a script whose source is
-        // already registered.
+        // A reused configuration keeps each script once: WebKit refuses a
+        // second handler with the same name, so a configuration is reused
+        // only after the first bridge detaches, and its scripts stay
+        // registered. Skip a script whose source is already registered.
         let registered = Set(controller.userScripts.map(\.source))
         for script in Shim.userScripts(injectsShim: options.injectsShim) {
             if !registered.contains(script.source) {
