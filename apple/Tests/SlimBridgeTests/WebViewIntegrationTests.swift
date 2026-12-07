@@ -116,6 +116,21 @@ final class WebViewIntegrationTests: XCTestCase {
         }
     }
 
+    /// Waits until the core's queue holds `count` messages (spec §13.6), or
+    /// fails: an explicit registration signal, so that a test can rely on a
+    /// call being queued instead of assuming it after a yield.
+    @MainActor
+    private func waitForQueued(_ bridge: Bridge, _ count: Int) async {
+        let clock = ContinuousClock()
+        let limit = clock.now.advanced(by: .seconds(5))
+        while bridge.core.queuedMessageCount != count {
+            guard clock.now < limit else {
+                return XCTFail("The queue holds \(bridge.core.queuedMessageCount) message(s); expected \(count)")
+            }
+            await Task.yield()
+        }
+    }
+
     /// Calls `method` from the page and returns the result, or the error
     /// object, as JSON text.
     @MainActor
@@ -232,23 +247,28 @@ final class WebViewIntegrationTests: XCTestCase {
         }
     }
 
-    /// Delays the page's first hello, so that a call made right after the
-    /// page starts is still made while the page's handshake is incomplete.
-    private static let helloDelaySource = """
+    /// Holds the page's first hello behind `window.__releaseHello()`, so that
+    /// a call made right after the page starts is still made while the page's
+    /// handshake is incomplete, and the test controls when the hello is
+    /// released instead of racing a timer.
+    private static let heldHelloSource = """
         (() => {
           const channel = window.webkit.messageHandlers['slimbridge'];
           if (!channel) return;
           const post = channel.postMessage.bind(channel);
+          window.__heldHello = null;
           channel.postMessage = (message) => {
             if (typeof message === 'string' && message.indexOf('slimbridge.hello') !== -1) {
-              window.__helloInFlight = true;
-              setTimeout(() => {
-                window.__helloInFlight = false;
-                post(message);
-              }, 2000);
+              window.__heldHello = message;
             } else {
               post(message);
             }
+          };
+          window.__releaseHello = () => {
+            const message = window.__heldHello;
+            if (message === null) return;
+            window.__heldHello = null;
+            post(message);
           };
           window.__patched = channel.postMessage !== post;
         })();
@@ -264,13 +284,13 @@ final class WebViewIntegrationTests: XCTestCase {
     func testACallMadeBeforeTheHandshakeWaitsForIt() async throws {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.addUserScript(
-            WKUserScript(source: Self.helloDelaySource, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+            WKUserScript(source: Self.heldHelloSource, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         let bridge = try makeBridge()
         bridge.attach(to: configuration)
         let webView = WKWebView(frame: .zero, configuration: configuration)
         try await navigate(webView) { $0.loadHTMLString(Self.handshakePage, baseURL: Self.baseURL) }
 
-        // The patch took effect, and the hello it delayed is still in flight.
+        // The patch took effect, and the hello it holds has not been posted.
         let patched = try await evaluate("return String(window.__patched);", in: webView)
         XCTAssertEqual(patched, "true")
         let state = try await evaluate("return SlimBridge.bridge.state;", in: webView)
@@ -286,6 +306,11 @@ final class WebViewIntegrationTests: XCTestCase {
             try await bridge.call("math.add", params: params, timeout: .seconds(10)) as JSONValue
         }
         XCTAssertFalse(bridge.core.isHandshakeComplete)
+        // The call is observed queued before the held hello is released, so
+        // the test exercises the queued path instead of racing a timer: the
+        // page's handshake cannot complete until the test releases the hello.
+        await waitForQueued(bridge, 1)
+        _ = try await evaluate("window.__releaseHello(); return 'released';", in: webView)
 
         let result = try await call.value
         XCTAssertEqual(result, .number("3"))
