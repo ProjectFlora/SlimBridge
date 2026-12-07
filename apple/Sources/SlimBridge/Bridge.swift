@@ -212,6 +212,10 @@ public final class Bridge {
     /// The web view holds the bridge only weakly: keep a strong reference to
     /// the bridge for as long as the web view uses it.
     ///
+    /// To replace a detached bridge, attach the new one and then load a page.
+    /// A page that was connected to the detached bridge stays connected to it
+    /// on the JS side and does not connect to the new one.
+    ///
     /// - Precondition: the bridge is not attached yet.
     public func attach(to webView: WKWebView) {
         self.webView = webView
@@ -268,7 +272,10 @@ public final class Bridge {
     /// and scripts on the same controller are untouched.
     ///
     /// A detached bridge cannot be re-attached: `attach(to:)` trips its
-    /// precondition. Calling `detach()` twice is a no-op.
+    /// precondition. Calling `detach()` twice is a no-op. A new bridge
+    /// attached to the same web view or configuration reaches only the pages
+    /// loaded after it attaches: the page that was connected to the detached
+    /// bridge does not reconnect, so load a page after attaching the new one.
     ///
     /// - Precondition: the bridge is attached.
     public func detach() {

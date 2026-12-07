@@ -61,6 +61,7 @@ function is released when the function returns, and the page's bridge never
 connects. Store it next to the web view instead:
 
 ```swift
+@MainActor
 final class BrowserController {
     let bridge = Bridge()   // keeps the bridge alive while the web view uses it
     let webView: WKWebView
@@ -126,7 +127,10 @@ WebKit.
   inert: the page-start script no-ops when its handler is gone, and a later
   page's shim finds no transport and becomes an unavailable bridge. The app's
   own handlers and scripts on the same controller are untouched. A detached
-  bridge cannot be re-attached; calling `detach()` twice is a no-op.
+  bridge cannot be re-attached; calling `detach()` twice is a no-op. A new
+  bridge attached to the same web view reaches only pages loaded after it
+  attaches: the page that was connected to the detached bridge does not
+  reconnect, so load a page after attaching the new bridge.
 
 ### Origins and frames
 
