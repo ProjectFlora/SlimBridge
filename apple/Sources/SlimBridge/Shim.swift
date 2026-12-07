@@ -32,8 +32,14 @@ enum Shim {
     /// Each page posts this first, and WebKit delivers a frame's script
     /// messages in the order they were posted, so the native side resets the
     /// page's handshake state before it receives the page's hello.
+    ///
+    /// The optional chaining is a self-guard: after the bridge is detached the
+    /// handler is gone, and the script must be inert rather than throw on every
+    /// new page. The marker comment identifies the bridge's scripts among a
+    /// controller's user scripts.
     static let pageStartSource = """
-        window.webkit.messageHandlers.\(pageStartName).postMessage(null);
+        /*! SlimBridge page-start | do not edit. */
+        window.webkit.messageHandlers.\(pageStartName)?.postMessage(null);
         """
 
     /// The user scripts for each page, in injection order: the page-start

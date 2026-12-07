@@ -25,7 +25,9 @@ import WebKit
 ///
 /// One bridge serves one web view. It injects the JS shim (unless
 /// ``Options/injectsShim`` is `false`), runs the handshake in every page, and
-/// answers the page's requests.
+/// answers the page's requests. ``detach()`` ends that: it removes the
+/// bridge's script message handlers, and a detached bridge cannot be
+/// re-attached.
 ///
 /// Access is denied by default: a module (the first segment of a method name)
 /// is callable only from the origins on its allowlist
@@ -41,6 +43,8 @@ public final class Bridge {
         public var maxMessageSize: Int
         /// Whether to inject the JS shim into each page. Set it to `false`
         /// for pages that bundle the `slimbridge` npm package themselves.
+        /// A reused configuration keeps the shim once injected: a later
+        /// bridge with `injectsShim: false` does not remove it.
         public var injectsShim: Bool
         /// Receives protocol problems, such as a malformed message or a
         /// handler that threw. Nothing reported here reaches the page.
@@ -66,7 +70,9 @@ public final class Bridge {
     let core: BridgeCore
     private let options: Options
     private var isAttached = false
+    private var isDetached = false
     private weak var webView: WKWebView?
+    private weak var controller: WKUserContentController?
 
     /// Creates a bridge. Attach it to a configuration or a web view with
     /// `attach(to:)`.
@@ -219,13 +225,43 @@ public final class Bridge {
     private func install(into controller: WKUserContentController) {
         precondition(!isAttached, "SlimBridge: a Bridge can be attached only once")
         isAttached = true
+        self.controller = controller
         // The handlers hold the bridge weakly: a user content controller that
         // outlives the bridge does not keep it alive.
         controller.addScriptMessageHandler(MessageHandler(bridge: self), contentWorld: .page, name: Shim.channelName)
         controller.add(PageStartHandler(bridge: self), contentWorld: .page, name: Shim.pageStartName)
+        // A reused configuration (two bridges, such as a popup sharing one)
+        // must not get duplicate scripts: skip a script whose source is
+        // already registered.
+        let registered = Set(controller.userScripts.map(\.source))
         for script in Shim.userScripts(injectsShim: options.injectsShim) {
-            controller.addUserScript(script)
+            if !registered.contains(script.source) {
+                controller.addUserScript(script)
+            }
         }
+    }
+
+    /// Detaches the bridge: removes its script message handlers, so the page's
+    /// bridge can no longer reach the native side.
+    ///
+    /// The two named handlers (`slimbridge` and `__slimbridgePage`) are removed
+    /// from the page content world. The bridge's user scripts stay registered:
+    /// WebKit has no per-script removal, and removing all user scripts would
+    /// also remove the app's own. They are inert instead — the page-start
+    /// script no-ops when its handler is gone, and a later page's shim finds
+    /// no transport and becomes an unavailable bridge. The app's own handlers
+    /// and scripts on the same controller are untouched.
+    ///
+    /// A detached bridge cannot be re-attached: `attach(to:)` trips its
+    /// precondition. Calling `detach()` twice is a no-op.
+    ///
+    /// - Precondition: the bridge is attached.
+    public func detach() {
+        precondition(isAttached, "SlimBridge: detach() requires an attached bridge")
+        guard !isDetached else { return }
+        isDetached = true
+        controller?.removeScriptMessageHandler(forName: Shim.channelName, contentWorld: .page)
+        controller?.removeScriptMessageHandler(forName: Shim.pageStartName, contentWorld: .page)
     }
 
     // MARK: - Messages
@@ -233,6 +269,7 @@ public final class Bridge {
     /// Handles a message the page posted to the `slimbridge` handler, and
     /// returns the reply for it, if any.
     fileprivate func receive(_ message: WKScriptMessage) async -> String? {
+        guard !isDetached else { return nil }
         if webView == nil, let view = message.webView {
             webView = view
         }
@@ -252,6 +289,7 @@ public final class Bridge {
 
     /// Handles the page-start message: a new page begins.
     fileprivate func pageStart(_ message: WKScriptMessage) {
+        guard !isDetached else { return }
         guard message.frameInfo.isMainFrame else {
             core.report(.notMainFrame, "Ignored a page-start message from a frame other than the main frame")
             return
@@ -274,6 +312,7 @@ public final class Bridge {
 
     /// Sends one message to the page's bridge (native → JS).
     func deliver(_ text: String) {
+        guard !isDetached else { return }
         guard let webView else {
             core.report(.deliveryError, "Could not deliver a message: no web view is known yet")
             return
