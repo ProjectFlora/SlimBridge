@@ -52,6 +52,11 @@ enum Shim {
     /// handshake state (spec §13.4). An event the page dispatches itself is
     /// not trusted and is ignored.
     ///
+    /// The listener uses the capture phase, which runs before the page's own
+    /// `pageshow` listeners on `window`, even those registered before it (on
+    /// a page the bridge attached to late): a page listener that calls the
+    /// native side on a restore posts after the restore message.
+    ///
     /// The script runs once per page: the `attach` script, evaluated in a
     /// page that a navigation replaced in the meantime, does nothing in a
     /// page whose page-start script already ran, so the page has one token.
@@ -67,7 +72,7 @@ enum Shim {
           handler.postMessage({ kind: '\(firstKind.rawValue)', page });
           window.addEventListener('pageshow', (event) => {
             if (event.persisted && event.isTrusted) handler.postMessage({ kind: '\(PageMessageKind.restore.rawValue)', page });
-          });
+          }, { capture: true });
         })();
         """
     }

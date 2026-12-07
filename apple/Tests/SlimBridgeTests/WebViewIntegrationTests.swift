@@ -564,16 +564,20 @@ final class WebViewIntegrationTests: XCTestCase {
     private static let pageA = URL(string: "slimbridge-test://app/a")!
     private static let pageB = URL(string: "slimbridge-test://app/b")!
 
-    /// Loads page A, then page B, then goes back, and fails unless WebKit
+    /// Loads page A (unless `loadsA` is false: A is already the loaded
+    /// document), then page B, then goes back, and fails unless WebKit
     /// restored A from its back/forward cache (`loadHTMLString` pages are not
     /// kept there, so these tests use the `slimbridge-test` scheme).
     @MainActor
     private func visitAndGoBack(
         _ webView: WKWebView,
+        loadsA: Bool = true,
         whileOnA: () async throws -> Void = {},
         whileOnB: (WKWebView) async throws -> Void = { _ in }
     ) async throws {
-        try await navigate(webView) { $0.load(URLRequest(url: Self.pageA)) }
+        if loadsA {
+            try await navigate(webView) { $0.load(URLRequest(url: Self.pageA)) }
+        }
         let connected = try await evaluate(
             "await SlimBridge.bridge.whenConnected(); return SlimBridge.bridge.state", in: webView)
         XCTAssertEqual(connected, "connected")
@@ -658,22 +662,51 @@ final class WebViewIntegrationTests: XCTestCase {
         XCTAssertEqual(ids, #"["native-1","native-2"]"#)
     }
 
+    /// Page A of the late-attach test: it marks its document, and its own
+    /// `pageshow` listener, registered before the bridge attaches, calls the
+    /// native side as soon as the page is restored from the back/forward
+    /// cache. The bridge is created later, in this same document.
+    private static let lateAttachPage = """
+        <!doctype html><html><head><title>A</title><script>
+        window.__restoredMarker = 'kept';
+        window.addEventListener('pageshow', (event) => {
+          if (!event.persisted) return;
+          window.__resumeResult = SlimBridge.bridge.call('math.add', { a: 1, b: 1 }).then(
+            (result) => JSON.stringify({ result }),
+            (e) => JSON.stringify({ error: { code: e.code, message: e.message } }));
+        });
+        </script></head><body></body></html>
+        """
+
     @MainActor
     func testALoadedPageTheBridgeAttachedToIsRestoredWithItsState() async throws {
         let handler = PageSchemeHandler(pages: [
-            Self.pageA.absoluteString: Self.restorablePage(script: Shim.source),
+            Self.pageA.absoluteString: Self.lateAttachPage,
             Self.pageB.absoluteString: Self.otherPage(usesBridge: false),
         ])
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(handler, forURLScheme: PageSchemeHandler.scheme)
         let webView = WKWebView(frame: .zero, configuration: configuration)
         try await navigate(webView) { $0.load(URLRequest(url: Self.pageA)) }
-        // The page bundles the shim; the bridge attaches after it loaded.
+        // The bridge attaches after the page loaded, and the page creates its
+        // JS bridge only then, in the same document: the page start script
+        // never ran in it, so only the `attach` script gives it a token.
         let bridge = try makeBridge(options: Bridge.Options(injectsShim: false))
         try bridge.setAllowedOrigins(.origins(["slimbridge-test://app"]), forModule: "math")
         bridge.attach(to: webView)
-        try await visitAndGoBack(webView)
+        _ = try await webView.evaluateJavaScript(Shim.source + "\n;true", in: nil, contentWorld: .page)
+        _ = try await evaluate(
+            "SlimBridge.bridge.handle('page.echo', (params) => params.text); return null", in: webView)
+        try await visitAndGoBack(webView, loadsA: false)
 
+        // The page's own listener, registered before SlimBridge's, called
+        // the native side on the restore, and the call reached the restored
+        // page's state. SlimBridge's listener uses the capture phase so that
+        // it runs first; WebKit also happens to handle the page-start
+        // message before the call today, so this does not tell the phases
+        // apart.
+        let resumed = try await evaluate("return await window.__resumeResult", in: webView)
+        XCTAssertEqual(resumed, #"{"result":2}"#)
         let added = try await callFromPage("math.add", "{ a: 4, b: 5 }", in: webView)
         XCTAssertEqual(added, ["result": 9])
         let echoed = try await echo(bridge, "attached")
