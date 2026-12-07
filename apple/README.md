@@ -15,9 +15,6 @@ The bridge core works for JS → native calls: the page calls methods that the
 app registers in Swift, following [the protocol spec](../spec/protocol.md).
 Not yet available:
 
-- The bridge and its web view keep each other alive (a retain cycle through
-  `WKUserContentController`), and there is no `detach()` yet
-  ([#14](https://github.com/ProjectFlora/SlimBridge/issues/14)).
 - No public native → JS API (events and calls into the page)
   ([#16](https://github.com/ProjectFlora/SlimBridge/issues/16)). Events that
   the page sends to the native side are dropped, as events with no listener.
@@ -66,6 +63,8 @@ them at document start.
     default). Use the same limit on the page's bridge.
   - `injectsShim`: `true` (the default) injects the JS shim into every page.
     Set it to `false` for pages that bundle the `slimbridge` npm package.
+    A reused configuration keeps the shim once injected: a later bridge with
+    `injectsShim: false` does not remove it.
   - `onDiagnostic`: receives protocol problems (`Diagnostic`, with a `kind`,
     a `message`, and the underlying `error`). Nothing reported there reaches
     the page.
@@ -94,6 +93,13 @@ them at document start.
 - `removeAllowedOrigins(forModule:)`: removes a module's allowlist, so that
   no origin may call it.
 - `attach(to:)`: a `WKWebViewConfiguration` or a `WKWebView`.
+- `detach()`: removes the bridge's script message handlers (`slimbridge` and
+  `__slimbridgePage`) from the page content world, so the page's bridge can no
+  longer reach the native side. The bridge's user scripts stay registered but
+  inert: the page-start script no-ops when its handler is gone, and a later
+  page's shim finds no transport and becomes an unavailable bridge. The app's
+  own handlers and scripts on the same controller are untouched. A detached
+  bridge cannot be re-attached; calling `detach()` twice is a no-op.
 
 ### Origins and frames
 
@@ -170,6 +176,10 @@ contain secrets. Use codes outside -32768...-32000 for application errors
   state and sends `slimbridge.ready`. A page that posts to `__slimbridgePage`
   itself only resets its own handshake: its next requests get -32004 until
   it sends a new hello.
+- Lifecycle: the script message handlers hold the bridge weakly, so a
+  configuration that outlives the bridge does not keep it alive. `detach()`
+  removes the bridge's two named handlers; the bridge's user scripts stay
+  registered but inert (see [the API](#api)).
 - Messages are parsed by a strict JSON parser that detects duplicate member
   names at any depth (spec §2), comparing names by their exact Unicode
   scalars as JavaScript does, and limits nesting to 512 levels.
