@@ -444,7 +444,9 @@ public final class Bridge {
     /// are queued or waiting for a response fail with -32004 (Not connected),
     /// and queued events are dropped (reported as `eventDropped`). Later
     /// calls fail with -32004 and later events are dropped without a
-    /// diagnostic.
+    /// diagnostic. A request from the page whose handler is still running
+    /// when the bridge detaches gets no reply; the page's bridge treats it as
+    /// unanswered.
     ///
     /// A detached bridge cannot be re-attached: `attach(to:)` trips its
     /// precondition. Calling `detach()` twice is a no-op. A new bridge
@@ -477,12 +479,18 @@ public final class Bridge {
         // explicit `:0`, which WebKit treats as another origin. The frame's
         // URL tells them apart; an explicit `:0` matches no allowlist entry.
         let explicitZeroPort = origin.port == 0 && WebOrigin.hasExplicitZeroPort(frame.request.url)
-        return await core.receive(
+        let reply = await core.receive(
             message.body,
             isMainFrame: frame.isMainFrame,
             origin: WebOrigin(
                 scheme: origin.`protocol`, host: origin.host, port: origin.port,
                 explicitZeroPort: explicitZeroPort))
+        // A handler can finish after a detach, for a request WebKit accepted
+        // before it. Its reply would still reach the page through WebKit's
+        // reply callback, so drop it: nothing reaches the page after a
+        // detach. The page's bridge treats it as an unanswered request.
+        guard !isDetached else { return nil }
+        return reply
     }
 
     /// Handles the page-start message: a new page begins.

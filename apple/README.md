@@ -173,9 +173,10 @@ WebKit.
   sent to the page after a detach: queued and outstanding `call`s fail with
   -32004 (`Not connected`) and queued events are dropped (reported as
   `eventDropped`); later `call`s fail with -32004 and later `emit`s are
-  dropped without a diagnostic. A detached bridge cannot be re-attached; calling `detach()` twice is a no-op. A new
-  bridge attached to the same web view reaches only pages loaded after it
-  attaches: the page that was connected to the detached bridge does not
+  dropped without a diagnostic. A page request whose handler is still running
+  when the bridge detaches gets no reply. A detached bridge cannot be
+  re-attached; calling `detach()` twice is a no-op. A new bridge attached to
+  the same web view reaches only pages loaded after it attaches: the page that was connected to the detached bridge does not
   reconnect, so load a page after attaching the new bridge.
 
 ### Origins and frames

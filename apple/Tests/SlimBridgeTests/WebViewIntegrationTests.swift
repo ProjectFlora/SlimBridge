@@ -623,6 +623,65 @@ final class WebViewIntegrationTests: XCTestCase {
         XCTAssertEqual(refused, ["error": ["code": -32004, "message": "Not connected: no platform transport was found, so no native side can answer"]])
     }
 
+    /// Holds a handler until the test opens it, and tells the test when the
+    /// handler has started.
+    private actor HandlerGate {
+        private(set) var hasEntered = false
+        private var isOpen = false
+        private var waiter: CheckedContinuation<Void, Never>?
+
+        func enterAndWait() async {
+            hasEntered = true
+            guard !isOpen else { return }
+            await withCheckedContinuation { waiter = $0 }
+        }
+
+        func open() {
+            isOpen = true
+            waiter?.resume()
+            waiter = nil
+        }
+    }
+
+    @MainActor
+    func testAReplyThatFinishesAfterADetachDoesNotReachThePage() async throws {
+        // WebKit accepted the request before the detach, so its reply
+        // callback is still live: the bridge must drop the reply itself.
+        let gate = HandlerGate()
+        let bridge = try makeBridge()
+        try bridge.register("app.slow") { () async throws -> Int in
+            await gate.enterAndWait()
+            return 7
+        }
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await load(webView)
+
+        // The page's call times out after 2 seconds unless a reply arrives.
+        _ = try await evaluate("""
+            window.__slow = SlimBridge.bridge.call("app.slow", undefined, { timeout: 2000 }).then(
+                (result) => JSON.stringify({ result }),
+                (e) => JSON.stringify({ error: { code: e.code } }));
+            return "started";
+            """, in: webView)
+        let clock = ContinuousClock()
+        let limit = clock.now.advanced(by: .seconds(5))
+        while !(await gate.hasEntered) {
+            guard clock.now < limit else {
+                await gate.open()
+                return XCTFail("The app.slow handler never started")
+            }
+            await Task.yield()
+        }
+
+        bridge.detach()
+        await gate.open()
+
+        let outcome = try await evaluate("return await window.__slow", in: webView)
+        XCTAssertEqual(try outcome.map { try JSONParser.parse($0) }, ["error": ["code": -32001]])
+    }
+
     @MainActor
     func testAReplacementBridgeServesPagesLoadedAfterItAttaches() async throws {
         // A page connected to a detached bridge does not reconnect to a new
