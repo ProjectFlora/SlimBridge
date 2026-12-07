@@ -345,19 +345,431 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
-    func testDeliverIsSilentAfterADetach() throws {
+    func testADetachedBridgeSendsNothingToThePage() async throws {
         let log = KindLog()
         let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
         let configuration = WKWebViewConfiguration()
         bridge.attach(to: configuration)
-        // No web view is known yet, so deliver reports a delivery error...
-        bridge.deliver(#"{"event":"x"}"#)
-        XCTAssertEqual(log.kinds, [.deliveryError])
-        // ...but stays silent after a detach: an intentional detach is not a
-        // protocol problem.
+        // No page has connected, so a call and an event wait in the queue.
+        // The call's timeout is disabled: only the detach can settle it, and
+        // `awaitSettled` bounds the wait.
+        let queued = Task { @MainActor in
+            try await bridge.call("app.ping", timeout: .zero)
+        }
+        defer { queued.cancel() }
+        try bridge.emit("page.changed")
+        let clock = ContinuousClock()
+        let limit = clock.now.advanced(by: .seconds(5))
+        while bridge.core.queuedMessageCount != 2 {
+            guard clock.now < limit else {
+                return XCTFail("The queue holds \(bridge.core.queuedMessageCount) message(s); expected 2")
+            }
+            await Task.yield()
+        }
+
+        // The detach settles the queued call with Not connected, since its
+        // response can no longer arrive, and drops the queued event.
         bridge.detach()
+        do {
+            try await awaitSettled(queued, "the queued call")
+            XCTFail("The queued call should have failed")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.notConnected)
+        }
+        XCTAssertEqual(bridge.core.queuedMessageCount, 0)
+        XCTAssertEqual(log.kinds, [.eventDropped])
+
+        // Later calls fail at once instead of waiting for a handshake that
+        // cannot come, and later events are dropped silently: an intentional
+        // detach is not a protocol problem. A second detach is a no-op.
         log.kinds.removeAll()
-        bridge.deliver(#"{"event":"x"}"#)
+        let later = Task { @MainActor in
+            try await bridge.call("app.ping", timeout: .zero)
+        }
+        defer { later.cancel() }
+        do {
+            try await awaitSettled(later, "the call after the detach")
+            XCTFail("A call after the detach should have failed")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error, BridgeError(code: ErrorCode.notConnected, message: "Not connected: the bridge was detached"))
+        }
+        try bridge.emit("page.changed")
+        bridge.detach()
+        XCTAssertEqual(bridge.core.queuedMessageCount, 0)
         XCTAssertEqual(log.kinds, [])
+    }
+
+    // MARK: - Sending (native → JS)
+
+    /// What the simulated page does with one request.
+    private enum PageAnswer {
+        case result(JSONValue)
+        case error(BridgeError)
+    }
+
+    /// A stub of the delivery channel (native → JS): it records what the page
+    /// receives, in order, and answers requests like the page's bridge would.
+    @MainActor
+    private final class PageStub {
+        private(set) var delivered: [String] = []
+        /// The page's methods, by name. An absent method is answered -32601,
+        /// like the JS bridge.
+        var methods: [String: @MainActor (JSONValue?) -> PageAnswer] = [:]
+        private let bridge: Bridge
+
+        init(bridge: Bridge) {
+            self.bridge = bridge
+            bridge.core.deliver = { [weak self, bridge] text, callId, failOnMissingReceiver, completion in
+                guard let self else { return }
+                self.delivered.append(text)
+                // The stub cannot fail a delivery; the page received it.
+                // (A missing receive function is the real transport's concern;
+                // `failOnMissingReceiver` is ignored here.)
+                _ = failOnMissingReceiver
+                completion(true, nil)
+                if let reply = Self.reply(to: text, methods: self.methods) {
+                    // A response: the page sends it through the message
+                    // channel, off the delivery completion.
+                    Task { @MainActor in
+                        _ = await bridge.core.receive(reply, isMainFrame: true, origin: nil)
+                    }
+                }
+            }
+        }
+
+        /// The reply the page sends for one delivered message, or `nil` for
+        /// messages the page does not answer (events, the hello result).
+        private static func reply(
+            to text: String, methods: [String: @MainActor (JSONValue?) -> PageAnswer]
+        ) -> String? {
+            guard let value = try? JSONParser.parse(text), case .object(let members) = value,
+                  !members.keys.contains("result"), !members.keys.contains("error"),
+                  case .string(let id)? = members["id"],
+                  case .string(let method)? = members["method"] else {
+                return nil
+            }
+            // The page bridge does not answer the native side's own messages
+            // for the reserved module: the hello is answered by the core.
+            guard !method.hasPrefix("slimbridge.") else { return nil }
+            if let handler = methods[method] {
+                switch handler(members["params"]) {
+                case .result(let value):
+                    return ProtocolRules.successResponse(id: id, resultText: value.jsonText)
+                case .error(let error):
+                    return ProtocolRules.errorResponse(id: id, error: error)
+                }
+            }
+            return ProtocolRules.errorResponse(
+                id: id,
+                error: BridgeError(code: ErrorCode.methodNotFound, message: "Method not found: \(method)"))
+        }
+    }
+
+    /// Like `connectedBridge()`, but with a `PageStub` installed before the
+    /// handshake, so that the hello result on the delivery channel is
+    /// recorded too.
+    @MainActor
+    private func connectedBridgeWithPage() async throws -> (Bridge, PageStub) {
+        let bridge = Bridge()
+        try allowTestModules(bridge)
+        let page = PageStub(bridge: bridge)
+        let reply = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
+        XCTAssertEqual(reply, #"{"id":"js-0","result":{"version":1}}"#)
+        return (bridge, page)
+    }
+
+    @MainActor
+    func testACallRefusesAnInvalidOrReservedName() async throws {
+        let bridge = Bridge()
+        let invalidNames = [
+            "math", "math.", ".math", "math add", "Math.add", "math..add",
+            String(repeating: "a", count: 129) + ".b",
+        ]
+        for name in invalidNames {
+            // The call is made in a task that is cancelled on cleanup and awaited
+            // with the shared `awaitSettled`: the name must be refused by
+            // validation, and a regression that lets the call reach the queue (a
+            // fresh bridge, no page, no timeout) must fail the test within the
+            // test deadline instead of stalling CI.
+            let call = Task { @MainActor in
+                try await bridge.call(name, timeout: .zero)
+            }
+            defer { call.cancel() }
+            do {
+                _ = try await awaitSettled(call, "the refused call")
+                XCTFail("call(\"\(name)\") should have been refused")
+            } catch let error as BridgeValidationError {
+                XCTAssertEqual(error, .invalidName(name))
+            }
+            XCTAssertThrowsError(try bridge.emit(name)) { error in
+                XCTAssertEqual(error as? BridgeValidationError, .invalidName(name))
+            }
+        }
+        for name in ["slimbridge.anything", "slimbridge.ready"] {
+            // Bounded like the loop above: a regression that lets a reserved name
+            // reach the queue must fail the test instead of stalling CI.
+            let call = Task { @MainActor in
+                try await bridge.call(name, timeout: .zero)
+            }
+            defer { call.cancel() }
+            do {
+                _ = try await awaitSettled(call, "the refused call")
+                XCTFail("call(\"\(name)\") should have been refused")
+            } catch let error as BridgeValidationError {
+                XCTAssertEqual(error, .reservedName(name))
+            }
+            XCTAssertThrowsError(try bridge.emit(name)) { error in
+                XCTAssertEqual(error as? BridgeValidationError, .reservedName(name))
+            }
+        }
+    }
+
+    @MainActor
+    func testACallRefusesParamsThatAreNotAnObject() async throws {
+        let bridge = Bridge()
+        // Each call is made in a task that is cancelled on cleanup and awaited
+        // with the shared `awaitSettled`: the params must be refused by
+        // validation, and a regression that lets a call reach the queue (a fresh
+        // bridge, no page, no timeout) must fail the test within the test
+        // deadline instead of stalling CI.
+        for params in [JSONValue.string("x"), .number("1"), .bool(true), .array([.number("1")]), .null] {
+            let call = Task { @MainActor in
+                try await bridge.call("math.add", params: params, timeout: .zero)
+            }
+            defer { call.cancel() }
+            do {
+                _ = try await awaitSettled(call, "the refused call")
+                XCTFail("call with params \(params.jsonText) should have been refused")
+            } catch let error as BridgeValidationError {
+                XCTAssertEqual(error, .paramsNotAnObject)
+            }
+        }
+        // A `Codable` type that encodes to something other than an object.
+        do {
+            let call = Task { @MainActor in
+                try await bridge.call("math.add", params: [1, 2], timeout: .zero)
+            }
+            defer { call.cancel() }
+            _ = try await awaitSettled(call, "the refused call")
+            XCTFail("call with array params should have been refused")
+        } catch let error as BridgeValidationError {
+            XCTAssertEqual(error, .paramsNotAnObject)
+        }
+        // A throwing `encode(to:)` fails the call locally: nothing is sent.
+        struct Failing: Encodable {
+            func encode(to encoder: any Encoder) throws {
+                throw BridgeError(code: 7, message: "Cannot encode")
+            }
+        }
+        do {
+            let call = Task { @MainActor in
+                try await bridge.call("math.add", params: Failing(), timeout: .zero)
+            }
+            defer { call.cancel() }
+            _ = try await awaitSettled(call, "the refused call")
+            XCTFail("call with unencodable params should have been refused")
+        } catch let error as BridgeValidationError {
+            guard case .paramsEncodingFailed = error else {
+                return XCTFail("Expected paramsEncodingFailed, got \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    func testACallRefusesANegativeTimeout() async throws {
+        let bridge = Bridge()
+        // Each call is made in a task that is cancelled on cleanup and awaited
+        // with the shared `awaitSettled`: the timeout must be refused by
+        // validation, and a regression that lets a call reach the queue (a fresh
+        // bridge, no page, and a negative timeout schedules no timer) must fail
+        // the test within the test deadline instead of stalling CI.
+        do {
+            let call = Task { @MainActor in
+                try await bridge.call("math.add", timeout: .seconds(-1))
+            }
+            defer { call.cancel() }
+            _ = try await awaitSettled(call, "the refused call")
+            XCTFail("call with a negative timeout should have been refused")
+        } catch let error as BridgeValidationError {
+            XCTAssertEqual(error, .invalidTimeout)
+        }
+        do {
+            let call = Task { @MainActor in
+                try await bridge.call("math.add", params: ["a": 1], timeout: .milliseconds(-1))
+            }
+            defer { call.cancel() }
+            _ = try await awaitSettled(call, "the refused call")
+            XCTFail("call with a negative timeout should have been refused")
+        } catch let error as BridgeValidationError {
+            XCTAssertEqual(error, .invalidTimeout)
+        }
+    }
+
+    @MainActor
+    func testAnEmitRefusesDataThatCannotBeWrittenAsJSON() async throws {
+        let bridge = Bridge()
+        for data in [JSONValue.number("NaN"), ["n": .number("0x10")], ["a": [.number("1.")]]] {
+            XCTAssertThrowsError(try bridge.emit("page.changed", data: data)) { error in
+                XCTAssertEqual(error as? BridgeValidationError, .invalidData)
+            }
+        }
+        // An event the size limit refuses is a protocol error, not a
+        // validation error: the name and the data were otherwise fine.
+        do {
+            try bridge.emit(
+                "page.changed",
+                data: ["pad": .string(String(repeating: "x", count: Bridge.defaultMaxMessageSize))])
+            XCTFail("The oversized event should have been refused")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.messageTooLarge)
+        }
+    }
+
+    @MainActor
+    func testAnEmitDataOfNilOmitsTheMemberAndNullSendsNull() async throws {
+        let (bridge, page) = try await connectedBridgeWithPage()
+        try bridge.emit("page.changed")
+        try bridge.emit("page.changed", data: .null)
+        // The hello result went first, through the same channel.
+        XCTAssertEqual(
+            page.delivered,
+            [#"{"id":"js-0","result":{"version":1}}"#, #"{"event":"page.changed"}"#, #"{"event":"page.changed","data":null}"#])
+    }
+
+    @MainActor
+    func testACallSendsTheRequestAndReturnsThePagesAnswer() async throws {
+        let (bridge, page) = try await connectedBridgeWithPage()
+        page.methods["echo.value"] = { params in .result(params ?? .object([:])) }
+        page.methods["app.ping"] = { _ in .result(.null) }
+        page.methods["app.fail"] = { _ in
+            .error(BridgeError(code: 1001, message: "Failed on purpose", data: ["reason": "test"]))
+        }
+
+        // The request keeps the params as given, and the result comes back.
+        // Each call whose timeout is disabled is made in a task that is
+        // cancelled on cleanup and awaited with the shared `awaitSettled`: a
+        // regression that never settles it must fail the test within the test
+        // deadline instead of hanging the CI job.
+        let echo = Task { @MainActor in
+            try await bridge.call("echo.value", params: ["a": 1, "b": "x"])
+        }
+        defer { echo.cancel() }
+        let result = try await awaitSettled(echo, "the echo.value call")
+        XCTAssertEqual(result, ["a": 1, "b": "x"])
+        XCTAssertEqual(
+            page.delivered.last,
+            #"{"id":"native-1","method":"echo.value","params":{"a":1,"b":"x"}}"#)
+
+        // No params member for no params; a handler that returns nothing
+        // answers null, which comes back as `null`.
+        let ping = Task { @MainActor in
+            try await bridge.call("app.ping", params: JSONValue?.none)
+        }
+        defer { ping.cancel() }
+        let null: JSONValue = try await awaitSettled(ping, "the app.ping call")
+        XCTAssertEqual(null, .null)
+        XCTAssertEqual(page.delivered.last, #"{"id":"native-2","method":"app.ping"}"#)
+
+        // The page's error object, data included, becomes the thrown error.
+        let fail = Task { @MainActor in
+            try await bridge.call("app.fail", params: nil, timeout: .zero)
+        }
+        defer { fail.cancel() }
+        do {
+            _ = try await awaitSettled(fail, "the app.fail call")
+            XCTFail("The page answered with an error")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error, BridgeError(code: 1001, message: "Failed on purpose", data: ["reason": "test"]))
+        }
+        XCTAssertEqual(page.delivered.last, #"{"id":"native-3","method":"app.fail"}"#)
+
+        // A method the page did not register is answered -32601, like the
+        // JS bridge.
+        let zoom = Task { @MainActor in
+            try await bridge.call("camera.zoom", params: nil, timeout: .zero)
+        }
+        defer { zoom.cancel() }
+        do {
+            _ = try await awaitSettled(zoom, "the camera.zoom call")
+            XCTFail("The page should have answered Method not found")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error, BridgeError(code: ErrorCode.methodNotFound, message: "Method not found: camera.zoom"))
+        }
+    }
+
+    struct Echoed: Codable, Equatable, Sendable {
+        var text: String
+        var count: Int
+    }
+
+    struct Profile: Decodable, Equatable, Sendable {
+        var name: String
+        var path: String
+    }
+
+    @MainActor
+    func testTheTypedCallOverloadsEncodeParamsAndDecodeTheResult() async throws {
+        let (bridge, page) = try await connectedBridgeWithPage()
+        page.methods["echo.value"] = { params in .result(params ?? .object([:])) }
+        page.methods["app.info"] = { _ in .result(["name": "bridge", "path": "a/b"]) }
+
+        // Each call whose timeout is disabled is made in a task that is
+        // cancelled on cleanup and awaited with the shared `awaitSettled`: a
+        // regression that never settles it must fail the test within the test
+        // deadline instead of hanging the CI job.
+        let echo = Task { @MainActor in
+            // The annotation picks the `(P: Encodable, R: Decodable)` overload:
+            // inside the task, the result type is not inferred from outside.
+            let echoed: Echoed = try await bridge.call("echo.value", params: Echoed(text: "x", count: 1), timeout: .zero)
+            return echoed
+        }
+        defer { echo.cancel() }
+        let echoed: Echoed = try await awaitSettled(echo, "the echo.value call")
+        XCTAssertEqual(echoed, Echoed(text: "x", count: 1))
+        XCTAssertEqual(
+            page.delivered.last,
+            #"{"id":"native-1","method":"echo.value","params":{"count":1,"text":"x"}}"#)
+
+        let info = Task { @MainActor in
+            // The annotation picks the `(R: Decodable)` overload: inside the
+            // task, the result type is not inferred from outside.
+            let profile: Profile = try await bridge.call("app.info", timeout: .zero)
+            return profile
+        }
+        defer { info.cancel() }
+        let profile: Profile = try await awaitSettled(info, "the app.info call")
+        XCTAssertEqual(profile, Profile(name: "bridge", path: "a/b"))
+
+        // A result that does not decode is a local validation failure, with
+        // the coding path, like the handler side's -32602 `data.path`.
+        page.methods["app.info"] = { _ in .result(["name": 5]) }
+        let bad = Task { @MainActor in
+            // The annotation picks the `(R: Decodable)` overload: inside the
+            // task, the result type is not inferred from outside.
+            let decoded: Profile = try await bridge.call("app.info", timeout: .zero)
+            return decoded
+        }
+        defer { bad.cancel() }
+        do {
+            let decoded: Profile = try await awaitSettled(bad, "the undecodable result call")
+            _ = decoded
+            XCTFail("The result should not have decoded")
+        } catch let error as BridgeValidationError {
+            XCTAssertEqual(error, .invalidResult("name"))
+        }
+
+        // A void call ignores the page's result.
+        page.methods["app.info"] = { _ in .result(.string("ignored")) }
+        let ignored = Task { @MainActor in
+            try await bridge.call("app.info", params: ["ignored": true], timeout: .zero)
+        }
+        defer { ignored.cancel() }
+        try await awaitSettled(ignored, "the void app.info call")
+        page.methods["app.ping"] = { _ in .result(.string("ignored")) }
+        let ignoredPing = Task { @MainActor in
+            try await bridge.call("app.ping", timeout: .zero)
+        }
+        defer { ignoredPing.cancel() }
+        try await awaitSettled(ignoredPing, "the void app.ping call")
     }
 }

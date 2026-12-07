@@ -7,8 +7,12 @@
 public struct Diagnostic: Sendable {
     /// What happened.
     public enum Kind: String, Sendable {
-        /// A message is not valid JSON (-32700), or nests too deeply.
+        /// A message is not valid JSON (-32700).
         case parseError
+        /// A message's arrays and objects nest deeper than the implementation's
+        /// depth limit (spec §10). Dropped without parsing, like an oversized
+        /// message; no answer is sent.
+        case tooDeep
         /// An object in a message has two members with the same name.
         case duplicateMember
         /// A message's top-level value is not an object.
@@ -36,6 +40,13 @@ public struct Diagnostic: Sendable {
         case handlerError
         /// A response was larger than the size limit and was replaced with -32003.
         case responseTooLarge
+        /// An event was larger than the size limit and was not sent.
+        /// ``Bridge/emit`` also returns -32003 for it.
+        case eventTooLarge
+        /// An event that was queued for the page was dropped because the page
+        /// went away (spec §13.6). Events never carry a reply, so the drop is
+        /// only visible here.
+        case eventDropped
         /// A message to the page could not be delivered.
         case deliveryError
     }

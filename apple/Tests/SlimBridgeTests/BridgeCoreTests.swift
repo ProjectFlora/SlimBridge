@@ -134,6 +134,30 @@ final class BridgeCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testDropsAMessageNestedDeeperThanTheLimit() async throws {
+        let harness = try await connectedHarness()
+        // Spec §10: deeper than the implementation's limit, dropped like an
+        // oversized message, and not reported as a parse error (-32700). The
+        // request object and its params object count toward the limit, so the
+        // nesting sits inside an otherwise valid request: at the limit it is
+        // answered, one level deeper it is dropped.
+        let deep = #"{"id":"js-1","method":"math.add","params":{"a":1,"b":2,"x":"#
+            + String(repeating: "[", count: JSONParser.maxDepth - 1) + "1"
+            + String(repeating: "]", count: JSONParser.maxDepth - 1) + "}}"
+        let reply = try await harness.send(deep)
+        XCTAssertNil(reply)
+        XCTAssertEqual(harness.kinds, [.tooDeep])
+        // The same message one level shallower nests exactly at the limit and
+        // is answered: the handler sums a and b.
+        let ok = #"{"id":"js-1","method":"math.add","params":{"a":1,"b":2,"x":"#
+            + String(repeating: "[", count: JSONParser.maxDepth - 2) + "1"
+            + String(repeating: "]", count: JSONParser.maxDepth - 2) + "}}"
+        let accepted = try await harness.send(ok)
+        XCTAssertEqual(accepted, ["id": "js-1", "result": .number("3")])
+        XCTAssertEqual(harness.kinds, [.tooDeep])
+    }
+
+    @MainActor
     func testDropsARequestWithoutAValidId() async throws {
         let harness = try await connectedHarness()
         let texts = [

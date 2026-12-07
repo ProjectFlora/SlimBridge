@@ -6,17 +6,107 @@
 
 import Foundation
 
+/// A clock the core uses for call deadlines (spec §9.3).
+///
+/// The production bridge uses `ContinuousClock`; the tests substitute one
+/// they advance by hand, so that a deadline elapses deterministically.
+protocol SlimBridgeClock: Sendable {
+    var now: ContinuousClock.Instant { get }
+    func sleep(until deadline: ContinuousClock.Instant) async
+}
+
+extension ContinuousClock: SlimBridgeClock {
+    func sleep(until deadline: ContinuousClock.Instant) async {
+        try? await sleep(until: deadline, tolerance: nil)
+    }
+}
+
 @MainActor
 final class BridgeCore {
     /// A type-erased handler: takes `params` (absent is `nil`) and returns
     /// the JSON text of the result. Throws a ``BridgeError`` to answer with it.
     typealias Handler = @Sendable (JSONValue?) async throws -> String
 
+    /// Delivers one message to the page (native → JS).
+    ///
+    /// `Bridge` sets it in `install()`, backed by
+    /// `WKWebView.callAsyncJavaScript`; the tests set it to a stub.
+    /// `callId` is the ID of the request the message carries, or `nil` for
+    /// events and `slimbridge.ready`.
+    /// `failOnMissingReceiver` tells the delivery script to report a failed
+    /// delivery when the page has no receive function. It is `true` for calls
+    /// and application events: a connected page that lost its receiver must
+    /// not make a request wait for its timeout, or forever, instead of
+    /// settling with -32004. It is `false` for `slimbridge.ready` and the
+    /// hello result: the page's own hello, or the reply channel, completes
+    /// the handshake without the delivery channel, so a receiver that is not
+    /// there yet is not a failure.
+    /// `completion` runs on the main actor when the delivery finishes, with
+    /// `false` and the error when the page did not receive the message.
+    var deliver: (@MainActor (String, String?, Bool, @escaping @MainActor (Bool, (any Error)?) -> Void) -> Void)?
+
     /// The state of the current page (spec §13.4).
     private struct PageState {
         /// The version fixed by the first hello result; `nil` until the
         /// handshake is complete.
         var version: Int?
+        /// The next native request ID (spec §7): a per-page counter that is
+        /// never reused within a page and starts over with each new page.
+        var nextRequestNumber = 0
+        /// The application requests and events made before the handshake
+        /// completed, in the order they were made (spec §13.6).
+        var queue: [QueuedMessage] = []
+        /// The requests delivered to the page and not answered yet.
+        var outstanding: [String: PendingCall] = [:]
+        /// Whether `flushQueue()` is currently draining the queue. When
+        /// true, messages made by a diagnostic callback during the flush
+        /// join the queue instead of being sent immediately, so that they
+        /// are delivered after the messages that were already queued (the
+        /// FIFO order of spec §13.6 is preserved).
+        var flushing = false
+    }
+
+    /// A thread-safe signal that a call's task was cancelled (spec §9.3).
+    ///
+    /// The `onCancel` handler that sets it may run on any thread (the caller
+    /// may cancel the task from anywhere), and the main actor reads it when
+    /// it settles or flushes the call.
+    private final class CancelSignal: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _cancelled = false
+
+        var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return _cancelled
+        }
+
+        func markCancelled() {
+            lock.lock()
+            _cancelled = true
+            lock.unlock()
+        }
+    }
+
+    /// One call's record, both while it waits in the queue and while it is
+    /// outstanding: the request text, what settles it, its timeout, and the
+    /// cancellation signal its task sets.
+    private struct PendingCall {
+        var text: String
+        var continuation: CheckedContinuation<JSONValue, any Error>
+        var timer: Task<Void, Never>?
+        /// The deadline the timeout runs until (spec §9.3): it runs from when
+        /// the call was made, even while the request is still queued. `nil`
+        /// when the timeout is `.zero`.
+        var deadline: ContinuousClock.Instant?
+        var timeout: Duration
+        var signal: CancelSignal
+    }
+
+    /// One message waiting in the queue (spec §13.6).
+    private enum QueuedMessage {
+        case call(id: String, PendingCall)
+        case event(name: String, text: String)
     }
 
     /// What `process` decided for a message.
@@ -28,15 +118,33 @@ final class BridgeCore {
 
     let maxMessageSize: Int
     private let onDiagnostic: (@MainActor (Diagnostic) -> Void)?
+    private let clock: any SlimBridgeClock
     private var handlers: [String: Handler] = [:]
     /// The origin allowlist of each module. A module without one is not
     /// callable from any origin.
     private var allowedOrigins: [String: OriginRule] = [:]
     private var page = PageState()
+    /// The generation of the current page: zero at start, and one more after
+    /// every `resetPage()` (spec §13.4).
+    ///
+    /// Request IDs start over with each new page (spec §7), so a completion
+    /// or a cancellation task that outlived its page cannot identify a call
+    /// by its ID alone. Settlements carry the generation they belong to and
+    /// are checked against this, so an old page's callbacks settle nothing
+    /// on the new page.
+    private var pageGeneration = 0
+    /// Whether the bridge was detached (`Bridge.detach()`): nothing is sent
+    /// to the page any more.
+    private(set) var isDetached = false
 
-    init(maxMessageSize: Int, onDiagnostic: (@MainActor (Diagnostic) -> Void)?) {
+    init(
+        maxMessageSize: Int,
+        onDiagnostic: (@MainActor (Diagnostic) -> Void)?,
+        clock: any SlimBridgeClock = ContinuousClock()
+    ) {
         self.maxMessageSize = maxMessageSize
         self.onDiagnostic = onDiagnostic
+        self.clock = clock
     }
 
     /// Whether the current page's handshake is complete.
@@ -44,6 +152,20 @@ final class BridgeCore {
 
     /// The protocol version fixed for the current page, if any.
     var pageVersion: Int? { page.version }
+
+    /// The number of messages waiting in the current page's queue (spec §13.6).
+    ///
+    /// A call made before the handshake is complete registers in the queue
+    /// when it is made, before it suspends: the tests read this to observe
+    /// that registration explicitly, instead of assuming it after a yield.
+    var queuedMessageCount: Int { page.queue.count }
+
+    /// The number of the current page's calls the page has not answered yet.
+    ///
+    /// The counterpart of ``queuedMessageCount`` for a call the core has
+    /// already sent: the tests read this to observe that a call became
+    /// outstanding, instead of assuming it after a yield.
+    var outstandingCallCount: Int { page.outstanding.count }
 
     // MARK: - Registration
 
@@ -80,8 +202,340 @@ final class BridgeCore {
     // MARK: - Pages
 
     /// Starts a new page: its handshake is not complete (spec §13.4).
+    ///
+    /// The page that is gone keeps no state: its queued and outstanding
+    /// calls are rejected with Not connected (-32004), its queued events are
+    /// dropped, and its request ID counter starts over (spec §7, §13.6).
     func resetPage() {
+        resetPage(reason: "the page went away")
+    }
+
+    /// Detaches the core (`Bridge.detach()`): nothing is sent to the page any
+    /// more.
+    ///
+    /// The current page's queued and outstanding calls are rejected with Not
+    /// connected (-32004), as when the page goes away, since their responses
+    /// can no longer arrive; its queued events are dropped and reported.
+    /// Later calls fail with -32004 and later events are dropped silently:
+    /// an intentional detach is not a protocol problem. A second detach is a
+    /// no-op.
+    func detach() {
+        guard !isDetached else { return }
+        isDetached = true
+        deliver = nil
+        resetPage(reason: "the bridge was detached")
+    }
+
+    private func resetPage(reason: String) {
+        let gone = BridgeError(code: ErrorCode.notConnected, message: "Not connected: \(reason)")
+        // A new page is a new generation, and the new state is in place
+        // before the old one is settled and reported: a diagnostic callback
+        // that makes a call or an event while the report runs belongs to the
+        // new page, where it waits for the handshake, instead of being
+        // discarded with the old state (or, for a call, never settling).
+        pageGeneration += 1
+        let goneState = page
         page = PageState()
+        for pending in goneState.outstanding.values {
+            settle(pending, with: .failure(gone))
+        }
+        for message in goneState.queue {
+            switch message {
+            case .call(_, let pending):
+                settle(pending, with: .failure(gone))
+            case .event(let name, _):
+                report(.eventDropped, "Dropped the event \(name): \(reason)")
+            }
+        }
+    }
+
+    // MARK: - Sending (native → JS)
+
+    /// Runs a method the page registered (spec §4, §9.3).
+    ///
+    /// The request is sent when the page's handshake is complete; calls made
+    /// before that wait in the queue and are sent, in order, right after the
+    /// hello result (spec §13.6).
+    ///
+    /// - Parameters:
+    ///   - method: a valid, non-reserved method name (spec §8).
+    ///   - params: the `params` object, or `nil` for none (spec §4).
+    ///   - timeout: how long to wait for the response. It runs from when the
+    ///     call is made, even while the request is still queued (spec §9.3).
+    ///     `nil` uses the 30 second default; `.zero` disables it.
+    ///
+    /// - Returns: the page's `result`, which may be `null`.
+    /// - Throws: a ``BridgeError`` with the page's error object, or -32001
+    ///   (Timeout) when the timeout ends, or -32004 (Not connected) when the
+    ///   page goes away or the request was not delivered. Cancelling the
+    ///   calling task fails the call with -32002 (Cancelled) (spec §9.3).
+    func call(_ method: String, params: JSONValue?, timeout: Duration?) async throws -> JSONValue {
+        // A detached bridge sends nothing, so a request could never be
+        // answered: fail it now instead of queuing it for a handshake that
+        // cannot come.
+        guard !isDetached else {
+            throw BridgeError(code: ErrorCode.notConnected, message: "Not connected: the bridge was detached")
+        }
+        // The ID and the size check happen when the call is made, before the
+        // request is queued (spec §7, §10.1).
+        page.nextRequestNumber += 1
+        let id = ProtocolRules.requestIdPrefix + String(page.nextRequestNumber)
+        let text = ProtocolRules.request(id: id, method: method, params: params)
+        guard text.utf8.count <= maxMessageSize else {
+            throw BridgeError(
+                code: ErrorCode.messageTooLarge,
+                message: "Message too large: the request exceeds \(maxMessageSize) bytes")
+        }
+
+        // The page generation the call belongs to: request IDs start over
+        // with each new page (spec §7), so a cancellation that outlived its
+        // page must not settle the new page's call with the same ID.
+        let generation = pageGeneration
+        // The signal the `onCancel` handler sets synchronously: the
+        // settlement it schedules runs later, and a call that is still queued
+        // when the handshake completes must not be sent for a cancelled
+        // caller (spec §9.3, §13.6).
+        let signal = CancelSignal()
+
+        return try await withTaskCancellationHandler {
+            // The operation runs on the main actor (it inherits it from `call`),
+            // and suspends here until the call is settled.
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, any Error>) in
+                MainActor.assumeIsolated {
+                    if Task.isCancelled {
+                        // The caller cancelled before the call was registered:
+                        // settle it without touching the page, so that a
+                        // cancelled caller cannot make the page run a request
+                        // with side effects and then fail with -32002.
+                        continuation.resume(throwing: BridgeError(code: ErrorCode.cancelled, message: "Cancelled"))
+                        return
+                    }
+                    self.adopt(id: id, text: text, timeout: timeout, continuation: continuation, signal: signal)
+                }
+            }
+        } onCancel: {
+            signal.markCancelled()
+            Task { @MainActor in
+                self.settleCall(id, generation: generation, .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
+            }
+        }
+    }
+
+    /// Registers the call's pending state, then queues it or sends it.
+    ///
+    /// Runs on the main actor, between the ID being generated and the call
+    /// suspending: no response or other message can arrive in between, so
+    /// nothing is lost.
+    private func adopt(id: String, text: String, timeout: Duration?, continuation: CheckedContinuation<JSONValue, any Error>, signal: CancelSignal) {
+        let effective = timeout ?? ProtocolRules.defaultCallTimeout
+        // The timeout runs from when the call was made, so the deadline is
+        // fixed here, and the pending call and the timeout task share it.
+        // The timeout task runs later; it settles by ID, so it also carries
+        // the page generation it was started on (the current one: this runs
+        // in the same turn as `call`).
+        let deadline = effective > .zero ? clock.now.advanced(by: effective) : nil
+        let timer = deadline.map { startTimeout(id: id, duration: effective, deadline: $0, generation: pageGeneration) }
+        let pending = PendingCall(text: text, continuation: continuation, timer: timer, deadline: deadline, timeout: effective, signal: signal)
+        if isHandshakeComplete && !page.flushing {
+            page.outstanding[id] = pending
+            send(pending.text, callId: id, failOnMissingReceiver: true)
+        } else {
+            page.queue.append(.call(id: id, pending))
+        }
+    }
+
+    /// Sends an event to the page (spec §6).
+    ///
+    /// The event is fire and forget: it is never answered, so this returns
+    /// when the event is queued or handed to the transport, not when the page
+    /// received it. Events made before the handshake completes wait in the
+    /// queue and are sent, in order, right after the hello result (spec
+    /// §13.6).
+    ///
+    /// - Parameters:
+    ///   - event: a valid, non-reserved event name (spec §8).
+    ///   - data: the payload. `nil` omits the member; `.null` sends an
+    ///     explicit `null` (spec §6).
+    /// - Throws: a ``BridgeError`` with -32003 (Message too large) when the
+    ///   event exceeds the size limit (spec §10.1).
+    func emit(_ event: String, data: JSONValue?) throws {
+        // A detached bridge sends nothing; an intentional detach is not a
+        // protocol problem, so the event is dropped without a diagnostic.
+        guard !isDetached else { return }
+        let text = ProtocolRules.event(event, data: data)
+        guard text.utf8.count <= maxMessageSize else {
+            report(.eventTooLarge, "Did not send the event \(event): it is \(text.utf8.count) bytes; the limit is \(maxMessageSize)")
+            throw BridgeError(
+                code: ErrorCode.messageTooLarge,
+                message: "Message too large: the event exceeds \(maxMessageSize) bytes")
+        }
+        if isHandshakeComplete && !page.flushing {
+            send(text, callId: nil, failOnMissingReceiver: true)
+        } else {
+            page.queue.append(.event(name: event, text: text))
+        }
+    }
+
+    /// Sends `slimbridge.ready` (spec §13.3, §13.4): the page's bridge
+    /// starts its handshake wait, or sends a new hello.
+    func sendReady() {
+        // The page's own hello completes the handshake without the delivery
+        // channel, and a page that bundles its own shim defines its receive
+        // function after document start: a missing receiver is not a failed
+        // delivery for ready.
+        send(ProtocolRules.event("slimbridge.ready", data: nil), callId: nil, failOnMissingReceiver: false)
+    }
+
+    // MARK: - Delivery
+
+    /// Hands one outgoing message to the transport.
+    ///
+    /// WebKit runs `callAsyncJavaScript` jobs in the order they are issued,
+    /// which is what keeps the hello result, the queue, and later messages in
+    /// order on the page (spec §13.7).
+    private func send(_ text: String, callId: String?, failOnMissingReceiver: Bool) {
+        guard let deliver else {
+            // No transport is installed (a `BridgeCore` without a `Bridge`):
+            // the page never receives the message. A request that is not
+            // delivered can never be answered, so settle it with Not connected
+            // (-32004). Nothing is reported: there is no delivery that failed.
+            if let callId {
+                settleCall(callId, generation: pageGeneration, .failure(BridgeError(
+                    code: ErrorCode.notConnected,
+                    message: "Not connected: the message was not delivered to the page")))
+            }
+            return
+        }
+        // The page generation the message was sent to: if the page goes away
+        // before the delivery finishes, the completion must not settle the
+        // new page's call that reuses the request ID (spec §7).
+        let generation = pageGeneration
+        deliver(text, callId, failOnMissingReceiver) { [weak self] succeeded, error in
+            self?.deliveryCompleted(callId: callId, generation: generation, succeeded: succeeded, error: error)
+        }
+    }
+
+    /// Handles the result of a delivery by the transport.
+    ///
+    /// `generation` is the page generation the message was sent to. A failed
+    /// delivery reports `deliveryError` and settles the request with Not
+    /// connected (-32004) (spec §13.6) — unless the page went away in the
+    /// meantime: the new page's request IDs start over (spec §7), so the
+    /// completion must not settle the new page's call with the same ID.
+    func deliveryCompleted(callId: String?, generation: Int, succeeded: Bool, error: (any Error)?) {
+        guard !succeeded else { return }
+        report(.deliveryError, "Could not deliver a message to the page", error)
+        guard let callId, generation == pageGeneration else { return }
+        settleCall(callId, generation: generation, .failure(BridgeError(
+            code: ErrorCode.notConnected,
+            message: "Not connected: the message was not delivered to the page")))
+    }
+
+    /// Sends the whole queue, in order (spec §13.6).
+    ///
+    /// Runs synchronously on the main actor. A message made while the flush
+    /// runs — by a diagnostic callback that a synchronous delivery failure
+    /// invokes — joins the queue (`page.flushing` is set), and the drain picks
+    /// it up, so the FIFO order of spec §13.6 is kept. The drain is linear in
+    /// the number of messages: each batch leaves the queue in one step, instead
+    /// of one `removeFirst()` (which shifts the rest) per message.
+    ///
+    /// A queued call is rechecked before it is sent (spec §9.3): the hello
+    /// that triggers the flush can be processed after the caller cancelled
+    /// the call, or after its deadline elapsed, while the settlement job that
+    /// the cancellation or the timeout scheduled is still waiting for the
+    /// main actor. Such a call is settled here instead, so the page does not
+    /// run a request that is cancelled, or expired, with side effects it must
+    /// not have.
+    private func flushQueue() {
+        while !page.queue.isEmpty {
+            let batch = page.queue
+            page.queue.removeAll(keepingCapacity: true)
+            for message in batch {
+                switch message {
+                case .call(let id, let pending):
+                    if pending.signal.isCancelled {
+                        settle(pending, with: .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
+                        continue
+                    }
+                    if let deadline = pending.deadline, clock.now >= deadline {
+                        settle(pending, with: .failure(BridgeError(
+                            code: ErrorCode.timeout,
+                            message: "Timeout: no response within \(pending.timeout)")))
+                        continue
+                    }
+                    page.outstanding[id] = pending
+                    send(pending.text, callId: id, failOnMissingReceiver: true)
+                case .event(_, let text):
+                    send(text, callId: nil, failOnMissingReceiver: true)
+                }
+            }
+        }
+    }
+
+    /// Settles `pending` with `result`: cancels its timeout and resumes its
+    /// continuation.
+    ///
+    /// The caller removes it from the state it was in first, before calling:
+    /// a settlement removes the call from the state (spec §9.3), and only the
+    /// first one settles it.
+    private func settle(_ pending: PendingCall, with result: Result<JSONValue, any Error>) {
+        pending.timer?.cancel()
+        resume(pending, with: result)
+    }
+
+    /// Settles the call `id` with `result` if it is still queued or
+    /// outstanding, and `generation` is the current page's.
+    ///
+    /// Every settlement path — a response, the timeout, cancellation, the
+    /// page going away, or a failed delivery — goes through here. Request
+    /// IDs start over with each new page (spec §7), so a settlement from an
+    /// older generation settles nothing. Only the first settlement on the
+    /// call's own generation settles the call, because it removes it from
+    /// the state (spec §9.3).
+    private func settleCall(_ id: String, generation: Int, _ result: Result<JSONValue, any Error>) {
+        guard generation == pageGeneration else { return }
+        if let pending = page.outstanding.removeValue(forKey: id) {
+            settle(pending, with: result)
+            return
+        }
+        if let index = page.queue.firstIndex(where: {
+            if case .call(let queuedId, _) = $0 { return queuedId == id }
+            return false
+        }), case .call(_, let pending) = page.queue.remove(at: index) {
+            settle(pending, with: result)
+        }
+        // Already settled (a late response, or a duplicate signal): the
+        // request is no longer outstanding, so there is nothing to do.
+    }
+
+    /// Resumes `pending`'s continuation with `result`.
+    private func resume(_ pending: PendingCall, with result: Result<JSONValue, any Error>) {
+        switch result {
+        case .success(let value):
+            pending.continuation.resume(returning: value)
+        case .failure(let error):
+            pending.continuation.resume(throwing: error)
+        }
+    }
+
+    /// Starts the call's timeout (spec §9.3).
+    ///
+    /// The timeout runs from when the call was made, so it can end while the
+    /// request is still queued. The task is a child of the calling task, so
+    /// cancelling that task ends it; it is also cancelled whenever the call
+    /// is settled by another path.
+    private func startTimeout(id: String, duration: Duration, deadline: ContinuousClock.Instant, generation: Int) -> Task<Void, Never> {
+        return Task { [weak self, generation, deadline] in
+            await self?.clock.sleep(until: deadline)
+            guard !Task.isCancelled else { return }
+            self?.settleCall(
+                id,
+                generation: generation,
+                .failure(BridgeError(
+                    code: ErrorCode.timeout,
+                    message: "Timeout: no response within \(duration)")))
+        }
     }
 
     // MARK: - Receiving
@@ -144,6 +598,11 @@ final class BridgeCore {
             value = try JSONParser.parse(text)
         } catch JSONParseError.duplicateMember(let name) {
             report(.duplicateMember, "Dropped a message with a duplicate member name: \(name)")
+            return .drop
+        } catch JSONParseError.tooDeep {
+            // Spec §10: deeper than the implementation's limit, dropped like
+            // an oversized message. Not a parse error: the text is valid JSON.
+            report(.tooDeep, "Dropped a message nested deeper than \(JSONParser.maxDepth) levels")
             return .drop
         } catch {
             report(.parseError, "Dropped a message that is not valid JSON (-32700)", error)
@@ -252,7 +711,26 @@ final class BridgeCore {
             return errorResponse(id: id, Self.versionMismatch(ProtocolRules.supportedVersions))
         }
         page.version = version
-        return ProtocolRules.successResponse(id: id, resultText: #"{"version":\#(version)}"#)
+        let result = ProtocolRules.successResponse(id: id, resultText: #"{"version":\#(version)}"#)
+        // The page must be connected before it receives queued application
+        // messages, or it would answer them with -32004 (spec §13.6, §13.7):
+        // the hello result also goes over the delivery channel, ahead of the
+        // queue. WebKit runs `callAsyncJavaScript` jobs in issue order, and
+        // the page ignores the duplicate once it is connected (spec §13.5).
+        // The page that sent the hello reached the native side through the
+        // message channel, and the duplicate is answered there too, so a
+        // missing receive function is not a failed delivery for it.
+        //
+        // The flush is marked pending before the hello result is delivered:
+        // a synchronous delivery failure reports a diagnostic, and a message
+        // made by the diagnostic callback joins the queue instead of being
+        // sent ahead of the queued messages, so the FIFO order of spec §13.6
+        // is kept.
+        page.flushing = true
+        send(result, callId: nil, failOnMissingReceiver: false)
+        flushQueue()
+        page.flushing = false
+        return result
     }
 
     /// The versions in a hello, or `nil` when they are not a non-empty array of
@@ -309,7 +787,43 @@ final class BridgeCore {
                 return
             }
         }
-        // The native side sends no requests yet, so no response can match one.
+        // A response to one of the requests this side sent settles the call
+        // (spec §5). A response to a request that is still queued cannot be
+        // matched, because the page has not received it yet.
+        if let pending = page.outstanding.removeValue(forKey: id) {
+            // Recheck cancellation and the deadline before accepting the
+            // response (spec §9.3): the caller may have cancelled the call, or
+            // its deadline may have elapsed, while the settlement job that the
+            // cancellation or the timeout scheduled is still waiting for the
+            // main actor. Such a call is no longer accepted: it is settled here
+            // with the error it must end with, so a late response cannot make
+            // a cancelled or expired call look like it succeeded.
+            if pending.signal.isCancelled {
+                settle(pending, with: .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
+                return
+            }
+            if let deadline = pending.deadline, clock.now >= deadline {
+                settle(pending, with: .failure(BridgeError(
+                    code: ErrorCode.timeout,
+                    message: "Timeout: no response within \(pending.timeout)")))
+                return
+            }
+            let result: Result<JSONValue, any Error> = if let result = message["result"] {
+                .success(result)
+            } else if case .some(.object(let object)) = message["error"],
+                      case .number(let code)? = object["code"],
+                      let code = JSONValue.exactInt32(code),
+                      case .string(let message)? = object["message"] {
+                .failure(BridgeError(code: code, message: message, data: object["data"]))
+            } else {
+                // Unreachable: the error object's shape was validated above.
+                fatalError("SlimBridge: an invalid error object reached processResponse")
+            }
+            settle(pending, with: result)
+            return
+        }
+        // No outstanding request: a late response to a call that timed out or
+        // was cancelled, or a response the page made on its own (spec §9.3).
         report(.unknownResponse, "Dropped a response that matches no outstanding request: \(id)")
     }
 

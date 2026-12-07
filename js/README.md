@@ -474,8 +474,9 @@ To release a version:
    [#46](https://github.com/ProjectFlora/SlimBridge/issues/46) for NuGet).
 3. The [`release-js.yml`](../.github/workflows/release-js.yml) workflow
    verifies that the tag matches the version in `package.json`, runs the
-   type check, tests, shim check, and build, and publishes through npm
-   trusted publishing, with provenance.
+   type check, tests, shim check, and build, checks the files the package
+   would contain (`npm run check:pack`), and publishes through npm trusted
+   publishing, with provenance.
 4. Once the package is on npm, the same workflow creates the GitHub Release
    `slimbridge {version} (JS)` for the tag, with notes generated from the
    pull requests merged since the previous `js-v*` tag and a link to the
@@ -515,3 +516,14 @@ js CI job checks the package contents on every change with
 `npm pack --dry-run`, which needs no credentials. It does not use
 `npm publish --dry-run`, which fails once the version in `package.json` is
 on npm.
+
+The package ships the license text that Apache-2.0 Section 4(a) asks
+redistributors to provide. The root [`LICENSE`](../LICENSE) is the only copy
+in the repository: the `prepack` script
+([`scripts/license.ts`](scripts/license.ts)) copies it to `js/LICENSE`
+(gitignored) before `npm pack` and `npm publish` list the files, and npm
+always packs a `LICENSE` in the package root. `npm run check:pack`
+([`scripts/check-pack.ts`](scripts/check-pack.ts)) runs
+`npm pack --dry-run --json` and fails if `LICENSE`, `package.json`,
+`README.md`, or `dist/index.js` would be missing; the js CI job and the
+release workflow run it after the build.

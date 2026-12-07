@@ -13,14 +13,17 @@ enum JSONParseError: Error, Equatable {
     /// An object has two members with this name (compared after unescaping,
     /// by exact UTF-16 code units). A lone surrogate in `name` is U+FFFD.
     case duplicateMember(name: String)
-    /// Arrays and objects are nested deeper than ``JSONParser/maxDepth``.
+    /// Arrays and objects are nested deeper than ``JSONParser/maxDepth``
+    /// (spec §10).
     case tooDeep
 }
 
 /// Parses one JSON text ([RFC 8259](https://www.rfc-editor.org/rfc/rfc8259)).
 struct JSONParser {
     /// The deepest nesting of arrays and objects accepted. Deeper input is
-    /// rejected as a parse error, so that parsing never exhausts the stack.
+    /// rejected as ``JSONParseError/tooDeep``, so that parsing never exhausts
+    /// the stack. Spec §10 requires implementations to accept at least 512
+    /// levels.
     static let maxDepth = 512
 
     private let bytes: [UInt8]
