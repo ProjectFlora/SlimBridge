@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 import XCTest
 @testable import SlimBridge
 
@@ -291,5 +292,72 @@ final class BridgeTests: XCTestCase {
     func testProtocolVersions() {
         XCTAssertEqual(Bridge.protocolVersions, [1])
         XCTAssertEqual(Bridge.defaultMaxMessageSize, 1_048_576)
+    }
+
+    /// The sources of the bridge's user scripts, however WebKit orders them.
+    @MainActor
+    private func bridgeScriptSources(_ controller: WKUserContentController) -> [String] {
+        controller.userScripts.map(\.source).sorted()
+    }
+
+    @MainActor
+    func testDetachKeepsTheScriptsRegistered() throws {
+        // detach() removes the two named handlers. WebKit has no per-script
+        // removal, so the bridge's user scripts stay registered (and inert);
+        // a second detach() is a no-op.
+        let bridge = Bridge()
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        let controller = configuration.userContentController
+        XCTAssertEqual(bridgeScriptSources(controller), [Shim.pageStartSource, Shim.source])
+        bridge.detach()
+        bridge.detach()
+        XCTAssertEqual(bridgeScriptSources(controller), [Shim.pageStartSource, Shim.source])
+    }
+
+    @MainActor
+    func testAReusedConfigurationDoesNotDuplicateScripts() throws {
+        // WebKit refuses a second script message handler with the same name,
+        // so two bridges cannot share one controller at once; a configuration
+        // is reused only after the first bridge detaches (its handlers are
+        // gone, its scripts stay registered). install then skips a script
+        // whose source is already registered: each script stays once.
+        let configuration = WKWebViewConfiguration()
+        let first = Bridge()
+        first.attach(to: configuration)
+        first.detach()
+        let second = Bridge()
+        second.attach(to: configuration)
+        XCTAssertEqual(bridgeScriptSources(configuration.userContentController), [Shim.pageStartSource, Shim.source])
+    }
+
+    @MainActor
+    func testABridgeWithoutAShimDoesNotRemoveAnInjectedOne() throws {
+        // A reused configuration keeps the shim once injected: a later bridge
+        // with injectsShim: false does not remove it.
+        let configuration = WKWebViewConfiguration()
+        let first = Bridge()
+        first.attach(to: configuration)
+        first.detach()
+        let second = Bridge(options: .init(injectsShim: false))
+        second.attach(to: configuration)
+        XCTAssertEqual(bridgeScriptSources(configuration.userContentController), [Shim.pageStartSource, Shim.source])
+    }
+
+    @MainActor
+    func testDeliverIsSilentAfterADetach() throws {
+        let log = KindLog()
+        let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        // No web view is known yet, so deliver reports a delivery error...
+        bridge.deliver(#"{"event":"x"}"#)
+        XCTAssertEqual(log.kinds, [.deliveryError])
+        // ...but stays silent after a detach: an intentional detach is not a
+        // protocol problem.
+        bridge.detach()
+        log.kinds.removeAll()
+        bridge.deliver(#"{"event":"x"}"#)
+        XCTAssertEqual(log.kinds, [])
     }
 }

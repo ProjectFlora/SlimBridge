@@ -369,6 +369,30 @@ final class WebViewIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testDetachRemovesTheHandlers() async throws {
+        // detach() removes the two named handlers. WebKit has no public API to
+        // enumerate the registered handlers, so the removal is asserted
+        // behaviorally: a page loaded after the detach finds no handler, its
+        // page-start script no-ops, and its shim becomes an unavailable
+        // bridge whose calls are refused.
+        let bridge = try makeBridge()
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await load(webView)
+        let added = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
+        XCTAssertEqual(added, ["result": 3])
+
+        bridge.detach()
+
+        try await load(webView)
+        let state = try await evaluate("return SlimBridge.bridge.state", in: webView)
+        XCTAssertEqual(state, "unavailable")
+        let refused = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
+        XCTAssertEqual(refused, ["error": ["code": -32004, "message": "Not connected: no platform transport was found, so no native side can answer"]])
+    }
+
+    @MainActor
     func testAttachesToALoadedPage() async throws {
         let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
         try await load(webView)
