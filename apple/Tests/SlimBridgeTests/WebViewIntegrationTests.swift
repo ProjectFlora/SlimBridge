@@ -402,6 +402,31 @@ final class WebViewIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testAReplacementBridgeServesPagesLoadedAfterItAttaches() async throws {
+        // A page connected to a detached bridge does not reconnect to a new
+        // one (documented on detach()); the next page it loads does.
+        let first = try makeBridge()
+        let configuration = WKWebViewConfiguration()
+        first.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await load(webView)
+        let added = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
+        XCTAssertEqual(added, ["result": 3])
+
+        first.detach()
+        let second = try makeBridge()
+        try second.register("app.replaced") { () async throws -> Int in 2 }
+        second.attach(to: webView)
+
+        try await load(webView)
+        let replaced = try await callFromPage("app.replaced", in: webView)
+        XCTAssertEqual(replaced, ["result": 2])
+        // The bridge's scripts stay registered once each.
+        let scripts = configuration.userContentController.userScripts
+        XCTAssertEqual(scripts.count, Set(scripts.map(\.source)).count)
+    }
+
+    @MainActor
     func testAttachesToALoadedPage() async throws {
         let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
         try await load(webView)
