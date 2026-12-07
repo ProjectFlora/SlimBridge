@@ -1,8 +1,11 @@
 name: Release - js
 
-# Publishes the JS package to npm from release tags, then creates its GitHub
-# Release. The `js-` prefix separates this package's tags from the tags of the
-# other packages in this repository (Maven, #39, and NuGet, #46).
+# Builds the JS package, publishes it to npm from release tags, then creates its
+# GitHub Release. The build and the publish are separate jobs, so the job that
+# holds the OIDC publish permission (id-token: write) never runs npm ci or any
+# dependency install script: it only uploads the tarball the build job produced.
+# The `js-` prefix separates this package's tags from the tags of the other
+# packages in this repository (Maven, #39, and NuGet, #46).
 
 on:
   push:
@@ -15,11 +18,10 @@ concurrency:
 
 permissions:
   contents: read
-  id-token: write # npm trusted publishing (OIDC) and provenance
 
 jobs:
-  publish:
-    name: Publish to npm
+  build:
+    name: Build the package
     runs-on: ubuntu-latest
     steps:
       - name: Check out the tag
@@ -68,6 +70,36 @@ jobs:
         working-directory: js
         run: npm run check:pack
 
+      # The tarball is built and checked here, in a job without id-token, so a
+      # compromised dependency or install script cannot reach the OIDC token the
+      # publish job exchanges for a publish token.
+      - name: Pack the tarball
+        working-directory: js
+        run: npm pack
+
+      - name: Upload the tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-tarball
+          path: js/*.tgz
+
+  publish:
+    name: Publish to npm
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) and provenance
+    # Required reviewers, when configured, must approve before this job runs;
+    # the settings live in the repository's environment configuration.
+    environment: npm
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
       # Trusted publishing needs npm 11.5.1 or later. Fail clearly, rather than
       # with an authentication error, if the runner's npm is older.
       - name: Check that npm supports trusted publishing
@@ -79,15 +111,21 @@ jobs:
             exit 1
           fi
 
+      - name: Download the tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: npm-tarball
+          path: tarball
+
       # Published through npm trusted publishing: npm exchanges this job's
       # OIDC token (the id-token permission above) for a short-lived publish
       # token, so no npm token is stored in the repository. npm attaches
       # provenance automatically. The trusted publisher is configured on
       # npmjs.com for this repository and this workflow file (see the
-      # "Publishing" section of js/README.md).
+      # "Publishing" section of js/README.md). This job runs no install script
+      # or dependency code: it uploads the tarball the build job produced.
       - name: Publish to npm
-        working-directory: js
-        run: npm publish
+        run: npm publish tarball/*.tgz
 
   github-release:
     name: Create the GitHub Release
