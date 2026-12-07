@@ -11,16 +11,17 @@ rationale.
 
 ## Status
 
-The bridge core works for JS → native calls: the page calls methods that the
-app registers in Swift, following [the protocol spec](../spec/protocol.md).
-Not yet available:
+The bridge works in both directions: the page calls methods that the app
+registers in Swift, and the app sends events and runs methods that the page
+registers, following [the protocol spec](../spec/protocol.md). Not yet
+available:
 
 - The bridge and its web view keep each other alive (a retain cycle through
   `WKUserContentController`), and there is no `detach()` yet
   ([#14](https://github.com/ProjectFlora/SlimBridge/issues/14)).
-- No public native → JS API (events and calls into the page)
-  ([#16](https://github.com/ProjectFlora/SlimBridge/issues/16)). Events that
-  the page sends to the native side are dropped, as events with no listener.
+- A native-side listener API for events the page sends (`on(event, listener)`
+  in Swift). Events that the page sends to the native side are dropped, as
+  events with no listener.
 
 ## Protocol versions
 
@@ -46,6 +47,11 @@ try bridge.setAllowedOrigins(.origins(["https://app.example"]), forModule: "devi
 let configuration = WKWebViewConfiguration()
 bridge.attach(to: configuration)          // before creating the web view
 let webView = WKWebView(frame: .zero, configuration: configuration)
+
+// The app talks to the page, too: fire a page event, and run a method the
+// page registered with `SlimBridge.bridge.handle` (once it is connected).
+try bridge.emit("page.changed", data: ["reason": "updated"])
+let state: JSONValue = try await bridge.call("app.state", timeout: .seconds(5))
 ```
 
 In the page:
@@ -83,6 +89,43 @@ them at document start.
   - Handlers run off the main actor.
   - `JSONValue` can be used as `P` or `R` to read or return JSON of any shape.
     It is passed and written as is, so its numbers keep their exact text.
+- `emit(_ event:data:)`: sends an event to the page, fire and forget. `data`
+  is a `JSONValue?`: `nil` omits the `data` member, `.null` sends an explicit
+  `null`. It throws `BridgeValidationError` for an invalid or reserved event
+  name, or for `data` that holds a number that is not valid JSON number text,
+  and a `BridgeError` with -32003 (`Message too large`) when the event
+  exceeds `maxMessageSize`. It returns when the event is queued or handed to
+  the transport, not when the page received it. Events made before the
+  page's handshake completes wait in the queue and go out, in order, right
+  after the hello result (see [How it works](#how-it-works)); a queued event
+  whose page goes away is dropped and reported to `onDiagnostic`
+  (`eventDropped`).
+- `call(_:params:timeout:)`: runs a method the page registered (with
+  `SlimBridge.bridge.handle` in the page) and returns its result, which may be
+  `null`. `params` is a `JSONValue?` (`nil` omits the `params` member); the
+  typed overloads take a `Codable` value and decode the page's result:
+  - `(params: JSONValue?, timeout:) -> JSONValue` (the base form),
+    `(params: P, timeout:) -> R` with `P: Encodable, R: Decodable`,
+    `(params: P) -> Void`, `(timeout:) -> R`, and `(timeout:) -> Void`.
+  - `timeout` is a `Duration?`: `nil` uses the 30 second default, `.zero`
+    disables the timeout. It runs from when the call was made, even while
+    the request is still queued.
+  - Calls made before the page's handshake completes wait in the queue and
+    are sent, in order, right after the hello result, so the connected page
+    answers them instead of -32004 (see [How it works](#how-it-works)).
+  - Cancelling the calling task ends the call with -32002 (`Cancelled`), the
+    Swift counterpart of the page's `AbortSignal`.
+  - It throws a `BridgeValidationError` before anything is sent for an
+    invalid or reserved method name, for `params` that are not a JSON object
+    or that cannot be encoded, and for a negative `timeout`; it throws one
+    with the coding path when the page's result does not decode into `R`,
+    like the handler side's -32602 answers with its `data.path`.
+  - It throws a `BridgeError` with the page's error object when the page
+    answers with one (for a method the page did not register, -32601
+    `Method not found: <method>`), with -32001 (`Timeout`) when the timeout
+    ends, with -32002 (`Cancelled`) when the calling task is cancelled, and
+    with -32004 (`Not connected`) when the page goes away or the request was
+    not delivered to it.
 - `unregister(_:)`: removes a handler. Later requests get -32601.
 - `setAllowedOrigins(_:forModule:)`: sets which origins may call a module's
   methods (see [Origins and frames](#origins-and-frames)). `.origins([...])`
@@ -142,6 +185,8 @@ its origin.
 
 ### Errors
 
+When the **page** calls the app, the page receives:
+
 | What happens | The page receives |
 |---|---|
 | The handler throws a `BridgeError` | That error object (`code`, `message`, `data`) as is |
@@ -153,9 +198,24 @@ its origin.
 | A request from a frame other than the main frame | -32000 `Origin not allowed: only the main frame may use the bridge` |
 | A request for a module whose allowlist does not include the main frame's origin, or that has no allowlist | -32000 `Origin not allowed: <origin>` (`null` for an opaque origin) |
 
+When the **app** calls the page, the `call` throws:
+
+| What happens | The call throws |
+|---|---|
+| The page answers with an error object | That `BridgeError` (`code`, `message`, `data`) as is (for a method the page did not register: -32601 `Method not found: <method>`) |
+| The `timeout` ends without a response | -32001 `Timeout` |
+| The calling task is cancelled | -32002 `Cancelled` |
+| The page goes away, or the request was not delivered to it | -32004 `Not connected` |
+| The request exceeds `maxMessageSize` | -32003 `Message too large` |
+| The name is invalid or reserved, `params` are not a JSON object or cannot be encoded, or the `timeout` is negative | A `BridgeValidationError`, before anything is sent |
+| The page's result does not decode into `R` | A `BridgeValidationError` with the coding path, like the handler's -32602 `data.path` |
+
 `BridgeError.message` and `data` reach the web content, so they must not
 contain secrets. Use codes outside -32768...-32000 for application errors
 (positive codes are recommended); `ErrorCode` lists the reserved ones.
+`BridgeValidationError` is a local validation failure of the caller's own
+inputs, like the `TypeError`s the `slimbridge` npm package throws; nothing
+reaches the page for it.
 
 ### How it works
 
@@ -164,12 +224,30 @@ contain secrets. Use codes outside -32768...-32000 for application errors
   world). A request is answered with the text of its response as the reply.
   Every other message gets no reply.
 - Native → JS: the adapter calls `window.__slimbridgeReceive(text)` with
-  `callAsyncJavaScript`, passing the message as an argument.
+  `WKWebView.callAsyncJavaScript` in the page content world of the main
+  frame, passing the message as an argument, never spliced into the script
+  source. WebKit runs these jobs in the order they are issued, which keeps
+  messages in order on the page.
+- The queue (spec §13.6): the bridge has one FIFO queue of calls and events
+  per page. Messages made while the page's handshake is incomplete wait in
+  it, and when the handshake completes the queue is flushed in order, right
+  after the hello result, so the page receives them once it is connected
+  instead of answering them with -32004. A message made while the queue is
+  being sent joins it, keeping its place.
+- The hello result, twice (spec §13.5): the hello result that completes the
+  page's handshake is the reply to the page's `postMessage` promise, and it
+  is also sent through the delivery channel, ahead of the queued messages.
+  The page's bridge ignores the duplicate once it is connected; the copy on
+  the delivery channel is what makes the queued messages reach the page only
+  after it is connected.
 - Pages: a script injected at document start, before the shim, posts to the
   `__slimbridgePage` handler. The adapter then starts the page's handshake
   state and sends `slimbridge.ready`. A page that posts to `__slimbridgePage`
   itself only resets its own handshake: its next requests get -32004 until
-  it sends a new hello.
+  it sends a new hello. When a new page starts, the old page's queued and
+  outstanding calls are rejected with -32004 (`Not connected`), its queued
+  events are dropped (reported as `eventDropped`), and its request-ID counter
+  starts over (spec §7).
 - Messages are parsed by a strict JSON parser that detects duplicate member
   names at any depth (spec §2), comparing names by their exact Unicode
   scalars as JavaScript does, and limits nesting to 512 levels (the minimum

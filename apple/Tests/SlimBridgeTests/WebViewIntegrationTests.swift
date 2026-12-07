@@ -36,6 +36,15 @@ final class WebViewIntegrationTests: XCTestCase {
     private static let html = "<!doctype html><html><head><title>SlimBridge</title></head><body></body></html>"
     private static let baseURL = URL(string: "https://example.com/")!
 
+    /// Quotes, line breaks, a tab, and non-ASCII text (Japanese and an emoji):
+    /// it must pass through the page unchanged.
+    private static let trickyText = "He said \"hi\", then\nthis line breaks\r\nhere, with a tab:\tthere, 日本語, and an emoji 🎉"
+
+    struct Greeting: Codable, Equatable, Sendable {
+        var text: String
+        var count: Int
+    }
+
     @MainActor
     private func makeBridge() throws -> Bridge {
         let bridge = Bridge()
@@ -107,6 +116,21 @@ final class WebViewIntegrationTests: XCTestCase {
         }
     }
 
+    /// Waits until the core's queue holds `count` messages (spec §13.6), or
+    /// fails: an explicit registration signal, so that a test can rely on a
+    /// call being queued instead of assuming it after a yield.
+    @MainActor
+    private func waitForQueued(_ bridge: Bridge, _ count: Int) async {
+        let clock = ContinuousClock()
+        let limit = clock.now.advanced(by: .seconds(5))
+        while bridge.core.queuedMessageCount != count {
+            guard clock.now < limit else {
+                return XCTFail("The queue holds \(bridge.core.queuedMessageCount) message(s); expected \(count)")
+            }
+            await Task.yield()
+        }
+    }
+
     /// Calls `method` from the page and returns the result, or the error
     /// object, as JSON text.
     @MainActor
@@ -146,6 +170,171 @@ final class WebViewIntegrationTests: XCTestCase {
 
         let version = try await evaluate("return JSON.stringify(SlimBridge.bridge.version)", in: webView)
         XCTAssertEqual(version, "1")
+    }
+
+    @MainActor
+    func testAnEventRoundTripsThroughThePage() async throws {
+        let bridge = try makeBridge()
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await load(webView)
+
+        // The page registers a listener for the event and keeps what it
+        // receives; the test reads it back through a JSON round trip.
+        try await evaluate("""
+            await SlimBridge.bridge.whenConnected();
+            SlimBridge.bridge.on('page.changed', (data) => {
+                window.pageEvents = (window.pageEvents ?? []).concat([data]);
+            });
+            return 'registered';
+            """, in: webView)
+
+        try bridge.emit("page.changed", data: ["text": .string(Self.trickyText), "count": 3])
+
+        let received = try await evaluate("""
+            for (let i = 0; i < 200 && window.pageEvents?.length !== 1; i++) {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+            }
+            return JSON.stringify(window.pageEvents);
+            """, in: webView)
+        XCTAssertEqual(try received.map { try JSONParser.parse($0) }, [["text": .string(Self.trickyText), "count": 3]])
+    }
+
+    @MainActor
+    func testACallRoundTripsThroughThePage() async throws {
+        let bridge = try makeBridge()
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await load(webView)
+
+        // The page registers methods for the calls; `SlimBridge.bridge.handle`
+        // stores them, so the requests find them when the handshake is done.
+        try await evaluate("""
+            await SlimBridge.bridge.whenConnected();
+            SlimBridge.bridge.handle('echo.value', (params) => params);
+            SlimBridge.bridge.handle('app.greeting', (params) => ({ text: params.text, count: params.count }));
+            return 'registered';
+            """, in: webView)
+
+        // The page returns the params unchanged, the tricky text included.
+        let echoed = try await bridge.call("echo.value", params: ["text": .string(Self.trickyText)])
+        XCTAssertEqual(echoed, ["text": .string(Self.trickyText)])
+
+        // A typed round trip: params encode to the page, the result decodes.
+        // The call is made in a task that is cancelled on cleanup and awaited
+        // with the shared `awaitSettled`: its timeout is disabled, so a
+        // regression that never settles it must fail the test within the test
+        // deadline instead of hanging the CI job.
+        let expected = Greeting(text: Self.trickyText, count: 3)
+        let greetingCall = Task { @MainActor in
+            // The annotation picks the `(P: Encodable, R: Decodable)` overload:
+            // inside the task, the result type is not inferred from outside.
+            let greeting: Greeting = try await bridge.call("app.greeting", params: expected, timeout: .zero)
+            return greeting
+        }
+        defer { greetingCall.cancel() }
+        let greeting: Greeting = try await awaitSettled(greetingCall, "the app.greeting call")
+        XCTAssertEqual(greeting, expected)
+    }
+
+    @MainActor
+    func testACallForAnUnregisteredPageMethodIsANotFound() async throws {
+        let bridge = try makeBridge()
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await load(webView)
+        try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: webView)
+
+        // The page registered no such method: it answers -32601, and the
+        // call throws the page's error object. The call is made in a task
+        // that is cancelled on cleanup and awaited with the shared
+        // `awaitSettled`: its timeout is disabled, so a regression that
+        // never settles it must fail the test within the test deadline
+        // instead of hanging the CI job.
+        let zoom = Task { @MainActor in
+            try await bridge.call("camera.zoom", params: nil, timeout: .zero)
+        }
+        defer { zoom.cancel() }
+        do {
+            _ = try await awaitSettled(zoom, "the not-found call")
+            XCTFail("The page should have answered Method not found")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error, BridgeError(code: ErrorCode.methodNotFound, message: "Method not found: camera.zoom"))
+        }
+    }
+
+    /// Holds the page's first hello behind `window.__releaseHello()`, so that
+    /// a call made right after the page starts is still made while the page's
+    /// handshake is incomplete, and the test controls when the hello is
+    /// released instead of racing a timer.
+    private static let heldHelloSource = """
+        (() => {
+          const channel = window.webkit.messageHandlers['slimbridge'];
+          if (!channel) return;
+          const post = channel.postMessage.bind(channel);
+          window.__heldHello = null;
+          channel.postMessage = (message) => {
+            if (typeof message === 'string' && message.indexOf('slimbridge.hello') !== -1) {
+              window.__heldHello = message;
+            } else {
+              post(message);
+            }
+          };
+          window.__releaseHello = () => {
+            const message = window.__heldHello;
+            if (message === null) return;
+            window.__heldHello = null;
+            post(message);
+          };
+          window.__patched = channel.postMessage !== post;
+        })();
+        """
+
+    private static let handshakePage = """
+        <!doctype html><html><head><title>SlimBridge</title></head><body><script>
+        SlimBridge.bridge.handle('math.add', (params) => params.a + params.b);
+        </script></body></html>
+        """
+
+    @MainActor
+    func testACallMadeBeforeTheHandshakeWaitsForIt() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.addUserScript(
+            WKUserScript(source: Self.heldHelloSource, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        let bridge = try makeBridge()
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await navigate(webView) { $0.loadHTMLString(Self.handshakePage, baseURL: Self.baseURL) }
+
+        // The patch took effect, and the hello it holds has not been posted.
+        let patched = try await evaluate("return String(window.__patched);", in: webView)
+        XCTAssertEqual(patched, "true")
+        let state = try await evaluate("return SlimBridge.bridge.state;", in: webView)
+        XCTAssertEqual(state, "connecting")
+
+        // The call is made before the page's handshake completes: it waits in
+        // the queue, and is sent in order right after the hello result, so
+        // that the connected page answers it instead of -32004.
+        let params: JSONValue = ["a": 1, "b": 2]
+        let call = Task { @MainActor in
+            // `as JSONValue` picks the `JSONValue` overload: the void and
+            // typed overloads also take `params`.
+            try await bridge.call("math.add", params: params, timeout: .seconds(10)) as JSONValue
+        }
+        XCTAssertFalse(bridge.core.isHandshakeComplete)
+        // The call is observed queued before the held hello is released, so
+        // the test exercises the queued path instead of racing a timer: the
+        // page's handshake cannot complete until the test releases the hello.
+        await waitForQueued(bridge, 1)
+        _ = try await evaluate("window.__releaseHello(); return 'released';", in: webView)
+
+        let result = try await call.value
+        XCTAssertEqual(result, .number("3"))
+        let connected = try await evaluate("return SlimBridge.bridge.state;", in: webView)
+        XCTAssertEqual(connected, "connected")
     }
 
     @MainActor
@@ -287,6 +476,39 @@ final class WebViewIntegrationTests: XCTestCase {
         let fromBlob = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
         XCTAssertEqual(fromBlob, ["error": ["code": -32000, "message": "Origin not allowed: slimbridge-test://app:0"]])
         withExtendedLifetime(handler) {}
+    }
+
+    @MainActor
+    func testACallFailsWithNotConnectedWhenThePageLosesItsReceiver() async throws {
+        let bridge = try makeBridge()
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await load(webView)
+        try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: webView)
+
+        // The connected page deletes its own receive function.
+        let deleted = try await evaluate("delete globalThis.__slimbridgeReceive; return 'deleted';", in: webView)
+        XCTAssertEqual(deleted, "deleted")
+
+        // The request is not delivered, so the call fails with Not connected
+        // (-32004) instead of waiting for its timeout, or forever with
+        // `.zero`. The call is made in a task that is cancelled on cleanup
+        // and awaited with the shared `awaitSettled`: if the shim regressed
+        // to treating a missing receiver as a successful delivery, no response
+        // would arrive and the `.zero` call would never settle on its own, so
+        // the bound fails the test within the test deadline instead of hanging
+        // the CI job.
+        let call = Task { @MainActor in
+            try await bridge.call("math.add", params: ["a": 1, "b": 2], timeout: .zero)
+        }
+        defer { call.cancel() }
+        do {
+            _ = try await awaitSettled(call, "the not-connected call")
+            XCTFail("The call should have failed with Not connected")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.notConnected)
+        }
     }
 
     @MainActor
