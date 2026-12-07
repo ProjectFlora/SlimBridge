@@ -330,7 +330,16 @@ public final class Bridge {
         install(into: webView.configuration.userContentController)
         // The core starts with a new page's state, so the loaded page only
         // needs the shim and the ready signal. Resetting here instead could
-        // undo a handshake that the shim completed in the meantime.
+        // undo a handshake that the shim completed in the meantime. The page
+        // script gives the loaded page a token without a reset (`attach`),
+        // so that the page gets its own state back when WebKit restores it
+        // from the back/forward cache later.
+        webView.evaluateJavaScript(Shim.pageScript(firstKind: .attach) + "\n;true", in: nil, in: .page) { [weak self] result in
+            guard case .failure(let error) = result else { return }
+            MainActor.assumeIsolated {
+                self?.core.report(.deliveryError, "Could not inject the page script into the loaded page", error)
+            }
+        }
         guard options.injectsShim else {
             sendReady()
             return
@@ -418,7 +427,9 @@ public final class Bridge {
                 explicitZeroPort: explicitZeroPort))
     }
 
-    /// Handles the page-start message: a new page begins.
+    /// Handles a message of the page script (``Shim/pageScript(firstKind:)``):
+    /// a new page begins, a page is restored from the back/forward cache, or
+    /// the page loaded before the bridge attached gets its token.
     fileprivate func pageStart(_ message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame else {
             core.report(.notMainFrame, "Ignored a page-start message from a frame other than the main frame")
@@ -427,13 +438,32 @@ public final class Bridge {
         if let view = message.webView {
             webView = view
         }
-        pageStarted()
-    }
-
-    /// Resets the page's handshake and sends `slimbridge.ready` (spec §13.4).
-    private func pageStarted() {
-        core.resetPage()
-        sendReady()
+        guard let body = message.body as? [String: Any],
+              let kind = (body["kind"] as? String).flatMap(Shim.PageMessageKind.init(rawValue:)),
+              let token = body["page"] as? String, !token.isEmpty else {
+            // Not a message of the page script: start a new page without a
+            // token, as for any page start.
+            core.report(.invalidMessage, "A page-start message has no valid kind and page token")
+            core.startPage(token: nil)
+            sendReady()
+            return
+        }
+        switch kind {
+        case .start:
+            // Resets the page's handshake and sends `slimbridge.ready` (spec §13.4).
+            core.startPage(token: token)
+            sendReady()
+        case .restore:
+            // The restored page is connected again with its own state. The
+            // ready signal is ignored while it is connected (spec §13.5), and
+            // makes it send a new hello if it left before connecting.
+            if !core.restorePage(token: token) {
+                core.report(.invalidMessage, "A page was restored whose handshake state is not known; it starts a new one")
+            }
+            sendReady()
+        case .attach:
+            core.adoptPage(token: token)
+        }
     }
 
     private func sendReady() {

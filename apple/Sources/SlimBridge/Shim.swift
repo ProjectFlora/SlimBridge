@@ -27,14 +27,53 @@ enum Shim {
         return text
     }()
 
-    /// Tells the native side that a new page started, before the shim runs.
+    /// The kinds of page-start messages (`kind` in the message body).
+    enum PageMessageKind: String {
+        /// A new page started (document start).
+        case start
+        /// WebKit restored the page from its back/forward cache.
+        case restore
+        /// The page was already loaded when the bridge attached to its web
+        /// view: it gets a token, and its state is kept.
+        case attach
+    }
+
+    /// The page-start script, which posts `{ kind, page }` to the
+    /// `__slimbridgePage` handler. `kind` is `firstKind` at once, then
+    /// `restore` each time WebKit restores the page from its back/forward
+    /// cache; `page` is a random token made once for the page.
     ///
-    /// Each page posts this first, and WebKit delivers a frame's script
+    /// Each page posts `start` first, and WebKit delivers a frame's script
     /// messages in the order they were posted, so the native side resets the
-    /// page's handshake state before it receives the page's hello.
-    static let pageStartSource = """
-        window.webkit.messageHandlers.\(pageStartName).postMessage(null);
+    /// page's handshake state before it receives the page's hello. User
+    /// scripts do not run again when a page is restored from the back/forward
+    /// cache, but the `pageshow` listener lives in the page and survives with
+    /// it, so the native side can switch back to the restored page's own
+    /// handshake state (spec §13.4). An event the page dispatches itself is
+    /// not trusted and is ignored.
+    ///
+    /// The script runs once per page: the `attach` script, evaluated in a
+    /// page that a navigation replaced in the meantime, does nothing in a
+    /// page whose page-start script already ran, so the page has one token.
+    static func pageScript(firstKind: PageMessageKind) -> String {
         """
+        (() => {
+          const marker = Symbol.for('\(pageStartName)');
+          if (Object.hasOwn(window, marker)) return;
+          Object.defineProperty(window, marker, { value: true });
+          const handler = window.webkit.messageHandlers.\(pageStartName);
+          const bytes = crypto.getRandomValues(new Uint8Array(16));
+          const page = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+          handler.postMessage({ kind: '\(firstKind.rawValue)', page });
+          window.addEventListener('pageshow', (event) => {
+            if (event.persisted && event.isTrusted) handler.postMessage({ kind: '\(PageMessageKind.restore.rawValue)', page });
+          });
+        })();
+        """
+    }
+
+    /// The page-start script that runs at document start in every page.
+    static let pageStartSource = pageScript(firstKind: .start)
 
     /// The user scripts for each page, in injection order: the page-start
     /// script, then the shim. Both run at document start, in the main frame
