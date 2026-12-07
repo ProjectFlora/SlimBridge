@@ -566,7 +566,7 @@ final class WebViewIntegrationTests: XCTestCase {
 
     /// Loads page A (unless `loadsA` is false: A is already the loaded
     /// document), then page B, then goes back, and fails unless WebKit
-    /// restored A from its back/forward cache (`loadHTMLString` pages are not
+    /// restored the same A document from its back/forward cache (`loadHTMLString` pages are not
     /// kept there, so these tests use the `slimbridge-test` scheme).
     @MainActor
     private func visitAndGoBack(
@@ -582,11 +582,14 @@ final class WebViewIntegrationTests: XCTestCase {
             "await SlimBridge.bridge.whenConnected(); return SlimBridge.bridge.state", in: webView)
         XCTAssertEqual(connected, "connected")
         try await whileOnA()
+        // Set on the live document, not by the fixture: a reload of A would
+        // reset it to the fixture's value.
+        _ = try await evaluate("window.__restoredMarker = 'before-back'; return null", in: webView)
         try await navigate(webView) { $0.load(URLRequest(url: Self.pageB)) }
         try await whileOnB(webView)
         try await navigate(webView) { $0.goBack() }
         let marker = try await evaluate("return String(window.__restoredMarker)", in: webView)
-        XCTAssertEqual(marker, "kept", "WebKit did not restore page A from the back/forward cache")
+        XCTAssertEqual(marker, "before-back", "WebKit did not restore page A from the back/forward cache")
     }
 
     /// Calls the page's `page.echo` from the native side, in a task that is
