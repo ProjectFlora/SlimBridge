@@ -25,7 +25,17 @@ import WebKit
 ///
 /// One bridge serves one web view. It injects the JS shim (unless
 /// ``Options/injectsShim`` is `false`), runs the handshake in every page, and
-/// answers the page's requests.
+/// answers the page's requests. ``detach()`` ends that: it removes the
+/// bridge's script message handlers, and a detached bridge cannot be
+/// re-attached.
+///
+/// Keep a strong reference to the bridge for as long as the web view uses it,
+/// for example in a property next to the web view. WebKit holds the bridge
+/// only weakly: a bridge that is released stops answering, and the page's
+/// bridge never connects. A released bridge also leaves both handler names
+/// registered, so call ``detach()`` before releasing it when its
+/// configuration will be reused; otherwise attaching the next bridge to that
+/// configuration raises an exception in WebKit.
 ///
 /// Access is denied by default: a module (the first segment of a method name)
 /// is callable only from the origins on its allowlist
@@ -41,6 +51,8 @@ public final class Bridge {
         public var maxMessageSize: Int
         /// Whether to inject the JS shim into each page. Set it to `false`
         /// for pages that bundle the `slimbridge` npm package themselves.
+        /// A reused configuration keeps the shim once injected: a later
+        /// bridge with `injectsShim: false` does not remove it.
         public var injectsShim: Bool
         /// Receives protocol problems, such as a malformed message or a
         /// handler that threw. Nothing reported here reaches the page.
@@ -66,7 +78,9 @@ public final class Bridge {
     let core: BridgeCore
     private let options: Options
     private var isAttached = false
+    private var isDetached = false
     private weak var webView: WKWebView?
+    private weak var controller: WKUserContentController?
 
     /// Creates a bridge. Attach it to a configuration or a web view with
     /// `attach(to:)`.
@@ -229,7 +243,8 @@ public final class Bridge {
     ///   negative. A ``BridgeError`` with the page's error object, with
     ///   -32001 (Timeout) when the timeout ends, -32002 (Cancelled) when the
     ///   calling task is cancelled, and -32004 (Not connected) when the page
-    ///   goes away or the request was not delivered (spec §9.3, §13.6).
+    ///   goes away, the request was not delivered (spec §9.3, §13.6), or the
+    ///   bridge is detached (``detach()``).
     public func call(
         _ method: String, params: JSONValue? = nil, timeout: Duration? = nil
     ) async throws -> JSONValue {
@@ -315,6 +330,9 @@ public final class Bridge {
     /// Attaches the bridge to a configuration, before a web view is created
     /// with it. Every page of that web view gets the bridge.
     ///
+    /// The configuration holds the bridge only weakly: keep a strong
+    /// reference to the bridge for as long as the web view uses it.
+    ///
     /// - Precondition: the bridge is not attached yet.
     public func attach(to configuration: WKWebViewConfiguration) {
         install(into: configuration.userContentController)
@@ -323,6 +341,13 @@ public final class Bridge {
     /// Attaches the bridge to a web view that already exists. The page that
     /// is already loaded gets the shim and the ready signal now; later pages
     /// get them at document start.
+    ///
+    /// The web view holds the bridge only weakly: keep a strong reference to
+    /// the bridge for as long as the web view uses it.
+    ///
+    /// To replace a detached bridge, attach the new one and then load a page.
+    /// A page that was connected to the detached bridge stays connected to it
+    /// on the JS side and does not connect to the new one.
     ///
     /// - Precondition: the bridge is not attached yet.
     public func attach(to webView: WKWebView) {
@@ -351,12 +376,20 @@ public final class Bridge {
     private func install(into controller: WKUserContentController) {
         precondition(!isAttached, "SlimBridge: a Bridge can be attached only once")
         isAttached = true
-        // The handlers keep the bridge alive for as long as the controller
-        // exists (a retain cycle until #14 adds a weak proxy).
+        self.controller = controller
+        // The handlers hold the bridge weakly: a user content controller that
+        // outlives the bridge does not keep it alive.
         controller.addScriptMessageHandler(MessageHandler(bridge: self), contentWorld: .page, name: Shim.channelName)
         controller.add(PageStartHandler(bridge: self), contentWorld: .page, name: Shim.pageStartName)
+        // A reused configuration keeps each script once: WebKit refuses a
+        // second handler with the same name, so a configuration is reused
+        // only after the first bridge detaches, and its scripts stay
+        // registered. Skip a script whose source is already registered.
+        let registered = Set(controller.userScripts.map(\.source))
         for script in Shim.userScripts(injectsShim: options.injectsShim) {
-            controller.addUserScript(script)
+            if !registered.contains(script.source) {
+                controller.addUserScript(script)
+            }
         }
         installDelivery()
     }
@@ -396,11 +429,47 @@ public final class Bridge {
         }
     }
 
+    /// Detaches the bridge: removes its script message handlers, so the page's
+    /// bridge can no longer reach the native side.
+    ///
+    /// The two named handlers (`slimbridge` and `__slimbridgePage`) are removed
+    /// from the page content world. The bridge's user scripts stay registered:
+    /// WebKit has no per-script removal, and removing all user scripts would
+    /// also remove the app's own. They are inert instead — the page-start
+    /// script no-ops when its handler is gone, and a later page's shim finds
+    /// no transport and becomes an unavailable bridge. The app's own handlers
+    /// and scripts on the same controller are untouched.
+    ///
+    /// Nothing is sent to the page after a detach. Calls into the page that
+    /// are queued or waiting for a response fail with -32004 (Not connected),
+    /// and queued events are dropped (reported as `eventDropped`). Later
+    /// calls fail with -32004 and later events are dropped without a
+    /// diagnostic. A request from the page whose handler is still running
+    /// when the bridge detaches gets no reply; the page's bridge treats it as
+    /// unanswered.
+    ///
+    /// A detached bridge cannot be re-attached: `attach(to:)` trips its
+    /// precondition. Calling `detach()` twice is a no-op. A new bridge
+    /// attached to the same web view or configuration reaches only the pages
+    /// loaded after it attaches: the page that was connected to the detached
+    /// bridge does not reconnect, so load a page after attaching the new one.
+    ///
+    /// - Precondition: the bridge is attached.
+    public func detach() {
+        precondition(isAttached, "SlimBridge: detach() requires an attached bridge")
+        guard !isDetached else { return }
+        isDetached = true
+        controller?.removeScriptMessageHandler(forName: Shim.channelName, contentWorld: .page)
+        controller?.removeScriptMessageHandler(forName: Shim.pageStartName, contentWorld: .page)
+        core.detach()
+    }
+
     // MARK: - Messages
 
     /// Handles a message the page posted to the `slimbridge` handler, and
     /// returns the reply for it, if any.
     fileprivate func receive(_ message: WKScriptMessage) async -> String? {
+        guard !isDetached else { return nil }
         if webView == nil, let view = message.webView {
             webView = view
         }
@@ -410,16 +479,23 @@ public final class Bridge {
         // explicit `:0`, which WebKit treats as another origin. The frame's
         // URL tells them apart; an explicit `:0` matches no allowlist entry.
         let explicitZeroPort = origin.port == 0 && WebOrigin.hasExplicitZeroPort(frame.request.url)
-        return await core.receive(
+        let reply = await core.receive(
             message.body,
             isMainFrame: frame.isMainFrame,
             origin: WebOrigin(
                 scheme: origin.`protocol`, host: origin.host, port: origin.port,
                 explicitZeroPort: explicitZeroPort))
+        // A handler can finish after a detach, for a request WebKit accepted
+        // before it. Its reply would still reach the page through WebKit's
+        // reply callback, so drop it: nothing reaches the page after a
+        // detach. The page's bridge treats it as an unanswered request.
+        guard !isDetached else { return nil }
+        return reply
     }
 
     /// Handles the page-start message: a new page begins.
     fileprivate func pageStart(_ message: WKScriptMessage) {
+        guard !isDetached else { return }
         guard message.frameInfo.isMainFrame else {
             core.report(.notMainFrame, "Ignored a page-start message from a frame other than the main frame")
             return
@@ -599,9 +675,15 @@ struct ResultEncodingError: Error {
 }
 
 /// Receives the page's messages on the `slimbridge` channel and replies.
+///
+/// Holds the bridge weakly, so that a user content controller (or the
+/// configuration that owns one) that outlives the bridge does not keep it
+/// alive. When the bridge is already released, a request gets no reply, which
+/// the page's bridge treats as an unanswered request; nothing more is
+/// possible, because a diagnostic would need the very bridge that is gone.
 @MainActor
 private final class MessageHandler: NSObject, @preconcurrency WKScriptMessageHandlerWithReply {
-    let bridge: Bridge
+    weak var bridge: Bridge?
 
     init(bridge: Bridge) {
         self.bridge = bridge
@@ -614,22 +696,27 @@ private final class MessageHandler: NSObject, @preconcurrency WKScriptMessageHan
         // Never an error message: a WebKit error string is not a spec error
         // object. A request is answered with its response text; anything
         // else with `nil`, which the page's bridge treats as no reply.
+        guard let bridge else { return (nil, nil) }
         let reply = await bridge.receive(message)
         return (reply, nil)
     }
 }
 
 /// Receives the page-start message that each page posts before the shim runs.
+///
+/// Holds the bridge weakly, so that a user content controller (or the
+/// configuration that owns one) that outlives the bridge does not keep it
+/// alive. When the bridge is already released, the message is ignored.
 @MainActor
 private final class PageStartHandler: NSObject, @preconcurrency WKScriptMessageHandler {
-    let bridge: Bridge
+    weak var bridge: Bridge?
 
     init(bridge: Bridge) {
         self.bridge = bridge
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        bridge.pageStart(message)
+        bridge?.pageStart(message)
     }
 }
 

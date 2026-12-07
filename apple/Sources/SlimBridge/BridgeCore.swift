@@ -133,6 +133,9 @@ final class BridgeCore {
     /// are checked against this, so an old page's callbacks settle nothing
     /// on the new page.
     private var pageGeneration = 0
+    /// Whether the bridge was detached (`Bridge.detach()`): nothing is sent
+    /// to the page any more.
+    private(set) var isDetached = false
 
     init(
         maxMessageSize: Int,
@@ -204,7 +207,27 @@ final class BridgeCore {
     /// calls are rejected with Not connected (-32004), its queued events are
     /// dropped, and its request ID counter starts over (spec §7, §13.6).
     func resetPage() {
-        let gone = BridgeError(code: ErrorCode.notConnected, message: "Not connected: the page went away")
+        resetPage(reason: "the page went away")
+    }
+
+    /// Detaches the core (`Bridge.detach()`): nothing is sent to the page any
+    /// more.
+    ///
+    /// The current page's queued and outstanding calls are rejected with Not
+    /// connected (-32004), as when the page goes away, since their responses
+    /// can no longer arrive; its queued events are dropped and reported.
+    /// Later calls fail with -32004 and later events are dropped silently:
+    /// an intentional detach is not a protocol problem. A second detach is a
+    /// no-op.
+    func detach() {
+        guard !isDetached else { return }
+        isDetached = true
+        deliver = nil
+        resetPage(reason: "the bridge was detached")
+    }
+
+    private func resetPage(reason: String) {
+        let gone = BridgeError(code: ErrorCode.notConnected, message: "Not connected: \(reason)")
         // A new page is a new generation, and the new state is in place
         // before the old one is settled and reported: a diagnostic callback
         // that makes a call or an event while the report runs belongs to the
@@ -221,7 +244,7 @@ final class BridgeCore {
             case .call(_, let pending):
                 settle(pending, with: .failure(gone))
             case .event(let name, _):
-                report(.eventDropped, "Dropped the event \(name): the page went away")
+                report(.eventDropped, "Dropped the event \(name): \(reason)")
             }
         }
     }
@@ -247,6 +270,12 @@ final class BridgeCore {
     ///   page goes away or the request was not delivered. Cancelling the
     ///   calling task fails the call with -32002 (Cancelled) (spec §9.3).
     func call(_ method: String, params: JSONValue?, timeout: Duration?) async throws -> JSONValue {
+        // A detached bridge sends nothing, so a request could never be
+        // answered: fail it now instead of queuing it for a handshake that
+        // cannot come.
+        guard !isDetached else {
+            throw BridgeError(code: ErrorCode.notConnected, message: "Not connected: the bridge was detached")
+        }
         // The ID and the size check happen when the call is made, before the
         // request is queued (spec §7, §10.1).
         page.nextRequestNumber += 1
@@ -330,6 +359,9 @@ final class BridgeCore {
     /// - Throws: a ``BridgeError`` with -32003 (Message too large) when the
     ///   event exceeds the size limit (spec §10.1).
     func emit(_ event: String, data: JSONValue?) throws {
+        // A detached bridge sends nothing; an intentional detach is not a
+        // protocol problem, so the event is dropped without a diagnostic.
+        guard !isDetached else { return }
         let text = ProtocolRules.event(event, data: data)
         guard text.utf8.count <= maxMessageSize else {
             report(.eventTooLarge, "Did not send the event \(event): it is \(text.utf8.count) bytes; the limit is \(maxMessageSize)")
