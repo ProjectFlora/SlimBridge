@@ -16,9 +16,6 @@ registers in Swift, and the app sends events and runs methods that the page
 registers, following [the protocol spec](../spec/protocol.md). Not yet
 available:
 
-- The bridge and its web view keep each other alive (a retain cycle through
-  `WKUserContentController`), and there is no `detach()` yet
-  ([#14](https://github.com/ProjectFlora/SlimBridge/issues/14)).
 - A native-side listener API for events the page sends (`on(event, listener)`
   in Swift). Events that the page sends to the native side are dropped, as
   events with no listener.
@@ -64,6 +61,32 @@ const sum = await SlimBridge.bridge.call('math.add', { a: 1, b: 2 }); // 3
 already loaded gets the shim and the ready signal at once, and later pages get
 them at document start.
 
+Keep a strong reference to the bridge for as long as the web view uses it.
+WebKit holds the bridge only weakly, so a bridge that is local to a setup
+function is released when the function returns, and the page's bridge never
+connects. Store it next to the web view instead:
+
+```swift
+@MainActor
+final class BrowserController {
+    let bridge = Bridge()   // keeps the bridge alive while the web view uses it
+    let webView: WKWebView
+
+    init() throws {
+        try bridge.register("math.add") { (p: AddParams) async throws -> Int in p.a + p.b }
+        try bridge.setAllowedOrigins(.origins(["https://app.example"]), forModule: "math")
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        webView = WKWebView(frame: .zero, configuration: configuration)
+    }
+}
+```
+
+A released bridge leaves its handler names registered on the configuration.
+If the configuration will be reused, call `detach()` before releasing the
+bridge; otherwise attaching the next bridge to it raises an exception in
+WebKit.
+
 ### API
 
 - `Bridge(options:)`, on the main actor. One bridge serves one web view, and
@@ -72,6 +95,8 @@ them at document start.
     default). Use the same limit on the page's bridge.
   - `injectsShim`: `true` (the default) injects the JS shim into every page.
     Set it to `false` for pages that bundle the `slimbridge` npm package.
+    A reused configuration keeps the shim once injected: a later bridge with
+    `injectsShim: false` does not remove it.
   - `onDiagnostic`: receives protocol problems (`Diagnostic`, with a `kind`,
     a `message`, and the underlying `error`). Nothing reported there reaches
     the page.
@@ -136,7 +161,23 @@ them at document start.
   (`invalidOrigin`); the allowlist does not change then.
 - `removeAllowedOrigins(forModule:)`: removes a module's allowlist, so that
   no origin may call it.
-- `attach(to:)`: a `WKWebViewConfiguration` or a `WKWebView`.
+- `attach(to:)`: a `WKWebViewConfiguration` or a `WKWebView`. Keep a strong
+  reference to the bridge while the web view uses it: WebKit holds it only
+  weakly.
+- `detach()`: removes the bridge's script message handlers (`slimbridge` and
+  `__slimbridgePage`) from the page content world, so the page's bridge can no
+  longer reach the native side. The bridge's user scripts stay registered but
+  inert: the page-start script no-ops when its handler is gone, and a later
+  page's shim finds no transport and becomes an unavailable bridge. The app's
+  own handlers and scripts on the same controller are untouched. Nothing is
+  sent to the page after a detach: queued and outstanding `call`s fail with
+  -32004 (`Not connected`) and queued events are dropped (reported as
+  `eventDropped`); later `call`s fail with -32004 and later `emit`s are
+  dropped without a diagnostic. A page request whose handler is still running
+  when the bridge detaches gets no reply. A detached bridge cannot be
+  re-attached; calling `detach()` twice is a no-op. A new bridge attached to
+  the same web view reaches only pages loaded after it attaches: the page that was connected to the detached bridge does not
+  reconnect, so load a page after attaching the new bridge.
 
 ### Origins and frames
 
@@ -258,6 +299,12 @@ reaches the page for it.
   already uses, without a new hello (spec §13.4), and its request IDs
   continue. A page that was already loaded when the bridge attached to its
   web view gets a token too.
+- Lifecycle: the script message handlers hold the bridge weakly, so a
+  configuration that outlives the bridge does not keep it alive; the app
+  keeps the bridge alive (see [Usage](#usage)). `detach()` removes the
+  bridge's two named handlers; the bridge's user scripts stay registered but
+  inert (see [the API](#api)). A bridge released without `detach()` leaves
+  both names registered.
 - Messages are parsed by a strict JSON parser that detects duplicate member
   names at any depth (spec §2), comparing names by their exact Unicode
   scalars as JavaScript does, and limits nesting to 512 levels (the minimum

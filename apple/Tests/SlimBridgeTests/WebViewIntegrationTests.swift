@@ -713,6 +713,200 @@ final class WebViewIntegrationTests: XCTestCase {
         XCTAssertEqual(echoed, "attached")
     }
 
+    /// A stand-in for a view controller that owns a bridge: it holds the
+    /// bridge and the web view, and registers a handler whose closure
+    /// captures the owner, the way app code often does.
+    @MainActor
+    private final class BridgeOwner {
+        let bridge: Bridge
+        let webView: WKWebView
+        var calls = 0
+
+        init(bridge: Bridge, webView: WKWebView) throws {
+            self.bridge = bridge
+            self.webView = webView
+            // A weak capture: the helper also holds the bridge strongly, so a
+            // strong one would form a cycle that no web view retention could
+            // be blamed for (and that the weak proxy cannot break).
+            try bridge.register("app.tick") { [weak self] () async throws -> Int in
+                guard let self else { return 0 }
+                await MainActor.run { self.calls += 1 }
+                return await MainActor.run { self.calls }
+            }
+        }
+    }
+
+    @MainActor
+    func testTheBridgeAndItsOwnerAreDeallocatedAfterTheWebViewIsReleased() async throws {
+        // The configuration is kept alive here, as an app that reuses a
+        // configuration keeps it. It must not be enough to keep the bridge,
+        // its owner, and the web view alive.
+        let configuration = WKWebViewConfiguration()
+        weak var weakOwner: BridgeOwner?
+        weak var weakBridge: Bridge?
+        weak var weakWebView: WKWebView?
+
+        do {
+            let bridge = try makeBridge()
+            bridge.attach(to: configuration)
+            let webView = WKWebView(frame: .zero, configuration: configuration)
+            let owner = try BridgeOwner(bridge: bridge, webView: webView)
+            weakOwner = owner
+            weakBridge = bridge
+            weakWebView = webView
+
+            try await load(webView)
+            let added = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
+            XCTAssertEqual(added, ["result": 3])
+            let ticked = try await callFromPage("app.tick", in: webView)
+            XCTAssertEqual(ticked, ["result": 1])
+        }
+        // The owner, the bridge, and the web view are all released here.
+
+        // WebKit tears the web view down asynchronously; give it time.
+        for _ in 0..<500 where weakOwner != nil || weakBridge != nil || weakWebView != nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertNil(weakOwner)
+        XCTAssertNil(weakBridge)
+        XCTAssertNil(weakWebView)
+    }
+
+    @MainActor
+    func testDetachRemovesTheHandlers() async throws {
+        // detach() removes the two named handlers. WebKit has no native API to
+        // enumerate the registered handlers, so the page content world is
+        // asked for each name. The removal is also asserted behaviorally: a
+        // page loaded after the detach finds no handler, its page-start
+        // script no-ops, and its shim becomes an unavailable bridge whose
+        // calls are refused.
+        let handlerTypes = """
+            return [typeof window.webkit?.messageHandlers?.slimbridge,
+                    typeof window.webkit?.messageHandlers?.__slimbridgePage].join(",")
+            """
+        let bridge = try makeBridge()
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await load(webView)
+        let added = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
+        XCTAssertEqual(added, ["result": 3])
+        let attachedTypes = try await evaluate(handlerTypes, in: webView)
+        XCTAssertEqual(attachedTypes, "object,object")
+
+        bridge.detach()
+
+        try await load(webView)
+        let detachedTypes = try await evaluate(handlerTypes, in: webView)
+        XCTAssertEqual(detachedTypes, "undefined,undefined")
+        let state = try await evaluate("return SlimBridge.bridge.state", in: webView)
+        XCTAssertEqual(state, "unavailable")
+        let refused = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
+        XCTAssertEqual(refused, ["error": ["code": -32004, "message": "Not connected: no platform transport was found, so no native side can answer"]])
+    }
+
+    /// Holds a handler until the test opens it, and tells the test when the
+    /// handler has started.
+    private actor HandlerGate {
+        private(set) var hasEntered = false
+        private var isOpen = false
+        private var waiter: CheckedContinuation<Void, Never>?
+
+        func enterAndWait() async {
+            hasEntered = true
+            guard !isOpen else { return }
+            await withCheckedContinuation { waiter = $0 }
+        }
+
+        func open() {
+            isOpen = true
+            waiter?.resume()
+            waiter = nil
+        }
+    }
+
+    @MainActor
+    func testAReplyThatFinishesAfterADetachDoesNotReachThePage() async throws {
+        // WebKit accepted the request before the detach, so its reply
+        // callback is still live: the bridge must drop the reply itself. The
+        // test posts the request to the handler directly and awaits WebKit's
+        // raw reply, so it observes the reply itself instead of racing the
+        // page bridge's timeout. A 10-second deadline in the page bounds the
+        // wait.
+        let gate = HandlerGate()
+        let bridge = try makeBridge()
+        try bridge.register("app.slow") { () async throws -> Int in
+            await gate.enterAndWait()
+            return 7
+        }
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await load(webView)
+
+        /// Posts `request` to the `slimbridge` handler and keeps WebKit's raw
+        /// reply (`null` for no reply) in `window[slot]`.
+        func post(_ request: String, into slot: String) async throws {
+            _ = try await evaluate("""
+                const deadline = new Promise((resolve) => setTimeout(() => resolve("deadline"), 10000));
+                const reply = window.webkit.messageHandlers.slimbridge.postMessage(\(JSONValue.quoted(request))).then(
+                    (r) => JSON.stringify({ reply: r ?? null }),
+                    (e) => JSON.stringify({ rejected: String(e) }));
+                window[\(JSONValue.quoted(slot))] = Promise.race([reply, deadline]);
+                return "posted";
+                """, in: webView)
+        }
+
+        // The raw channel answers a request that finishes before any detach.
+        try await post(#"{"id":"js-raw-1","method":"math.add","params":{"a":1,"b":2}}"#, into: "__added")
+        let added = try await evaluate("return await window.__added", in: webView)
+        XCTAssertEqual(added, #"{"reply":"{\"id\":\"js-raw-1\",\"result\":3}"}"#)
+
+        try await post(#"{"id":"js-raw-2","method":"app.slow"}"#, into: "__slow")
+        let clock = ContinuousClock()
+        let limit = clock.now.advanced(by: .seconds(5))
+        while !(await gate.hasEntered) {
+            guard clock.now < limit else {
+                await gate.open()
+                return XCTFail("The app.slow handler never started")
+            }
+            await Task.yield()
+        }
+
+        bridge.detach()
+        await gate.open()
+
+        // WebKit's reply for the request arrives, and it carries no response.
+        let slow = try await evaluate("return await window.__slow", in: webView)
+        XCTAssertEqual(slow, #"{"reply":null}"#)
+    }
+
+    @MainActor
+    func testAReplacementBridgeServesPagesLoadedAfterItAttaches() async throws {
+        // A page connected to a detached bridge does not reconnect to a new
+        // one (documented on detach()); the next page it loads does.
+        let first = try makeBridge()
+        let configuration = WKWebViewConfiguration()
+        first.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        try await load(webView)
+        let added = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: webView)
+        XCTAssertEqual(added, ["result": 3])
+
+        first.detach()
+        let second = try makeBridge()
+        try second.register("app.replaced") { () async throws -> Int in 2 }
+        second.attach(to: webView)
+
+        try await load(webView)
+        let replaced = try await callFromPage("app.replaced", in: webView)
+        XCTAssertEqual(replaced, ["result": 2])
+        // The bridge's scripts stay registered once each.
+        let scripts = configuration.userContentController.userScripts
+        XCTAssertEqual(scripts.count, Set(scripts.map(\.source)).count)
+    }
+
     @MainActor
     func testAttachesToALoadedPage() async throws {
         let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())

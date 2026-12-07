@@ -60,18 +60,24 @@ enum Shim {
     /// The script runs once per page: the `attach` script, evaluated in a
     /// page that a navigation replaced in the meantime, does nothing in a
     /// page whose page-start script already ran, so the page has one token.
+    ///
+    /// The script is inert after the bridge is detached: it looks the
+    /// handler up on each post, with optional chaining, so it neither throws
+    /// on a new page nor posts once the handler is gone. The marker comment
+    /// identifies the bridge's scripts among a controller's user scripts.
     static func pageScript(firstKind: PageMessageKind) -> String {
         """
+        /*! SlimBridge page-start | do not edit. */
         (() => {
           const marker = Symbol.for('\(pageStartName)');
           if (Object.hasOwn(window, marker)) return;
           Object.defineProperty(window, marker, { value: true });
-          const handler = window.webkit.messageHandlers.\(pageStartName);
+          const post = (kind, page) => window.webkit?.messageHandlers?.\(pageStartName)?.postMessage({ kind, page });
           const bytes = crypto.getRandomValues(new Uint8Array(16));
           const page = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-          handler.postMessage({ kind: '\(firstKind.rawValue)', page });
+          post('\(firstKind.rawValue)', page);
           window.addEventListener('pageshow', (event) => {
-            if (event.persisted && event.isTrusted) handler.postMessage({ kind: '\(PageMessageKind.restore.rawValue)', page });
+            if (event.persisted && event.isTrusted) post('\(PageMessageKind.restore.rawValue)', page);
           }, { capture: true });
         })();
         """
