@@ -35,7 +35,14 @@ final class BridgeController {
         //    main actor.
         do {
             try bridge.register("demo.add") { (params: AddParams) async throws -> Int in
-                params.a + params.b
+                // A plain `+` would trap on overflow and end the app; answer
+                // the page with an application error instead. Application
+                // errors use codes outside the protocol's reserved range.
+                let (sum, overflow) = params.a.addingReportingOverflow(params.b)
+                guard !overflow else {
+                    throw BridgeError(code: 1, message: "The sum is outside the supported integer range")
+                }
+                return sum
             }
             try bridge.register("demo.status") { () async throws -> Status in
                 Status(platform: Status.currentPlatform, time: Date().ISO8601Format())
