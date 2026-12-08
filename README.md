@@ -11,11 +11,18 @@ no third-party runtime dependencies.
 
 ## Status
 
-Pre-release: this repository is in the foundation milestone (M0). The
-protocol, packages, and examples are being built now, and there are no public
-releases yet. See the
+Pre-1.0: the protocol and the APIs may still change between minor versions.
+Released packages:
+
+| Package | Platform | Install |
+| --- | --- | --- |
+| [`slimbridge`](https://www.npmjs.com/package/slimbridge) ([`js/`](js/)) | Web content | `npm install slimbridge` |
+| `SlimBridge` ([`apple/`](apple/)) | iOS, iPadOS, macOS | Swift Package Manager, from `0.2.0` (see [Installation](apple/README.md#installation)) |
+
+The Android, Windows, and Linux adapters are not released yet. See the
 [milestones](https://github.com/ProjectFlora/SlimBridge/milestones) for the
-roadmap.
+roadmap and the [releases](https://github.com/ProjectFlora/SlimBridge/releases)
+for each package's release notes.
 
 ## Goals
 

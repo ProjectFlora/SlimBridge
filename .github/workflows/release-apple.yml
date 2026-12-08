@@ -1,0 +1,90 @@
+name: Release - apple
+
+# Tests the Swift package at a release tag, then creates its GitHub Release.
+# SwiftPM resolves a package's versions from the semantic-version tags of the
+# repository that holds the root Package.swift, with no registry to publish to,
+# so the tag itself is the release. SwiftPM accepts only a bare version or one
+# with a `v` prefix, so this package's tags are `v{version}` (for example
+# v0.2.0), while the other packages in this repository use their own prefixes
+# (`js-v*` for npm).
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+
+concurrency:
+  group: "release-apple-${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test the Swift package
+    runs-on: macos-latest
+    steps:
+      # SwiftPM ignores a tag that is not a semantic version, so a malformed
+      # tag fails here before a release is created for it.
+      - name: Verify the tag is a semantic version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! printf '%s\n' "$TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'; then
+            echo "Tag $TAG is not v{major}.{minor}.{patch}, so SwiftPM cannot resolve it" >&2
+            exit 1
+          fi
+
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Describe, build, and test the Swift package
+        run: |
+          swift package describe
+          swift build
+          swift test
+
+      - name: Build the Swift package for iOS
+        run: xcodebuild build -scheme SlimBridge -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+
+  github-release:
+    name: Create the GitHub Release
+    needs: test
+    runs-on: ubuntu-latest
+    # Only this job can write to the repository, and it runs no package code.
+    permissions:
+      contents: write
+    steps:
+      # Notes are generated from the pull requests merged since the previous
+      # v* tag, not since the previous release of any package in this
+      # repository. A version with a pre-release part (such as 0.3.0-beta.1)
+      # becomes a pre-release, and never the latest release.
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          # Re-running the workflow must not fail here because an earlier
+          # attempt created the release.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "The release $TAG already exists"
+            exit 0
+          fi
+
+          previous="$(gh api "repos/$GH_REPO/git/matching-refs/tags/v" --jq '.[].ref | sub("^refs/tags/"; "")' \
+            | grep -E '^v[0-9]' | sort -V | awk -v tag="$TAG" '$0 == tag { print last; exit } { last = $0 }')"
+
+          args=(--verify-tag --title "SlimBridge $version (Swift)" --generate-notes)
+          if [ -n "$previous" ]; then
+            args+=(--notes-start-tag "$previous")
+          fi
+          case "$version" in
+            *-*) args+=(--prerelease --latest=false) ;;
+            *) args+=(--latest) ;;
+          esac
+
+          notes="$(printf 'Swift Package Manager:\n\n```swift\n.package(url: "https://github.com/%s.git", from: "%s")\n```' "$GH_REPO" "$version")"
+          gh release create "$TAG" "${args[@]}" --notes "$notes"
