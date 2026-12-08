@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SlimBridge example</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font: 15px/1.5 -apple-system, system-ui, sans-serif;
+    margin: 0;
+    padding: 16px;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  h1 { font-size: 17px; margin: 0; }
+  section {
+    border: 1px solid #8886;
+    border-radius: 8px;
+    padding: 12px;
+    margin-bottom: 16px;
+  }
+  h2 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    opacity: 0.7;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+  .row:last-child { margin-bottom: 0; }
+  input[type="number"] { width: 5em; font: inherit; }
+  button { font: inherit; }
+  output, code, ul { font-family: ui-monospace, monospace; font-size: 13px; }
+  output { overflow-wrap: anywhere; }
+  ul { margin: 0; padding-left: 1.25em; }
+  .ok { color: #1a7f37; }
+  .err { color: #cf222e; }
+  @media (prefers-color-scheme: dark) {
+    .ok { color: #3fb950; }
+    .err { color: #f85149; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>SlimBridge example</h1>
+  <output id="state">bridge: …</output>
+</header>
+
+<section>
+  <h2>Page → app: calls</h2>
+  <div class="row">
+    <label>a <input id="a" type="number" value="2"></label>
+    <label>b <input id="b" type="number" value="3"></label>
+    <button id="add">Call demo.add</button>
+  </div>
+  <div class="row"><output id="add-result"></output></div>
+  <div class="row">
+    <button id="status">Call demo.status</button>
+    <output id="status-result"></output>
+  </div>
+  <div class="row">
+    <button id="secret">Call secret.key</button>
+    <output id="secret-result"></output>
+  </div>
+</section>
+
+<section>
+  <h2>App → page: events</h2>
+  <div class="row">Events received: <output id="tick-count">0</output></div>
+  <ul id="event-log"></ul>
+</section>
+
+<section>
+  <h2>App → page: calls</h2>
+  <div class="row">
+    The page registered <code>page.getState</code>. Calls answered:
+    <output id="state-calls">0</output>
+  </div>
+</section>
+
+<section>
+  <h2>This page</h2>
+  <div class="row">Origin: <output id="origin"></output></div>
+</section>
+
+<script>
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+
+  function show(id, text, ok) {
+    $(id).textContent = text;
+    $(id).className = ok ? 'ok' : 'err';
+  }
+
+  function describe(error) {
+    // Errors from the app arrive as SlimBridge.BridgeError, with the
+    // protocol's error code (for example -32000, "Origin not allowed").
+    if (error instanceof SlimBridge.BridgeError) {
+      return `error ${error.code}: ${error.message}`;
+    }
+    return String(error);
+  }
+
+  $('origin').textContent = location.origin;
+
+  // The app injects the shim, which defines SlimBridge.bridge before this
+  // script runs. Outside the app (in a plain browser) there is no shim.
+  const bridge = globalThis.SlimBridge?.bridge;
+
+  if (!bridge) {
+    $('state').textContent = 'bridge: not available (open this page in the example app)';
+    for (const button of document.querySelectorAll('button')) button.disabled = true;
+  } else {
+    // 1. Connection state: connecting → connected once the app answers the
+    //    handshake.
+    $('state').textContent = `bridge: ${bridge.state}`;
+    bridge.onStateChange((state) => {
+      $('state').textContent = `bridge: ${state}`;
+    });
+
+    // 2. Page → app calls. "demo" allows this page's origin; "secret" does
+    //    not until you allow it in the app.
+    $('add').addEventListener('click', async () => {
+      const a = Number($('a').value);
+      const b = Number($('b').value);
+      // JSON numbers become JavaScript numbers, which hold integers exactly
+      // only up to 2^53 - 1. Check the operands before sending them, and the
+      // sum after, so that a rounded result is never shown as a success.
+      if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) {
+        show('add-result', 'a and b must be integers within ±(2^53 - 1)', false);
+        return;
+      }
+      try {
+        const sum = await bridge.call('demo.add', { a, b });
+        if (!Number.isSafeInteger(sum)) {
+          show('add-result', `${a} + ${b} is outside the integers a JavaScript number holds exactly`, false);
+          return;
+        }
+        show('add-result', `${a} + ${b} = ${sum}`, true);
+      } catch (error) {
+        show('add-result', describe(error), false);
+      }
+    });
+
+    $('status').addEventListener('click', async () => {
+      try {
+        show('status-result', JSON.stringify(await bridge.call('demo.status')), true);
+      } catch (error) {
+        show('status-result', describe(error), false);
+      }
+    });
+
+    $('secret').addEventListener('click', async () => {
+      try {
+        show('secret-result', JSON.stringify(await bridge.call('secret.key')), true);
+      } catch (error) {
+        show('secret-result', describe(error), false);
+      }
+    });
+
+    // 3. App → page events.
+    let ticks = 0;
+    bridge.on('demo.tick', (data) => {
+      ticks += 1;
+      $('tick-count').textContent = String(ticks);
+      const item = document.createElement('li');
+      item.textContent = `demo.tick ${JSON.stringify(data)}`;
+      $('event-log').prepend(item);
+      while ($('event-log').children.length > 5) $('event-log').lastChild.remove();
+    });
+
+    // 4. App → page calls: a method the app runs with bridge.call.
+    let stateCalls = 0;
+    bridge.handle('page.getState', () => {
+      stateCalls += 1;
+      $('state-calls').textContent = String(stateCalls);
+      return { title: document.title, ticksReceived: ticks, a: Number($('a').value), b: Number($('b').value) };
+    });
+  }
+</script>
+</body>
+</html>

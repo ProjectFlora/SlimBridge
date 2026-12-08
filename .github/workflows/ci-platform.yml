@@ -72,3 +72,13 @@ jobs:
       - name: Build the Swift package for iOS
         if: inputs.platform == 'apple'
         run: xcodebuild build -scheme SlimBridge -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+
+      # The example app under examples/apple/ links the package above as a
+      # local Swift package; build it for both of its platforms.
+      - name: Build the example app for macOS
+        if: inputs.platform == 'apple'
+        run: xcodebuild build -project examples/apple/ExampleApp.xcodeproj -scheme ExampleApp-macOS -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO
+
+      - name: Build the example app for the iOS Simulator
+        if: inputs.platform == 'apple'
+        run: xcodebuild build -project examples/apple/ExampleApp.xcodeproj -scheme ExampleApp-iOS -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
