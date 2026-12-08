@@ -1,0 +1,328 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ProjectFlora/SlimBridge/main/conformance/schema/case.schema.json",
+  "title": "SlimBridge conformance case",
+  "description": "One conformance case: the steps the page (the JS side) takes, the messages expected on the wire, and the expected results and errors. See conformance/README.md.",
+  "type": "object",
+  "required": ["id", "title", "spec", "steps"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": {
+      "description": "The case's path under conformance/cases/, without .json: {area}/{name}.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(?![\\s\\S])"
+    },
+    "title": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "spec": {
+      "description": "The sections of spec/protocol.md the case checks, such as \"§4\" or \"§13.4\".",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^§[0-9]+(\\.[0-9]+)*(?![\\s\\S])" }
+    },
+    "requires": {
+      "description": "Runner capabilities the case needs. A runner without one of them reports the case as skipped.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["nativeEvents", "nativeVersions"] }
+    },
+    "timeoutMs": {
+      "description": "How long the whole case may take before the runner fails it. Default 15000.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 600000
+    },
+    "setup": { "$ref": "#/$defs/setup" },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/step" }
+    }
+  },
+  "$defs": {
+    "label": {
+      "description": "A name a step gives to a call or a listener, used by later steps.",
+      "type": "string",
+      "pattern": "^[a-z][a-zA-Z0-9]*(?![\\s\\S])"
+    },
+    "name": {
+      "description": "A method or event name (spec §8).",
+      "$ref": "../../spec/schema/message.schema.json#/$defs/name"
+    },
+    "duration": { "type": "integer", "minimum": 0, "maximum": 600000 },
+    "direction": { "enum": ["toNative", "toJs"] },
+    "errorObject": {
+      "description": "An error object (spec §9.1), as a pattern: members may be matchers.",
+      "type": "object",
+      "required": ["code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": true,
+        "message": true,
+        "data": true
+      }
+    },
+    "outcome": {
+      "description": "How a call settles: with a result, or with an error.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["result"],
+          "additionalProperties": false,
+          "properties": { "result": true }
+        },
+        {
+          "type": "object",
+          "required": ["error"],
+          "additionalProperties": false,
+          "properties": { "error": { "$ref": "#/$defs/errorObject" } }
+        }
+      ]
+    },
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "description": "shared (default): the case runs in the runner page with a new bridge. fresh: the runner loads the page again for this case.",
+          "enum": ["shared", "fresh"]
+        },
+        "native": {
+          "description": "The native configuration for the case. Anything other than the defaults needs page: fresh.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "versions": {
+              "description": "The protocol versions the native side supports. Default [1]. Any other list needs the nativeVersions capability.",
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+            },
+            "attach": {
+              "description": "beforeLoad (default): the native side is attached before the page loads. afterLoad: it is attached attachDelayMs after the page loaded. never: no native side.",
+              "enum": ["beforeLoad", "afterLoad", "never"]
+            },
+            "attachDelayMs": { "$ref": "#/$defs/duration" }
+          }
+        },
+        "bridge": {
+          "description": "Options for the bridge the runner creates for the case.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "handshakeTimeoutMs": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+          }
+        },
+        "wire": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "includeHandshake": {
+              "description": "Keep handshake messages in the wire log. Default false.",
+              "type": "boolean"
+            },
+            "strict": {
+              "description": "Fail the case if a wire message is left unconsumed at its end. Default true.",
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": ["op"],
+      "properties": {
+        "op": {
+          "enum": ["call", "await", "handle", "on", "emit", "send", "expectWire", "expectNoWire", "expectEvent", "expectState", "wait"]
+        },
+        "note": { "description": "A comment for readers; runners ignore it.", "type": "string" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "op": { "const": "call" } } },
+          "then": {
+            "description": "The page calls a native method with bridge.call. Without as, the runner waits for it to settle before the next step.",
+            "required": ["method", "expect"],
+            "additionalProperties": false,
+            "properties": {
+              "op": true,
+              "note": true,
+              "method": { "$ref": "#/$defs/name" },
+              "params": { "type": "object" },
+              "timeoutMs": { "$ref": "#/$defs/duration" },
+              "as": { "$ref": "#/$defs/label" },
+              "expect": { "$ref": "#/$defs/outcome" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "const": "await" } } },
+          "then": {
+            "description": "Waits for calls started with as to settle, and checks their expect. With inOrder, they must have settled in the listed order.",
+            "required": ["calls"],
+            "additionalProperties": false,
+            "properties": {
+              "op": true,
+              "note": true,
+              "calls": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/label" } },
+              "inOrder": { "type": "boolean" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "const": "handle" } } },
+          "then": {
+            "description": "The page registers a JS method with bridge.handle, which answers every call with reply, after delayMs.",
+            "required": ["method", "reply"],
+            "additionalProperties": false,
+            "properties": {
+              "op": true,
+              "note": true,
+              "method": { "$ref": "#/$defs/name" },
+              "reply": {
+                "oneOf": [
+                  { "$ref": "#/$defs/outcome" },
+                  {
+                    "description": "The handler throws an error that is not a BridgeError.",
+                    "type": "object",
+                    "required": ["throw"],
+                    "additionalProperties": false,
+                    "properties": { "throw": { "const": true } }
+                  }
+                ]
+              },
+              "delayMs": { "$ref": "#/$defs/duration" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "const": "on" } } },
+          "then": {
+            "description": "The page listens for an event with bridge.on, and records every delivery under as.",
+            "required": ["event", "as"],
+            "additionalProperties": false,
+            "properties": {
+              "op": true,
+              "note": true,
+              "event": { "$ref": "#/$defs/name" },
+              "as": { "$ref": "#/$defs/label" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "const": "emit" } } },
+          "then": {
+            "description": "The page sends an event with bridge.emit. Without data, the event carries no payload.",
+            "required": ["event"],
+            "additionalProperties": false,
+            "properties": {
+              "op": true,
+              "note": true,
+              "event": { "$ref": "#/$defs/name" },
+              "data": true
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "const": "send" } } },
+          "then": {
+            "description": "The page sends one message straight to the transport, bypassing the bridge: message as compact JSON, or text as is. Set invalid when the message is deliberately not a valid message.",
+            "oneOf": [{ "required": ["message"] }, { "required": ["text"] }],
+            "additionalProperties": false,
+            "properties": {
+              "op": true,
+              "note": true,
+              "message": true,
+              "text": { "type": "string" },
+              "invalid": { "type": "boolean" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "const": "expectWire" } } },
+          "then": {
+            "description": "The next unconsumed wire message in direction must arrive within withinMs (default 2000) and match message (parsed JSON) or text (the exact text).",
+            "required": ["direction"],
+            "oneOf": [{ "required": ["message"] }, { "required": ["text"] }],
+            "additionalProperties": false,
+            "properties": {
+              "op": true,
+              "note": true,
+              "direction": { "$ref": "#/$defs/direction" },
+              "message": true,
+              "text": { "type": "string" },
+              "withinMs": { "$ref": "#/$defs/duration" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "const": "expectNoWire" } } },
+          "then": {
+            "description": "No new wire message arrives in direction (both directions when absent) for forMs.",
+            "required": ["forMs"],
+            "additionalProperties": false,
+            "properties": {
+              "op": true,
+              "note": true,
+              "direction": { "$ref": "#/$defs/direction" },
+              "forMs": { "$ref": "#/$defs/duration" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "const": "expectEvent" } } },
+          "then": {
+            "description": "Within withinMs (default 2000), the listener has received exactly these deliveries, in order. {} is a delivery without a payload; {\"data\": null} carries the payload null.",
+            "required": ["listener", "deliveries"],
+            "additionalProperties": false,
+            "properties": {
+              "op": true,
+              "note": true,
+              "listener": { "$ref": "#/$defs/label" },
+              "deliveries": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": { "data": true }
+                }
+              },
+              "withinMs": { "$ref": "#/$defs/duration" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "const": "expectState" } } },
+          "then": {
+            "description": "The bridge reaches state within withinMs (default 2000).",
+            "required": ["state"],
+            "additionalProperties": false,
+            "properties": {
+              "op": true,
+              "note": true,
+              "state": { "enum": ["connecting", "connected", "unavailable", "incompatible"] },
+              "withinMs": { "$ref": "#/$defs/duration" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "const": "wait" } } },
+          "then": {
+            "description": "Waits ms milliseconds.",
+            "required": ["ms"],
+            "additionalProperties": false,
+            "properties": {
+              "op": true,
+              "note": true,
+              "ms": { "$ref": "#/$defs/duration" }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

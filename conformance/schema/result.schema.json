@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ProjectFlora/SlimBridge/main/conformance/schema/result.schema.json",
+  "title": "SlimBridge conformance report",
+  "description": "The results of one conformance run on one platform: one result per case. See conformance/README.md.",
+  "type": "object",
+  "required": ["format", "platform", "protocolVersions", "startedAt", "results"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": {
+      "description": "The version of this report format.",
+      "const": 1
+    },
+    "platform": {
+      "description": "The runner that produced the report, such as \"node-reference\", \"apple-macos\", or \"apple-ios-simulator\".",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])"
+    },
+    "implementation": {
+      "description": "The native side under test, for the record.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "version": { "type": "string" }
+      }
+    },
+    "protocolVersions": {
+      "description": "The protocol versions the native side under test supports in its default configuration.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+    },
+    "capabilities": {
+      "description": "The runner capabilities this runner has (see requires in case.schema.json).",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["nativeEvents", "nativeVersions"] }
+    },
+    "startedAt": {
+      "description": "When the run started, in UTC (RFC 3339).",
+      "type": "string",
+      "format": "date-time"
+    },
+    "results": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/result" }
+    }
+  },
+  "$defs": {
+    "result": {
+      "description": "The result of one case.",
+      "type": "object",
+      "required": ["id", "status", "durationMs"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The id of the case.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(?![\\s\\S])"
+        },
+        "status": { "enum": ["pass", "fail", "skipped"] },
+        "durationMs": { "type": "number", "minimum": 0 },
+        "failure": { "$ref": "#/$defs/failure" },
+        "reason": {
+          "description": "Why the case was skipped, such as the missing capability.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "fail" } } },
+          "then": { "required": ["failure"], "not": { "required": ["reason"] } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "skipped" } } },
+          "then": { "required": ["reason"], "not": { "required": ["failure"] } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "pass" } } },
+          "then": { "not": { "anyOf": [{ "required": ["failure"] }, { "required": ["reason"] }] } }
+        }
+      ]
+    },
+    "failure": {
+      "description": "Why the case failed.",
+      "type": "object",
+      "required": ["step", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "step": {
+          "description": "The index (from 0) of the step that failed, or null when the case failed outside a step: the case timeout, or wire messages left unconsumed at its end.",
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "message": { "description": "What went wrong, for people.", "type": "string", "minLength": 1 },
+        "path": {
+          "description": "Where in the compared value the mismatch is, as a JSON Pointer (RFC 6901), such as \"/error/code\".",
+          "type": "string"
+        },
+        "expected": { "description": "The expected value or pattern, when there is one." },
+        "actual": { "description": "The value the runner got, when there is one." }
+      }
+    }
+  }
+}
