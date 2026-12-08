@@ -2,5 +2,8 @@
 
 Example apps and demos, per platform, showing the bridge in use.
 
-Placeholder — the first examples (iOS and macOS apps) land in a later
-milestone (see the `area:apple` issues).
+| Directory | What it shows |
+|---|---|
+| [`apple/`](apple/) | An iOS and macOS app (SwiftUI, WKWebView) with a demo page: setup, calls in both directions, events, and the origin allowlist |
+
+Examples for the other platforms land with their adapters.
