@@ -29,12 +29,16 @@ JQ = shutil.which("jq")
 # precheck's own --jq filters run through the real jq, exactly as gh applies
 # them. FAKE_GH_FAIL lists endpoint keys the fake gh must fail, so the
 # precheck sees a read error and must treat it as "cannot be read".
+# FAKE_GH_FAIL_JQ fails only the API calls whose --jq filter contains that
+# text, so one read of an endpoint can fail while the others succeed (the
+# claim lookup and the issue-reply scan read the same comments endpoint).
 FAKE_GH = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys
 
 with open(os.environ["PRECHECK_SCENARIO"]) as handle:
     scenario = json.load(handle)
 fail = set(os.environ.get("FAKE_GH_FAIL", "").split(","))
+fail_jq = os.environ.get("FAKE_GH_FAIL_JQ", "")
 
 
 def jq_filter(expression, payload):
@@ -91,6 +95,8 @@ elif args[0] == "api":
             continue
         rest.append(arg)
     endpoint = rest[0].split("?")[0]
+    if fail_jq and "--jq" in rest and fail_jq in rest[rest.index("--jq") + 1]:
+        sys.exit("fake gh: %s failed on request for this filter" % endpoint)
     data = payload_for(endpoint)
     if "--jq" in rest:
         jq_filter(rest[rest.index("--jq") + 1], data)
@@ -151,12 +157,13 @@ class AgentPrecheckTestCase(unittest.TestCase):
         with open(self.scenario_path, "w") as handle:
             json.dump(data, handle)
 
-    def run_precheck(self, fail=""):
+    def run_precheck(self, fail="", fail_jq=""):
         env = {
             "PATH": os.path.join(self.tmp.name, "bin") + os.pathsep + os.environ["PATH"],
             "PRECHECK_SCENARIO": self.scenario_path,
             "JQ": JQ,
             "FAKE_GH_FAIL": fail,
+            "FAKE_GH_FAIL_JQ": fail_jq,
             "HOME": os.environ.get("HOME", ""),
         }
         return subprocess.run((BASH, PRECHECK, "--phases", "pr"),
@@ -198,15 +205,28 @@ class AgentPrecheckTestCase(unittest.TestCase):
 
     def test_unreadable_claim_starts_the_run(self):
         # A claim that cannot be read counts as no claim, so the issue-reply
-        # scan still wakes the run for the newer owner comment.
+        # scan still wakes the run for the newer owner comment. Only the claim
+        # lookup fails (its filter is the only one that names
+        # claim-withdrawn); the issue-reply scan reads the comments, so the
+        # run starts for the owner reply, not for a generic read error. The
+        # claim in the data is active, so a lookup that wrongly succeeded
+        # would skip the issue instead.
         self.scenario(
-            issue_comments=[self.comment(self.OWNER, "please continue", "2026-12-07T06:20:00Z")],
+            issue_comments=[
+                self.comment(self.AGENT,
+                            "<!-- agent-workflow:claim phase=pr flow=split run=r1 until=2999-01-01T00:00:00Z -->\nclaim",
+                            "2026-12-07T06:00:00Z"),
+                self.comment(self.AGENT, "<!-- agent-workflow -->\nreply", "2026-12-07T06:10:00Z"),
+                self.comment(self.OWNER, "please continue", "2026-12-07T06:20:00Z"),
+            ],
             issue_fields=self.fields(),
         )
-        comments_key = "repos/%s/issues/%d/comments" % (self.REPO, self.ISSUE)
-        result = self.run_precheck(fail=comments_key)
+        result = self.run_precheck(fail_jq="claim-withdrawn")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("work found", result.stdout)
+        self.assertIn("issue #%d has a comment after the last agent comment" % self.ISSUE,
+                      result.stdout)
+        self.assertNotIn("has an active claim", result.stdout)
+        self.assertNotIn("could not be read", result.stdout)
 
     def test_owner_comment_without_a_claim_starts_the_run(self):
         # The control case: with no claim, the newer owner comment wakes the
