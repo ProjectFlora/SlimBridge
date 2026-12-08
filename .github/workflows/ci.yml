@@ -32,3 +32,6 @@ jobs:
 
       - name: Check the CI path filters
         run: ruby scripts/check-ci-path-filters.rb
+
+      - name: Test the Python scripts
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
