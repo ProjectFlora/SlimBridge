@@ -440,6 +440,34 @@ After changing `js/`, run `npm run build:shim` and commit the updated
 copies. `npm run check:shim` (run by CI, and also by a test) fails if any copy
 is missing or differs from a fresh build.
 
+### Supported engines
+
+The shim is built for ES2022 (`target: 'es2022'` in
+[`scripts/shim-build.ts`](scripts/shim-build.ts)), matching the package's
+[`tsconfig.json`](tsconfig.json), which sets `"target": "ES2022"` and
+`"lib": ["ES2022"]`.
+
+The supported engines are the JavaScript engines of the minimum supported
+WebViews:
+
+- WKWebView on the minimum iOS / macOS (iOS 18 / macOS 15, decided in
+  [#12](https://github.com/ProjectFlora/SlimBridge/issues/12)), which is the
+  Safari 18 WebKit
+- Android System WebView
+- WebView2 on Windows
+- WebKitGTK on Linux
+
+The minimums for Android, Windows, and Linux are not decided yet, but their
+engines also support ES2022, so the target does not need to be lowered.
+
+A build check for out-of-target built-ins is not needed. The
+[`tsconfig.json`](tsconfig.json) sets `"lib": ["ES2022"]`, so `npm run
+typecheck` already fails if the source uses a built-in outside ES2022:
+TypeScript does not declare later members such as `Object.groupBy` or
+`Array.prototype.findLast`, so a use of one is a type error. esbuild does not
+polyfill built-ins at any target, so an out-of-target built-in would also fail
+at runtime on the affected engines.
+
 ## Development
 
 Requires Node.js 24 or later.
