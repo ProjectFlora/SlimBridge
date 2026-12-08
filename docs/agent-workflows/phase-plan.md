@@ -13,9 +13,14 @@ This phase changes no code and opens no PR.
 - Identify the goal, the acceptance criteria, and the scope of impact
 
 ## 2. Decide on the approach and post the plan
-- If something cannot be decided on your own, or requires a specification decision, present options (pros, cons, recommendation) and do not post a plan until you get an answer
+- Choosing between approaches is part of this phase. When the issue leaves the approach open or lists options, decide this way:
+  - **Split flow**: choose the option you recommend and post the plan. Write the rejected options and why under "Approach". My plan review is where I accept or change the choice, so do not pause for it
+  - **End-to-end flow**: choose and post the plan in the same way, unless the choice changes public API or compatibility, changes security behavior, or is hard to undo (stored data, releases). Then present the options instead
+  - **Any flow**: present the options instead when the goal or the acceptance criteria are unclear or contradict each other, or when the issue or my comment says to ask me before choosing
+- To present options, give the pros, cons, and your recommendation, and do not post a plan until you get an answer
   - Manual mode: ask in this session and wait for my answer
   - Scheduled mode: follow "Pausing for input" in [issue-to-pr.md](issue-to-pr.md)
+- Make this call once, then act on it. Do not reopen it without new information (see "Within your reasoning" under "Repetition Limit" in [common-rules.md](common-rules.md))
 - Post the plan as an issue comment, starting with `<!-- agent-workflow:plan flow={end-to-end or split} -->`, in this format:
 
 ```markdown

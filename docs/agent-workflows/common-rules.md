@@ -135,6 +135,15 @@ Repeating the same thing without progress usually means a wrong assumption, not 
      - Manual mode: report in this session
      - Scheduled mode: follow "Pausing for input" in [issue-to-pr.md](issue-to-pr.md)
 
+### Within your reasoning
+Going back and forth over the same question can stall a run without any repeated command.
+- Once you make a decision (choose an option, choose between asking and acting, finish an analysis), treat it as settled. Reopen it only when new information arrives: a tool result, a file you had not read, or a new comment
+- If you come back to the same undecided question for the 3rd time without new information, stop deliberating and take the default the rules give for that question (for choosing an approach, see step 2 in [phase-plan.md](phase-plan.md)). If no rule gives a default, take the action that writes the least and can be undone: in manual mode, ask me in this session; in scheduled mode, pause
+- Do the next concrete step right after deciding: read the file, write the plan, or post the pause. Do not plan to "think about the implementation" again first
+- When you have decided to run a command or write a file, make that tool call as your very next output. Do not announce it, restate the decision, or compare which tool to use. If you notice that you have said you would make a call and did not, make it now with no text before it
+- Write each comment body to a file with your file-writing tool. For top-level comments, run `gh issue comment {number} --body-file {file}` or `gh pr comment {number} --body-file {file}`, and edit them with `gh api -X PATCH repos/{owner}/{repo}/issues/comments/{id} -F body=@{file}`. Reply to an inline review comment in its own thread with `gh api repos/{owner}/{repo}/pulls/{number}/comments/{id}/replies -F body=@{file}` (see [phase-pr.md](phase-pr.md))
+- State the decision and its reason in what you post (the plan's "Approach", or the pause comment), so the next run does not reopen it
+
 ### Across scheduled runs
 - **Progress** on an issue is any of: a new commit on its issue branch, a new plan comment, a PR opened, a post with a `Handled:` line, a final report, or a handoff label set by an agent (`agent-plan-review`, `agent-done`, or `agent-needs-input`). Changing the label to `agent-in-progress` when starting or resuming work is not progress
 - **Counted claims** are agent claims on the issue that are not withdrawn and not released with `outcome=waited` (a run that only found CI or a review still pending and did nothing else; see "Claiming an issue", item 7, in [issue-to-pr.md](issue-to-pr.md))
