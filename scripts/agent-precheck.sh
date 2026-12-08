@@ -345,6 +345,10 @@ fi
 # run.
 if has_phase pr && [ -n "$pr_issues" ]; then
   for number in $pr_issues; do
+    # Skip issues the PR scan already skipped for an active claim, so the
+    # issue-reply scan does not start a second run for the same issue. A
+    # claim that cannot be read is not collected there and still wakes the
+    # run.
     case " $claimed_pr_issues " in
       *" $number "*) continue ;;
     esac
