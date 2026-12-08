@@ -14,7 +14,7 @@ struct ContentView: View {
     var body: some View {
         if isCompact {
             VStack(spacing: 0) {
-                controls.frame(maxHeight: 320)
+                controls.frame(maxHeight: 400)
                 Divider()
                 WebView(webView: controller.webView)
             }
