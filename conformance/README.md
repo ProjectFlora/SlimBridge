@@ -1,7 +1,319 @@
 # conformance
 
-Cross-platform conformance tests: the same protocol-level tests run against
-every implementation (the [`js/`](../js/) package and each platform adapter)
-so behavior matches across platforms.
+Cross-platform conformance tests: the same protocol-level cases run against
+every implementation (the [`js/`](../js/) package and each platform adapter),
+so behavior matches across platforms. The cases check the rules of
+[`spec/protocol.md`](../spec/protocol.md).
 
-Placeholder — the first conformance suite lands with the protocol spec.
+This document is the format every runner follows: how a case is written
+([Cases](#cases)), how a case drives the native side
+([Native test API](#native-test-api)), and how results are reported
+([Results](#results)).
+
+Status: the format is defined, with one example case per message kind. The
+runner page and a reference native side in Node come with
+[#31](https://github.com/ProjectFlora/SlimBridge/issues/31), the full v1 case
+set with [#32](https://github.com/ProjectFlora/SlimBridge/issues/32), and the
+first platform runner (Apple) with
+[#33](https://github.com/ProjectFlora/SlimBridge/issues/33).
+
+| Path | Contents |
+| --- | --- |
+| [`cases/`](cases/) | The cases, one JSON file each, at `cases/{area}/{name}.json` |
+| [`schema/case.schema.json`](schema/case.schema.json) | JSON Schema (draft 2020-12) for a case file |
+| [`schema/result.schema.json`](schema/result.schema.json) | JSON Schema for a run's report: one result per case |
+| [`examples/`](examples/) | Example reports |
+| [`tools/`](tools/) | Dev-only tools for checking the cases |
+
+## How a run works
+
+```mermaid
+sequenceDiagram
+    participant H as Platform harness (native test code)
+    participant P as Runner page (JS side)
+    H->>P: Load the page with the shim, native test API attached
+    Note over P: Closes SlimBridge.bridge. For each case: a new bridge on a recording transport, run the steps, record one result
+    P-->>H: Native test API calls (conformance.echo, …) over the bridge under test
+    H->>P: Read globalThis.__slimbridgeConformance until done
+    H->>P: Load the page again for each fresh case
+    Note over H: Writes the report, fails on any failed case
+```
+
+- **The page runs the cases.** A case is a list of steps the JS side takes,
+  with the results and wire messages it expects. The native side does not
+  read the cases: every platform implements the same fixed
+  [native test API](#native-test-api) instead, and the cases drive the native
+  side through it. Only the page needs an interpreter for cases, and it is
+  shared by every platform.
+- **One harness per platform** (the Node reference side in #31, a Swift test
+  target in #33, and so on) creates the WebView, attaches the adapter under
+  test with the native test API registered, loads the runner page, and
+  collects the report.
+- **A new bridge per case.** The page uses only the injected shim. At start,
+  it closes the shim's own `SlimBridge.bridge`, so that no other bridge
+  answers the native side's messages. For each case it creates a bridge with
+  `SlimBridge.createBridge` on a wrapper around `SlimBridge.detectTransport()`
+  that records every message on the wire in both directions, and closes the
+  bridge when the case ends. Each case's bridge uses its own ID prefix (such
+  as `c3-`), so no ID is reused within the page.
+- **Shared and fresh pages.** Most cases run one after another in the same
+  page, with the native side's [default configuration](#native-configurations).
+  A case whose `setup.page` is `fresh` gets a page of its own, loaded by the
+  harness with the native configuration the case asks for. This is needed for
+  the handshake cases: the native side's handshake state lasts for the whole
+  page (spec §13.4).
+
+## Cases
+
+A case is a JSON object in its own file, at `cases/{area}/{name}.json`.
+Areas group cases by spec topic (`request`, `response`, `event`, and later
+`ids`, `names`, `size`, `malformed`, `handshake`, …).
+
+```json
+{
+  "id": "request/js-to-native-echo",
+  "title": "A request from the page reaches the native side and gets one success response",
+  "spec": ["§4", "§5", "§7"],
+  "steps": [
+    { "op": "call", "method": "conformance.echo", "params": { "text": "hello" }, "expect": { "result": { "text": "hello" } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "req" }, "method": "conformance.echo", "params": { "text": "hello" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "req" }, "result": { "text": "hello" } } }
+  ]
+}
+```
+
+| Member | Required | Meaning |
+|---|---|---|
+| `id` | Yes | The file's path under `cases/` without `.json`, such as `request/js-to-native-echo`. Results refer to cases by it |
+| `title` | Yes | What the case checks, as a sentence |
+| `description` | No | More detail: how the steps check it |
+| `spec` | Yes | The sections of `spec/protocol.md` it checks, such as `"§4"` or `"§13.4"`. The coverage table in #32 is built from these |
+| `requires` | No | [Capabilities](#capabilities) the case needs. A runner without one of them reports the case `skipped` |
+| `timeoutMs` | No | How long the whole case may take before the runner fails it. Default 15000 |
+| `setup` | No | The page, the native configuration, and the wire options. See [Setup](#setup) |
+| `steps` | Yes | What the page does and checks, run in order. See [Steps](#steps) |
+
+A case may also have `"$schema": "../../schema/case.schema.json"` for editors.
+
+### Setup
+
+| Member | Default | Meaning |
+|---|---|---|
+| `page` | `"shared"` | `shared`: the case runs in the runner page. `fresh`: the harness loads the page again for this case |
+| `native.versions` | `[1]` | The protocol versions the native side supports. Any other list needs the `nativeVersions` capability |
+| `native.attach` | `"beforeLoad"` | `beforeLoad`: the native side is attached before the page loads. `afterLoad`: it is attached `native.attachDelayMs` (default 0) after the page has loaded. `never`: no native side is attached; the page has no transport (spec §13.4, "Native side missing") |
+| `bridge.handshakeTimeoutMs` | the bridge's default (10000) | The `handshakeTimeout` of the case's bridge, so that cases about a missing native side finish quickly |
+| `wire.includeHandshake` | `false` | Keep handshake messages in the wire log. See [The wire log](#the-wire-log) |
+| `wire.strict` | `true` | Fail the case if a wire message is left unconsumed at its end |
+
+Any `native` setting other than the defaults needs `"page": "fresh"`, so
+that a shared page always has the default native configuration.
+
+### Steps
+
+Each step is an object with an `op`, and may have a `note` for readers,
+which runners ignore. Steps run in order; a step that fails ends the case.
+
+| `op` | Members | What the page does |
+|---|---|---|
+| `call` | `method`, `params`?, `timeoutMs`?, `as`?, `expect` | Calls a native method with `bridge.call(method, params, { timeout })`. Without `as`, waits for the call to settle and checks it against `expect`. With `as`, moves on at once; a later `await` checks it |
+| `await` | `calls`, `inOrder`? | Waits for the calls started with these `as` labels to settle, and checks each against its `expect`. With `inOrder: true`, they must also have settled in the listed order (spec §4: responses may come in any order, so only cases about ordering set it) |
+| `handle` | `method`, `reply`, `delayMs`? | Registers a JS method with `bridge.handle`. Every call to it is answered after `delayMs` with `reply`: `{ "result": … }`, `{ "error": { "code", "message", "data"? } }` (thrown as a `BridgeError`), or `{ "throw": true }` (throws an error that is not a `BridgeError`, which the bridge answers with -32603) |
+| `on` | `event`, `as` | Listens for an event with `bridge.on`, and records every delivery under `as` |
+| `emit` | `event`, `data`? | Sends an event with `bridge.emit`. Without `data`, the event carries no payload |
+| `send` | `message` or `text`, `invalid`? | Sends one message straight to the transport, bypassing the bridge: `message` as compact JSON text, or `text` exactly as given (for invalid JSON, duplicate member names, and other input a bridge never sends). Set `invalid: true` when the message is deliberately not a valid message |
+| `expectWire` | `direction`, `message` or `text`, `withinMs`? | The next unconsumed message in `direction` (`toNative` or `toJs`) must arrive within `withinMs` (default 2000) and match `message` (as JSON, see [Matching](#matching)) or `text` (the exact text) |
+| `expectNoWire` | `direction`?, `forMs` | No new message arrives in `direction` (both directions when absent) for `forMs` milliseconds. For "the receiver does not answer" rules |
+| `expectEvent` | `listener`, `deliveries`, `withinMs`? | Within `withinMs` (default 2000), the listener recorded exactly these deliveries, in order. `{}` is a delivery without a payload, and `{ "data": null }` one whose payload is `null` (spec §6) |
+| `expectState` | `state`, `withinMs`? | `bridge.state` becomes `state` (`connecting`, `connected`, `unavailable`, or `incompatible`) within `withinMs` (default 2000) |
+| `wait` | `ms` | Waits |
+
+`expect` is `{ "result": pattern }` or `{ "error": { "code": pattern,
+"message": pattern, "data"?: pattern } }`. A call that rejects with a
+`BridgeError` is compared as an error object with the error's `code`,
+`message`, and `data` (no `data` member when the error has none). A call that
+rejects with anything else (a `TypeError` from the bridge, for example)
+always fails the step: cases test the protocol, not argument checks of the
+JS API.
+
+`as` labels are lowerCamelCase names, unique within the case. A call started
+with `as` must be awaited exactly once.
+
+### The wire log
+
+The runner records every message on the wire, in two queues, one per
+direction: `toNative` (sent by the page, including `send` steps) and `toJs`
+(received from the native side, including replies a transport delivers
+directly). Each entry keeps the exact text and, when it is valid JSON, the
+parsed value.
+
+- `expectWire` takes the oldest unconsumed entry of its direction and
+  compares it. Order is checked within one direction only, because nothing
+  orders messages across the two directions.
+- **Handshake messages** (`slimbridge.hello` requests, the responses to them,
+  and `slimbridge.ready` events) are left out of the queues unless
+  `setup.wire.includeHandshake` is true. A response counts as a handshake
+  response when its `id` is the `id` of a `slimbridge.hello` on the wire. A
+  case's new bridge sends a hello of its own, so most cases leave them out.
+- **Strict wire**: with `setup.wire.strict` (the default), the case fails if
+  either queue still has unconsumed entries after its last step, so a
+  message nobody expected (such as a second response) is caught. Cases list
+  every message they cause.
+
+### Matching
+
+Patterns (`expect`, `expectWire.message`, and `expectEvent.deliveries`) are
+compared with JSON equality:
+
+- JSON types are kept apart: `false` is not `0`, and `1` is not `"1"`.
+  Numbers compare by value, so `3` matches `3.0`
+- Arrays match element by element, with the same length
+- Objects match when they have exactly the members of the pattern, and each
+  member matches. A member the pattern does not list fails the match, because
+  senders must not add members (spec §3)
+
+An object with exactly one member whose name starts with `$` is a
+**matcher**:
+
+| Matcher | Matches |
+|---|---|
+| `{ "$type": "string" }` | Any value of that JSON type: `string`, `integer`, `number`, `boolean`, `null`, `object`, `array`, or `any`. A list such as `["string", "null"]` allows several |
+| `{ "$capture": "name" }` | Any value, and remembers it as `name`. A name is captured once per case |
+| `{ "$ref": "name" }` | Exactly the value captured as `name` by an earlier step (or earlier in the same pattern) |
+| `{ "$absent": true }` | As an object member's value only: the member must be missing. For readability only, since an unlisted member must be missing anyway |
+| `{ "$literal": value }` | `value` itself, compared without looking for matchers in it (for data that has `$` member names) |
+
+- IDs are never written out in cases: the bridge chooses them. Capture the
+  `id` of a request with `$capture` and check its response with `$ref`, which
+  checks that the callee copied the `id` unchanged (spec §7).
+- Error messages differ between implementations and must not be parsed
+  (spec §9.1), so a case checks `message` with `{ "$type": "string" }` unless
+  the message comes from the case itself (as with `conformance.fail`).
+- Matchers are only allowed in patterns. Values the page sends (`params`,
+  `reply`, `emit` data, and `send` messages) are sent exactly as written.
+
+## Native test API
+
+Every platform harness registers the module `conformance` on the adapter
+under test, allows the runner page's origin for it, and implements exactly
+these methods. Cases call them with `call` steps to make the native side act.
+Parameters are named, as in every SlimBridge method; a call with parameters
+that do not follow this table is answered with -32602 (Invalid params).
+
+| Method | Params | What the native side does | Result |
+|---|---|---|---|
+| `conformance.echo` | Any | Nothing | The `params` object as received; `{}` when the request had none. Every value comes back as the same JSON value: strings unchanged, numbers by value, `null` kept |
+| `conformance.fail` | `code` (integer), `message` (string), `data`? (any) | Answers with an error response | Error `{ code, message, data }`, exactly as given; no `data` member when `data` was absent |
+| `conformance.emit` | `event` (name), `data`? (any) | Sends the event to the page, with `data` as its payload, or with no payload when `data` was absent, **then** answers | `null` |
+| `conformance.callJs` | `method` (name), `params`? (object), `timeoutMs`? (integer, default 5000) | Calls the JS method with the adapter's own call API (with `params` when given), and waits for it to settle | `{ "result": value }` when the call succeeded, or `{ "error": { "code", "message", "data"? } }` when it failed, including errors the native side produced locally (such as -32001 Timeout). The call's failure is the result, not an error response, so the case sees what the native side received |
+| `conformance.slowReply` | `delayMs` (integer), `result`? (any) | Waits `delayMs` milliseconds without blocking other messages | `result`, or `null` when absent |
+| `conformance.events` | None | Returns, and then clears, the events the native side has received from the page since the page loaded or since the last `conformance.events` call | `{ "events": [ { "event", "data"? } ] }`, in the order received; no `data` member for an event without a payload. Needs the `nativeEvents` capability |
+
+- `conformance.emit` sends the event before the response, so the page always
+  receives the event first (spec §6: one direction keeps its order).
+- `conformance.slowReply` lets cases check that responses can arrive in a
+  different order from their requests (spec §4), and drives timeouts.
+- Other method names in `conformance` are not registered, so a case can use
+  one to get -32601 (Method not found).
+- The harness registers nothing else for the page. JS methods and events that
+  the cases register on the page side use the module `page`.
+
+### Native configurations
+
+The harness attaches the native side as `setup.native` asks:
+
+- `versions`: the protocol versions the adapter offers in the handshake.
+  The default is the adapter's own list (`[1]` for v1 adapters). A harness
+  that can configure a different list has the `nativeVersions` capability.
+- `attach`: when the harness attaches the adapter to the WebView: before the
+  page loads, after it has loaded (after `attachDelayMs`), or never.
+
+### Capabilities
+
+Some cases need a native feature that not every adapter has yet. They list
+it in `requires`, and a runner that lacks it reports them `skipped` with a
+`reason`, so a gap is visible in the report rather than hidden.
+
+| Capability | Meaning |
+|---|---|
+| `nativeEvents` | The harness can receive events from the page (it implements `conformance.events`). The Apple adapter has no native event listener yet |
+| `nativeVersions` | The harness can attach the native side with a version list other than its own |
+
+## Results
+
+The runner produces one result per case, and collects them into one report
+per run, following [`schema/result.schema.json`](schema/result.schema.json)
+([example](examples/report.json)):
+
+| Member | Meaning |
+|---|---|
+| `format` | `1`, the version of this report format |
+| `platform` | The runner, such as `node-reference`, `apple-macos`, or `apple-ios-simulator` |
+| `implementation` | `name` and `version` of the native side under test, for the record |
+| `protocolVersions` | The protocol versions the native side supports in its default configuration |
+| `capabilities` | The [capabilities](#capabilities) the runner has |
+| `startedAt` | When the run started, in UTC |
+| `results` | One result per case, in the order the cases ran |
+
+Each result has:
+
+| Member | Meaning |
+|---|---|
+| `id` | The case's `id` |
+| `status` | `pass`, `fail`, or `skipped` |
+| `durationMs` | How long the case took |
+| `failure` | When `fail`: `step` (the index of the failing step, from 0, or `null` for the case timeout or unconsumed wire messages), `message` (for people), and when there is one, `path` (a JSON Pointer to the mismatch, such as `/error/code`), `expected`, and `actual` |
+| `reason` | When `skipped`: why, such as the missing capability |
+
+### How the harness reads results
+
+Results never travel over the bridge under test, so a broken bridge still
+reports its own failures:
+
+- The harness loads the runner page as `index.html?platform={platform}&capabilities={list}`
+  (a comma-separated list, empty when it has none). The page runs every
+  shared case, then sets `globalThis.__slimbridgeConformance` to
+  `{ "done": true, "report": {…}, "fresh": [ { "id", "setup" } ] }`. Before
+  that, `done` is `false`.
+- The harness reads that object with its platform's script evaluation API
+  (`evaluateJavaScript` on WKWebView, `ExecuteScriptAsync` on WebView2,
+  `evaluateJavascript` on Android, direct access in Node), polling until
+  `done` is true or its overall timeout ends.
+- For each entry of `fresh`, the harness attaches the native side as its
+  `setup.native` says, loads `index.html?platform=…&capabilities=…&case={id}`,
+  and reads the one result the same way. It appends the fresh results to the
+  report.
+- CI writes the report as `conformance-report-{platform}.json`, uploads it,
+  and fails the job if any result is `fail`. Reports from different platforms
+  compare by case `id`.
+
+## Writing a case
+
+- Check one rule, or one closely related group, per case, and name the
+  sections in `spec`.
+- List every wire message the case causes: with strict wire, extra messages
+  fail the case.
+- Use `{ "$capture": … }` and `{ "$ref": … }` for IDs, and
+  `{ "$type": "string" }` for error messages the case did not choose.
+- Use `send` for messages a conforming bridge never sends, and mark them
+  `invalid` when they are not valid messages.
+- Keep timings short and generous at once: `withinMs` and `forMs` of a few
+  hundred milliseconds, so a slow CI machine does not make a case flaky.
+
+## Checking the cases
+
+[`tools/validate_cases.py`](tools/validate_cases.py) checks every case
+against the case schema, that its `id` matches its path, that labels,
+captures, and matchers are used correctly, that every wire message in a case
+is a valid message under [`spec/schema/`](../spec/schema/) (or is marked
+`invalid`), that `setup` and `requires` agree, and that the example reports
+follow the result schema. It needs Python 3.9 or later and the packages in
+[`tools/requirements.txt`](tools/requirements.txt) (dev-only):
+
+```sh
+python -m venv .venv
+.venv/bin/python -m pip install -r conformance/tools/requirements.txt   # Windows: .venv\Scripts\python.exe
+.venv/bin/python conformance/tools/validate_cases.py
+```
+
+It exits with status 1 and lists the failures if any check fails.
