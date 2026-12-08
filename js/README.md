@@ -10,13 +10,15 @@ can call, request correlation, the platform transports with their detection,
 timeouts and cancellation, and the JS side of the [handshake](#handshake) —
 and is also built into an [injectable shim](#injectable-shim) that starts
 the page's bridge automatically ([#28](https://github.com/ProjectFlora/SlimBridge/issues/28)).
-Still to come: npm publishing
-([#11](https://github.com/ProjectFlora/SlimBridge/issues/11)).
 
 Supported protocol versions: **1** (spec §13.2). They are exported as
 `PROTOCOL_VERSIONS` and built into the shim.
-The package is set up for npm publishing as `slimbridge` (see
-[Publishing](#publishing)).
+The package is published on npm as `slimbridge` (see
+[Publishing](#publishing)):
+
+```sh
+npm install slimbridge
+```
 
 ## Usage
 
