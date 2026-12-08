@@ -140,6 +140,8 @@ Going back and forth over the same question can stall a run without any repeated
 - Once you make a decision (choose an option, choose between asking and acting, finish an analysis), treat it as settled. Reopen it only when new information arrives: a tool result, a file you had not read, or a new comment
 - If you come back to the same undecided question for the 3rd time without new information, stop deliberating and take the default the rules give for that question (for choosing an approach, see step 2 in [phase-plan.md](phase-plan.md)). If no rule gives a default, take the action that writes the least and can be undone: in manual mode, ask me in this session; in scheduled mode, pause
 - Do the next concrete step right after deciding: read the file, write the plan, or post the pause. Do not plan to "think about the implementation" again first
+- When you have decided to run a command or write a file, make that tool call as your very next output. Do not announce it, restate the decision, or compare which tool to use. If you notice that you have said you would make a call and did not, make it now with no text before it
+- Post every comment the same way, so there is nothing to choose: write the body to a file with your file-writing tool, then run `gh issue comment {number} --body-file {file}` (or `gh pr comment {number} --body-file {file}`). Edit a comment with `gh api -X PATCH repos/{owner}/{repo}/issues/comments/{id} -F body=@{file}`
 - State the decision and its reason in what you post (the plan's "Approach", or the pause comment), so the next run does not reopen it
 
 ### Across scheduled runs
