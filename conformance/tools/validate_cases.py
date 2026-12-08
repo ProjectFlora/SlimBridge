@@ -10,9 +10,13 @@
 - Matchers ({"$type": ...}, {"$capture": ...}, {"$ref": ...},
   {"$absent": true}, {"$literal": ...}) are well formed, appear only where
   patterns are allowed, and every `$ref` names a `$capture` made earlier.
-- Every wire message in a case is a valid message under
-  spec/schema/message.schema.json (with matchers replaced by sample values),
-  except a `send` step marked `invalid`, which must not be one.
+  The `expect` of a call started with `as` is checked where its `await`
+  evaluates it, in the order the `await` lists the calls.
+- Every expected wire message is a valid message under
+  spec/schema/message.schema.json (with matchers replaced by sample values).
+  Every `send` message or text is checked as written: it must be a valid
+  message unless the step is marked `invalid`, and then it must not be one
+  (text that is not JSON, or has duplicate member names, is invalid).
 - `setup` and `requires` agree: a non-default native configuration needs a
   fresh page, native versions other than [1] need `nativeVersions`, and a
   call to conformance.events needs `nativeEvents`.
@@ -112,7 +116,7 @@ class CaseChecker:
             key, arg = next(iter(value.items()))
             if key == "$type":
                 names = arg if isinstance(arg, list) else [arg]
-                if not names or any(n not in TYPE_NAMES for n in names):
+                if not names or any(not isinstance(n, str) or n not in TYPE_NAMES for n in names):
                     self.problem(where, f"$type must be one of {sorted(TYPE_NAMES)} or a non-empty list of them")
             elif key == "$capture":
                 if not isinstance(arg, str) or not LABEL.match(arg):
@@ -122,7 +126,9 @@ class CaseChecker:
                 else:
                     self.captures.add(arg)
             elif key == "$ref":
-                if arg not in self.captures:
+                if not isinstance(arg, str) or not LABEL.match(arg):
+                    self.problem(where, "$ref needs a label such as \"req\"")
+                elif arg not in self.captures:
                     self.problem(where, f"$ref {arg!r} names no earlier $capture")
             elif key == "$absent":
                 if arg is not True:
@@ -174,11 +180,31 @@ class CaseChecker:
             return [CaseChecker.sample(v) for v in value]
         return value
 
-    def check_message(self, message, where: str, should_be_valid: bool = True) -> None:
-        errors = schema_errors(self.message_validator, self.sample(message))
-        if should_be_valid and errors:
-            self.problem(where, "not a valid message: " + "; ".join(errors))
-        elif not should_be_valid and not errors:
+    def check_expected_pattern(self, value, where: str, member: bool = False) -> bool:
+        """Checks a pattern, and returns whether its matchers are well formed,
+        so that callers sample only patterns that can be sampled."""
+        before = len(self.problems)
+        self.check_pattern(value, where, member)
+        return len(self.problems) == before
+
+    def check_wire_pattern(self, pattern, where: str) -> None:
+        """Checks an expected wire message: matchers are replaced by sample
+        values before the message schema is applied."""
+        if self.check_expected_pattern(pattern, where):
+            errors = schema_errors(self.message_validator, self.sample(pattern))
+            if errors:
+                self.problem(where, "not a valid message: " + "; ".join(errors))
+
+    def check_sent(self, message, where: str, invalid: bool, parse_error: str | None = None) -> None:
+        """Checks a message the page sends exactly as written: the message
+        schema is applied to the value itself, without matcher substitution."""
+        if parse_error is not None:
+            errors = [parse_error]
+        else:
+            errors = schema_errors(self.message_validator, message)
+        if not invalid and errors:
+            self.problem(where, "not a valid message: " + "; ".join(errors) + "; mark the step \"invalid\" if that is intended")
+        elif invalid and not errors:
             self.problem(where, "marked invalid, but it is a valid message")
 
     # Steps ------------------------------------------------------------------
@@ -198,7 +224,10 @@ class CaseChecker:
             self.problem("setup", "attachDelayMs only applies to \"attach\": \"afterLoad\"")
 
         labels: dict[str, str] = {}  # label -> "call" or "listener"
-        pending_calls: set[str] = set()
+        # Calls started with "as", awaiting an "await": label -> (where, expect).
+        # Their expect is evaluated when the "await" runs, so its captures and
+        # references are checked there, in the order the "await" lists them.
+        pending_calls: dict[str, tuple[str, dict]] = {}
         for index, step in enumerate(case["steps"]):
             where = f"steps/{index}"
             op = step["op"]
@@ -212,9 +241,10 @@ class CaseChecker:
                     self.check_literal(step["params"], f"{where}/params")
                 if step["method"] == "conformance.events" and "nativeEvents" not in requires:
                     self.problem(where, "a call to conformance.events needs \"requires\": [\"nativeEvents\"]")
-                self.check_pattern(step["expect"], f"{where}/expect")
-                if label is not None:
-                    pending_calls.add(label)
+                if label is None:
+                    self.check_expected_pattern(step["expect"], f"{where}/expect")
+                else:
+                    pending_calls[label] = (where, step["expect"])
             elif op == "await":
                 for name in step["calls"]:
                     if labels.get(name) != "call":
@@ -222,7 +252,8 @@ class CaseChecker:
                     elif name not in pending_calls:
                         self.problem(where, f"call {name!r} is already awaited")
                     else:
-                        pending_calls.discard(name)
+                        call_where, expect = pending_calls.pop(name)
+                        self.check_expected_pattern(expect, f"{call_where}/expect (checked at {where})")
             elif op == "handle":
                 self.check_literal(step["reply"], f"{where}/reply")
             elif op == "emit":
@@ -232,22 +263,21 @@ class CaseChecker:
                 invalid = step.get("invalid", False)
                 if "message" in step:
                     self.check_literal(step["message"], f"{where}/message")
-                    self.check_message(step["message"], f"{where}/message", should_be_valid=not invalid)
-                elif not invalid:
+                    self.check_sent(step["message"], f"{where}/message", invalid)
+                else:
                     try:
                         parsed = json.loads(step["text"], object_pairs_hook=reject_duplicates)
                     except ValueError as error:
-                        self.problem(f"{where}/text", f"not a valid message ({error}); mark the step \"invalid\"")
+                        self.check_sent(None, f"{where}/text", invalid, parse_error=f"not valid JSON ({error})")
                     else:
-                        self.check_message(parsed, f"{where}/text")
+                        self.check_sent(parsed, f"{where}/text", invalid)
             elif op == "expectWire":
                 if "message" in step:
-                    self.check_pattern(step["message"], f"{where}/message")
-                    self.check_message(step["message"], f"{where}/message")
+                    self.check_wire_pattern(step["message"], f"{where}/message")
             elif op == "expectEvent":
                 if labels.get(step["listener"]) != "listener":
                     self.problem(where, f"{step['listener']!r} is not a listener added earlier with \"on\"")
-                self.check_pattern(step["deliveries"], f"{where}/deliveries")
+                self.check_expected_pattern(step["deliveries"], f"{where}/deliveries")
         for name in sorted(pending_calls):
             self.problem("steps", f"call {name!r} is started with \"as\" but never awaited")
         return self.problems

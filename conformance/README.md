@@ -117,7 +117,7 @@ which runners ignore. Steps run in order; a step that fails ends the case.
 | `op` | Members | What the page does |
 |---|---|---|
 | `call` | `method`, `params`?, `timeoutMs`?, `as`?, `expect` | Calls a native method with `bridge.call(method, params, { timeout })`. Without `as`, waits for the call to settle and checks it against `expect`. With `as`, moves on at once; a later `await` checks it |
-| `await` | `calls`, `inOrder`? | Waits for the calls started with these `as` labels to settle, and checks each against its `expect`. With `inOrder: true`, they must also have settled in the listed order (spec §4: responses may come in any order, so only cases about ordering set it) |
+| `await` | `calls`, `inOrder`? | Waits for the calls started with these `as` labels to settle, and checks each against its `expect`, in the listed order. With `inOrder: true`, they must also have settled in the listed order (spec §4: responses may come in any order, so only cases about ordering set it) |
 | `handle` | `method`, `reply`, `delayMs`? | Registers a JS method with `bridge.handle`. Every call to it is answered after `delayMs` with `reply`: `{ "result": … }`, `{ "error": { "code", "message", "data"? } }` (thrown as a `BridgeError`), or `{ "throw": true }` (throws an error that is not a `BridgeError`, which the bridge answers with -32603) |
 | `on` | `event`, `as` | Listens for an event with `bridge.on`, and records every delivery under `as` |
 | `emit` | `event`, `data`? | Sends an event with `bridge.emit`. Without `data`, the event carries no payload |
@@ -137,7 +137,10 @@ always fails the step: cases test the protocol, not argument checks of the
 JS API.
 
 `as` labels are lowerCamelCase names, unique within the case. A call started
-with `as` must be awaited exactly once.
+with `as` must be awaited exactly once. Its `expect` is evaluated by the
+`await`, not by the `call`: a `$ref` in it can use a value captured by any
+step before the `await`, and a `$capture` in it is available only to the
+steps after the `await` (and to the calls the same `await` lists later).
 
 ### The wire log
 
@@ -306,9 +309,11 @@ reports its own failures:
 
 [`tools/validate_cases.py`](tools/validate_cases.py) checks every case
 against the case schema, that its `id` matches its path, that labels,
-captures, and matchers are used correctly, that every wire message in a case
-is a valid message under [`spec/schema/`](../spec/schema/) (or is marked
-`invalid`), that `setup` and `requires` agree, and that the example reports
+captures, and matchers are used correctly (an awaited call's `expect` where
+its `await` evaluates it), that every wire message in a case is a valid
+message under [`spec/schema/`](../spec/schema/), that every `send` message
+or text is one as written unless the step is marked `invalid` (and is not
+one when it is), that `setup` and `requires` agree, and that the example reports
 follow the result schema. It needs Python 3.9 or later and the packages in
 [`tools/requirements.txt`](tools/requirements.txt) (dev-only):
 
