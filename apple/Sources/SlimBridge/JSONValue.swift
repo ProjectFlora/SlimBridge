@@ -7,8 +7,8 @@
 /// Numbers keep the exact text they were written with (`.number("0.80")`),
 /// so that no precision is lost between the wire and the application. Object
 /// members are unordered; ``jsonText`` writes them sorted by name. Member
-/// names are ``Key``s, compared by their exact Unicode scalars as JSON text
-/// and JavaScript compare them.
+/// names are ``Key``s, compared by their exact UTF-16 code units (lone
+/// surrogates included) as JSON text and JavaScript compare them.
 ///
 /// `JSONValue` is `Codable`, so a handler can take it as its parameters type
 /// (to read `params` without a fixed shape) and return it as its result. It is

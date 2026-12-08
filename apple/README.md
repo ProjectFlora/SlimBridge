@@ -306,9 +306,9 @@ reaches the page for it.
   inert (see [the API](#api)). A bridge released without `detach()` leaves
   both names registered.
 - Messages are parsed by a strict JSON parser that detects duplicate member
-  names at any depth (spec §2), comparing names by their exact Unicode
-  scalars as JavaScript does, and limits nesting to 512 levels (the minimum
-  the protocol requires, spec §10).
+  names at any depth (spec §2), comparing names by their exact UTF-16 code
+  units (lone surrogates included) as JavaScript does, and limits nesting to
+  512 levels (the minimum the protocol requires, spec §10).
 - Integer fields (hello `versions`, error `code`) are read by value, as
   `Number.isInteger` does: `1.0` and `1e0` are the integer 1.
 
