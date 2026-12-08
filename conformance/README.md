@@ -274,7 +274,9 @@ reports its own failures:
   (a comma-separated list, empty when it has none). The page runs every
   shared case, then sets `globalThis.__slimbridgeConformance` to
   `{ "done": true, "report": {…}, "fresh": [ { "id", "setup" } ] }`. Before
-  that, `done` is `false`.
+  that, `done` is `false`. A case that needs a capability the runner lacks is
+  reported `skipped` in this report, whether it is shared or fresh, and is
+  not listed in `fresh`.
 - The harness reads that object with its platform's script evaluation API
   (`evaluateJavaScript` on WKWebView, `ExecuteScriptAsync` on WebView2,
   `evaluateJavascript` on Android, direct access in Node), polling until
