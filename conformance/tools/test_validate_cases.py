@@ -15,11 +15,12 @@ import validate_cases as vc  # noqa: E402
 
 REGISTRY, SCHEMAS = vc.build_registry()
 MESSAGE_VALIDATOR = vc.validator_for("message.schema.json", REGISTRY, SCHEMAS)
+POSITIONS = vc.SchemaPositions(REGISTRY, SCHEMAS["message.schema.json"])
 
 
 def problems(steps: list[dict]) -> list[str]:
     case = {"id": "test/case", "title": "t", "spec": ["§4"], "steps": steps}
-    return vc.CaseChecker(case, MESSAGE_VALIDATOR).run()
+    return vc.CaseChecker(case, MESSAGE_VALIDATOR, POSITIONS).run()
 
 
 def wire(message: dict) -> dict:
@@ -36,6 +37,41 @@ class TypeAlternativesTest(unittest.TestCase):
         found = problems([wire({"id": {"$type": ["boolean", "array"]}, "result": None})])
         self.assertEqual(len(found), 1)
         self.assertIn("not a valid message", found[0])
+
+    def test_order_does_not_matter_beyond_the_combination_limit(self):
+        # 2 ** 14 combinations in all, more than MAX_TYPE_CHOICES, but only
+        # the id is constrained: the result accepts any value.
+        result = [{"$type": ["null", "string"]} for _ in range(13)]
+        self.assertGreater(2 ** 14, vc.MAX_TYPE_CHOICES)
+        for names in (["null", "string"], ["string", "null"]):
+            with self.subTest(names=names):
+                self.assertEqual(problems([wire({"id": {"$type": names}, "result": result})]), [])
+
+    def test_constrained_positions_are_all_tried(self):
+        message = {"id": {"$type": ["null", "integer", "string"]},
+                   "error": {"code": {"$type": ["string", "integer"]}, "message": {"$type": ["null", "string"]},
+                             "data": {"$type": ["object", "array"]}}}
+        self.assertEqual(problems([wire(message)]), [])
+
+    def test_positions(self):
+        self.assertTrue(POSITIONS.constrained(()))
+        for path in (("id",), ("method",), ("event",), ("params",), ("error", "code")):
+            with self.subTest(path=path):
+                self.assertTrue(POSITIONS.constrained(path))
+        for path in (("result",), ("result", 3), ("data", "x"), ("params", "x"), ("error", "data")):
+            with self.subTest(path=path):
+                self.assertFalse(POSITIONS.constrained(path))
+
+    def test_too_many_constrained_combinations_are_reported(self):
+        limit = vc.MAX_TYPE_CHOICES
+        vc.MAX_TYPE_CHOICES = 3
+        try:
+            message = {"id": {"$type": ["null", "string"]}, "error": {"code": {"$type": ["string", "integer"]}, "message": "m"}}
+            found = problems([wire(message)])
+        finally:
+            vc.MAX_TYPE_CHOICES = limit
+        self.assertEqual(len(found), 1)
+        self.assertIn("4 combinations", found[0])
 
 
 class StrictJsonTest(unittest.TestCase):

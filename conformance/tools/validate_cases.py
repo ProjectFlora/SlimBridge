@@ -15,7 +15,9 @@
 - Every expected wire message is a valid message under
   spec/schema/message.schema.json (with matchers replaced by sample values;
   a $type with several names passes when any choice of them gives a valid
-  message, whatever order they are listed in).
+  message, whatever order they are listed in; every combination is tried at
+  the positions the message schema constrains, and one sample is enough
+  where it accepts any value, such as inside `result`).
   Every `send` message or text is checked as written: it must be a valid
   message unless the step is marked `invalid`, and then it must not be one
   (text that is not JSON, has duplicate member names, or uses NaN, Infinity,
@@ -38,6 +40,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -55,7 +58,10 @@ MATCHER_KEYS = {"$type", "$capture", "$ref", "$absent", "$literal"}
 TYPE_NAMES = {"string", "integer", "number", "boolean", "null", "object", "array", "any"}
 LABEL = re.compile(r"^[a-z][a-zA-Z0-9]*\Z")
 SAMPLE_ID = "x-1"
-# The most combinations of $type alternatives tried for one wire pattern.
+SAMPLES = {"string": "s", "integer": 0, "number": 0, "boolean": False, "null": None,
+           "object": {}, "array": [], "any": None}
+# The most combinations of $type alternatives tried for one wire pattern,
+# counting only the positions the message schema constrains.
 MAX_TYPE_CHOICES = 4096
 
 
@@ -111,12 +117,93 @@ def is_matcher(value) -> bool:
     return isinstance(value, dict) and len(value) == 1 and next(iter(value)) in MATCHER_KEYS
 
 
+# Keywords that only annotate: a schema made of these accepts every value.
+ANNOTATIONS = {"$schema", "$id", "$anchor", "$dynamicAnchor", "$comment", "$defs", "title",
+               "description", "default", "examples", "deprecated", "readOnly", "writeOnly"}
+# Keywords whose subschemas apply to the same value.
+IN_PLACE = ("allOf", "anyOf", "oneOf")
+# Keywords that look at a value's members or items as a whole, so that no
+# member or item can be treated on its own.
+OPAQUE = {"const", "enum", "uniqueItems", "contains", "unevaluatedProperties", "unevaluatedItems",
+          "dependentSchemas", "if", "$dynamicRef"}
+
+
+class SchemaPositions:
+    """Tells which positions of an instance a schema constrains, so that
+    $type matchers where any value is accepted need not be tried one by one.
+    A position is a path of member names and item indexes from the root. The
+    answer errs toward "constrained": a keyword it does not understand makes
+    the position and everything under it constrained."""
+
+    def __init__(self, registry: Registry, schema: dict):
+        self.root = (schema, registry.resolver(base_uri=schema["$id"]))
+        self.cache: dict[tuple, bool] = {}
+
+    @staticmethod
+    def expand(schema, resolver) -> list[tuple]:
+        """The schema and every subschema applied to the same value through
+        $ref, allOf, anyOf, oneOf, and not."""
+        out = [(schema, resolver)]
+        if isinstance(schema, dict):
+            if "$ref" in schema:
+                resolved = resolver.lookup(schema["$ref"])
+                out += SchemaPositions.expand(resolved.contents, resolved.resolver)
+            for key in IN_PLACE:
+                for sub in schema.get(key, []):
+                    out += SchemaPositions.expand(sub, resolver)
+            if "not" in schema:
+                out += SchemaPositions.expand(schema["not"], resolver)
+        return out
+
+    @staticmethod
+    def child(schema, resolver, step) -> list[tuple] | None:
+        """The subschemas that apply to one member or item of a value the
+        schema applies to; None when that cannot be told apart."""
+        if not isinstance(schema, dict):
+            return [] if schema is True else None
+        if OPAQUE & schema.keys():
+            return None
+        if isinstance(step, str):
+            props = schema.get("properties", {})
+            matched = [s for p, s in schema.get("patternProperties", {}).items() if re.search(p, step)]
+            subs = ([props[step]] if step in props else []) + matched
+            if step not in props and not matched and "additionalProperties" in schema:
+                subs.append(schema["additionalProperties"])
+            if "propertyNames" in schema:
+                return None
+        else:
+            prefix = schema.get("prefixItems", [])
+            subs = [prefix[step]] if step < len(prefix) else []
+            if step >= len(prefix) and "items" in schema:
+                subs.append(schema["items"])
+        return [(s, resolver) for s in subs]
+
+    def constrained(self, path: tuple) -> bool:
+        """Whether some value at `path` could be rejected by the schema."""
+        if path not in self.cache:
+            nodes = [self.root]
+            for step in path:
+                below = []
+                for schema, resolver in (n for node in nodes for n in self.expand(*node)):
+                    subs = self.child(schema, resolver, step)
+                    if subs is None:
+                        self.cache[path] = True
+                        return True
+                    below += subs
+                nodes = below
+            self.cache[path] = any(
+                schema is not True and (not isinstance(schema, dict) or schema.keys() - ANNOTATIONS - {"$ref", *IN_PLACE, "not"})
+                for node in nodes for schema, _ in self.expand(*node))
+        return self.cache[path]
+
+
 class CaseChecker:
     """Checks the rules a schema cannot express, for one case."""
 
-    def __init__(self, case: dict, message_validator: Draft202012Validator):
+    def __init__(self, case: dict, message_validator: Draft202012Validator, positions: SchemaPositions):
         self.case = case
         self.message_validator = message_validator
+        self.positions = positions
         self.problems: list[str] = []
         self.captures: set[str] = set()
 
@@ -173,16 +260,16 @@ class CaseChecker:
                 self.check_literal(v, f"{where}/{i}")
 
     @staticmethod
-    def type_alternatives(value) -> list[list[str]]:
-        """The type names of every $type matcher in a pattern, in the order
-        sample() visits them."""
+    def type_matchers(value, path: tuple = ()) -> list[tuple[tuple, list[str]]]:
+        """The position and type names of every $type matcher in a pattern,
+        in the order sample() visits them."""
         if is_matcher(value):
             key, arg = next(iter(value.items()))
-            return [arg if isinstance(arg, list) else [arg]] if key == "$type" else []
+            return [(path, arg if isinstance(arg, list) else [arg])] if key == "$type" else []
         if isinstance(value, dict):
-            return [names for v in value.values() for names in CaseChecker.type_alternatives(v)]
+            return [m for k, v in value.items() for m in CaseChecker.type_matchers(v, path + (k,))]
         if isinstance(value, list):
-            return [names for v in value for names in CaseChecker.type_alternatives(v)]
+            return [m for i, v in enumerate(value) for m in CaseChecker.type_matchers(v, path + (i,))]
         return []
 
     @staticmethod
@@ -201,8 +288,7 @@ class CaseChecker:
                 return arg
             names = arg if isinstance(arg, list) else [arg]
             name = next(types) if types is not None else names[0]
-            return {"string": "s", "integer": 0, "number": 0, "boolean": False, "null": None,
-                    "object": {}, "array": [], "any": None}.get(name)
+            return SAMPLES.get(name)
         if isinstance(value, dict):
             out = {}
             for k, v in value.items():
@@ -214,16 +300,33 @@ class CaseChecker:
             return [CaseChecker.sample(v, types) for v in value]
         return value
 
+    def type_choices(self, pattern) -> list[list[str]]:
+        """The type names to try for each $type matcher, in visiting order.
+        Where the message schema accepts any value, one name is enough, and
+        names that give the same sample value are tried once."""
+        choices = []
+        for path, names in self.type_matchers(pattern):
+            if not self.positions.constrained(path):
+                names = names[:1]
+            distinct: dict[str, str] = {}
+            for name in names:
+                distinct.setdefault(json.dumps(SAMPLES.get(name)), name)
+            choices.append(list(distinct.values()))
+        return choices
+
     def sample_errors(self, pattern) -> list[str]:
         """Schema errors of the pattern's samples: empty when some choice of
         the $type alternatives gives a valid message, so the result does not
         depend on the order the alternatives are listed in. Otherwise the
-        errors of the first choice."""
-        choices = itertools.product(*self.type_alternatives(pattern))
+        errors of the first choice. Every combination is tried; a pattern
+        with more than MAX_TYPE_CHOICES of them is reported instead."""
+        choices = self.type_choices(pattern)
+        total = math.prod(len(names) for names in choices)
+        if total > MAX_TYPE_CHOICES:
+            return [f"its $type alternatives give {total} combinations where the message schema "
+                    f"constrains the value, more than the {MAX_TYPE_CHOICES} that are checked"]
         first = None
-        for count, choice in enumerate(choices):
-            if count == MAX_TYPE_CHOICES:
-                break
+        for choice in itertools.product(*choices):
             errors = schema_errors(self.message_validator, self.sample(pattern, iter(choice)))
             if not errors:
                 return []
@@ -339,6 +442,7 @@ def main() -> int:
     case_validator = validator_for("case.schema.json", registry, schemas)
     result_validator = validator_for("result.schema.json", registry, schemas)
     message_validator = validator_for("message.schema.json", registry, schemas)
+    positions = SchemaPositions(registry, schemas["message.schema.json"])
 
     failures: list[str] = []
     case_ids: set[str] = set()
@@ -361,7 +465,7 @@ def main() -> int:
         if case["id"] != expected_id:
             failures.append(f"{rel}: id is {case['id']!r}, but the file's path gives {expected_id!r}")
         case_ids.add(case["id"])
-        failures.extend(f"{rel}: {p}" for p in CaseChecker(case, message_validator).run())
+        failures.extend(f"{rel}: {p}" for p in CaseChecker(case, message_validator, positions).run())
 
     for path in sorted(EXAMPLES_DIR.glob("*.json")):
         rel = path.relative_to(ROOT).as_posix()
