@@ -463,9 +463,10 @@ Safari 18 WebKit, which supports all of ES2022, and the shim's source uses
 nothing beyond ES2022. The minimums for Android, Windows, and Linux are not
 decided yet, and the floor they end up setting depends on the decision — the
 first Android 5.0 WebView ran Chromium 37, which predates the
-`Object.hasOwn` the shim calls during initialization. When those minimums
-are decided, check that their engines support ES2022 and lower the target if
-one does not.
+`Object.hasOwn` the shim calls during initialization.
+When those minimums are decided, verify both the generated syntax and the
+built-ins used by the shim. Lower the build target for unsupported syntax.
+For a missing built-in, replace or polyfill it, or raise the WebView minimum.
 
 A build check for out-of-target built-ins is not needed. The
 [`tsconfig.json`](tsconfig.json) sets `"lib": ["ES2022"]`, so `npm run
