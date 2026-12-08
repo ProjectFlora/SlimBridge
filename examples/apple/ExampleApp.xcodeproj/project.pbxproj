@@ -1,0 +1,397 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		FCC7DBF72EE3ACC0C60AD467 /* ExampleApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE537C40EFF692437F00D972 /* ExampleApp.swift */; };
+		B59387F446717DEC3191A9B1 /* BridgeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B6C88C4789D1B40D2164014 /* BridgeController.swift */; };
+		F46C863688A0ABCC7DA0A926 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A4C8F32E95A9FD25E99B0F8 /* ContentView.swift */; };
+		C621F66A2ADEF2D9BC4398D7 /* LocalContentServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28BD9C0C1DC181A17DCF93C9 /* LocalContentServer.swift */; };
+		6F1D76DF193D24E723109F09 /* web in Resources */ = {isa = PBXBuildFile; fileRef = 69033968AE76C02F48D800DC /* web */; };
+		99517706EEC8AD546D9A39DB /* SlimBridge in Frameworks */ = {isa = PBXBuildFile; productRef = B86B1ED2F6CD5AEC6141E98D /* SlimBridge */; };
+		1DB8E527A8088D9FC76D5B11 /* ExampleApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE537C40EFF692437F00D972 /* ExampleApp.swift */; };
+		5B857745D73CE415EB20DFA3 /* BridgeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B6C88C4789D1B40D2164014 /* BridgeController.swift */; };
+		D0E85B8BA95996C04FF17960 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A4C8F32E95A9FD25E99B0F8 /* ContentView.swift */; };
+		1D0FFE04C00A1098CE17E16C /* LocalContentServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28BD9C0C1DC181A17DCF93C9 /* LocalContentServer.swift */; };
+		46B375A724FD940558687306 /* web in Resources */ = {isa = PBXBuildFile; fileRef = 69033968AE76C02F48D800DC /* web */; };
+		8708572BBC10CDF2348552FA /* SlimBridge in Frameworks */ = {isa = PBXBuildFile; productRef = B4F0F94139CC6C4A55F64B1A /* SlimBridge */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		FE537C40EFF692437F00D972 /* ExampleApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExampleApp.swift; sourceTree = "<group>"; };
+		7B6C88C4789D1B40D2164014 /* BridgeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeController.swift; sourceTree = "<group>"; };
+		1A4C8F32E95A9FD25E99B0F8 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		28BD9C0C1DC181A17DCF93C9 /* LocalContentServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalContentServer.swift; sourceTree = "<group>"; };
+		69033968AE76C02F48D800DC /* web */ = {isa = PBXFileReference; lastKnownFileType = folder; path = web; sourceTree = "<group>"; };
+		E5C10F2E613F9835B5C95F6C /* ExampleApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ExampleApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B0F3C04B96E5958817C27125 /* ExampleApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ExampleApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		260A62379E8531B8D1E7E046 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				99517706EEC8AD546D9A39DB /* SlimBridge in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9D26B36206DA7734A11D01F2 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8708572BBC10CDF2348552FA /* SlimBridge in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		FAD58DE7366495DB4650CFEF = {
+			isa = PBXGroup;
+			children = (
+				CA452AC6DB53E1C10D6D7F5F /* Sources */,
+				69033968AE76C02F48D800DC /* web */,
+				3936A56E033FE156B0D38F79 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		3936A56E033FE156B0D38F79 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				E5C10F2E613F9835B5C95F6C /* ExampleApp.app */,
+				B0F3C04B96E5958817C27125 /* ExampleApp.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		CA452AC6DB53E1C10D6D7F5F /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				FE537C40EFF692437F00D972 /* ExampleApp.swift */,
+				7B6C88C4789D1B40D2164014 /* BridgeController.swift */,
+				1A4C8F32E95A9FD25E99B0F8 /* ContentView.swift */,
+				28BD9C0C1DC181A17DCF93C9 /* LocalContentServer.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		C80A67FBCE6D09EABDDC45E5 /* ExampleApp-iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 44390E8957F78198D8687A7E /* Build configuration list for PBXNativeTarget "ExampleApp-iOS" */;
+			buildPhases = (
+				5BC4069C36E4F4B601892AF6 /* Sources */,
+				260A62379E8531B8D1E7E046 /* Frameworks */,
+				0E3755F5BF0BC9BF5557764E /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "ExampleApp-iOS";
+			packageProductDependencies = (
+				B86B1ED2F6CD5AEC6141E98D /* SlimBridge */,
+			);
+			productName = ExampleApp;
+			productReference = E5C10F2E613F9835B5C95F6C /* ExampleApp.app */;
+			productType = "com.apple.product-type.application";
+		};
+		2541D60FD4589127FD6EFBE0 /* ExampleApp-macOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E82E5B75DDE041272137206D /* Build configuration list for PBXNativeTarget "ExampleApp-macOS" */;
+			buildPhases = (
+				AF6550F1588AEA8335FB0E22 /* Sources */,
+				9D26B36206DA7734A11D01F2 /* Frameworks */,
+				803C986C4C9E0A9CC3B5A7E2 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "ExampleApp-macOS";
+			packageProductDependencies = (
+				B4F0F94139CC6C4A55F64B1A /* SlimBridge */,
+			);
+			productName = ExampleApp;
+			productReference = B0F3C04B96E5958817C27125 /* ExampleApp.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		4DC844ABCCFC0D132D087C1C /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+			};
+			buildConfigurationList = 2D6CADEF21B99EA5E890ABE8 /* Build configuration list for PBXProject "ExampleApp" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = FAD58DE7366495DB4650CFEF;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A46A1BCE0B67C45BEC8F435B /* XCLocalSwiftPackageReference "../.." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 3936A56E033FE156B0D38F79 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				C80A67FBCE6D09EABDDC45E5 /* ExampleApp-iOS */,
+				2541D60FD4589127FD6EFBE0 /* ExampleApp-macOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		0E3755F5BF0BC9BF5557764E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6F1D76DF193D24E723109F09 /* web in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		803C986C4C9E0A9CC3B5A7E2 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				46B375A724FD940558687306 /* web in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		5BC4069C36E4F4B601892AF6 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FCC7DBF72EE3ACC0C60AD467 /* ExampleApp.swift in Sources */,
+				B59387F446717DEC3191A9B1 /* BridgeController.swift in Sources */,
+				F46C863688A0ABCC7DA0A926 /* ContentView.swift in Sources */,
+				C621F66A2ADEF2D9BC4398D7 /* LocalContentServer.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AF6550F1588AEA8335FB0E22 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1DB8E527A8088D9FC76D5B11 /* ExampleApp.swift in Sources */,
+				5B857745D73CE415EB20DFA3 /* BridgeController.swift in Sources */,
+				D0E85B8BA95996C04FF17960 /* ContentView.swift in Sources */,
+				1D0FFE04C00A1098CE17E16C /* LocalContentServer.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A29E99B3621E192E17928B0B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		2D94E7EAB1CAABEC907C8222 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		AC89B742AB20875933A98AAD /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "SlimBridge Example";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = org.projectflora.slimbridge.example;
+				PRODUCT_NAME = ExampleApp;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		6AB0F0E33FD67611DC875E83 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "SlimBridge Example";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = org.projectflora.slimbridge.example;
+				PRODUCT_NAME = ExampleApp;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		F0C01EEC24AE0BF217B698C5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "SlimBridge Example";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = org.projectflora.slimbridge.example;
+				PRODUCT_NAME = ExampleApp;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+			};
+			name = Debug;
+		};
+		6A083AC9880FC26D5A7B6C5F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "SlimBridge Example";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = org.projectflora.slimbridge.example;
+				PRODUCT_NAME = ExampleApp;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		2D6CADEF21B99EA5E890ABE8 /* Build configuration list for PBXProject "ExampleApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A29E99B3621E192E17928B0B /* Debug */,
+				2D94E7EAB1CAABEC907C8222 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		44390E8957F78198D8687A7E /* Build configuration list for PBXNativeTarget "ExampleApp-iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC89B742AB20875933A98AAD /* Debug */,
+				6AB0F0E33FD67611DC875E83 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E82E5B75DDE041272137206D /* Build configuration list for PBXNativeTarget "ExampleApp-macOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F0C01EEC24AE0BF217B698C5 /* Debug */,
+				6A083AC9880FC26D5A7B6C5F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A46A1BCE0B67C45BEC8F435B /* XCLocalSwiftPackageReference "../.." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		B86B1ED2F6CD5AEC6141E98D /* SlimBridge */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A46A1BCE0B67C45BEC8F435B /* XCLocalSwiftPackageReference "../.." */;
+			productName = SlimBridge;
+		};
+		B4F0F94139CC6C4A55F64B1A /* SlimBridge */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A46A1BCE0B67C45BEC8F435B /* XCLocalSwiftPackageReference "../.." */;
+			productName = SlimBridge;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 4DC844ABCCFC0D132D087C1C /* Project object */;
+}
