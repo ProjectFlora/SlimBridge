@@ -457,16 +457,34 @@ WebViews:
 - WebView2 on Windows
 - WebKitGTK on Linux
 
-The minimums for Android, Windows, and Linux are not decided yet, but their
-engines also support ES2022, so the target does not need to be lowered.
+An engine name does not fix a version floor, so the target is justified only
+against the decided minimums, which are Apple's: their WKWebView is the
+Safari 18 WebKit, which supports all of ES2022, and the shim's source uses
+nothing beyond ES2022. The minimums for Android, Windows, and Linux are not
+decided yet, and the floor they end up setting depends on the decision — the
+first Android 5.0 WebView ran Chromium 37, which predates the
+`Object.hasOwn` the shim calls during initialization. When those minimums
+are decided, check that their engines support ES2022 and lower the target if
+one does not.
 
 A build check for out-of-target built-ins is not needed. The
 [`tsconfig.json`](tsconfig.json) sets `"lib": ["ES2022"]`, so `npm run
-typecheck` already fails if the source uses a built-in outside ES2022:
-TypeScript does not declare later members such as `Object.groupBy` or
-`Array.prototype.findLast`, so a use of one is a type error. esbuild does not
-polyfill built-ins at any target, so an out-of-target built-in would also fail
-at runtime on the affected engines.
+typecheck` fails if the source references a standard-library member that is
+newer than ES2022 and absent from the loaded declarations: TypeScript does
+not declare later members such as `Object.groupBy` or
+`Array.prototype.findLast`, so a use of one is a type error. That coverage
+stops at the loaded declarations, though: the configuration also sets
+`"types": ["node"]` so that `scripts/` and `test/` can use Node APIs, and
+`src/` and `shim/` share it, so a direct reference to a Node global such as
+`setImmediate` type-checks although it would fail at runtime in a WebView,
+and the bundle freshness check (`npm run check:shim`) compares esbuild output
+without running it, so it would not catch one either. The `src/` and `shim/`
+sources are written against the web platform only, so the gap does not open
+in practice, and the package build of `src/` loads no Node types at all
+(`tsconfig.build.json` sets `"types": []`), so a Node-global reference in
+`src/` fails the build even if it passed the type check. esbuild does not
+polyfill built-ins at any target, so an out-of-target built-in that did
+reach a bundle would fail at runtime on the affected engines.
 
 ## Development
 
