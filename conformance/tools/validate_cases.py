@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""Check the SlimBridge conformance cases and example reports.
+
+- Every file under conformance/cases/ validates against
+  conformance/schema/case.schema.json, and its `id` is its path under
+  cases/ without `.json`.
+- Labels are used correctly: every `as` name is unique in the case, `await`
+  and `expectEvent` name a call or a listener defined by an earlier step, and
+  every call started with `as` is awaited exactly once.
+- Matchers ({"$type": ...}, {"$capture": ...}, {"$ref": ...},
+  {"$absent": true}, {"$literal": ...}) are well formed, appear only where
+  patterns are allowed, and every `$ref` names a `$capture` made earlier.
+- Every wire message in a case is a valid message under
+  spec/schema/message.schema.json (with matchers replaced by sample values),
+  except a `send` step marked `invalid`, which must not be one.
+- `setup` and `requires` agree: a non-default native configuration needs a
+  fresh page, native versions other than [1] need `nativeVersions`, and a
+  call to conformance.events needs `nativeEvents`.
+- Every file in conformance/examples/ validates against
+  conformance/schema/result.schema.json, and names only existing cases.
+
+Exits with status 1 if any check fails. Needs the packages in
+conformance/tools/requirements.txt. Run from anywhere:
+
+    python conformance/tools/validate_cases.py
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+CONFORMANCE_DIR = ROOT / "conformance"
+CASES_DIR = CONFORMANCE_DIR / "cases"
+EXAMPLES_DIR = CONFORMANCE_DIR / "examples"
+SCHEMA_DIRS = [CONFORMANCE_DIR / "schema", ROOT / "spec" / "schema"]
+
+MATCHER_KEYS = {"$type", "$capture", "$ref", "$absent", "$literal"}
+TYPE_NAMES = {"string", "integer", "number", "boolean", "null", "object", "array", "any"}
+LABEL = re.compile(r"^[a-z][a-zA-Z0-9]*\Z")
+SAMPLE_ID = "x-1"
+
+
+def load_json(path: Path):
+    with path.open(encoding="utf-8") as f:
+        return json.load(f, object_pairs_hook=reject_duplicates)
+
+
+def reject_duplicates(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate member name {key!r}")
+        result[key] = value
+    return result
+
+
+def build_registry() -> tuple[Registry, dict[str, dict]]:
+    """Registers every schema under its $id, so relative $refs between the
+    conformance and spec schemas resolve offline."""
+    schemas = {}
+    resources = []
+    for schema_dir in SCHEMA_DIRS:
+        for path in sorted(schema_dir.glob("*.schema.json")):
+            schema = load_json(path)
+            schemas[path.name] = schema
+            resources.append((schema["$id"], Resource.from_contents(schema)))
+    return Registry().with_resources(resources), schemas
+
+
+def validator_for(name: str, registry: Registry, schemas: dict[str, dict]) -> Draft202012Validator:
+    schema = schemas[name]
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema, registry=registry)
+
+
+def schema_errors(validator: Draft202012Validator, instance) -> list[str]:
+    errors = sorted(validator.iter_errors(instance), key=lambda e: list(e.absolute_path))
+    return [f"{'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}" for e in errors]
+
+
+def is_matcher(value) -> bool:
+    return isinstance(value, dict) and len(value) == 1 and next(iter(value)) in MATCHER_KEYS
+
+
+class CaseChecker:
+    """Checks the rules a schema cannot express, for one case."""
+
+    def __init__(self, case: dict, message_validator: Draft202012Validator):
+        self.case = case
+        self.message_validator = message_validator
+        self.problems: list[str] = []
+        self.captures: set[str] = set()
+
+    def problem(self, where: str, text: str) -> None:
+        self.problems.append(f"{where}: {text}")
+
+    # Matchers ---------------------------------------------------------------
+
+    def check_pattern(self, value, where: str, member: bool = False) -> None:
+        """Checks a value where matchers are allowed, and records captures."""
+        if isinstance(value, dict) and any(k.startswith("$") for k in value):
+            if not is_matcher(value):
+                self.problem(where, f"an object with $ members must be exactly one matcher ({', '.join(sorted(MATCHER_KEYS))})")
+                return
+            key, arg = next(iter(value.items()))
+            if key == "$type":
+                names = arg if isinstance(arg, list) else [arg]
+                if not names or any(n not in TYPE_NAMES for n in names):
+                    self.problem(where, f"$type must be one of {sorted(TYPE_NAMES)} or a non-empty list of them")
+            elif key == "$capture":
+                if not isinstance(arg, str) or not LABEL.match(arg):
+                    self.problem(where, "$capture needs a label such as \"req\"")
+                elif arg in self.captures:
+                    self.problem(where, f"$capture {arg!r} is already captured earlier in the case")
+                else:
+                    self.captures.add(arg)
+            elif key == "$ref":
+                if arg not in self.captures:
+                    self.problem(where, f"$ref {arg!r} names no earlier $capture")
+            elif key == "$absent":
+                if arg is not True:
+                    self.problem(where, "$absent must be true")
+                elif not member:
+                    self.problem(where, "$absent is only allowed as the value of an object member")
+            return
+        if isinstance(value, dict):
+            for k, v in value.items():
+                self.check_pattern(v, f"{where}/{k}", member=True)
+        elif isinstance(value, list):
+            for i, v in enumerate(value):
+                self.check_pattern(v, f"{where}/{i}")
+
+    def check_literal(self, value, where: str) -> None:
+        """Checks a value that is sent as is: matchers are not allowed there."""
+        if is_matcher(value):
+            self.problem(where, "matchers are only allowed in expected values, not in values the page sends")
+        elif isinstance(value, dict):
+            for k, v in value.items():
+                self.check_literal(v, f"{where}/{k}")
+        elif isinstance(value, list):
+            for i, v in enumerate(value):
+                self.check_literal(v, f"{where}/{i}")
+
+    @staticmethod
+    def sample(value):
+        """Replaces matchers with sample values, so a pattern can be checked
+        against the message schema. Returns the sentinel `...` for $absent."""
+        if is_matcher(value):
+            key, arg = next(iter(value.items()))
+            if key in ("$capture", "$ref"):
+                return SAMPLE_ID
+            if key == "$absent":
+                return ...
+            if key == "$literal":
+                return arg
+            name = arg[0] if isinstance(arg, list) and arg else arg
+            return {"string": "s", "integer": 0, "number": 0, "boolean": False, "null": None,
+                    "object": {}, "array": [], "any": None}.get(name)
+        if isinstance(value, dict):
+            out = {}
+            for k, v in value.items():
+                s = CaseChecker.sample(v)
+                if s is not ...:
+                    out[k] = s
+            return out
+        if isinstance(value, list):
+            return [CaseChecker.sample(v) for v in value]
+        return value
+
+    def check_message(self, message, where: str, should_be_valid: bool = True) -> None:
+        errors = schema_errors(self.message_validator, self.sample(message))
+        if should_be_valid and errors:
+            self.problem(where, "not a valid message: " + "; ".join(errors))
+        elif not should_be_valid and not errors:
+            self.problem(where, "marked invalid, but it is a valid message")
+
+    # Steps ------------------------------------------------------------------
+
+    def run(self) -> list[str]:
+        case = self.case
+        setup = case.get("setup", {})
+        requires = set(case.get("requires", []))
+        native = setup.get("native", {})
+        versions = native.get("versions", [1])
+        attach = native.get("attach", "beforeLoad")
+        if (versions != [1] or attach != "beforeLoad") and setup.get("page") != "fresh":
+            self.problem("setup", "a non-default native configuration needs \"page\": \"fresh\"")
+        if versions != [1] and "nativeVersions" not in requires:
+            self.problem("setup", "native versions other than [1] need \"requires\": [\"nativeVersions\"]")
+        if "attachDelayMs" in native and attach != "afterLoad":
+            self.problem("setup", "attachDelayMs only applies to \"attach\": \"afterLoad\"")
+
+        labels: dict[str, str] = {}  # label -> "call" or "listener"
+        pending_calls: set[str] = set()
+        for index, step in enumerate(case["steps"]):
+            where = f"steps/{index}"
+            op = step["op"]
+            label = step.get("as")
+            if label is not None:
+                if label in labels:
+                    self.problem(where, f"label {label!r} is already used earlier in the case")
+                labels[label] = "listener" if op == "on" else "call"
+            if op == "call":
+                if "params" in step:
+                    self.check_literal(step["params"], f"{where}/params")
+                if step["method"] == "conformance.events" and "nativeEvents" not in requires:
+                    self.problem(where, "a call to conformance.events needs \"requires\": [\"nativeEvents\"]")
+                self.check_pattern(step["expect"], f"{where}/expect")
+                if label is not None:
+                    pending_calls.add(label)
+            elif op == "await":
+                for name in step["calls"]:
+                    if labels.get(name) != "call":
+                        self.problem(where, f"{name!r} is not a call started earlier with \"as\"")
+                    elif name not in pending_calls:
+                        self.problem(where, f"call {name!r} is already awaited")
+                    else:
+                        pending_calls.discard(name)
+            elif op == "handle":
+                self.check_literal(step["reply"], f"{where}/reply")
+            elif op == "emit":
+                if "data" in step:
+                    self.check_literal(step["data"], f"{where}/data")
+            elif op == "send":
+                invalid = step.get("invalid", False)
+                if "message" in step:
+                    self.check_literal(step["message"], f"{where}/message")
+                    self.check_message(step["message"], f"{where}/message", should_be_valid=not invalid)
+                elif not invalid:
+                    try:
+                        parsed = json.loads(step["text"], object_pairs_hook=reject_duplicates)
+                    except ValueError as error:
+                        self.problem(f"{where}/text", f"not a valid message ({error}); mark the step \"invalid\"")
+                    else:
+                        self.check_message(parsed, f"{where}/text")
+            elif op == "expectWire":
+                if "message" in step:
+                    self.check_pattern(step["message"], f"{where}/message")
+                    self.check_message(step["message"], f"{where}/message")
+            elif op == "expectEvent":
+                if labels.get(step["listener"]) != "listener":
+                    self.problem(where, f"{step['listener']!r} is not a listener added earlier with \"on\"")
+                self.check_pattern(step["deliveries"], f"{where}/deliveries")
+        for name in sorted(pending_calls):
+            self.problem("steps", f"call {name!r} is started with \"as\" but never awaited")
+        return self.problems
+
+
+def main() -> int:
+    registry, schemas = build_registry()
+    case_validator = validator_for("case.schema.json", registry, schemas)
+    result_validator = validator_for("result.schema.json", registry, schemas)
+    message_validator = validator_for("message.schema.json", registry, schemas)
+
+    failures: list[str] = []
+    case_ids: set[str] = set()
+
+    case_files = sorted(CASES_DIR.rglob("*.json"))
+    if not case_files:
+        failures.append(f"{CASES_DIR.relative_to(ROOT)}: no case files")
+    for path in case_files:
+        rel = path.relative_to(ROOT).as_posix()
+        try:
+            case = load_json(path)
+        except ValueError as error:
+            failures.append(f"{rel}: not valid JSON: {error}")
+            continue
+        errors = schema_errors(case_validator, case)
+        if errors:
+            failures.extend(f"{rel}: {e}" for e in errors)
+            continue
+        expected_id = path.relative_to(CASES_DIR).with_suffix("").as_posix()
+        if case["id"] != expected_id:
+            failures.append(f"{rel}: id is {case['id']!r}, but the file's path gives {expected_id!r}")
+        case_ids.add(case["id"])
+        failures.extend(f"{rel}: {p}" for p in CaseChecker(case, message_validator).run())
+
+    for path in sorted(EXAMPLES_DIR.glob("*.json")):
+        rel = path.relative_to(ROOT).as_posix()
+        try:
+            report = load_json(path)
+        except ValueError as error:
+            failures.append(f"{rel}: not valid JSON: {error}")
+            continue
+        errors = schema_errors(result_validator, report)
+        if errors:
+            failures.extend(f"{rel}: {e}" for e in errors)
+            continue
+        seen: set[str] = set()
+        for index, result in enumerate(report["results"]):
+            if result["id"] in seen:
+                failures.append(f"{rel}: results/{index}: {result['id']!r} is reported twice")
+            seen.add(result["id"])
+            if result["id"] not in case_ids:
+                failures.append(f"{rel}: results/{index}: no case has the id {result['id']!r}")
+
+    if failures:
+        print("Conformance case check failed:")
+        for failure in failures:
+            print(f"  - {failure}")
+        return 1
+    print(f"OK: {len(case_files)} cases and {len(list(EXAMPLES_DIR.glob('*.json')))} example reports are valid.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
