@@ -124,8 +124,10 @@ jobs:
       # npmjs.com for this repository and this workflow file (see the
       # "Publishing" section of js/README.md). This job runs no install script
       # or dependency code: it uploads the tarball the build job produced.
+      # The ./ prefix is required: npm reads a bare `tarball/name.tgz` as the
+      # GitHub shorthand `owner/repo` and tries to clone it over SSH.
       - name: Publish to npm
-        run: npm publish tarball/*.tgz
+        run: npm publish ./tarball/*.tgz
 
   github-release:
     name: Create the GitHub Release
