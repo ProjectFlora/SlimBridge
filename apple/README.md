@@ -20,6 +20,30 @@ available:
   in Swift). Events that the page sends to the native side are dropped, as
   events with no listener.
 
+## Installation
+
+Add the package with Swift Package Manager. In `Package.swift`:
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/ProjectFlora/SlimBridge.git", from: "0.2.0"),
+],
+targets: [
+    .target(name: "MyApp", dependencies: [
+        .product(name: "SlimBridge", package: "SlimBridge"),
+    ]),
+]
+```
+
+In Xcode, choose File > Add Package Dependencies, enter
+`https://github.com/ProjectFlora/SlimBridge.git`, and add the `SlimBridge`
+library to your app target. Before 1.0, a minor version may make breaking
+changes, so `from: "0.2.0"` (up to the next major version) can pick one up;
+use `.upToNextMinor(from: "0.2.0")` to stay on 0.2.x.
+
+The page's bridge comes with the package: the adapter injects the
+[JS shim](#js-shim), so the page needs no npm package.
+
 ## Protocol versions
 
 This package supports SlimBridge protocol version **1** (`Bridge.protocolVersions`
@@ -332,3 +356,29 @@ it by hand. After changing `js/`, run `npm run build:shim` (or
 is stale. See [Injectable shim](../js/README.md#injectable-shim).
 It is declared as a resource of the `SlimBridge` target in
 [`Package.swift`](../Package.swift), so it ships in `Bundle.module`.
+
+## Releasing
+
+SwiftPM resolves versions from the repository's semantic-version tags, so a
+tag is the release; there is no registry to publish to. SwiftPM accepts only a
+bare version or one with a `v` prefix, so this package's tags are
+`v{version}`, while the other packages of this repository use their own
+prefixes (`js-v*` for npm, see [Publishing](../js/README.md#publishing)).
+
+To release a version:
+
+1. Merge any pull request the release needs (for example, README updates).
+   The package has no version number in its sources.
+2. Tag the merge commit on `main` `v{version}`, for example `v0.2.0`, and push
+   the tag.
+3. The [`release-apple.yml`](../.github/workflows/release-apple.yml) workflow
+   checks that the tag is a semantic version, builds and tests the package on
+   macOS, builds it for iOS, and creates the GitHub Release
+   `SlimBridge {version} (Swift)`, with notes generated from the pull
+   requests merged since the previous `v*` tag. A version with a pre-release
+   part, such as `0.3.0-beta.1`, becomes a GitHub pre-release.
+
+A pushed tag is what SwiftPM resolves even if the workflow fails, so check the
+package before tagging, and do not move or delete a tag once it is pushed:
+SwiftPM caches resolved versions, and apps pin them in `Package.resolved`.
+Fix a bad release with a new version instead.
