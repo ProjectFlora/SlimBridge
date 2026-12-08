@@ -281,14 +281,24 @@ reaches the page for it.
   The page's bridge ignores the duplicate once it is connected; the copy on
   the delivery channel is what makes the queued messages reach the page only
   after it is connected.
-- Pages: a script injected at document start, before the shim, posts to the
-  `__slimbridgePage` handler. The adapter then starts the page's handshake
-  state and sends `slimbridge.ready`. A page that posts to `__slimbridgePage`
-  itself only resets its own handshake: its next requests get -32004 until
-  it sends a new hello. When a new page starts, the old page's queued and
-  outstanding calls are rejected with -32004 (`Not connected`), its queued
-  events are dropped (reported as `eventDropped`), and its request-ID counter
-  starts over (spec §7).
+- Pages: a script injected at document start, before the shim, makes a
+  random token for the page and posts it to the `__slimbridgePage` handler.
+  The adapter then starts the page's handshake state and sends
+  `slimbridge.ready`. A page that posts to `__slimbridgePage` itself only
+  resets its own handshake: its next requests get -32004 until it sends a
+  new hello. When a new page starts, the old page's queued and outstanding
+  calls are rejected with -32004 (`Not connected`), its queued events are
+  dropped (reported as `eventDropped`), and the new page's request-ID
+  counter starts over (spec §7).
+- Back/forward cache: user scripts do not run again when WebKit restores a
+  page from its back/forward cache, so the page-start script also listens
+  for `pageshow` with `persisted` set and posts the page's token again. The
+  adapter keeps the handshake state of the pages it left (the fixed version
+  and the request-ID counter, for the 32 most recent pages), and the restored
+  page gets its own state back: it stays connected with the version it
+  already uses, without a new hello (spec §13.4), and its request IDs
+  continue. A page that was already loaded when the bridge attached to its
+  web view gets a token too.
 - Lifecycle: the script message handlers hold the bridge weakly, so a
   configuration that outlives the bridge does not keep it alive; the app
   keeps the bridge alive (see [Usage](#usage)). `detach()` removes the

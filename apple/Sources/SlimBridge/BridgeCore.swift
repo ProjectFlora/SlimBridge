@@ -47,6 +47,10 @@ final class BridgeCore {
 
     /// The state of the current page (spec §13.4).
     private struct PageState {
+        /// The token the page-start script made for this page, or `nil` for
+        /// a page that has none (the page a bridge attached to before it
+        /// learned its token, or a malformed page-start message).
+        var token: String?
         /// The version fixed by the first hello result; `nil` until the
         /// handshake is complete.
         var version: Int?
@@ -103,6 +107,16 @@ final class BridgeCore {
         var signal: CancelSignal
     }
 
+    /// The handshake state a page keeps while it is not the current page, for
+    /// when WebKit restores it from the back/forward cache (spec §13.4).
+    ///
+    /// Queued and outstanding messages are not kept: they are settled when
+    /// the page is left, as for any page that went away (spec §13.6).
+    private struct SavedPage {
+        var version: Int?
+        var nextRequestNumber: Int
+    }
+
     /// One message waiting in the queue (spec §13.6).
     private enum QueuedMessage {
         case call(id: String, PendingCall)
@@ -125,7 +139,7 @@ final class BridgeCore {
     private var allowedOrigins: [String: OriginRule] = [:]
     private var page = PageState()
     /// The generation of the current page: zero at start, and one more after
-    /// every `resetPage()` (spec §13.4).
+    /// every page change, `startPage(token:)` or `restorePage(token:)` (spec §13.4).
     ///
     /// Request IDs start over with each new page (spec §7), so a completion
     /// or a cancellation task that outlived its page cannot identify a call
@@ -133,6 +147,14 @@ final class BridgeCore {
     /// are checked against this, so an old page's callbacks settle nothing
     /// on the new page.
     private var pageGeneration = 0
+    /// The pages that were left, by token, for a restore from the back/forward
+    /// cache. `savedPageOrder` lists their tokens, oldest first.
+    private var savedPages: [String: SavedPage] = [:]
+    private var savedPageOrder: [String] = []
+    /// How many left pages `savedPages` keeps. WebKit's back/forward cache
+    /// keeps far fewer, so a page it can still restore is never dropped
+    /// here; the bound only keeps the table from growing without end.
+    static let savedPageLimit = 32
     /// Whether the bridge was detached (`Bridge.detach()`): nothing is sent
     /// to the page any more.
     private(set) var isDetached = false
@@ -203,11 +225,49 @@ final class BridgeCore {
 
     /// Starts a new page: its handshake is not complete (spec §13.4).
     ///
-    /// The page that is gone keeps no state: its queued and outstanding
-    /// calls are rejected with Not connected (-32004), its queued events are
-    /// dropped, and its request ID counter starts over (spec §7, §13.6).
-    func resetPage() {
-        resetPage(reason: "the page went away")
+    /// The page that is left keeps only its handshake state (the fixed
+    /// version and the request ID counter), under its token, for a restore
+    /// from the back/forward cache: its queued and outstanding calls are
+    /// rejected with Not connected (-32004) and its queued events are dropped
+    /// (spec §13.6). The new page's request ID counter starts over (spec §7).
+    ///
+    /// - Parameter token: the token the new page's page-start script made.
+    func startPage(token: String?) {
+        leavePage(next: PageState(token: token), reason: "the page went away")
+    }
+
+    /// Makes a page that WebKit restored from the back/forward cache the
+    /// current page again, with the handshake state it had when it was left
+    /// (spec §13.4: a restored page is the same page, so its handshake stays
+    /// complete and its version stays fixed).
+    ///
+    /// The page that is left is handled as in ``startPage(token:)``. The
+    /// restored page continues its request ID counter, so an ID is never
+    /// reused within it (spec §7).
+    ///
+    /// - Returns: `false` when no state is kept for `token` (it was never
+    ///   seen, or it is the current page's): the restored page then starts a
+    ///   new page state, as ``startPage(token:)``, unless it is already the
+    ///   current page.
+    @discardableResult
+    func restorePage(token: String) -> Bool {
+        if page.token == token { return true }
+        guard let saved = savedPages.removeValue(forKey: token) else {
+            startPage(token: token)
+            return false
+        }
+        savedPageOrder.removeAll { $0 == token }
+        leavePage(
+            next: PageState(token: token, version: saved.version, nextRequestNumber: saved.nextRequestNumber),
+            reason: "the page went away")
+        return true
+    }
+
+    /// Gives the current page its token without changing its state: the page
+    /// that was already loaded when the bridge attached to its web view.
+    func adoptPage(token: String) {
+        guard page.token == nil else { return }
+        page.token = token
     }
 
     /// Detaches the core (`Bridge.detach()`): nothing is sent to the page any
@@ -218,24 +278,34 @@ final class BridgeCore {
     /// can no longer arrive; its queued events are dropped and reported.
     /// Later calls fail with -32004 and later events are dropped silently:
     /// an intentional detach is not a protocol problem. A second detach is a
-    /// no-op.
+    /// no-op. No page is kept for a restore: a detached bridge serves no page.
     func detach() {
         guard !isDetached else { return }
         isDetached = true
         deliver = nil
-        resetPage(reason: "the bridge was detached")
+        leavePage(next: PageState(), reason: "the bridge was detached", savesLeftPage: false)
+        savedPages.removeAll()
+        savedPageOrder.removeAll()
     }
 
-    private func resetPage(reason: String) {
+    /// Replaces the current page with `next`, saving the current page's
+    /// handshake state under its token (unless `savesLeftPage` is false) and
+    /// settling what it left behind.
+    private func leavePage(next: PageState, reason: String, savesLeftPage: Bool = true) {
         let gone = BridgeError(code: ErrorCode.notConnected, message: "Not connected: \(reason)")
         // A new page is a new generation, and the new state is in place
         // before the old one is settled and reported: a diagnostic callback
         // that makes a call or an event while the report runs belongs to the
         // new page, where it waits for the handshake, instead of being
         // discarded with the old state (or, for a call, never settling).
+        // A restored page is a new generation too: completions and timers of
+        // the page that was left must settle nothing on it.
         pageGeneration += 1
         let goneState = page
-        page = PageState()
+        page = next
+        if savesLeftPage, let token = goneState.token {
+            savePage(token: token, SavedPage(version: goneState.version, nextRequestNumber: goneState.nextRequestNumber))
+        }
         for pending in goneState.outstanding.values {
             settle(pending, with: .failure(gone))
         }
@@ -248,6 +318,19 @@ final class BridgeCore {
             }
         }
     }
+
+    private func savePage(token: String, _ saved: SavedPage) {
+        if savedPages.updateValue(saved, forKey: token) != nil {
+            savedPageOrder.removeAll { $0 == token }
+        }
+        savedPageOrder.append(token)
+        while savedPageOrder.count > Self.savedPageLimit {
+            savedPages.removeValue(forKey: savedPageOrder.removeFirst())
+        }
+    }
+
+    /// The number of left pages whose handshake state is kept.
+    var savedPageCount: Int { savedPages.count }
 
     // MARK: - Sending (native → JS)
 
