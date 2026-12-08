@@ -71,7 +71,14 @@ iPhone).
 bridge = Bridge(options: .init(onDiagnostic: { diagnostic in /* log it */ }))
 
 try bridge.register("demo.add") { (params: AddParams) async throws -> Int in
-    params.a + params.b
+    // Throw an application error instead of trapping on overflow; the page
+    // receives it as a BridgeError. Use codes outside the protocol's
+    // reserved range (-32768...-32000).
+    let (sum, overflow) = params.a.addingReportingOverflow(params.b)
+    guard !overflow else {
+        throw BridgeError(code: 1, message: "The sum is outside the supported integer range")
+    }
+    return sum
 }
 try bridge.setAllowedOrigins(.origins(["example://local"]), forModule: "demo")
 
