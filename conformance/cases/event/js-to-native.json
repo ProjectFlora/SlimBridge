@@ -1,0 +1,34 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "event/js-to-native",
+  "title": "Events from the page reach the native side in order, with and without a payload",
+  "description": "The page emits page.visibilityChanged with a payload and page.ready without one, then reads what the native side received with conformance.events. The events carry no id and are not answered.",
+  "spec": ["§6", "§12"],
+  "requires": ["nativeEvents"],
+  "steps": [
+    {
+      "op": "call",
+      "method": "conformance.events",
+      "expect": { "result": { "events": { "$type": "array" } } },
+      "note": "Clears what earlier cases in the page left in the native side's event log."
+    },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "clear" }, "method": "conformance.events" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "clear" }, "result": { "events": { "$type": "array" } } } },
+    { "op": "emit", "event": "page.visibilityChanged", "data": { "visible": true } },
+    { "op": "emit", "event": "page.ready" },
+    {
+      "op": "call",
+      "method": "conformance.events",
+      "expect": { "result": { "events": [{ "event": "page.visibilityChanged", "data": { "visible": true } }, { "event": "page.ready" }] } }
+    },
+    { "op": "expectWire", "direction": "toNative", "message": { "event": "page.visibilityChanged", "data": { "visible": true } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "event": "page.ready" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "read" }, "method": "conformance.events" } },
+    {
+      "op": "expectWire",
+      "direction": "toJs",
+      "message": { "id": { "$ref": "read" }, "result": { "events": [{ "event": "page.visibilityChanged", "data": { "visible": true } }, { "event": "page.ready" }] } }
+    },
+    { "op": "expectNoWire", "forMs": 200, "note": "Events are never answered (§6)." }
+  ]
+}

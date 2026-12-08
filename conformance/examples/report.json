@@ -1,0 +1,27 @@
+{
+  "$schema": "../schema/result.schema.json",
+  "format": 1,
+  "platform": "apple-macos",
+  "implementation": { "name": "SlimBridge Swift package", "version": "0.2.0" },
+  "protocolVersions": [1],
+  "capabilities": ["nativeVersions"],
+  "startedAt": "2026-12-08T19:30:00Z",
+  "results": [
+    { "id": "request/js-to-native-echo", "status": "pass", "durationMs": 41 },
+    { "id": "request/native-to-js-call", "status": "pass", "durationMs": 37 },
+    {
+      "id": "response/error-response",
+      "status": "fail",
+      "durationMs": 58,
+      "failure": {
+        "step": 2,
+        "message": "The wire message does not match",
+        "path": "/error/data",
+        "expected": { "permission": "camera" },
+        "actual": null
+      }
+    },
+    { "id": "event/native-to-js", "status": "pass", "durationMs": 29 },
+    { "id": "event/js-to-native", "status": "skipped", "durationMs": 0, "reason": "The runner lacks the nativeEvents capability" }
+  ]
+}

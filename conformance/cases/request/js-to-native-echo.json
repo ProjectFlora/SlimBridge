@@ -1,0 +1,48 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "request/js-to-native-echo",
+  "title": "A request from the page reaches the native side and gets one success response",
+  "description": "The page calls conformance.echo with and without params. The request carries the params unchanged, or no params member at all, and the response copies the request's id and returns the params (an empty object when there were none).",
+  "spec": ["§4", "§5", "§7"],
+  "steps": [
+    {
+      "op": "call",
+      "method": "conformance.echo",
+      "params": { "text": "héllo ✓", "count": 3, "ratio": 0.5, "flags": [true, false, null], "nested": { "empty": {} } },
+      "expect": { "result": { "text": "héllo ✓", "count": 3, "ratio": 0.5, "flags": [true, false, null], "nested": { "empty": {} } } }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toNative",
+      "message": {
+        "id": { "$capture": "withParams" },
+        "method": "conformance.echo",
+        "params": { "text": "héllo ✓", "count": 3, "ratio": 0.5, "flags": [true, false, null], "nested": { "empty": {} } }
+      }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toJs",
+      "message": {
+        "id": { "$ref": "withParams" },
+        "result": { "text": "héllo ✓", "count": 3, "ratio": 0.5, "flags": [true, false, null], "nested": { "empty": {} } }
+      }
+    },
+    {
+      "op": "call",
+      "method": "conformance.echo",
+      "expect": { "result": {} },
+      "note": "An absent params is handled like {} (§4)."
+    },
+    {
+      "op": "expectWire",
+      "direction": "toNative",
+      "message": { "id": { "$capture": "withoutParams" }, "method": "conformance.echo" }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toJs",
+      "message": { "id": { "$ref": "withoutParams" }, "result": {} }
+    }
+  ]
+}
