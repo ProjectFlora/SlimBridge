@@ -137,8 +137,19 @@
     $('add').addEventListener('click', async () => {
       const a = Number($('a').value);
       const b = Number($('b').value);
+      // JSON numbers become JavaScript numbers, which hold integers exactly
+      // only up to 2^53 - 1. Check the operands before sending them, and the
+      // sum after, so that a rounded result is never shown as a success.
+      if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) {
+        show('add-result', 'a and b must be integers within ±(2^53 - 1)', false);
+        return;
+      }
       try {
         const sum = await bridge.call('demo.add', { a, b });
+        if (!Number.isSafeInteger(sum)) {
+          show('add-result', `${a} + ${b} is outside the integers a JavaScript number holds exactly`, false);
+          return;
+        }
         show('add-result', `${a} + ${b} = ${sum}`, true);
       } catch (error) {
         show('add-result', describe(error), false);
