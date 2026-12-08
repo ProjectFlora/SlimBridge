@@ -52,10 +52,11 @@ sequenceDiagram
 - **A new bridge per case.** The page uses only the injected shim. At start,
   it closes the shim's own `SlimBridge.bridge`, so that no other bridge
   answers the native side's messages. For each case it creates a bridge with
-  `SlimBridge.createBridge` on a wrapper around `SlimBridge.detectTransport()`
-  that records every message on the wire in both directions, and closes the
-  bridge when the case ends. Each case's bridge uses its own ID prefix (such
-  as `c3-`), so no ID is reused within the page.
+  `SlimBridge.createBridge` on a [case transport](#the-case-transport): a
+  wrapper around the platform transport that records every message on the
+  wire in both directions, and that also works while the page has no platform
+  transport yet. It closes the bridge when the case ends. Each case's bridge
+  uses its own ID prefix (such as `c3-`), so no ID is reused within the page.
 - **Shared and fresh pages.** Most cases run one after another in the same
   page, with the native side's [default configuration](#native-configurations).
   A case whose `setup.page` is `fresh` gets a page of its own, loaded by the
@@ -229,7 +230,43 @@ The harness attaches the native side as `setup.native` asks:
   The default is the adapter's own list (`[1]` for v1 adapters). A harness
   that can configure a different list has the `nativeVersions` capability.
 - `attach`: when the harness attaches the adapter to the WebView: before the
-  page loads, after it has loaded (after `attachDelayMs`), or never.
+  page loads, after it has loaded (after `attachDelayMs`), or never. See
+  [The case transport](#the-case-transport) for how the page sees each.
+
+### The case transport
+
+Each case's bridge is created on its own case transport, which the runner
+page builds around the platform transport, and keeps for the whole case. The
+bridge is never restarted when the native side attaches, so a late attachment
+reaches the same bridge, through `slimbridge.ready` (spec §13.4).
+
+- **Finding the platform transport.** The case transport calls
+  `SlimBridge.detectTransport()` when it is created. While that returns
+  `undefined`, it calls it again every 10 ms until it returns a transport or
+  the case ends. The shim's own bridge, closed at the start of the page, no
+  longer holds the platform channel, so detection can succeed.
+- **Before a platform transport is found**, `send` records the message in the
+  `toNative` queue of the [wire log](#the-wire-log) and drops it, as a page
+  with no channel does, and `onMessage` keeps the bridge's listener.
+- **Once one is found**, the case transport subscribes the kept listener to
+  it, and from then on forwards every `send` to it and records every message
+  in both directions.
+- **Progress for the harness.** `globalThis.__slimbridgeConformance.transport`
+  is `"waiting"` until the current case's transport has subscribed to a
+  platform transport, and `"found"` after that.
+
+How each `setup.native.attach` plays out:
+
+| `attach` | What the harness does | What the case observes |
+|---|---|---|
+| `beforeLoad` | Attaches the adapter before loading the page | The platform transport is found at once. The bridge's first hello is answered |
+| `afterLoad` | Loads the page, waits `attachDelayMs`, then attaches in two steps: it makes the platform channel available (on WebKit, registers the script message handler; on Android and WebView2 the channel exists from the start), waits until `transport` is `"found"`, and only then lets the adapter start, so that the adapter's `slimbridge.ready` reaches the case's bridge | The first hello is recorded and lost (no channel yet), or sent to a channel nobody answers. The adapter's `slimbridge.ready` makes the same bridge send a new hello, which is answered, and the bridge becomes `connected` |
+| `never` | Loads the page and attaches nothing | No message ever arrives from the native side. The bridge's hellos are recorded in `toNative` (whether a channel exists or not; cases must not depend on which), the bridge becomes `unavailable` after `setup.bridge.handshakeTimeoutMs`, and calls reject with -32004 |
+
+The two steps for `afterLoad` are part of the harness contract: the native
+side is only required to send `slimbridge.ready` once per page, so a ready
+sent before the case transport has subscribed would be lost, and the case
+would fail for a reason that is not a protocol bug.
 
 ### Capabilities
 
@@ -277,9 +314,10 @@ reports its own failures:
   (a comma-separated list, empty when it has none). The page runs every
   shared case, then sets `globalThis.__slimbridgeConformance` to
   `{ "done": true, "report": {…}, "fresh": [ { "id", "setup" } ] }`. Before
-  that, `done` is `false`. A case that needs a capability the runner lacks is
-  reported `skipped` in this report, whether it is shared or fresh, and is
-  not listed in `fresh`.
+  that, `done` is `false`. The object also has the `transport` member
+  described in [The case transport](#the-case-transport). A case that needs
+  a capability the runner lacks is reported `skipped` in this report,
+  whether it is shared or fresh, and is not listed in `fresh`.
 - The harness reads that object with its platform's script evaluation API
   (`evaluateJavaScript` on WKWebView, `ExecuteScriptAsync` on WebView2,
   `evaluateJavascript` on Android, direct access in Node), polling until
@@ -323,4 +361,7 @@ python -m venv .venv
 .venv/bin/python conformance/tools/validate_cases.py
 ```
 
-It exits with status 1 and lists the failures if any check fails.
+It exits with status 1 and lists the failures if any check fails. It reads
+JSON strictly: duplicate member names and `NaN`, `Infinity`, and `-Infinity`
+are errors, in case files and in `send` text alike. Its own tests run with
+`.venv/bin/python -m unittest discover -s conformance/tools`.

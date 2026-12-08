@@ -13,10 +13,13 @@
   The `expect` of a call started with `as` is checked where its `await`
   evaluates it, in the order the `await` lists the calls.
 - Every expected wire message is a valid message under
-  spec/schema/message.schema.json (with matchers replaced by sample values).
+  spec/schema/message.schema.json (with matchers replaced by sample values;
+  a $type with several names passes when any choice of them gives a valid
+  message, whatever order they are listed in).
   Every `send` message or text is checked as written: it must be a valid
   message unless the step is marked `invalid`, and then it must not be one
-  (text that is not JSON, or has duplicate member names, is invalid).
+  (text that is not JSON, has duplicate member names, or uses NaN, Infinity,
+  or -Infinity, is invalid). Case files are read with the same strict rules.
 - `setup` and `requires` agree: a non-default native configuration needs a
   fresh page, native versions other than [1] need `nativeVersions`, and a
   call to conformance.events needs `nativeEvents`.
@@ -27,10 +30,13 @@ Exits with status 1 if any check fails. Needs the packages in
 conformance/tools/requirements.txt. Run from anywhere:
 
     python conformance/tools/validate_cases.py
+
+Its own tests: python -m unittest discover -s conformance/tools
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import sys
@@ -49,11 +55,23 @@ MATCHER_KEYS = {"$type", "$capture", "$ref", "$absent", "$literal"}
 TYPE_NAMES = {"string", "integer", "number", "boolean", "null", "object", "array", "any"}
 LABEL = re.compile(r"^[a-z][a-zA-Z0-9]*\Z")
 SAMPLE_ID = "x-1"
+# The most combinations of $type alternatives tried for one wire pattern.
+MAX_TYPE_CHOICES = 4096
 
 
 def load_json(path: Path):
     with path.open(encoding="utf-8") as f:
-        return json.load(f, object_pairs_hook=reject_duplicates)
+        return json.load(f, object_pairs_hook=reject_duplicates, parse_constant=reject_constant)
+
+
+def loads_strict(text: str):
+    """Parses JSON text strictly: duplicate member names and the non-JSON
+    constants NaN, Infinity, and -Infinity are errors."""
+    return json.loads(text, object_pairs_hook=reject_duplicates, parse_constant=reject_constant)
+
+
+def reject_constant(name: str):
+    raise ValueError(f"{name} is not a JSON value")
 
 
 def reject_duplicates(pairs):
@@ -155,9 +173,24 @@ class CaseChecker:
                 self.check_literal(v, f"{where}/{i}")
 
     @staticmethod
-    def sample(value):
+    def type_alternatives(value) -> list[list[str]]:
+        """The type names of every $type matcher in a pattern, in the order
+        sample() visits them."""
+        if is_matcher(value):
+            key, arg = next(iter(value.items()))
+            return [arg if isinstance(arg, list) else [arg]] if key == "$type" else []
+        if isinstance(value, dict):
+            return [names for v in value.values() for names in CaseChecker.type_alternatives(v)]
+        if isinstance(value, list):
+            return [names for v in value for names in CaseChecker.type_alternatives(v)]
+        return []
+
+    @staticmethod
+    def sample(value, types=None):
         """Replaces matchers with sample values, so a pattern can be checked
-        against the message schema. Returns the sentinel `...` for $absent."""
+        against the message schema. `types` is an iterator over the type name
+        to use for each $type matcher, in visiting order (by default its first
+        name). Returns the sentinel `...` for $absent."""
         if is_matcher(value):
             key, arg = next(iter(value.items()))
             if key in ("$capture", "$ref"):
@@ -166,19 +199,37 @@ class CaseChecker:
                 return ...
             if key == "$literal":
                 return arg
-            name = arg[0] if isinstance(arg, list) and arg else arg
+            names = arg if isinstance(arg, list) else [arg]
+            name = next(types) if types is not None else names[0]
             return {"string": "s", "integer": 0, "number": 0, "boolean": False, "null": None,
                     "object": {}, "array": [], "any": None}.get(name)
         if isinstance(value, dict):
             out = {}
             for k, v in value.items():
-                s = CaseChecker.sample(v)
+                s = CaseChecker.sample(v, types)
                 if s is not ...:
                     out[k] = s
             return out
         if isinstance(value, list):
-            return [CaseChecker.sample(v) for v in value]
+            return [CaseChecker.sample(v, types) for v in value]
         return value
+
+    def sample_errors(self, pattern) -> list[str]:
+        """Schema errors of the pattern's samples: empty when some choice of
+        the $type alternatives gives a valid message, so the result does not
+        depend on the order the alternatives are listed in. Otherwise the
+        errors of the first choice."""
+        choices = itertools.product(*self.type_alternatives(pattern))
+        first = None
+        for count, choice in enumerate(choices):
+            if count == MAX_TYPE_CHOICES:
+                break
+            errors = schema_errors(self.message_validator, self.sample(pattern, iter(choice)))
+            if not errors:
+                return []
+            if first is None:
+                first = errors
+        return first or []
 
     def check_expected_pattern(self, value, where: str, member: bool = False) -> bool:
         """Checks a pattern, and returns whether its matchers are well formed,
@@ -191,7 +242,7 @@ class CaseChecker:
         """Checks an expected wire message: matchers are replaced by sample
         values before the message schema is applied."""
         if self.check_expected_pattern(pattern, where):
-            errors = schema_errors(self.message_validator, self.sample(pattern))
+            errors = self.sample_errors(pattern)
             if errors:
                 self.problem(where, "not a valid message: " + "; ".join(errors))
 
@@ -266,7 +317,7 @@ class CaseChecker:
                     self.check_sent(step["message"], f"{where}/message", invalid)
                 else:
                     try:
-                        parsed = json.loads(step["text"], object_pairs_hook=reject_duplicates)
+                        parsed = loads_strict(step["text"])
                     except ValueError as error:
                         self.check_sent(None, f"{where}/text", invalid, parse_error=f"not valid JSON ({error})")
                     else:
