@@ -58,7 +58,9 @@ MATCHER_KEYS = {"$type", "$capture", "$ref", "$absent", "$literal"}
 TYPE_NAMES = {"string", "integer", "number", "boolean", "null", "object", "array", "any"}
 LABEL = re.compile(r"^[a-z][a-zA-Z0-9]*\Z")
 SAMPLE_ID = "x-1"
-SAMPLES = {"string": "s", "integer": 0, "number": 0, "boolean": False, "null": None,
+# The string sample is a valid request ID and a valid method or event name,
+# so that {"$type": "string"} passes wherever the protocol takes a string.
+SAMPLES = {"string": "sample.name", "integer": 0, "number": 0, "boolean": False, "null": None,
            "object": {}, "array": [], "any": None}
 # The most combinations of $type alternatives tried for one wire pattern,
 # counting only the positions the message schema constrains.

@@ -53,6 +53,13 @@ class TypeAlternativesTest(unittest.TestCase):
                              "data": {"$type": ["object", "array"]}}}
         self.assertEqual(problems([wire(message)]), [])
 
+    def test_string_sample_is_a_valid_name(self):
+        for message in ({"id": {"$capture": "req"}, "method": {"$type": "string"}},
+                        {"event": {"$type": "string"}},
+                        {"event": {"$type": ["null", "string"]}}):
+            with self.subTest(message=message):
+                self.assertEqual(problems([wire(message)]), [])
+
     def test_positions(self):
         self.assertTrue(POSITIONS.constrained(()))
         for path in (("id",), ("method",), ("event",), ("params",), ("error", "code")):
