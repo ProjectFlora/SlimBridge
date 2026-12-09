@@ -29,7 +29,7 @@ export const IMPLEMENTATION_NAME = 'SlimBridge Node reference native side';
 export type Fault =
   /** `conformance.echo` without params answers `null` instead of `{}`. */
   | 'echoWithoutEmptyParams'
-  /** `conformance.echo` sends its response twice. */
+  /** `conformance.echo` with params sends its response twice. */
   | 'duplicateEchoResponse'
   /** `conformance.fail` drops `data` from the error. */
   | 'errorDropsData'
@@ -339,7 +339,7 @@ export class ReferenceNative {
       const empty = Object.keys(params).length === 0;
       const result = empty && this.#faults.has('echoWithoutEmptyParams') ? null : params;
       this.#respond(id, { result });
-      if (this.#faults.has('duplicateEchoResponse')) this.#respond(id, { result });
+      if (!empty && this.#faults.has('duplicateEchoResponse')) this.#respond(id, { result });
     },
     'conformance.fail': (id, params) => {
       const { code, message } = params;
