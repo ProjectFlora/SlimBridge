@@ -29,8 +29,10 @@
   or -Infinity, is invalid, and so is text over the spec §10 limits of the
   default native configuration: more than 1,048,576 bytes as UTF-8, or arrays
   and objects nested more than 512 levels deep; a `message` is measured as
-  the compact JSON text the page sends). Case files are read with the same
-  strict rules.
+  the text JSON.stringify writes for it, so 1.0 counts as 1 and an unpaired
+  surrogate as a \\u escape). `send` text with an unpaired surrogate is
+  reported, since its UTF-8 size is not defined. Case files are read with the
+  same strict rules.
 - `setup` and `requires` agree: a non-default native configuration needs a
   fresh page, native versions other than [1] need `nativeVersions`, and a
   call to conformance.events needs `nativeEvents`.
@@ -52,6 +54,7 @@ import json
 import math
 import re
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
@@ -124,7 +127,8 @@ def nesting_depth(text: str) -> int:
 
 
 def limit_errors(text: str) -> list[str]:
-    """Spec §10 limits that `text` exceeds, as error messages."""
+    """Spec §10 limits that `text` exceeds, as error messages. `text` must be
+    well-formed Unicode (see lone_surrogate_error)."""
     errors = []
     size = len(text.encode("utf-8"))
     if size > MAX_MESSAGE_SIZE:
@@ -135,9 +139,79 @@ def limit_errors(text: str) -> list[str]:
     return errors
 
 
+# A UTF-16 surrogate code point. Python keeps a surrogate pair read from a
+# case file as one character, so any surrogate left in a string is unpaired.
+LONE_SURROGATE = re.compile("[\\ud800-\\udfff]")
+
+
+def lone_surrogate_error(text: str) -> str | None:
+    """Raw `send` text is sent as given, and its size is its length as UTF-8
+    (spec §2, §10), which only well-formed Unicode has. A case file can still
+    spell an unpaired surrogate with a \\u escape, so such text is reported
+    instead of measured."""
+    found = LONE_SURROGATE.search(text)
+    if found is None:
+        return None
+    return (f"unpaired surrogate U+{ord(found.group()):04X} at character {found.start()}: "
+            "send text must be well-formed Unicode, so that its UTF-8 size is defined")
+
+
+def js_number(value: int | float) -> str:
+    """A number as JSON.stringify writes it after JSON.parse read it from the
+    case file: the nearest double, written by Number::toString (ECMA-262), so
+    1.0 is "1", 1e21 is "1e+21", and 1e-7 is "1e-7"."""
+    try:
+        number = float(value)
+    except OverflowError:
+        return "null"  # JSON.parse gives Infinity, which JSON.stringify writes as null
+    if not math.isfinite(number):
+        return "null"
+    if number == 0:
+        return "0"
+    # repr gives the shortest digits that round-trip, as Number::toString does.
+    exact = Decimal(repr(abs(number))).normalize().as_tuple()
+    digits = "".join(map(str, exact.digits))
+    k = len(digits)
+    n = k + exact.exponent  # the value is 0.digits × 10^n
+    if k <= n <= 21:
+        text = digits + "0" * (n - k)
+    elif 0 < n <= 21:
+        text = digits[:n] + "." + digits[n:]
+    elif -6 < n <= 0:
+        text = "0." + "0" * -n + digits
+    else:
+        mantissa = digits[0] + ("." + digits[1:] if k > 1 else "")
+        text = f"{mantissa}e{'+' if n - 1 >= 0 else '-'}{abs(n - 1)}"
+    return ("-" if number < 0 else "") + text
+
+
+# JSON.stringify's escapes in a string (ECMA-262 QuoteJSONString); other
+# control characters and unpaired surrogates become lowercase \u escapes.
+JS_ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+JS_ESCAPED = re.compile('["\\\\\\x00-\\x1f\\ud800-\\udfff]')
+
+
+def js_string(value: str) -> str:
+    """A string as JSON.stringify writes it."""
+    return '"' + JS_ESCAPED.sub(lambda m: JS_ESCAPES.get(m.group(), f"\\u{ord(m.group()):04x}"), value) + '"'
+
+
 def compact_json(value) -> str:
-    """The compact JSON text the page sends for a `send` step's `message`."""
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    """The text the page sends for a `send` step's `message`: the case's value
+    as JSON.parse reads it, written back by JSON.stringify without
+    indentation. Member order can differ from JSON.stringify's for names that
+    look like array indexes, which changes neither the size nor the depth."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return js_number(value)
+    if isinstance(value, str):
+        return js_string(value)
+    if isinstance(value, list):
+        return "[" + ",".join(compact_json(item) for item in value) + "]"
+    return "{" + ",".join(js_string(key) + ":" + compact_json(item) for key, item in value.items()) + "}"
 
 
 def reject_constant(name: str):
@@ -546,6 +620,10 @@ class CaseChecker:
                     self.check_sent(compact_json(step["message"]), step["message"], f"{where}/message", invalid)
                 else:
                     text = step["text"]
+                    surrogate = lone_surrogate_error(text)
+                    if surrogate is not None:
+                        self.problem(f"{where}/text", surrogate)
+                        continue
                     try:
                         parsed = loads_strict(text)
                     except (ValueError, RecursionError) as error:

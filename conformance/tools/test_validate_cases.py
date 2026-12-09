@@ -243,6 +243,63 @@ class SizeLimitTest(unittest.TestCase):
         self.assertEqual(self.send({"message": message}, invalid=False), [])
 
     @staticmethod
+    def event_with(value, stringified: str, size: int) -> dict:
+        """An event whose data is [value, padding], padded so that the page's
+        JSON.stringify text is exactly `size` bytes, where `stringified` is
+        what JSON.stringify writes for `value`."""
+        head = '{"event":"page.ready","data":[' + stringified + ',"'
+        tail = '"]}'
+        return {"event": "page.ready", "data": [value, "x" * (size - len(head) - len(tail))]}
+
+    def test_message_is_measured_as_json_stringify_writes_it(self):
+        # Python's dump writes 1.0 as "1.0", JSON.stringify as "1".
+        message = self.event_with(1.0, "1", vc.MAX_MESSAGE_SIZE)
+        self.assertEqual(len(vc.compact_json(message).encode("utf-8")), vc.MAX_MESSAGE_SIZE)
+        self.assertEqual(self.send({"message": message}, invalid=False), [])
+        self.assertEqual(len(self.send({"message": message}, invalid=True)), 1)
+        self.assertEqual(self.send({"message": self.event_with(1.0, "1", vc.MAX_MESSAGE_SIZE + 1)}, invalid=True), [])
+
+    def test_compact_json_matches_json_stringify(self):
+        # Expected texts are Node's JSON.stringify(JSON.parse(source)).
+        for source, expected in (
+            ("1.0", "1"),
+            ("-0.0", "0"),
+            ("1e21", "1e+21"),
+            ("1e20", "100000000000000000000"),
+            ("1e-7", "1e-7"),
+            ("0.000001", "0.000001"),
+            ("9007199254740993", "9007199254740992"),
+            ("123456789012345678901234", "1.2345678901234569e+23"),
+            ("1e400", "null"),
+            ('"\\u0001\\u007f\\b"', '"\\u0001\x7f\\b"'),
+            ('"\\ud800x"', '"\\ud800x"'),
+            ('"\\ud83d\\ude00"', '"\U0001f600"'),
+            ('{"a":[true,null,{}]}', '{"a":[true,null,{}]}'),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(vc.compact_json(vc.loads_strict(source)), expected)
+
+    def test_message_with_an_unpaired_surrogate_is_measured_escaped(self):
+        # JSON.stringify writes an unpaired surrogate as a 6-byte \u escape.
+        message = self.event_with("\ud800", '"\\ud800"', vc.MAX_MESSAGE_SIZE)
+        self.assertEqual(self.send({"message": message}, invalid=False), [])
+        self.assertEqual(len(self.send({"message": message}, invalid=True)), 1)
+        self.assertEqual(self.send({"message": self.event_with("\ud800", '"\\ud800"', vc.MAX_MESSAGE_SIZE + 1)}, invalid=True), [])
+
+    def test_text_with_an_unpaired_surrogate_is_reported(self):
+        for text in ('{"event":"page.ready","data":"\ud800"}', '{"event":"\udfff"', "\ud83d"):
+            for invalid in (False, True):
+                with self.subTest(text=ascii(text), invalid=invalid):
+                    found = self.send({"text": text}, invalid=invalid)
+                    self.assertEqual(len(found), 1)
+                    self.assertIn("unpaired surrogate", found[0])
+
+    def test_text_with_a_surrogate_pair_is_measured(self):
+        # A pair spelled with \u escapes in the case file is one character.
+        text = vc.loads_strict('"{\\"event\\":\\"page.ready\\",\\"data\\":\\"\\ud83d\\ude00\\"}"')
+        self.assertEqual(self.send({"text": text}, invalid=False), [])
+
+    @staticmethod
     def nested_text(depth: int) -> str:
         """An event whose text nests arrays and objects `depth` levels deep."""
         return '{"event":"page.ready","data":' + "[" * (depth - 1) + "]" * (depth - 1) + "}"
