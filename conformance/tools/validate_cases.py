@@ -14,10 +14,11 @@
   evaluates it, in the order the `await` lists the calls.
 - Every expected wire message is a valid message under
   spec/schema/message.schema.json (with matchers replaced by sample values;
-  a $type with several names passes when any choice of them gives a valid
-  message, whatever order they are listed in; every combination is tried at
-  the positions the message schema constrains, and one sample is enough
-  where it accepts any value, such as inside `result`).
+  a $type passes when any of the values it allows gives a valid message,
+  whatever order its names are listed in; every combination of the samples
+  is tried at the positions the message schema constrains, including several
+  samples for `object` and `any`, and one sample is enough where it accepts
+  any value, such as inside `result`).
   Every `send` message or text is checked as written: it must be a valid
   message unless the step is marked `invalid`, and then it must not be one
   (text that is not JSON, has duplicate member names, or uses NaN, Infinity,
@@ -58,10 +59,16 @@ MATCHER_KEYS = {"$type", "$capture", "$ref", "$absent", "$literal"}
 TYPE_NAMES = {"string", "integer", "number", "boolean", "null", "object", "array", "any"}
 LABEL = re.compile(r"^[a-z][a-zA-Z0-9]*\Z")
 SAMPLE_ID = "x-1"
-# The string sample is a valid request ID and a valid method or event name,
-# so that {"$type": "string"} passes wherever the protocol takes a string.
-SAMPLES = {"string": "sample.name", "integer": 0, "number": 0, "boolean": False, "null": None,
-           "object": {}, "array": [], "any": None}
+# Sample values for each $type name. Where the message schema constrains the
+# value, every sample is tried; elsewhere only the first. The string sample is
+# a valid request ID and a valid method or event name, so that
+# {"$type": "string"} passes wherever the protocol takes a string. The second
+# object sample is a valid error object, so that {"$type": "object"} passes as
+# `error`. `any` tries the samples of every other type, `null` first.
+SAMPLES: dict[str, list] = {"null": [None], "string": ["sample.name"], "integer": [0], "number": [0],
+                            "boolean": [False], "object": [{}, {"code": 0, "message": "sample.name"}],
+                            "array": [[]]}
+SAMPLES["any"] = [value for values in SAMPLES.values() for value in values]
 # The most combinations of $type alternatives tried for one wire pattern,
 # counting only the positions the message schema constrains.
 MAX_TYPE_CHOICES = 4096
@@ -275,11 +282,12 @@ class CaseChecker:
         return []
 
     @staticmethod
-    def sample(value, types=None):
+    def sample(value, samples=None):
         """Replaces matchers with sample values, so a pattern can be checked
-        against the message schema. `types` is an iterator over the type name
-        to use for each $type matcher, in visiting order (by default its first
-        name). Returns the sentinel `...` for $absent."""
+        against the message schema. `samples` is an iterator over the value
+        to use for each $type matcher, in visiting order (by default the
+        first sample of its first name). Returns the sentinel `...` for
+        $absent."""
         if is_matcher(value):
             key, arg = next(iter(value.items()))
             if key in ("$capture", "$ref"):
@@ -289,37 +297,39 @@ class CaseChecker:
             if key == "$literal":
                 return arg
             names = arg if isinstance(arg, list) else [arg]
-            name = next(types) if types is not None else names[0]
-            return SAMPLES.get(name)
+            return next(samples) if samples is not None else SAMPLES[names[0]][0]
         if isinstance(value, dict):
             out = {}
             for k, v in value.items():
-                s = CaseChecker.sample(v, types)
+                s = CaseChecker.sample(v, samples)
                 if s is not ...:
                     out[k] = s
             return out
         if isinstance(value, list):
-            return [CaseChecker.sample(v, types) for v in value]
+            return [CaseChecker.sample(v, samples) for v in value]
         return value
 
-    def type_choices(self, pattern) -> list[list[str]]:
-        """The type names to try for each $type matcher, in visiting order.
-        Where the message schema accepts any value, one name is enough, and
-        names that give the same sample value are tried once."""
+    def type_choices(self, pattern) -> list[list]:
+        """The sample values to try for each $type matcher, in visiting
+        order: every sample of every name where the message schema constrains
+        the value, and only the first sample of the first name where it
+        accepts any value. Equal values are tried once."""
         choices = []
         for path, names in self.type_matchers(pattern):
-            if not self.positions.constrained(path):
-                names = names[:1]
-            distinct: dict[str, str] = {}
-            for name in names:
-                distinct.setdefault(json.dumps(SAMPLES.get(name)), name)
+            if self.positions.constrained(path):
+                values = [v for name in names for v in SAMPLES[name]]
+            else:
+                values = SAMPLES[names[0]][:1]
+            distinct: dict[str, object] = {}
+            for v in values:
+                distinct.setdefault(json.dumps(v), v)
             choices.append(list(distinct.values()))
         return choices
 
     def sample_errors(self, pattern) -> list[str]:
         """Schema errors of the pattern's samples: empty when some choice of
-        the $type alternatives gives a valid message, so the result does not
-        depend on the order the alternatives are listed in. Otherwise the
+        sample values gives a valid message, so the result does not depend
+        on the order the $type alternatives are listed in. Otherwise the
         errors of the first choice. Every combination is tried; a pattern
         with more than MAX_TYPE_CHOICES of them is reported instead."""
         choices = self.type_choices(pattern)

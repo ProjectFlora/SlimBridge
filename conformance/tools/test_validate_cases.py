@@ -60,6 +60,21 @@ class TypeAlternativesTest(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertEqual(problems([wire(message)]), [])
 
+    def test_any_is_usable_in_constrained_fields(self):
+        for message in ({"id": {"$type": "any"}, "result": None},
+                        {"id": {"$type": "any"}, "method": {"$type": "any"}, "params": {"$type": "any"}},
+                        {"event": {"$type": "any"}},
+                        {"id": "x-1", "error": {"$type": "any"}},
+                        {"id": "x-1", "error": {"$type": "object"}},
+                        {"id": "x-1", "error": {"code": {"$type": "any"}, "message": {"$type": "any"}}}):
+            with self.subTest(message=message):
+                self.assertEqual(problems([wire(message)]), [])
+
+    def test_any_does_not_hide_an_invalid_message(self):
+        found = problems([wire({"id": {"$type": "any"}, "result": None, "error": {"$type": "any"}})])
+        self.assertEqual(len(found), 1)
+        self.assertIn("not a valid message", found[0])
+
     def test_positions(self):
         self.assertTrue(POSITIONS.constrained(()))
         for path in (("id",), ("method",), ("event",), ("params",), ("error", "code")):
