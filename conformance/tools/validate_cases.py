@@ -93,13 +93,102 @@ MAX_TYPE_CHOICES = 4096
 
 def load_json(path: Path):
     with path.open(encoding="utf-8") as f:
-        return json.load(f, object_pairs_hook=reject_duplicates, parse_constant=reject_constant)
+        return loads_strict(f.read())
+
+
+JSON_WHITESPACE = re.compile(r"[ \t\n\r]*")
+# json.scanner.NUMBER_RE, with ASCII digits only, as the C scanner reads them.
+JSON_NUMBER = re.compile(r"(-?(?:0|[1-9][0-9]*))(\.[0-9]+)?([eE][-+]?[0-9]+)?")
+JSON_CONSTANTS = {"null": None, "true": True, "false": False}
+NON_JSON_CONSTANTS = ("NaN", "Infinity", "-Infinity")
 
 
 def loads_strict(text: str):
     """Parses JSON text strictly: duplicate member names and the non-JSON
-    constants NaN, Infinity, and -Infinity are errors."""
-    return json.loads(text, object_pairs_hook=reject_duplicates, parse_constant=reject_constant)
+    constants NaN, Infinity, and -Infinity are errors.
+
+    Reads the same text as json.loads with object_pairs_hook=reject_duplicates
+    and parse_constant=reject_constant, but keeps open arrays and objects on
+    an explicit stack instead of recursing. json.loads recurses once per
+    level and, before Python 3.12, raises RecursionError at about 1,000
+    levels, so a case file with a deep `send` or expected message would
+    abort the check on the older Python versions the README supports."""
+    if text.startswith("\ufeff"):
+        raise json.JSONDecodeError("Unexpected UTF-8 BOM (decode using utf-8-sig)", text, 0)
+    # Each open container is [items, key]: a list for an array, or a list of
+    # (name, value) pairs and the name whose value comes next for an object.
+    stack: list[list] = []
+    pos = JSON_WHITESPACE.match(text, 0).end()
+    while True:
+        # Read one value at `pos`. An array or object that is not empty is
+        # pushed, and its first member is read on the next pass.
+        char = text[pos:pos + 1]
+        if char == '"':
+            value, pos = json.decoder.scanstring(text, pos + 1, True)
+        elif char in ("[", "{"):
+            pos = JSON_WHITESPACE.match(text, pos + 1).end()
+            close = "]" if char == "[" else "}"
+            if text[pos:pos + 1] == close:
+                value = [] if char == "[" else reject_duplicates([])
+                pos += 1
+            elif char == "[":
+                stack.append([[], None])
+                continue
+            else:
+                key, pos = read_member_name(text, pos)
+                stack.append([[], key])
+                continue
+        else:
+            for name in NON_JSON_CONSTANTS:
+                if text.startswith(name, pos):
+                    value = reject_constant(name)
+            for name, constant in JSON_CONSTANTS.items():
+                if text.startswith(name, pos):
+                    value, pos = constant, pos + len(name)
+                    break
+            else:
+                number = JSON_NUMBER.match(text, pos)
+                if number is None:
+                    raise json.JSONDecodeError("Expecting value", text, pos)
+                integer, fraction, exponent = number.groups()
+                if fraction or exponent:
+                    value = float(integer + (fraction or "") + (exponent or ""))
+                else:
+                    value = int(integer)
+                pos = number.end()
+        # Store the value in its container, and close every container that
+        # ends after it.
+        while True:
+            pos = JSON_WHITESPACE.match(text, pos).end()
+            if not stack:
+                if pos != len(text):
+                    raise json.JSONDecodeError("Extra data", text, pos)
+                return value
+            items, key = stack[-1]
+            items.append(value if key is None else (key, value))
+            char = text[pos:pos + 1]
+            if char == ",":
+                pos = JSON_WHITESPACE.match(text, pos + 1).end()
+                if key is not None:
+                    stack[-1][1], pos = read_member_name(text, pos)
+                break
+            if char != ("]" if key is None else "}"):
+                raise json.JSONDecodeError("Expecting ',' delimiter", text, pos)
+            stack.pop()
+            value = items if key is None else reject_duplicates(items)
+            pos += 1
+
+
+def read_member_name(text: str, pos: int) -> tuple[str, int]:
+    """Reads an object member's name and the ':' after it, starting at `pos`.
+    Returns the name and the position of the member's value."""
+    if text[pos:pos + 1] != '"':
+        raise json.JSONDecodeError("Expecting property name enclosed in double quotes", text, pos)
+    key, pos = json.decoder.scanstring(text, pos + 1, True)
+    pos = JSON_WHITESPACE.match(text, pos).end()
+    if text[pos:pos + 1] != ":":
+        raise json.JSONDecodeError("Expecting ':' delimiter", text, pos)
+    return key, JSON_WHITESPACE.match(text, pos + 1).end()
 
 
 def nesting_depth(text: str) -> int:
@@ -269,8 +358,27 @@ def validator_for(name: str, registry: Registry, schemas: dict[str, dict]) -> Dr
 
 
 def schema_errors(validator: Draft202012Validator, instance) -> list[str]:
-    errors = sorted(validator.iter_errors(instance), key=lambda e: list(e.absolute_path))
+    try:
+        errors = sorted(validator.iter_errors(instance), key=lambda e: list(e.absolute_path))
+    except RecursionError:
+        # jsonschema descends, and writes error messages with repr(), by
+        # recursion, so a value nested deep enough cannot be checked.
+        # Report it rather than abort the check of later files.
+        return ["(root): nested too deeply to be checked against the schema"]
     return [f"{'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}" for e in errors]
+
+
+def value_depth(value) -> int:
+    """The deepest nesting of lists and dicts in `value`, counting `value`
+    itself as 1 when it is one. Walks without recursion."""
+    deepest = 0
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (list, dict)):
+            deepest = max(deepest, depth)
+            stack.extend((v, depth + 1) for v in (item.values() if isinstance(item, dict) else item))
+    return deepest
 
 
 def is_matcher(value) -> bool:
@@ -542,6 +650,33 @@ class CaseChecker:
             choices.append(list(distinct.values()))
         return choices, label_index, free
 
+    def flatten_free(self, message):
+        """The sample `message` to validate. A message nested deeper than the
+        §10 limit has each array or object at a position the message schema
+        does not constrain replaced by an empty one: any value is accepted
+        there, so validity does not change, but jsonschema recurses through
+        the value and repr()s it in error messages, which fails at about
+        1,000 levels before Python 3.12. Shallower messages are kept as they
+        are, so their error messages show the whole sample."""
+        if value_depth(message) <= MAX_NESTING_DEPTH:
+            return message
+        root: list = [None]
+        # (sample value, its path, container to put the result in, key there)
+        stack = [(message, (), root, 0)]
+        while stack:
+            item, path, parent, slot = stack.pop()
+            if not isinstance(item, (list, dict)):
+                out = item
+            elif path and not self.positions.constrained(path):
+                out = type(item)()
+            else:
+                # Created with every slot, so members keep their order.
+                out = dict.fromkeys(item) if isinstance(item, dict) else [None] * len(item)
+                members = item.items() if isinstance(item, dict) else enumerate(item)
+                stack.extend((v, path + (k,), out, k) for k, v in members)
+            parent[slot] = out
+        return root[0]
+
     def sample_errors(self, pattern) -> list[str]:
         """Schema errors of the pattern's samples: empty when some choice of
         sample values gives a valid message, so the result does not depend
@@ -562,7 +697,7 @@ class CaseChecker:
         narrowed = {label: index for label, index in label_index.items() if label not in free}
         valid: dict[str, dict[str, object]] = {label: {} for label in narrowed}
         for choice in itertools.product(*choices):
-            errors = schema_errors(self.message_validator, self.sample(pattern, iter(choice)))
+            errors = schema_errors(self.message_validator, self.flatten_free(self.sample(pattern, iter(choice))))
             if errors:
                 first = first or errors
                 continue

@@ -197,6 +197,28 @@ class StrictJsonTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             vc.loads_strict('{"a": NaN}')
 
+    def test_reads_what_json_reads(self):
+        # loads_strict does not use json.loads, so it must accept and reject
+        # the same texts.
+        for text in ('{"a": [1, -0, 2.5e3, "\u00e9", true, false, null, {}], "b": {"c": []}}', ' [ ] ', '"x"',
+                     '0', '-12.5E-3'):
+            with self.subTest(text=text):
+                self.assertEqual(vc.loads_strict(text), vc.json.loads(text))
+        for text in ("", "[1,]", '{"a":1,}', "[1 2]", '{"a" 1}', "{1:2}", "[", '"abc', "1 x", "01", "2.", ".5",
+                     "[1}", '{"a":1]', "\ufeff[]", "tru", '"\x01"', "-"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                vc.loads_strict(text)
+
+    def test_strict_at_any_depth(self):
+        # Decoding keeps open arrays and objects on a stack, so the strict
+        # checks still apply below the depth where json.loads recursed too
+        # deeply before Python 3.12.
+        deep = "[" * 5000 + "%s" + "]" * 5000
+        self.assertEqual(vc.nesting_depth(vc.compact_json(vc.loads_strict(deep % '{"a":1}'))), 5001)
+        for inner in ('{"a":1,"a":2}', '{"a":NaN}', "[1,]"):
+            with self.subTest(inner=inner), self.assertRaises(ValueError):
+                vc.loads_strict(deep % inner)
+
 
 class SizeLimitTest(unittest.TestCase):
     """Spec §10: a `send` over the limits of the default native configuration
@@ -388,6 +410,29 @@ class SizeLimitTest(unittest.TestCase):
         found = problems([{"op": "on", "event": "page.ready", "as": "l"},
                           {"op": "expectEvent", "listener": "l", "deliveries": [message["data"]]}])
         self.assertEqual(len(found), 1)
+
+    def test_deep_invalid_expected_message_is_reported(self):
+        # jsonschema writes the failing value into its error message with
+        # repr(), which recursed too deeply here before Python 3.12. Free
+        # positions of a sample over the §10 limit are emptied first, so the
+        # error is reported.
+        message = vc.loads_strict(self.nested_text(5000))
+        message["event"] = 5
+        found = problems([wire(message)])
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith("steps/0/message: not a valid message"), found[0])
+
+    def test_schema_recursion_is_reported(self):
+        validator = mock.Mock()
+        validator.iter_errors.side_effect = RecursionError
+        self.assertEqual(vc.schema_errors(validator, []), ["(root): nested too deeply to be checked against the schema"])
+
+    def test_free_positions_are_emptied_only_over_the_limit(self):
+        checker = vc.CaseChecker({"steps": []}, MESSAGE_VALIDATOR, POSITIONS)
+        shallow = {"event": "page.ready", "data": [[1]]}
+        self.assertIs(checker.flatten_free(shallow), shallow)
+        deep = vc.loads_strict(self.nested_text(vc.MAX_NESTING_DEPTH + 1))
+        self.assertEqual(checker.flatten_free(deep), {"event": "page.ready", "data": []})
 
     def test_deep_sample_keeps_values_and_absent_members(self):
         pattern = {"a": [{"$capture": "x"}, {"$absent": True}], "b": {"$absent": True}, "c": {"$ref": "x"}, "d": 1}
