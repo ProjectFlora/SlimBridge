@@ -1,0 +1,26 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "handshake/version-fixed",
+  "title": "The first hello result fixes the version for the page, and the native side answers every later hello",
+  "description": "The native side supports versions 1 and 2 and connects with the page's bridge on version 1. The page then sends two more hellos itself: one offering [1, 2] with an unknown params member is answered with version 1, and one offering only [2] with -32005 and versions [1]. The bridge stays connected and calls still work.",
+  "spec": ["§13.3", "§13.4"],
+  "requires": ["nativeVersions"],
+  "setup": { "page": "fresh", "native": { "versions": [1, 2], "attach": "afterLoad" }, "wire": { "includeHandshake": true } },
+  "steps": [
+    { "op": "expectState", "state": "connected", "withinMs": 5000 },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "lost" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "second" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "event": "slimbridge.ready" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "second" }, "result": { "version": 1 } }, "note": "The highest version in both lists is 1: the page offers only [1]." },
+    { "op": "send", "message": { "id": "raw-fixed-1", "method": "slimbridge.hello", "params": { "versions": [1, 2], "later": true } }, "note": "A later hello that offers 2 as well, with a params member v1 does not define." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "raw-fixed-1", "method": "slimbridge.hello", "params": { "versions": [1, 2], "later": true } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-fixed-1", "result": { "version": 1 } }, "note": "Version 1 is fixed for the page, although 2 is in common." },
+    { "op": "send", "message": { "id": "raw-fixed-2", "method": "slimbridge.hello", "params": { "versions": [2] } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "raw-fixed-2", "method": "slimbridge.hello", "params": { "versions": [2] } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-fixed-2", "error": { "code": -32005, "message": { "$type": "string" }, "data": { "versions": [1] } } }, "note": "error.data.versions holds only the fixed version." },
+    { "op": "expectState", "state": "connected" },
+    { "op": "call", "method": "conformance.echo", "params": { "still": "version 1" }, "expect": { "result": { "still": "version 1" } }, "note": "The native side's handshake stays complete." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "after" }, "method": "conformance.echo", "params": { "still": "version 1" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "after" }, "result": { "still": "version 1" } } }
+  ]
+}

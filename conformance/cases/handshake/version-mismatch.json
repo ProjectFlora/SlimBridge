@@ -1,0 +1,28 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "handshake/version-mismatch",
+  "title": "With no protocol version in common, the native side answers -32005 and the bridge becomes incompatible",
+  "description": "The native side supports only version 2. It answers the page's hello with -32005 and its versions; the bridge becomes incompatible and rejects the queued and new calls with -32005. The native side's handshake stays incomplete: it answers application requests, slimbridge.other included, with -32004, and drops events.",
+  "spec": ["§9.2", "§13.3", "§13.4", "§13.5", "§13.7"],
+  "requires": ["nativeVersions"],
+  "setup": { "page": "fresh", "native": { "versions": [2], "attach": "afterLoad" }, "wire": { "includeHandshake": true } },
+  "steps": [
+    { "op": "call", "method": "conformance.echo", "params": { "queued": true }, "as": "queued", "expect": { "error": { "code": -32005, "message": { "$type": "string" } } }, "note": "Made while connecting: queued." },
+    { "op": "expectState", "state": "incompatible", "withinMs": 5000 },
+    { "op": "await", "calls": ["queued"] },
+    { "op": "call", "method": "conformance.echo", "params": { "later": true }, "expect": { "error": { "code": -32005, "message": { "$type": "string" } } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "lost" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "second" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "event": "slimbridge.ready" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "second" }, "error": { "code": -32005, "message": { "$type": "string" }, "data": { "versions": [2] } } } },
+    { "op": "send", "message": { "id": "raw-mismatch-1", "method": "conformance.echo" }, "note": "The native side's handshake is not complete, so it answers application requests with -32004 (§13.7)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "raw-mismatch-1", "method": "conformance.echo" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-mismatch-1", "error": { "code": -32004, "message": { "$type": "string" } } } },
+    { "op": "send", "message": { "id": "raw-mismatch-2", "method": "slimbridge.other" }, "note": "-32004 is checked before Method not found (§13.7)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "raw-mismatch-2", "method": "slimbridge.other" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-mismatch-2", "error": { "code": -32004, "message": { "$type": "string" } } } },
+    { "op": "send", "message": { "event": "page.early" }, "note": "Dropped: an event before the native side's handshake completes." },
+    { "op": "expectWire", "direction": "toNative", "message": { "event": "page.early" } },
+    { "op": "expectNoWire", "direction": "toJs", "forMs": 300 }
+  ]
+}

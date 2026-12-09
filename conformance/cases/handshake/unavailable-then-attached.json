@@ -1,0 +1,20 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "handshake/unavailable-then-attached",
+  "title": "A bridge that became unavailable connects when the native side attaches later",
+  "description": "The bridge's handshake wait is 200 ms, and the harness attaches the native side 1000 ms after the page loads. The bridge becomes unavailable and rejects a call with -32004; the native side's slimbridge.ready starts a new handshake, and the bridge connects.",
+  "spec": ["§13.4", "§13.5"],
+  "setup": { "page": "fresh", "native": { "attach": "afterLoad", "attachDelayMs": 1000 }, "bridge": { "handshakeTimeoutMs": 200 }, "wire": { "includeHandshake": true } },
+  "steps": [
+    { "op": "expectState", "state": "unavailable", "withinMs": 1000 },
+    { "op": "call", "method": "conformance.echo", "params": { "while": "unavailable" }, "expect": { "error": { "code": -32004, "message": { "$type": "string" } } } },
+    { "op": "expectState", "state": "connected", "withinMs": 5000 },
+    { "op": "call", "method": "conformance.echo", "params": { "after": "attach" }, "expect": { "result": { "after": "attach" } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "first" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "second" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "after" }, "method": "conformance.echo", "params": { "after": "attach" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "event": "slimbridge.ready" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "second" }, "result": { "version": 1 } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "after" }, "result": { "after": "attach" } } }
+  ]
+}

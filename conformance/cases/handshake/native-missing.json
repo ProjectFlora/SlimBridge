@@ -1,0 +1,17 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "handshake/native-missing",
+  "title": "Without a native side, the bridge becomes unavailable and calls fail with -32004",
+  "description": "No native side is attached. The bridge's hello goes unanswered; after its 300 ms handshake wait it becomes unavailable, the call queued while connecting and a new call reject with -32004, and an event is dropped.",
+  "spec": ["§13.4", "§13.5", "§13.6"],
+  "setup": { "page": "fresh", "native": { "attach": "never" }, "bridge": { "handshakeTimeoutMs": 300 }, "wire": { "includeHandshake": true } },
+  "steps": [
+    { "op": "call", "method": "conformance.echo", "params": { "queued": true }, "as": "queued", "expect": { "error": { "code": -32004, "message": { "$type": "string" } } }, "note": "Made while connecting: queued." },
+    { "op": "expectState", "state": "unavailable", "withinMs": 2000 },
+    { "op": "await", "calls": ["queued"] },
+    { "op": "call", "method": "conformance.echo", "params": { "later": true }, "expect": { "error": { "code": -32004, "message": { "$type": "string" } } }, "note": "Rejected at once while unavailable." },
+    { "op": "emit", "event": "page.lost", "data": 1 },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "hello" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
+    { "op": "expectNoWire", "direction": "toNative", "forMs": 300, "note": "Neither call nor the event is ever sent." }
+  ]
+}
