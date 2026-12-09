@@ -20,7 +20,9 @@
   samples for `object` and `any`, and one sample is enough where it accepts
   any value, such as inside `result`; a `$capture` is sampled like `any`,
   and a `$ref` repeats a value its capture could hold, so an integer error
-  code can be captured in one message and compared in another).
+  code can be captured in one message and compared in another; each message
+  that refers to a capture keeps only the values valid there, so all of
+  them must accept one value).
   Every `send` message or text is checked as written: it must be a valid
   message unless the step is marked `invalid`, and then it must not be one
   (text that is not JSON, has duplicate member names, or uses NaN, Infinity,
@@ -218,7 +220,9 @@ class CaseChecker:
         self.captures: set[str] = set()
         # The sample values each capture may hold: those it took in some
         # valid sample of its wire message, or every sample of `any` when it
-        # was captured outside a wire message.
+        # was captured outside a wire message. Each later wire message that
+        # refers to it narrows them to the values that also gave a valid
+        # sample there, so separate messages must agree on one value.
         self.capture_values: dict[str, list] = {}
 
     def problem(self, where: str, text: str) -> None:
@@ -323,8 +327,9 @@ class CaseChecker:
 
     def choice_points(self, pattern) -> tuple[list[list], dict[str, int], set[str]]:
         """The sample values to try at each choice point of sample(), in
-        visiting order, the index of each capture's choice point, and the
-        captures whose positions all accept any value. A $type
+        visiting order, the index of each label's choice point (its $capture,
+        or its first $ref when it was captured earlier), and the labels whose
+        positions in the pattern all accept any value. A $type
         tries the samples of its names, a $capture those of `any`, and a $ref
         to an earlier pattern's capture the values that capture may hold. A
         label's $capture and $refs in the pattern share one choice point.
@@ -337,7 +342,7 @@ class CaseChecker:
             if key != "$type":
                 label_constrained[arg] = label_constrained.get(arg, False) or self.positions.constrained(path)
         choices = []
-        capture_index: dict[str, int] = {}
+        label_index: dict[str, int] = {}
         free: set[str] = set()
         seen: set[str] = set()
         for path, key, arg in found:
@@ -349,21 +354,21 @@ class CaseChecker:
                 continue
             else:
                 seen.add(arg)
+                label_index[arg] = len(choices)
                 if key == "$capture":
-                    capture_index[arg] = len(choices)
                     values = SAMPLES["any"]
                 else:
                     values = self.capture_values.get(arg, SAMPLES["any"])
                 constrained = label_constrained[arg]
             if not constrained:
                 values = values[:1]
-                if key == "$capture":
+                if key != "$type":
                     free.add(arg)
             distinct: dict[str, object] = {}
             for v in values:
                 distinct.setdefault(json.dumps(v), v)
             choices.append(list(distinct.values()))
-        return choices, capture_index, free
+        return choices, label_index, free
 
     def sample_errors(self, pattern) -> list[str]:
         """Schema errors of the pattern's samples: empty when some choice of
@@ -371,31 +376,35 @@ class CaseChecker:
         on the order the $type alternatives are listed in. Otherwise the
         errors of the first choice. Every combination is tried; a pattern
         with more than MAX_TYPE_CHOICES of them is reported instead. Records
-        the values each capture in the pattern took in the valid choices,
-        for later $refs to try (every sample of `any` for a capture where
-        any value is accepted)."""
-        choices, capture_index, free = self.choice_points(pattern)
+        the values each label in the pattern took in the valid choices, for
+        later $refs to try: a capture where any value is accepted may hold
+        every sample of `any`, and a $ref where any value is accepted leaves
+        its capture's values as they were."""
+        choices, label_index, free = self.choice_points(pattern)
         total = math.prod(len(values) for values in choices)
         if total > MAX_TYPE_CHOICES:
             return [f"its $type, $capture, and $ref matchers give {total} combinations where the message schema "
                     f"constrains the value, more than the {MAX_TYPE_CHOICES} that are checked"]
         first = None
         found = False
-        valid: dict[str, dict[str, object]] = {label: {} for label in capture_index}
+        narrowed = {label: index for label, index in label_index.items() if label not in free}
+        valid: dict[str, dict[str, object]] = {label: {} for label in narrowed}
         for choice in itertools.product(*choices):
             errors = schema_errors(self.message_validator, self.sample(pattern, iter(choice)))
             if errors:
                 first = first or errors
                 continue
             found = True
-            if not capture_index:
+            if not narrowed:
                 break
-            for label, index in capture_index.items():
+            for label, index in narrowed.items():
                 valid[label].setdefault(json.dumps(choice[index]), choice[index])
         if not found:
             return first
+        # A label left out of `valid` keeps its values: check_pattern gave a
+        # new capture every sample of `any`, and a free $ref narrows nothing.
         for label, values in valid.items():
-            self.capture_values[label] = SAMPLES["any"] if label in free else list(values.values())
+            self.capture_values[label] = list(values.values())
         return []
 
     def check_expected_pattern(self, value, where: str, member: bool = False) -> bool:

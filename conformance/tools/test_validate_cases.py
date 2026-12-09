@@ -128,6 +128,25 @@ class CaptureAndRefTest(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn("steps/1/message", found[0])
 
+    def test_refs_in_separate_messages_must_agree(self):
+        # The capture accepts any value; the second message narrows it to an
+        # integer, which is not a valid event name in the third.
+        steps = [wire({"event": "app.ready", "data": {"$capture": "value"}}),
+                 wire({"id": "x-1", "error": {"code": {"$ref": "value"}, "message": "m"}}),
+                 wire({"event": {"$ref": "value"}})]
+        found = problems(steps)
+        self.assertEqual(len(found), 1)
+        self.assertIn("steps/2/message", found[0])
+        self.assertIn("not a valid message", found[0])
+
+    def test_free_ref_does_not_narrow_its_capture(self):
+        # The second message accepts any value as data, so the third can
+        # still use the capture as an integer error code.
+        steps = [wire({"event": "app.ready", "data": {"$capture": "value"}}),
+                 wire({"event": "app.echo", "data": {"$ref": "value"}}),
+                 wire({"id": "x-1", "error": {"code": {"$ref": "value"}, "message": "m"}})]
+        self.assertEqual(problems(steps), [])
+
     def test_capture_outside_wire_can_be_any_value(self):
         steps = [{"op": "call", "method": "conformance.echo", "params": {"text": "a"},
                   "expect": {"result": {"text": {"$capture": "text"}}}},
