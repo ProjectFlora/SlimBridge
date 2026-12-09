@@ -332,11 +332,20 @@ that case although both bridges behaved correctly. The ID prefix keeps it
 from settling a call of the next case, but not out of its wire log.
 
 - **Outstanding requests.** A request is outstanding when the case's wire log
-  has it in `toNative` (a message with `method` and `id`, other than one sent
-  by a `send` step marked `invalid`) and has no response with the same `id`
-  in `toJs`. This covers every call the case started, including
-  `conformance.callJs`, whose native side answers only after its own call to
-  the page has settled.
+  has it in `toNative` and has no response with the same `id` in `toJs`.
+  Here a request is any `toNative` message that spec §11 requires the native
+  side to answer: its text is valid JSON within the size and nesting limits
+  (spec §10), no object in it has duplicate member names, its top-level value
+  is an object, and it has `method` and a valid `id` (spec §7). The runner
+  decides this from the message text, whether or not a `send` step marked it
+  `invalid`: a malformed request with a valid `id`, such as one whose
+  `params` is an array, still gets an error response (-32600 or -32602), so
+  it stays outstanding until that response arrives. Messages that spec §10.2
+  and §11 require the receiver to drop (invalid JSON, duplicate member names,
+  a top-level value that is not an object, a missing or invalid `id`, or
+  text over the limits) are never outstanding. This covers every call the
+  case started, including `conformance.callJs`, whose native side answers
+  only after its own call to the page has settled.
 - **Rule for cases.** A shared case must end with no outstanding request. A
   case that lets native work outlive it on purpose, such as a JS-side
   timeout of `conformance.slowReply`, sets `"page": "fresh"`.
@@ -360,7 +369,10 @@ from settling a call of the next case, but not out of its wire log.
 The Node reference runner in [#31](https://github.com/ProjectFlora/SlimBridge/issues/31)
 tests this with a shared case whose delayed reply arrives within the drain
 window: that case fails for the outstanding request, and the next shared case
-still passes on the same page.
+still passes on the same page. It also tests a shared case that sends a
+malformed request with a valid `id` (an array `params`) and whose
+`expectWire` times out before the native error response arrives: that case
+fails, the late error is drained, and the next shared case does not see it.
 
 ### Capabilities
 
