@@ -340,23 +340,27 @@ from settling a call of the next case, but not out of its wire log.
 - **Rule for cases.** A shared case must end with no outstanding request. A
   case that lets native work outlive it on purpose, such as a JS-side
   timeout of `conformance.slowReply`, sets `"page": "fresh"`.
-- **What the runner does.** When a shared case ends, pass or fail, the page
-  closes its bridge and keeps the case transport subscribed for up to
-  2000 ms, until no request is outstanding. Messages that arrive in that time
-  close outstanding requests but are not checked, and no case sees them. If
-  requests are still outstanding after that:
-  - a case that would have passed fails, with `failure.step` `null` and a
-    `message` naming the outstanding request IDs;
-  - the page does not run the remaining shared cases. It lists them in
-    `fresh`, after the fresh cases, so that the harness runs each of them in
-    a page of its own (see
-    [How the harness reads results](#how-the-harness-reads-results)), and
-    the report keeps the order in which they ran.
+- **What the runner does.** When a shared case ends, pass or fail, the
+  runner first records which requests are outstanding at that moment. A case
+  that would have passed but left any request outstanding fails, with
+  `failure.step` `null` and a `message` naming the outstanding request IDs.
+  This verdict comes from that record alone, so it does not depend on
+  whether or when the late responses arrive. The page then closes its bridge
+  and keeps the case transport subscribed for up to 2000 ms, until no
+  request is outstanding. Messages that arrive in that time close
+  outstanding requests but are not checked, and no case sees them. The drain
+  decides only whether the page can be reused: if requests are still
+  outstanding after it, the page does not run the remaining shared cases. It
+  lists them in `fresh`, after the fresh cases, so that the harness runs each
+  of them in a page of its own (see
+  [How the harness reads results](#how-the-harness-reads-results)), and the
+  report keeps the order in which they ran.
 - A fresh case needs no drain: its page is not used again.
 
 The Node reference runner in [#31](https://github.com/ProjectFlora/SlimBridge/issues/31)
-tests this with a delayed reply that would otherwise arrive during the
-following shared case.
+tests this with a shared case whose delayed reply arrives within the drain
+window: that case fails for the outstanding request, and the next shared case
+still passes on the same page.
 
 ### Capabilities
 
