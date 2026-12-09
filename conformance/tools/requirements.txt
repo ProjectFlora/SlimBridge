@@ -1,0 +1,2 @@
+# Dev-only tools for checking the conformance cases. Not a runtime dependency of SlimBridge.
+jsonschema==4.25.1

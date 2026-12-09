@@ -1,0 +1,59 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "event/native-to-js",
+  "title": "Events from the native side reach the page's listener in order, with and without a payload",
+  "description": "The page listens for page.changed and asks the native side, with conformance.emit, to send it three times: with an object payload, without a payload, and with the payload null. The events carry no id, arrive before the responses to the calls that sent them, and are delivered in order, keeping absent data apart from null.",
+  "spec": ["§6", "§12"],
+  "steps": [
+    { "op": "on", "event": "page.changed", "as": "changed" },
+    {
+      "op": "call",
+      "method": "conformance.emit",
+      "params": { "event": "page.changed", "data": { "online": false } },
+      "expect": { "result": null }
+    },
+    {
+      "op": "call",
+      "method": "conformance.emit",
+      "params": { "event": "page.changed" },
+      "expect": { "result": null }
+    },
+    {
+      "op": "call",
+      "method": "conformance.emit",
+      "params": { "event": "page.changed", "data": null },
+      "expect": { "result": null }
+    },
+    {
+      "op": "expectEvent",
+      "listener": "changed",
+      "deliveries": [{ "data": { "online": false } }, {}, { "data": null }]
+    },
+    {
+      "op": "expectWire",
+      "direction": "toNative",
+      "message": { "id": { "$capture": "first" }, "method": "conformance.emit", "params": { "event": "page.changed", "data": { "online": false } } }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toNative",
+      "message": { "id": { "$capture": "second" }, "method": "conformance.emit", "params": { "event": "page.changed" } }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toNative",
+      "message": { "id": { "$capture": "third" }, "method": "conformance.emit", "params": { "event": "page.changed", "data": null } }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toJs",
+      "message": { "event": "page.changed", "data": { "online": false } },
+      "note": "conformance.emit sends the event before its response."
+    },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "first" }, "result": null } },
+    { "op": "expectWire", "direction": "toJs", "message": { "event": "page.changed" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "second" }, "result": null } },
+    { "op": "expectWire", "direction": "toJs", "message": { "event": "page.changed", "data": null } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "third" }, "result": null } }
+  ]
+}

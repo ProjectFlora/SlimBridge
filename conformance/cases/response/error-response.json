@@ -1,0 +1,71 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "response/error-response",
+  "title": "An error response carries the application's code, message, and data",
+  "description": "The page calls conformance.fail, once with data and once without. Each error response copies the request's id, has error and no result, and keeps code, message, and data unchanged; without data, the error object has no data member.",
+  "spec": ["§5", "§9.1"],
+  "steps": [
+    {
+      "op": "call",
+      "method": "conformance.fail",
+      "params": { "code": 1001, "message": "Camera permission denied", "data": { "permission": "camera" } },
+      "expect": { "error": { "code": 1001, "message": "Camera permission denied", "data": { "permission": "camera" } } }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toNative",
+      "message": {
+        "id": { "$capture": "withData" },
+        "method": "conformance.fail",
+        "params": { "code": 1001, "message": "Camera permission denied", "data": { "permission": "camera" } }
+      }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toJs",
+      "message": {
+        "id": { "$ref": "withData" },
+        "error": { "code": 1001, "message": "Camera permission denied", "data": { "permission": "camera" } }
+      }
+    },
+    {
+      "op": "call",
+      "method": "conformance.fail",
+      "params": { "code": -1, "message": "Negative codes outside the reserved range are allowed" },
+      "expect": { "error": { "code": -1, "message": "Negative codes outside the reserved range are allowed" } }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toNative",
+      "message": {
+        "id": { "$capture": "withoutData" },
+        "method": "conformance.fail",
+        "params": { "code": -1, "message": "Negative codes outside the reserved range are allowed" }
+      }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toJs",
+      "message": {
+        "id": { "$ref": "withoutData" },
+        "error": { "code": -1, "message": "Negative codes outside the reserved range are allowed" }
+      }
+    },
+    {
+      "op": "call",
+      "method": "conformance.missing",
+      "expect": { "error": { "code": -32601, "message": { "$type": "string" } } },
+      "note": "A reserved code produced by the callee. The message text is not part of the protocol."
+    },
+    {
+      "op": "expectWire",
+      "direction": "toNative",
+      "message": { "id": { "$capture": "missing" }, "method": "conformance.missing" }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toJs",
+      "message": { "id": { "$ref": "missing" }, "error": { "code": -32601, "message": { "$type": "string" } } }
+    }
+  ]
+}

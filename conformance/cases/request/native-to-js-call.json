@@ -1,0 +1,45 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "request/native-to-js-call",
+  "title": "A request from the native side reaches a JS handler and gets its response",
+  "description": "The page registers page.greet and asks the native side, with conformance.callJs, to call it. The native side's request carries its own id and the params; the page answers it with the handler's result; the native side reports what it received.",
+  "spec": ["§4", "§5", "§7", "§12"],
+  "steps": [
+    {
+      "op": "handle",
+      "method": "page.greet",
+      "reply": { "result": { "greeting": "hello, native" } }
+    },
+    {
+      "op": "call",
+      "method": "conformance.callJs",
+      "params": { "method": "page.greet", "params": { "name": "native" } },
+      "expect": { "result": { "result": { "greeting": "hello, native" } } }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toNative",
+      "message": {
+        "id": { "$capture": "outer" },
+        "method": "conformance.callJs",
+        "params": { "method": "page.greet", "params": { "name": "native" } }
+      }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toJs",
+      "message": { "id": { "$capture": "inner" }, "method": "page.greet", "params": { "name": "native" } },
+      "note": "The native side generates this id in its own ID space (§7)."
+    },
+    {
+      "op": "expectWire",
+      "direction": "toNative",
+      "message": { "id": { "$ref": "inner" }, "result": { "greeting": "hello, native" } }
+    },
+    {
+      "op": "expectWire",
+      "direction": "toJs",
+      "message": { "id": { "$ref": "outer" }, "result": { "result": { "greeting": "hello, native" } } }
+    }
+  ]
+}
