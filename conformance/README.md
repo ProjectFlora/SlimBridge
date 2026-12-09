@@ -158,9 +158,13 @@ parsed value.
   orders messages across the two directions.
 - **Handshake messages** (`slimbridge.hello` requests, the responses to them,
   and `slimbridge.ready` events) are left out of the queues unless
-  `setup.wire.includeHandshake` is true. A response counts as a handshake
-  response when its `id` is the `id` of a `slimbridge.hello` on the wire. A
-  case's new bridge sends a hello of its own, so most cases leave them out.
+  `setup.wire.includeHandshake` is true. A `toJs` response counts as a
+  handshake response when its `id` matches a `toNative` `slimbridge.hello`
+  request on the wire. Only that direction is matched: ID spaces are per
+  caller ([protocol §7](../spec/protocol.md#7-ids)), so a `toNative` response
+  whose `id` equals the page's hello `id` (for example, the page's reply to
+  a native request) is an ordinary message and stays in the log. A case's
+  new bridge sends a hello of its own, so most cases leave them out.
 - **Strict wire**: with `setup.wire.strict` (the default), the case fails if
   either queue still has unconsumed entries after its last step, so a
   message nobody expected (such as a second response) is caught. Cases list
