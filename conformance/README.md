@@ -10,11 +10,11 @@ This document is the format every runner follows: how a case is written
 ([Native test API](#native-test-api)), and how results are reported
 ([Results](#results)).
 
-Status: the format is defined, with one example case per message kind. The
-runner page and a reference native side in Node come with
-[#31](https://github.com/ProjectFlora/SlimBridge/issues/31), the full v1 case
-set with [#32](https://github.com/ProjectFlora/SlimBridge/issues/32), and the
-first platform runner (Apple) with
+Status: the format is defined, with one example case per message kind, and
+the runner page runs them against a reference native side in Node in CI
+([Running the suite](#running-the-suite)). The full v1 case set comes with
+[#32](https://github.com/ProjectFlora/SlimBridge/issues/32), and the first
+platform runner (Apple) with
 [#33](https://github.com/ProjectFlora/SlimBridge/issues/33).
 
 | Path | Contents |
@@ -23,6 +23,8 @@ first platform runner (Apple) with
 | [`schema/case.schema.json`](schema/case.schema.json) | JSON Schema (draft 2020-12) for a case file |
 | [`schema/result.schema.json`](schema/result.schema.json) | JSON Schema for a run's report: one result per case |
 | [`examples/`](examples/) | Example reports |
+| [`runner/`](runner/) | The runner page: `index.html`, `runner.js`, and `cases.js` (generated from `cases/`) |
+| [`reference/`](reference/) | The Node reference native side and its harness, which test the runner page in CI |
 | [`tools/`](tools/) | Dev-only tools for checking the cases |
 
 ## How a run works
@@ -53,7 +55,10 @@ sequenceDiagram
   adapter (or, for a page loaded without the adapter, by the harness; see
   [Late attachment](#late-attachment)). At start,
   it closes the shim's own `SlimBridge.bridge`, so that no other bridge
-  answers the native side's messages. For each case it creates a bridge with
+  answers the native side's messages. When the platform channel is already
+  there, the page then lets the channel go quiet (no message for 200 ms, at
+  most 2 s) before the first case, so that a late answer to the shim's own
+  hello does not reach that case's wire log. For each case it creates a bridge with
   `SlimBridge.createBridge` on a [case transport](#the-case-transport): a
   wrapper around the platform transport that records every message on the
   wire in both directions, and that also works while the page has no platform
@@ -428,7 +433,9 @@ reports its own failures:
   `{ "done": true, "report": {…}, "fresh": [ { "id", "setup", "timeoutMs" } ] }`.
   Before that, `done` is `false`. In a `fresh` entry, `setup` is the case's
   `setup` and `timeoutMs` is the case's effective timeout: its `timeoutMs`, or
-  15000 when it has none. The object also has the `transport` member
+  15000 when it has none. The page cannot know the native side, so its
+  report has no `implementation` and no `protocolVersions`: the harness adds
+  both before it writes the report. The object also has the `transport` member
   described in [The case transport](#the-case-transport). A case that needs
   a capability the runner lacks is reported `skipped` in this report,
   whether it is shared or fresh, and is not listed in `fresh`. A shared case
@@ -469,6 +476,40 @@ reports its own failures:
   never [outstanding](#native-work-left-at-the-end-of-a-case).
 - Keep timings short and generous at once: `withinMs` and `forMs` of a few
   hundred milliseconds, so a slow CI machine does not make a case flaky.
+
+## Running the suite
+
+The runner page is [`runner/index.html`](runner/index.html). It loads
+[`runner/cases.js`](runner/cases.js), every case file as one script, and
+[`runner/runner.js`](runner/runner.js), plain ES2020 with no modules and no
+build step, so that every WebView can load it from disk or from a local
+server. `cases.js` is generated: after adding or changing a case, run
+
+```sh
+cd js
+npm run build:cases     # writes conformance/runner/cases.js
+npm run check:cases     # fails if it is stale (also checked by the tests)
+```
+
+[`reference/`](reference/) holds the Node reference native side
+(`native.ts`: the native half of the protocol for one page, with the
+[native test API](#native-test-api)), and a harness (`harness.ts`) that loads
+the page into `node:vm` contexts with the shim and a WKWebView-style channel
+(`webkit.messageHandlers.slimbridge` one way, `__slimbridgeReceive` the
+other), as a platform harness does with a real WebView. Its platform is
+`node-reference`, and it has both [capabilities](#capabilities). Run it with
+Node 24 from `js/`, after `npm ci`:
+
+```sh
+npm run conformance        # writes conformance-report-node-reference.json, exits 1 on a failure
+npm run test:conformance   # the tests of the suite itself
+```
+
+The tests check that every case passes against the reference, that a
+deliberately broken reference (`faults` in `native.ts`) fails exactly the
+matching cases, and the runner rules above, including both tests described
+in [Native work left at the end of a case](#native-work-left-at-the-end-of-a-case).
+They run in the js CI job (`npm test`) and in the conformance job.
 
 ## Checking the cases
 

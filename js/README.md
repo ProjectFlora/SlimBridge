@@ -496,15 +496,18 @@ Requires Node.js 24 or later.
 ```sh
 cd js
 npm ci
-npm run typecheck   # tsc over src/ and test/
+npm run typecheck   # tsc over src/, test/, and conformance/reference/
 npm test            # node --test, running the TypeScript tests directly
 npm run check:shim  # fails if a native copy of the shim is stale
 npm run build       # emits dist/ with type declarations, then builds and copies the shim
+npm run conformance # runs the conformance suite against the Node reference native side
 ```
 
 The tests run on an in-memory transport ([`test/mock-transport.ts`](test/mock-transport.ts))
 that plays the native side, and also check every message in
-[`spec/examples/`](../spec/examples/).
+[`spec/examples/`](../spec/examples/). They also run the conformance runner
+page with the shim against the Node reference native side (see
+[Running the suite](../conformance/README.md#running-the-suite)).
 
 ## Publishing
 
