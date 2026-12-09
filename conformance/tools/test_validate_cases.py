@@ -5,9 +5,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -327,6 +331,45 @@ class SizeLimitTest(unittest.TestCase):
 
     def test_nesting_far_over_the_limit_is_measured(self):
         self.assertEqual(self.send({"text": self.nested_text(5000)}, invalid=True), [])
+
+    def test_message_nesting_far_over_the_limit_is_measured(self):
+        # The case checker walks the message before measuring it, so the walk
+        # must not recurse either.
+        message = vc.loads_strict(self.nested_text(5000))
+        self.assertEqual(self.send({"message": message}, invalid=True), [])
+        found = self.send({"message": message}, invalid=False)
+        self.assertEqual(len(found), 1)
+        self.assertIn("level limit", found[0])
+
+    def test_matchers_in_sent_values_are_reported_in_order(self):
+        found = problems([{"op": "emit", "event": "page.ready",
+                           "data": {"a": [{"$type": "string"}], "b": {"$ref": "x"}}}])
+        self.assertEqual(len(found), 2)
+        self.assertTrue(found[0].startswith("steps/0/data/a/0: matchers"))
+        self.assertTrue(found[1].startswith("steps/0/data/b: matchers"))
+
+    def test_cli_checks_a_deeply_nested_case_file(self):
+        # A deep `send.message` in a case file must not stop the check of
+        # later files.
+        step = '{"op":"send","message":{"event":"page.ready","data":' + "[" * 4999 + "]" * 4999 + "}%s}"
+        case = '{"id":"deep/%s","title":"t","spec":["§10"],"steps":[' + step + "]}"
+        for invalid, expected in ((True, ["deep/b.json"]), (False, ["deep/a.json", "deep/b.json"])):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cases = root / "cases" / "deep"
+                cases.mkdir(parents=True)
+                (root / "examples").mkdir()
+                (cases / "a.json").write_text(case % ("a", ',"invalid":true' if invalid else ""), encoding="utf-8")
+                (cases / "b.json").write_text('{"id":"deep/b"}', encoding="utf-8")
+                output = io.StringIO()
+                with mock.patch.multiple(vc, ROOT=root, CASES_DIR=root / "cases", EXAMPLES_DIR=root / "examples"), \
+                        contextlib.redirect_stdout(output):
+                    self.assertEqual(vc.main(), 1)
+                failed = sorted({line.split(": ")[0].removeprefix("  - cases/")
+                                 for line in output.getvalue().splitlines()[1:]})
+                self.assertEqual(failed, expected)
+                if not invalid:
+                    self.assertIn("level limit", output.getvalue())
 
     def test_brackets_in_strings_are_not_nesting(self):
         self.assertEqual(vc.nesting_depth('{"a":"[[{\\"\\\\","b":[1]}'), 2)

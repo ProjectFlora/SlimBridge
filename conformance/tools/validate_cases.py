@@ -416,15 +416,19 @@ class CaseChecker:
                 self.check_pattern(v, f"{where}/{i}")
 
     def check_literal(self, value, where: str) -> None:
-        """Checks a value that is sent as is: matchers are not allowed there."""
-        if is_matcher(value):
-            self.problem(where, "matchers are only allowed in expected values, not in values the page sends")
-        elif isinstance(value, dict):
-            for k, v in value.items():
-                self.check_literal(v, f"{where}/{k}")
-        elif isinstance(value, list):
-            for i, v in enumerate(value):
-                self.check_literal(v, f"{where}/{i}")
+        """Checks a value that is sent as is: matchers are not allowed there.
+        Walks the value with an explicit stack instead of recursion, so that a
+        `send` message at or over the nesting limit (spec §10) reaches
+        check_sent and is measured there."""
+        stack = [(value, where)]
+        while stack:
+            item, at = stack.pop()
+            if is_matcher(item):
+                self.problem(at, "matchers are only allowed in expected values, not in values the page sends")
+            elif isinstance(item, dict):
+                stack.extend(reversed([(v, f"{at}/{k}") for k, v in item.items()]))
+            elif isinstance(item, list):
+                stack.extend(reversed([(v, f"{at}/{i}") for i, v in enumerate(item)]))
 
     @staticmethod
     def matchers(value, path: tuple = ()) -> list[tuple[tuple, str, object]]:
