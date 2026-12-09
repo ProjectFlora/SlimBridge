@@ -379,41 +379,47 @@ class CaseChecker:
     # Matchers ---------------------------------------------------------------
 
     def check_pattern(self, value, where: str, member: bool = False) -> None:
-        """Checks a value where matchers are allowed, and records captures."""
-        if isinstance(value, dict) and any(k.startswith("$") for k in value):
-            if not is_matcher(value):
-                self.problem(where, f"an object with $ members must be exactly one matcher ({', '.join(sorted(MATCHER_KEYS))})")
-                return
-            key, arg = next(iter(value.items()))
-            if key == "$type":
-                names = arg if isinstance(arg, list) else [arg]
-                if not names or any(not isinstance(n, str) or n not in TYPE_NAMES for n in names):
-                    self.problem(where, f"$type must be one of {sorted(TYPE_NAMES)} or a non-empty list of them")
-            elif key == "$capture":
-                if not isinstance(arg, str) or not LABEL.match(arg):
-                    self.problem(where, "$capture needs a label such as \"req\"")
-                elif arg in self.captures:
-                    self.problem(where, f"$capture {arg!r} is already captured earlier in the case")
-                else:
-                    self.captures.add(arg)
-                    self.capture_values[arg] = SAMPLES["any"]
-            elif key == "$ref":
-                if not isinstance(arg, str) or not LABEL.match(arg):
-                    self.problem(where, "$ref needs a label such as \"req\"")
-                elif arg not in self.captures:
-                    self.problem(where, f"$ref {arg!r} names no earlier $capture")
-            elif key == "$absent":
-                if arg is not True:
-                    self.problem(where, "$absent must be true")
-                elif not member:
-                    self.problem(where, "$absent is only allowed as the value of an object member")
+        """Checks a value where matchers are allowed, and records captures.
+        Walks the value with an explicit stack instead of recursion, so that a
+        deeply nested expected value is checked instead of aborting the run."""
+        stack = [(value, where, member)]
+        while stack:
+            item, at, is_member = stack.pop()
+            if isinstance(item, dict) and not any(k.startswith("$") for k in item):
+                stack.extend(reversed([(v, f"{at}/{k}", True) for k, v in item.items()]))
+            elif isinstance(item, list):
+                stack.extend(reversed([(v, f"{at}/{i}", False) for i, v in enumerate(item)]))
+            elif isinstance(item, dict):
+                self.check_matcher(item, at, is_member)
+
+    def check_matcher(self, value: dict, where: str, member: bool) -> None:
+        """Checks an object with $ members, which must be one matcher."""
+        if not is_matcher(value):
+            self.problem(where, f"an object with $ members must be exactly one matcher ({', '.join(sorted(MATCHER_KEYS))})")
             return
-        if isinstance(value, dict):
-            for k, v in value.items():
-                self.check_pattern(v, f"{where}/{k}", member=True)
-        elif isinstance(value, list):
-            for i, v in enumerate(value):
-                self.check_pattern(v, f"{where}/{i}")
+        key, arg = next(iter(value.items()))
+        if key == "$type":
+            names = arg if isinstance(arg, list) else [arg]
+            if not names or any(not isinstance(n, str) or n not in TYPE_NAMES for n in names):
+                self.problem(where, f"$type must be one of {sorted(TYPE_NAMES)} or a non-empty list of them")
+        elif key == "$capture":
+            if not isinstance(arg, str) or not LABEL.match(arg):
+                self.problem(where, "$capture needs a label such as \"req\"")
+            elif arg in self.captures:
+                self.problem(where, f"$capture {arg!r} is already captured earlier in the case")
+            else:
+                self.captures.add(arg)
+                self.capture_values[arg] = SAMPLES["any"]
+        elif key == "$ref":
+            if not isinstance(arg, str) or not LABEL.match(arg):
+                self.problem(where, "$ref needs a label such as \"req\"")
+            elif arg not in self.captures:
+                self.problem(where, f"$ref {arg!r} names no earlier $capture")
+        elif key == "$absent":
+            if arg is not True:
+                self.problem(where, "$absent must be true")
+            elif not member:
+                self.problem(where, "$absent is only allowed as the value of an object member")
 
     def check_literal(self, value, where: str) -> None:
         """Checks a value that is sent as is: matchers are not allowed there.
@@ -433,15 +439,21 @@ class CaseChecker:
     @staticmethod
     def matchers(value, path: tuple = ()) -> list[tuple[tuple, str, object]]:
         """The position, key, and argument of every $type, $capture, and $ref
-        matcher in a pattern, in the order sample() visits them."""
-        if is_matcher(value):
-            key, arg = next(iter(value.items()))
-            return [(path, key, arg)] if key in ("$type", "$capture", "$ref") else []
-        if isinstance(value, dict):
-            return [m for k, v in value.items() for m in CaseChecker.matchers(v, path + (k,))]
-        if isinstance(value, list):
-            return [m for i, v in enumerate(value) for m in CaseChecker.matchers(v, path + (i,))]
-        return []
+        matcher in a pattern, in the order sample() visits them. Walks the
+        pattern without recursion, like check_pattern."""
+        found = []
+        stack = [(value, path)]
+        while stack:
+            item, at = stack.pop()
+            if is_matcher(item):
+                key, arg = next(iter(item.items()))
+                if key in ("$type", "$capture", "$ref"):
+                    found.append((at, key, arg))
+            elif isinstance(item, dict):
+                stack.extend(reversed([(v, at + (k,)) for k, v in item.items()]))
+            elif isinstance(item, list):
+                stack.extend(reversed([(v, at + (i,)) for i, v in enumerate(item)]))
+        return found
 
     @staticmethod
     def sample(value, samples, local=None):
@@ -451,31 +463,39 @@ class CaseChecker:
         first $capture or $ref of each label. A later $ref to the same label
         repeats the value chosen there (`local`, filled while visiting), so
         a capture and its references always hold the same value. Returns the
-        sentinel `...` for $absent."""
+        sentinel `...` for $absent: an object member whose value is $absent
+        is left out. Builds the result without recursion, visiting the
+        pattern in the same order as matchers()."""
         if local is None:
             local = {}
-        if is_matcher(value):
-            key, arg = next(iter(value.items()))
-            if key == "$absent":
-                return ...
-            if key == "$literal":
-                return arg
-            if key == "$ref" and arg in local:
-                return local[arg]
-            chosen = next(samples)
-            if key != "$type":
-                local[arg] = chosen
-            return chosen
-        if isinstance(value, dict):
-            out = {}
-            for k, v in value.items():
-                s = CaseChecker.sample(v, samples, local)
-                if s is not ...:
-                    out[k] = s
-            return out
-        if isinstance(value, list):
-            return [CaseChecker.sample(v, samples, local) for v in value]
-        return value
+        root: list = [None]
+        # (pattern value, container to put its sample in, key or index there)
+        stack = [(value, root, 0)]
+        while stack:
+            item, parent, slot = stack.pop()
+            if is_matcher(item):
+                key, arg = next(iter(item.items()))
+                if key == "$absent":
+                    out = ...
+                elif key == "$literal":
+                    out = arg
+                elif key == "$ref" and arg in local:
+                    out = local[arg]
+                else:
+                    out = next(samples)
+                    if key != "$type":
+                        local[arg] = out
+            elif isinstance(item, dict):
+                out = {}
+                stack.extend(reversed([(v, out, k) for k, v in item.items()]))
+            elif isinstance(item, list):
+                out = [None] * len(item)
+                stack.extend(reversed([(v, out, i) for i, v in enumerate(item)]))
+            else:
+                out = item
+            if not (out is ... and isinstance(parent, dict)):
+                parent[slot] = out
+        return root[0]
 
     def choice_points(self, pattern) -> tuple[list[list], dict[str, int], set[str]]:
         """The sample values to try at each choice point of sample(), in

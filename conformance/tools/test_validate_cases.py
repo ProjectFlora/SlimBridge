@@ -371,6 +371,48 @@ class SizeLimitTest(unittest.TestCase):
                 if not invalid:
                     self.assertIn("level limit", output.getvalue())
 
+    def test_deep_expected_patterns_are_checked(self):
+        # Expected values are walked and sampled without recursion, so deep
+        # nesting is checked like any other pattern.
+        message = vc.loads_strict(self.nested_text(5000))
+        self.assertEqual(problems([wire(message)]), [])
+        inner = message["data"]
+        while inner:
+            inner = inner[0]
+        inner.append({"$type": "number"})
+        self.assertEqual(problems([wire(message)]), [])
+        inner[0] = {"$type": "number", "x": 1}
+        found = problems([wire(message)])
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith("steps/0/message/data/" + "0/" * 4998 + "0: an object with $ members"))
+        found = problems([{"op": "on", "event": "page.ready", "as": "l"},
+                          {"op": "expectEvent", "listener": "l", "deliveries": [message["data"]]}])
+        self.assertEqual(len(found), 1)
+
+    def test_deep_sample_keeps_values_and_absent_members(self):
+        pattern = {"a": [{"$capture": "x"}, {"$absent": True}], "b": {"$absent": True}, "c": {"$ref": "x"}, "d": 1}
+        self.assertEqual(vc.CaseChecker.sample(pattern, iter([7])), {"a": [7, ...], "c": 7, "d": 1})
+        self.assertIs(vc.CaseChecker.sample({"$absent": True}, iter([])), ...)
+
+    def test_cli_checks_a_deeply_nested_expected_wire_message(self):
+        # A deep `expectWire.message` must not stop the check of later files.
+        step = '{"op":"expectWire","direction":"toJs","message":{"event":"page.ready","data":' + "[" * 4999 + "]" * 4999 + "}}"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cases = root / "cases" / "deep"
+            cases.mkdir(parents=True)
+            (root / "examples").mkdir()
+            (cases / "a.json").write_text('{"id":"deep/a","title":"t","spec":["§10"],"steps":[' + step + "]}",
+                                          encoding="utf-8")
+            (cases / "b.json").write_text('{"id":"deep/b"}', encoding="utf-8")
+            output = io.StringIO()
+            with mock.patch.multiple(vc, ROOT=root, CASES_DIR=root / "cases", EXAMPLES_DIR=root / "examples"), \
+                    contextlib.redirect_stdout(output):
+                self.assertEqual(vc.main(), 1)
+            failed = sorted({line.split(": ")[0].removeprefix("  - cases/")
+                             for line in output.getvalue().splitlines()[1:]})
+            self.assertEqual(failed, ["deep/b.json"])
+
     def test_brackets_in_strings_are_not_nesting(self):
         self.assertEqual(vc.nesting_depth('{"a":"[[{\\"\\\\","b":[1]}'), 2)
         text = '{"event":"page.ready","data":"' + "[" * 600 + '"}'
