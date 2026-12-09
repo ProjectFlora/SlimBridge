@@ -50,7 +50,7 @@ sequenceDiagram
   test with the native test API registered, loads the runner page, and
   collects the report.
 - **A new bridge per case.** The page uses only the shim, injected by the
-  adapter (or, for a late attachment, by the harness; see
+  adapter (or, for a page loaded without the adapter, by the harness; see
   [Late attachment](#late-attachment)). At start,
   it closes the shim's own `SlimBridge.bridge`, so that no other bridge
   answers the native side's messages. For each case it creates a bridge with
@@ -263,7 +263,7 @@ How each `setup.native.attach` plays out:
 |---|---|---|
 | `beforeLoad` | Attaches the adapter before loading the page | The platform transport is found at once. The bridge's first hello is answered |
 | `afterLoad` | Loads the page with the shim but without the adapter (see [Late attachment](#late-attachment)), waits `attachDelayMs`, then attaches in two steps: it attaches the adapter with its ready signal held back, which makes the platform channel available (on WebKit, registers the script message handler; on Android and WebView2 the channel exists from the start), waits until `transport` is `"found"`, and only then releases the ready signal, so that the adapter's `slimbridge.ready` reaches the case's bridge | The first hello is recorded and lost (no channel yet), or sent to a channel nobody answers. The adapter's `slimbridge.ready` makes the same bridge send a new hello, which is answered, and the bridge becomes `connected` |
-| `never` | Loads the page and attaches nothing | No message ever arrives from the native side. The bridge's hellos are recorded in `toNative` (whether a channel exists or not; cases must not depend on which), the bridge becomes `unavailable` after `setup.bridge.handshakeTimeoutMs`, and calls reject with -32004 |
+| `never` | Loads the page with the shim but without the adapter, as for `afterLoad` (step 1 of [Late attachment](#late-attachment)), and keeps the adapter detached for the whole case | No message ever arrives from the native side. The bridge's hellos are recorded in `toNative` (whether a channel exists or not; cases must not depend on which), the bridge becomes `unavailable` after `setup.bridge.handshakeTimeoutMs`, and calls reject with -32004 |
 
 The two steps for `afterLoad` are part of the harness contract: the native
 side is only required to send `slimbridge.ready` once per page, so a ready
@@ -287,6 +287,8 @@ of an early ready is used. For an `afterLoad` page, the harness:
    no receiver; on other platforms the page closes it at start, as on every
    page. When the adapter attaches and injects the shim again, the second
    copy keeps the first (`SlimBridge` already exists) and starts no bridge.
+   The harness loads a `never` page the same way, so that the runner has
+   `SlimBridge.createBridge` there too, and then attaches nothing.
 2. **Lets the case transport own the receiver.** Attaching with the ready
    signal held back makes the platform channel available. The case
    transport's next detection finds it and subscribes, which installs the
@@ -294,8 +296,14 @@ of an early ready is used. For an `afterLoad` page, the harness:
    bridge holds it: the shim's bridge has none or is closed.
 3. **Releases ready after `"found"`.** The harness reads
    `globalThis.__slimbridgeConformance.transport` until it is `"found"`, and
-   only then tells the adapter to send `slimbridge.ready`. A harness that
-   cannot read `"found"` within the case's `timeoutMs` fails the case.
+   only then tells the adapter to send `slimbridge.ready`. The deadline is
+   the `timeoutMs` of the case's `fresh` entry (see
+   [How the harness reads results](#how-the-harness-reads-results)), counted
+   from when the harness started loading the page. If it has not read
+   `"found"` by then, the harness does not release ready and does not wait
+   for the page's report: it records the case itself as `fail`, with
+   `failure.step` `null` and a `message` saying that the case transport never
+   found the platform transport.
 
 On Apple, the public `Bridge.attach(to: WKWebView)` installs the channel,
 injects the shim, and sends ready in one call, so it cannot be used for
@@ -352,8 +360,10 @@ reports its own failures:
 - The harness loads the runner page as `index.html?platform={platform}&capabilities={list}`
   (a comma-separated list, empty when it has none). The page runs every
   shared case, then sets `globalThis.__slimbridgeConformance` to
-  `{ "done": true, "report": {…}, "fresh": [ { "id", "setup" } ] }`. Before
-  that, `done` is `false`. The object also has the `transport` member
+  `{ "done": true, "report": {…}, "fresh": [ { "id", "setup", "timeoutMs" } ] }`.
+  Before that, `done` is `false`. In a `fresh` entry, `setup` is the case's
+  `setup` and `timeoutMs` is the case's effective timeout: its `timeoutMs`, or
+  15000 when it has none. The object also has the `transport` member
   described in [The case transport](#the-case-transport). A case that needs
   a capability the runner lacks is reported `skipped` in this report,
   whether it is shared or fresh, and is not listed in `fresh`.
@@ -363,7 +373,9 @@ reports its own failures:
   `done` is true or its overall timeout ends.
 - For each entry of `fresh`, the harness attaches the native side as its
   `setup.native` says, loads `index.html?platform=…&capabilities=…&case={id}`,
-  and reads the one result the same way. It appends the fresh results to the
+  and reads the one result the same way, unless it already failed the case
+  itself (an `afterLoad` case whose transport was not `"found"` in time; see
+  [Late attachment](#late-attachment)). It appends the fresh results to the
   report.
 - CI writes the report as `conformance-report-{platform}.json`, uploads it,
   and fails the job if any result is `fail`. Reports from different platforms
