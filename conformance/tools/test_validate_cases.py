@@ -96,6 +96,48 @@ class TypeAlternativesTest(unittest.TestCase):
         self.assertIn("4 combinations", found[0])
 
 
+class CaptureAndRefTest(unittest.TestCase):
+    def test_integer_error_code_is_captured_and_compared(self):
+        steps = [wire({"id": {"$capture": "req"}, "error": {"code": {"$capture": "code"}, "message": {"$type": "string"}}}),
+                 wire({"id": {"$ref": "req"}, "error": {"code": {"$ref": "code"}, "message": {"$type": "string"}}})]
+        self.assertEqual(problems(steps), [])
+
+    def test_ref_in_the_same_pattern_uses_the_captured_value(self):
+        message = {"id": {"$capture": "req"}, "result": {"id": {"$ref": "req"}}}
+        self.assertEqual(problems([wire(message)]), [])
+
+    def test_capture_where_any_value_is_accepted(self):
+        # The capture sits where any value is accepted, but a later $ref is
+        # where the schema needs an event name.
+        steps = [wire({"event": "app.ready", "data": {"$capture": "name"}}), wire({"event": {"$ref": "name"}})]
+        self.assertEqual(problems(steps), [])
+        steps = [wire({"id": "x-1", "result": [{"$capture": "first"}]}),
+                 wire({"id": {"$ref": "first"}, "result": None})]
+        self.assertEqual(problems(steps), [])
+        # Within one pattern, a $ref where the schema needs an integer
+        # constrains the capture it repeats.
+        message = {"id": "x-1", "error": {"data": {"$capture": "c"}, "code": {"$ref": "c"}, "message": "m"}}
+        self.assertEqual(problems([wire(message)]), [])
+
+    def test_ref_keeps_the_type_of_its_capture(self):
+        # A capture that can only be an integer error code cannot be used as
+        # the error message, which must be a string.
+        steps = [wire({"id": "x-1", "error": {"code": {"$capture": "code"}, "message": "m"}}),
+                 wire({"id": "x-2", "error": {"code": 1, "message": {"$ref": "code"}}})]
+        found = problems(steps)
+        self.assertEqual(len(found), 1)
+        self.assertIn("steps/1/message", found[0])
+
+    def test_capture_outside_wire_can_be_any_value(self):
+        steps = [{"op": "call", "method": "conformance.echo", "params": {"text": "a"},
+                  "expect": {"result": {"text": {"$capture": "text"}}}},
+                 wire({"id": "x-1", "error": {"code": {"$ref": "text"}, "message": {"$ref": "text"}}})]
+        found = problems(steps)
+        # No single value is both an integer and a string.
+        self.assertEqual(len(found), 1)
+        self.assertIn("not a valid message", found[0])
+
+
 class StrictJsonTest(unittest.TestCase):
     def send_text(self, text: str, invalid: bool) -> list[str]:
         step = {"op": "send", "text": text}

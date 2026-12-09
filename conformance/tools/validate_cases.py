@@ -18,7 +18,9 @@
   whatever order its names are listed in; every combination of the samples
   is tried at the positions the message schema constrains, including several
   samples for `object` and `any`, and one sample is enough where it accepts
-  any value, such as inside `result`).
+  any value, such as inside `result`; a `$capture` is sampled like `any`,
+  and a `$ref` repeats a value its capture could hold, so an integer error
+  code can be captured in one message and compared in another).
   Every `send` message or text is checked as written: it must be a valid
   message unless the step is marked `invalid`, and then it must not be one
   (text that is not JSON, has duplicate member names, or uses NaN, Infinity,
@@ -58,7 +60,6 @@ SCHEMA_DIRS = [CONFORMANCE_DIR / "schema", ROOT / "spec" / "schema"]
 MATCHER_KEYS = {"$type", "$capture", "$ref", "$absent", "$literal"}
 TYPE_NAMES = {"string", "integer", "number", "boolean", "null", "object", "array", "any"}
 LABEL = re.compile(r"^[a-z][a-zA-Z0-9]*\Z")
-SAMPLE_ID = "x-1"
 # Sample values for each $type name. Where the message schema constrains the
 # value, every sample is tried; elsewhere only the first. The string sample is
 # a valid request ID and a valid method or event name, so that
@@ -215,6 +216,10 @@ class CaseChecker:
         self.positions = positions
         self.problems: list[str] = []
         self.captures: set[str] = set()
+        # The sample values each capture may hold: those it took in some
+        # valid sample of its wire message, or every sample of `any` when it
+        # was captured outside a wire message.
+        self.capture_values: dict[str, list] = {}
 
     def problem(self, where: str, text: str) -> None:
         self.problems.append(f"{where}: {text}")
@@ -239,6 +244,7 @@ class CaseChecker:
                     self.problem(where, f"$capture {arg!r} is already captured earlier in the case")
                 else:
                     self.captures.add(arg)
+                    self.capture_values[arg] = SAMPLES["any"]
             elif key == "$ref":
                 if not isinstance(arg, str) or not LABEL.match(arg):
                     self.problem(where, "$ref needs a label such as \"req\"")
@@ -269,82 +275,128 @@ class CaseChecker:
                 self.check_literal(v, f"{where}/{i}")
 
     @staticmethod
-    def type_matchers(value, path: tuple = ()) -> list[tuple[tuple, list[str]]]:
-        """The position and type names of every $type matcher in a pattern,
-        in the order sample() visits them."""
+    def matchers(value, path: tuple = ()) -> list[tuple[tuple, str, object]]:
+        """The position, key, and argument of every $type, $capture, and $ref
+        matcher in a pattern, in the order sample() visits them."""
         if is_matcher(value):
             key, arg = next(iter(value.items()))
-            return [(path, arg if isinstance(arg, list) else [arg])] if key == "$type" else []
+            return [(path, key, arg)] if key in ("$type", "$capture", "$ref") else []
         if isinstance(value, dict):
-            return [m for k, v in value.items() for m in CaseChecker.type_matchers(v, path + (k,))]
+            return [m for k, v in value.items() for m in CaseChecker.matchers(v, path + (k,))]
         if isinstance(value, list):
-            return [m for i, v in enumerate(value) for m in CaseChecker.type_matchers(v, path + (i,))]
+            return [m for i, v in enumerate(value) for m in CaseChecker.matchers(v, path + (i,))]
         return []
 
     @staticmethod
-    def sample(value, samples=None):
+    def sample(value, samples, local=None):
         """Replaces matchers with sample values, so a pattern can be checked
         against the message schema. `samples` is an iterator over the value
-        to use for each $type matcher, in visiting order (by default the
-        first sample of its first name). Returns the sentinel `...` for
-        $absent."""
+        to use for each choice point, in visiting order: each $type, and the
+        first $capture or $ref of each label. A later $ref to the same label
+        repeats the value chosen there (`local`, filled while visiting), so
+        a capture and its references always hold the same value. Returns the
+        sentinel `...` for $absent."""
+        if local is None:
+            local = {}
         if is_matcher(value):
             key, arg = next(iter(value.items()))
-            if key in ("$capture", "$ref"):
-                return SAMPLE_ID
             if key == "$absent":
                 return ...
             if key == "$literal":
                 return arg
-            names = arg if isinstance(arg, list) else [arg]
-            return next(samples) if samples is not None else SAMPLES[names[0]][0]
+            if key == "$ref" and arg in local:
+                return local[arg]
+            chosen = next(samples)
+            if key != "$type":
+                local[arg] = chosen
+            return chosen
         if isinstance(value, dict):
             out = {}
             for k, v in value.items():
-                s = CaseChecker.sample(v, samples)
+                s = CaseChecker.sample(v, samples, local)
                 if s is not ...:
                     out[k] = s
             return out
         if isinstance(value, list):
-            return [CaseChecker.sample(v, samples) for v in value]
+            return [CaseChecker.sample(v, samples, local) for v in value]
         return value
 
-    def type_choices(self, pattern) -> list[list]:
-        """The sample values to try for each $type matcher, in visiting
-        order: every sample of every name where the message schema constrains
-        the value, and only the first sample of the first name where it
-        accepts any value. Equal values are tried once."""
+    def choice_points(self, pattern) -> tuple[list[list], dict[str, int], set[str]]:
+        """The sample values to try at each choice point of sample(), in
+        visiting order, the index of each capture's choice point, and the
+        captures whose positions all accept any value. A $type
+        tries the samples of its names, a $capture those of `any`, and a $ref
+        to an earlier pattern's capture the values that capture may hold. A
+        label's $capture and $refs in the pattern share one choice point.
+        Where the message schema constrains the value (at any of a label's
+        positions), all of them are tried; where it accepts any value, only
+        the first. Equal values are tried once."""
+        found = self.matchers(pattern)
+        label_constrained: dict[str, bool] = {}
+        for path, key, arg in found:
+            if key != "$type":
+                label_constrained[arg] = label_constrained.get(arg, False) or self.positions.constrained(path)
         choices = []
-        for path, names in self.type_matchers(pattern):
-            if self.positions.constrained(path):
+        capture_index: dict[str, int] = {}
+        free: set[str] = set()
+        seen: set[str] = set()
+        for path, key, arg in found:
+            if key == "$type":
+                names = arg if isinstance(arg, list) else [arg]
                 values = [v for name in names for v in SAMPLES[name]]
+                constrained = self.positions.constrained(path)
+            elif arg in seen:
+                continue
             else:
-                values = SAMPLES[names[0]][:1]
+                seen.add(arg)
+                if key == "$capture":
+                    capture_index[arg] = len(choices)
+                    values = SAMPLES["any"]
+                else:
+                    values = self.capture_values.get(arg, SAMPLES["any"])
+                constrained = label_constrained[arg]
+            if not constrained:
+                values = values[:1]
+                if key == "$capture":
+                    free.add(arg)
             distinct: dict[str, object] = {}
             for v in values:
                 distinct.setdefault(json.dumps(v), v)
             choices.append(list(distinct.values()))
-        return choices
+        return choices, capture_index, free
 
     def sample_errors(self, pattern) -> list[str]:
         """Schema errors of the pattern's samples: empty when some choice of
         sample values gives a valid message, so the result does not depend
         on the order the $type alternatives are listed in. Otherwise the
         errors of the first choice. Every combination is tried; a pattern
-        with more than MAX_TYPE_CHOICES of them is reported instead."""
-        choices = self.type_choices(pattern)
-        total = math.prod(len(names) for names in choices)
+        with more than MAX_TYPE_CHOICES of them is reported instead. Records
+        the values each capture in the pattern took in the valid choices,
+        for later $refs to try (every sample of `any` for a capture where
+        any value is accepted)."""
+        choices, capture_index, free = self.choice_points(pattern)
+        total = math.prod(len(values) for values in choices)
         if total > MAX_TYPE_CHOICES:
-            return [f"its $type alternatives give {total} combinations where the message schema "
+            return [f"its $type, $capture, and $ref matchers give {total} combinations where the message schema "
                     f"constrains the value, more than the {MAX_TYPE_CHOICES} that are checked"]
         first = None
+        found = False
+        valid: dict[str, dict[str, object]] = {label: {} for label in capture_index}
         for choice in itertools.product(*choices):
             errors = schema_errors(self.message_validator, self.sample(pattern, iter(choice)))
-            if not errors:
-                return []
-            if first is None:
-                first = errors
-        return first or []
+            if errors:
+                first = first or errors
+                continue
+            found = True
+            if not capture_index:
+                break
+            for label, index in capture_index.items():
+                valid[label].setdefault(json.dumps(choice[index]), choice[index])
+        if not found:
+            return first
+        for label, values in valid.items():
+            self.capture_values[label] = SAMPLES["any"] if label in free else list(values.values())
+        return []
 
     def check_expected_pattern(self, value, where: str, member: bool = False) -> bool:
         """Checks a pattern, and returns whether its matchers are well formed,

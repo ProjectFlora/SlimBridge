@@ -349,7 +349,8 @@ reports its own failures:
 against the case schema, that its `id` matches its path, that labels,
 captures, and matchers are used correctly (an awaited call's `expect` where
 its `await` evaluates it), that every wire message in a case is a valid
-message under [`spec/schema/`](../spec/schema/), that every `send` message
+message under [`spec/schema/`](../spec/schema/) (a `$capture` may hold any
+value its position allows, and a `$ref` the same value), that every `send` message
 or text is one as written unless the step is marked `invalid` (and is not
 one when it is), that `setup` and `requires` agree, and that the example reports
 follow the result schema. It needs Python 3.9 or later and the packages in
