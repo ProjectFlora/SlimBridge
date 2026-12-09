@@ -37,7 +37,11 @@
     "check:pack": "node scripts/check-pack.ts",
     "prepack": "node scripts/license.ts",
     "typecheck": "tsc --project tsconfig.json",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "node --test \"test/**/*.test.ts\"",
+    "test:conformance": "node --test test/conformance.test.ts",
+    "conformance": "node ../conformance/reference/run.ts",
+    "build:cases": "node ../conformance/reference/build-cases.ts",
+    "check:cases": "node ../conformance/reference/build-cases.ts --check"
   },
   "devDependencies": {
     "@types/node": "24.19.2",
