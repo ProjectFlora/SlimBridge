@@ -147,6 +147,19 @@ class CaptureAndRefTest(unittest.TestCase):
                  wire({"id": "x-1", "error": {"code": {"$ref": "value"}, "message": "m"}})]
         self.assertEqual(problems(steps), [])
 
+    def test_whole_message_is_captured_and_compared(self):
+        # A matcher can stand for a whole wire message: capture the first
+        # page.changed event and expect the next one to equal it.
+        steps = [wire({"$capture": "firstMessage"}), wire({"$ref": "firstMessage"})]
+        self.assertEqual(problems(steps), [])
+        self.assertEqual(problems([wire({"$type": "object"})]), [])
+        self.assertEqual(problems([wire({"$type": "any"})]), [])
+
+    def test_whole_message_matcher_does_not_hide_an_invalid_message(self):
+        found = problems([wire({"$type": "array"})])
+        self.assertEqual(len(found), 1)
+        self.assertIn("not a valid message", found[0])
+
     def test_capture_outside_wire_can_be_any_value(self):
         steps = [{"op": "call", "method": "conformance.echo", "params": {"text": "a"},
                   "expect": {"result": {"text": {"$capture": "text"}}}},

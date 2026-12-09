@@ -67,9 +67,12 @@ LABEL = re.compile(r"^[a-z][a-zA-Z0-9]*\Z")
 # a valid request ID and a valid method or event name, so that
 # {"$type": "string"} passes wherever the protocol takes a string. The second
 # object sample is a valid error object, so that {"$type": "object"} passes as
-# `error`. `any` tries the samples of every other type, `null` first.
+# `error`, and the third is a complete message (an event), so that a matcher
+# can stand for a whole wire message. `any` tries the samples of every other
+# type, `null` first.
 SAMPLES: dict[str, list] = {"null": [None], "string": ["sample.name"], "integer": [0], "number": [0],
-                            "boolean": [False], "object": [{}, {"code": 0, "message": "sample.name"}],
+                            "boolean": [False],
+                            "object": [{}, {"code": 0, "message": "sample.name"}, {"event": "sample.name"}],
                             "array": [[]]}
 SAMPLES["any"] = [value for values in SAMPLES.values() for value in values]
 # The most combinations of $type alternatives tried for one wire pattern,
