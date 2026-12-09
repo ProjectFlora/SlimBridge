@@ -1,0 +1,23 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "malformed/no-kind",
+  "title": "The native side drops objects that match no message kind",
+  "description": "The page sends an empty object, an object with only an id, a response with both result and error, a response whose error is not an object, and a response with no id. None has method, so the native side drops each without answering.",
+  "spec": ["§3", "§5", "§11"],
+  "steps": [
+    { "op": "send", "text": "{}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{}" },
+    { "op": "send", "text": "{\"id\":\"raw-nokind-1\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-nokind-1\"}" },
+    { "op": "send", "text": "{\"id\":\"raw-nokind-2\",\"result\":1,\"error\":{\"code\":1,\"message\":\"x\"}}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-nokind-2\",\"result\":1,\"error\":{\"code\":1,\"message\":\"x\"}}" },
+    { "op": "send", "text": "{\"id\":\"raw-nokind-3\",\"error\":\"failed\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-nokind-3\",\"error\":\"failed\"}" },
+    { "op": "send", "text": "{\"result\":1}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"result\":1}" },
+    { "op": "expectNoWire", "direction": "toJs", "forMs": 300, "note": "Error responses and other non-requests are never answered (§11)." },
+    { "op": "call", "method": "conformance.echo", "params": { "still": "processing" }, "expect": { "result": { "still": "processing" } }, "note": "The receiver keeps processing later messages (§11)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "alive" }, "method": "conformance.echo", "params": { "still": "processing" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "alive" }, "result": { "still": "processing" } } }
+  ]
+}

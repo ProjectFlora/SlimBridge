@@ -1,0 +1,18 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "ids/id-copied-unchanged",
+  "title": "The callee copies any valid id into its response unchanged",
+  "description": "The page sends conformance.echo requests with a one-character id, a 64-character id of visible ASCII characters (quotes, backslash, and brackets included), and an id that starts with ~. Each response carries the request's id exactly.",
+  "spec": ["§5", "§7"],
+  "steps": [
+    { "op": "send", "message": { "id": "!", "method": "conformance.echo" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "!", "method": "conformance.echo" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "!", "result": {} } },
+    { "op": "send", "message": { "id": "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^~#", "method": "conformance.echo" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^~#", "method": "conformance.echo" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^~#", "result": {} } },
+    { "op": "send", "message": { "id": "~raw-ids-3", "method": "conformance.echo" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "~raw-ids-3", "method": "conformance.echo" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "~raw-ids-3", "result": {} } }
+  ]
+}

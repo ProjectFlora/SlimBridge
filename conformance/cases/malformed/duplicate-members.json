@@ -1,0 +1,21 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "malformed/duplicate-members",
+  "title": "The native side drops a message with duplicate member names at any depth, even with a valid id",
+  "description": "The page sends requests with a duplicated id, a duplicated method, a duplicated member in params, and a duplicated member in an object inside an array, even with the same value twice. The native side answers none of them.",
+  "spec": ["§2", "§11"],
+  "steps": [
+    { "op": "send", "text": "{\"id\":\"raw-dup-1\",\"method\":\"conformance.echo\",\"id\":\"raw-dup-2\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-dup-1\",\"method\":\"conformance.echo\",\"id\":\"raw-dup-2\"}" },
+    { "op": "send", "text": "{\"id\":\"raw-dup-3\",\"method\":\"conformance.echo\",\"method\":\"conformance.fail\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-dup-3\",\"method\":\"conformance.echo\",\"method\":\"conformance.fail\"}" },
+    { "op": "send", "text": "{\"id\":\"raw-dup-4\",\"method\":\"conformance.echo\",\"params\":{\"a\":1,\"a\":2}}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-dup-4\",\"method\":\"conformance.echo\",\"params\":{\"a\":1,\"a\":2}}" },
+    { "op": "send", "text": "{\"id\":\"raw-dup-5\",\"method\":\"conformance.echo\",\"params\":{\"list\":[{\"b\":1,\"b\":1}]}}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-dup-5\",\"method\":\"conformance.echo\",\"params\":{\"list\":[{\"b\":1,\"b\":1}]}}" },
+    { "op": "expectNoWire", "direction": "toJs", "forMs": 300, "note": "Not answered even with a valid id (§11)." },
+    { "op": "call", "method": "conformance.echo", "params": { "still": "processing" }, "expect": { "result": { "still": "processing" } }, "note": "The receiver keeps processing later messages (§11)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "alive" }, "method": "conformance.echo", "params": { "still": "processing" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "alive" }, "result": { "still": "processing" } } }
+  ]
+}

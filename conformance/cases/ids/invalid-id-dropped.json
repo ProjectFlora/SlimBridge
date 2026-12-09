@@ -1,0 +1,27 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "ids/invalid-id-dropped",
+  "title": "A request whose id is not a valid id is dropped without an answer",
+  "description": "The page sends conformance.echo requests whose id is a number, empty, 65 characters long, or contains a space, a non-ASCII character, a control character, or DEL. The native side answers none of them.",
+  "spec": ["§7", "§11"],
+  "steps": [
+    { "op": "send", "text": "{\"id\":1,\"method\":\"conformance.echo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":1,\"method\":\"conformance.echo\"}" },
+    { "op": "send", "text": "{\"id\":\"\",\"method\":\"conformance.echo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"\",\"method\":\"conformance.echo\"}" },
+    { "op": "send", "text": "{\"id\":\"raw-ids-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"method\":\"conformance.echo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-ids-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"method\":\"conformance.echo\"}" },
+    { "op": "send", "text": "{\"id\":\"raw ids\",\"method\":\"conformance.echo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw ids\",\"method\":\"conformance.echo\"}" },
+    { "op": "send", "text": "{\"id\":\"raw-idsé\",\"method\":\"conformance.echo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-idsé\",\"method\":\"conformance.echo\"}" },
+    { "op": "send", "text": "{\"id\":\"raw-ids\\u0001\",\"method\":\"conformance.echo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-ids\\u0001\",\"method\":\"conformance.echo\"}" },
+    { "op": "send", "text": "{\"id\":\"raw-ids\",\"method\":\"conformance.echo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-ids\",\"method\":\"conformance.echo\"}" },
+    { "op": "expectNoWire", "direction": "toJs", "forMs": 300, "note": "There is no valid id to answer to (§11)." },
+    { "op": "call", "method": "conformance.echo", "params": { "still": "processing" }, "expect": { "result": { "still": "processing" } }, "note": "The receiver keeps processing later messages (§11)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "alive" }, "method": "conformance.echo", "params": { "still": "processing" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "alive" }, "result": { "still": "processing" } } }
+  ]
+}
