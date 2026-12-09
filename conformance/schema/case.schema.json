@@ -64,6 +64,16 @@
         "data": true
       }
     },
+    "literalError": {
+      "description": "An error object (spec §9.1) that the page sends as written: a signed 32-bit integer code and a string message, as BridgeError requires.",
+      "$ref": "../../spec/schema/error.schema.json",
+      "additionalProperties": false,
+      "properties": {
+        "code": true,
+        "message": true,
+        "data": true
+      }
+    },
     "outcome": {
       "description": "How a call settles: with a result, or with an error.",
       "oneOf": [
@@ -185,7 +195,19 @@
               "method": { "$ref": "#/$defs/name" },
               "reply": {
                 "oneOf": [
-                  { "$ref": "#/$defs/outcome" },
+                  {
+                    "type": "object",
+                    "required": ["result"],
+                    "additionalProperties": false,
+                    "properties": { "result": true }
+                  },
+                  {
+                    "description": "The handler throws a BridgeError with this code, message, and data.",
+                    "type": "object",
+                    "required": ["error"],
+                    "additionalProperties": false,
+                    "properties": { "error": { "$ref": "#/$defs/literalError" } }
+                  },
                   {
                     "description": "The handler throws an error that is not a BridgeError.",
                     "type": "object",

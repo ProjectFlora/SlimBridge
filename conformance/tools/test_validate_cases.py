@@ -194,5 +194,59 @@ class StrictJsonTest(unittest.TestCase):
             vc.loads_strict('{"a": NaN}')
 
 
+class HandleReplyTest(unittest.TestCase):
+    """handle.reply is sent as written, so its error must be a valid BridgeError."""
+
+    CASE_VALIDATOR = vc.validator_for("case.schema.json", REGISTRY, SCHEMAS)
+
+    def schema_problems(self, reply: dict) -> list[str]:
+        case = {
+            "id": "test/case",
+            "title": "t",
+            "spec": ["§4"],
+            "steps": [{"op": "handle", "method": "page.greet", "reply": reply}],
+        }
+        return vc.schema_errors(self.CASE_VALIDATOR, case)
+
+    def test_valid_replies_are_accepted(self):
+        for reply in (
+            {"result": {"greeting": "hello"}},
+            {"error": {"code": 1001, "message": "denied"}},
+            {"error": {"code": -2147483648, "message": "", "data": {"why": None}}},
+            {"throw": True},
+        ):
+            with self.subTest(reply=reply):
+                self.assertEqual(self.schema_problems(reply), [])
+
+    def test_malformed_literal_errors_are_rejected(self):
+        for error in (
+            {"code": "bad", "message": 1},
+            {"code": 1, "message": 1},
+            {"code": 1.5, "message": "m"},
+            {"code": 2147483648, "message": "m"},
+            {"code": -2147483649, "message": "m"},
+            {"code": 1},
+            {"code": 1, "message": "m", "extra": True},
+            {"code": {"$any": True}, "message": "m"},
+        ):
+            with self.subTest(error=error):
+                self.assertNotEqual(self.schema_problems({"error": error}), [])
+
+    def test_call_expect_still_accepts_matchers(self):
+        case = {
+            "id": "test/case",
+            "title": "t",
+            "spec": ["§4"],
+            "steps": [
+                {
+                    "op": "call",
+                    "method": "conformance.echo",
+                    "expect": {"error": {"code": -32601, "message": {"$type": "string"}}},
+                }
+            ],
+        }
+        self.assertEqual(vc.schema_errors(self.CASE_VALIDATOR, case), [])
+
+
 if __name__ == "__main__":
     unittest.main()
