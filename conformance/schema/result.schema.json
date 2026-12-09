@@ -93,7 +93,7 @@
       "additionalProperties": false,
       "properties": {
         "step": {
-          "description": "The index (from 0) of the step that failed, or null when the case failed outside a step: the case timeout, or wire messages left unconsumed at its end.",
+          "description": "The index (from 0) of the step that failed, or null when the case failed outside a step: the case timeout, wire messages left unconsumed at its end, requests a shared case left outstanding, or a late-attachment case whose transport was never found.",
           "type": ["integer", "null"],
           "minimum": 0
         },

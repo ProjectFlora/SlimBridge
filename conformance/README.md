@@ -64,7 +64,9 @@ sequenceDiagram
   A case whose `setup.page` is `fresh` gets a page of its own, loaded by the
   harness with the native configuration the case asks for. This is needed for
   the handshake cases: the native side's handshake state lasts for the whole
-  page (spec §13.4).
+  page (spec §13.4). A shared case must also leave no native work running
+  when it ends, so that a late reply cannot reach the next case (see
+  [Native work left at the end of a case](#native-work-left-at-the-end-of-a-case)).
 
 ## Cases
 
@@ -319,6 +321,43 @@ in which ready is sent before the case transport's next detection, which
 must fail without the hold and pass with it. Runners for other platforms
 provide the same hold for their adapters.
 
+### Native work left at the end of a case
+
+Closing a case's bridge removes its JS listener, but it does not stop native
+work that is still running. The native side may answer a request after the
+page's call has timed out (spec §9.3), for example a `conformance.slowReply`
+call whose `timeoutMs` is shorter than its `delayMs`. On a shared page, that
+late response would be recorded in the next case's wire log, and could fail
+that case although both bridges behaved correctly. The ID prefix keeps it
+from settling a call of the next case, but not out of its wire log.
+
+- **Outstanding requests.** A request is outstanding when the case's wire log
+  has it in `toNative` (a message with `method` and `id`, other than one sent
+  by a `send` step marked `invalid`) and has no response with the same `id`
+  in `toJs`. This covers every call the case started, including
+  `conformance.callJs`, whose native side answers only after its own call to
+  the page has settled.
+- **Rule for cases.** A shared case must end with no outstanding request. A
+  case that lets native work outlive it on purpose, such as a JS-side
+  timeout of `conformance.slowReply`, sets `"page": "fresh"`.
+- **What the runner does.** When a shared case ends, pass or fail, the page
+  closes its bridge and keeps the case transport subscribed for up to
+  2000 ms, until no request is outstanding. Messages that arrive in that time
+  close outstanding requests but are not checked, and no case sees them. If
+  requests are still outstanding after that:
+  - a case that would have passed fails, with `failure.step` `null` and a
+    `message` naming the outstanding request IDs;
+  - the page does not run the remaining shared cases. It lists them in
+    `fresh`, after the fresh cases, so that the harness runs each of them in
+    a page of its own (see
+    [How the harness reads results](#how-the-harness-reads-results)), and
+    the report keeps the order in which they ran.
+- A fresh case needs no drain: its page is not used again.
+
+The Node reference runner in [#31](https://github.com/ProjectFlora/SlimBridge/issues/31)
+tests this with a delayed reply that would otherwise arrive during the
+following shared case.
+
 ### Capabilities
 
 Some cases need a native feature that not every adapter has yet. They list
@@ -353,7 +392,7 @@ Each result has:
 | `id` | The case's `id` |
 | `status` | `pass`, `fail`, or `skipped` |
 | `durationMs` | How long the case took |
-| `failure` | When `fail`: `step` (the index of the failing step, from 0, or `null` for the case timeout or unconsumed wire messages), `message` (for people), and when there is one, `path` (a JSON Pointer to the mismatch, such as `/error/code`), `expected`, and `actual` |
+| `failure` | When `fail`: `step` (the index of the failing step, from 0, or `null` for the case timeout, unconsumed wire messages, requests a shared case left outstanding, or an `afterLoad` transport that was never found), `message` (for people), and when there is one, `path` (a JSON Pointer to the mismatch, such as `/error/code`), `expected`, and `actual` |
 | `reason` | When `skipped`: why, such as the missing capability |
 
 ### How the harness reads results
@@ -370,7 +409,10 @@ reports its own failures:
   15000 when it has none. The object also has the `transport` member
   described in [The case transport](#the-case-transport). A case that needs
   a capability the runner lacks is reported `skipped` in this report,
-  whether it is shared or fresh, and is not listed in `fresh`.
+  whether it is shared or fresh, and is not listed in `fresh`. A shared case
+  that the page did not run because an earlier case left native work
+  outstanding is listed in `fresh` (see
+  [Native work left at the end of a case](#native-work-left-at-the-end-of-a-case)).
 - The harness reads that object with its platform's script evaluation API
   (`evaluateJavaScript` on WKWebView, `ExecuteScriptAsync` on WebView2,
   `evaluateJavascript` on Android, direct access in Node), polling until
@@ -391,6 +433,9 @@ reports its own failures:
   sections in `spec`.
 - List every wire message the case causes: with strict wire, extra messages
   fail the case.
+- In a shared case, let every request get its response before the case
+  ends. A case that leaves native work running, such as a call that times
+  out before `conformance.slowReply` answers, uses `"page": "fresh"`.
 - Use `{ "$capture": … }` and `{ "$ref": … }` for IDs, and
   `{ "$type": "string" }` for error messages the case did not choose.
 - Use `send` for messages a conforming bridge never sends, and mark them
