@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SlimBridge conformance runner</title>
+  </head>
+  <body>
+    <!--
+      The runner page of the conformance suite (see ../README.md). The platform
+      harness injects the SlimBridge shim and loads this page as
+      index.html?platform={platform}&capabilities={list}[&case={id}], then reads
+      globalThis.__slimbridgeConformance until done is true.
+    -->
+    <script src="cases.js"></script>
+    <script src="runner.js"></script>
+  </body>
+</html>
