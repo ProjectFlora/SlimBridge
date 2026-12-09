@@ -200,18 +200,40 @@ def compact_json(value) -> str:
     """The text the page sends for a `send` step's `message`: the case's value
     as JSON.parse reads it, written back by JSON.stringify without
     indentation. Member order can differ from JSON.stringify's for names that
-    look like array indexes, which changes neither the size nor the depth."""
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return js_number(value)
-    if isinstance(value, str):
-        return js_string(value)
-    if isinstance(value, list):
-        return "[" + ",".join(compact_json(item) for item in value) + "]"
-    return "{" + ",".join(js_string(key) + ":" + compact_json(item) for key, item in value.items()) + "}"
+    look like array indexes, which changes neither the size nor the depth.
+    Walks the value with an explicit stack instead of recursion, so a message
+    at or over the nesting limit (spec §10) is written and then measured."""
+    parts: list[str] = []
+    # Each entry is either a value still to write or a literal piece of text.
+    stack: list[tuple[bool, object]] = [(False, value)]
+    while stack:
+        is_text, item = stack.pop()
+        if is_text:
+            parts.append(item)
+        elif item is None:
+            parts.append("null")
+        elif isinstance(item, bool):
+            parts.append("true" if item else "false")
+        elif isinstance(item, (int, float)):
+            parts.append(js_number(item))
+        elif isinstance(item, str):
+            parts.append(js_string(item))
+        elif isinstance(item, list):
+            pending: list[tuple[bool, object]] = [(True, "[")]
+            for index, member in enumerate(item):
+                if index:
+                    pending.append((True, ","))
+                pending.append((False, member))
+            pending.append((True, "]"))
+            stack.extend(reversed(pending))
+        else:
+            pending = [(True, "{")]
+            for index, (key, member) in enumerate(item.items()):
+                pending.append((True, ("," if index else "") + js_string(key) + ":"))
+                pending.append((False, member))
+            pending.append((True, "}"))
+            stack.extend(reversed(pending))
+    return "".join(parts)
 
 
 def reject_constant(name: str):

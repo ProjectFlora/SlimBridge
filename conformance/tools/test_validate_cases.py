@@ -312,6 +312,19 @@ class SizeLimitTest(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn("level limit", found[0])
 
+    def test_message_nesting_at_and_over_the_limit(self):
+        message = vc.loads_strict(self.nested_text(vc.MAX_NESTING_DEPTH))
+        self.assertEqual(self.send({"message": message}, invalid=False), [])
+        message = vc.loads_strict(self.nested_text(vc.MAX_NESTING_DEPTH + 1))
+        self.assertEqual(self.send({"message": message}, invalid=True), [])
+        found = self.send({"message": message}, invalid=False)
+        self.assertEqual(len(found), 1)
+        self.assertIn("level limit", found[0])
+
+    def test_compact_json_of_deep_nesting(self):
+        message = vc.loads_strict(self.nested_text(5000))
+        self.assertEqual(vc.compact_json(message), self.nested_text(5000))
+
     def test_nesting_far_over_the_limit_is_measured(self):
         self.assertEqual(self.send({"text": self.nested_text(5000)}, invalid=True), [])
 
