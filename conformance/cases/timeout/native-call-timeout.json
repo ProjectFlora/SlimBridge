@@ -1,0 +1,16 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "timeout/native-call-timeout",
+  "title": "A call from the native side that times out fails with -32001, and the page's late response is dropped",
+  "description": "The native side calls page.slow, which answers after 1000 ms, with a 200 ms timeout. The native call fails locally with -32001, which conformance.callJs returns; the page's later response gets no answer.",
+  "spec": ["§9.3", "§11", "§12"],
+  "steps": [
+    { "op": "handle", "method": "page.slow", "reply": { "result": "late" }, "delayMs": 1000 },
+    { "op": "call", "method": "conformance.callJs", "params": { "method": "page.slow", "timeoutMs": 200 }, "expect": { "result": { "error": { "code": -32001, "message": { "$type": "string" } } } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "outer" }, "method": "conformance.callJs", "params": { "method": "page.slow", "timeoutMs": 200 } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$capture": "inner" }, "method": "page.slow" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "outer" }, "result": { "error": { "code": -32001, "message": { "$type": "string" } } } }, "note": "The native call timed out locally; nothing else is sent to the page about it." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$ref": "inner" }, "result": "late" }, "withinMs": 2000, "note": "The page still answers after 1000 ms." },
+    { "op": "expectNoWire", "direction": "toJs", "forMs": 300, "note": "The native side drops the late response silently." }
+  ]
+}
