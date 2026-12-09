@@ -1,0 +1,26 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "response/js-callee-errors",
+  "title": "The page answers native calls with error responses: the handler's error, Internal error, and Method not found",
+  "description": "The native side calls, with conformance.callJs, a JS handler that fails with code 1001 and data, one that throws an error that is not a BridgeError, and a method the page did not register. The page answers with the handler's error unchanged, with -32603, and with -32601, each with the native request's id.",
+  "spec": ["§5", "§9.1", "§9.2", "§12"],
+  "steps": [
+    { "op": "handle", "method": "page.denied", "reply": { "error": { "code": 1001, "message": "Denied", "data": { "reason": "test" } } } },
+    { "op": "handle", "method": "page.broken", "reply": { "throw": true } },
+    { "op": "call", "method": "conformance.callJs", "params": { "method": "page.denied", "params": { "who": "native" } }, "expect": { "result": { "error": { "code": 1001, "message": "Denied", "data": { "reason": "test" } } } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "outerDenied" }, "method": "conformance.callJs", "params": { "method": "page.denied", "params": { "who": "native" } } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$capture": "innerDenied" }, "method": "page.denied", "params": { "who": "native" } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$ref": "innerDenied" }, "error": { "code": 1001, "message": "Denied", "data": { "reason": "test" } } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "outerDenied" }, "result": { "error": { "code": 1001, "message": "Denied", "data": { "reason": "test" } } } } },
+    { "op": "call", "method": "conformance.callJs", "params": { "method": "page.broken" }, "expect": { "result": { "error": { "code": -32603, "message": { "$type": "string" } } } }, "note": "A handler that throws something other than a BridgeError is answered with Internal error." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "outerBroken" }, "method": "conformance.callJs", "params": { "method": "page.broken" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$capture": "innerBroken" }, "method": "page.broken" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$ref": "innerBroken" }, "error": { "code": -32603, "message": { "$type": "string" } } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "outerBroken" }, "result": { "error": { "code": -32603, "message": { "$type": "string" } } } } },
+    { "op": "call", "method": "conformance.callJs", "params": { "method": "page.unknown" }, "expect": { "result": { "error": { "code": -32601, "message": { "$type": "string" } } } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "outerUnknown" }, "method": "conformance.callJs", "params": { "method": "page.unknown" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$capture": "innerUnknown" }, "method": "page.unknown" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$ref": "innerUnknown" }, "error": { "code": -32601, "message": { "$type": "string" } } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "outerUnknown" }, "result": { "error": { "code": -32601, "message": { "$type": "string" } } } } }
+  ]
+}

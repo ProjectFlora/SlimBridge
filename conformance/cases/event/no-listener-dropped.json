@@ -1,0 +1,16 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "event/no-listener-dropped",
+  "title": "An event with no listener is dropped silently in both directions",
+  "description": "The native side sends page.unheard, which the page does not listen for, and the page sends page.unheardByNative, which no native listener handles. Neither receiver answers or reports anything to the sender.",
+  "spec": ["§6", "§11"],
+  "steps": [
+    { "op": "call", "method": "conformance.emit", "params": { "event": "page.unheard", "data": 1 }, "expect": { "result": null } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "emitId" }, "method": "conformance.emit", "params": { "event": "page.unheard", "data": 1 } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "event": "page.unheard", "data": 1 }, "note": "The page has no listener for page.unheard: it drops the event and sends nothing back." },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "emitId" }, "result": null } },
+    { "op": "emit", "event": "page.unheardByNative", "data": 2 },
+    { "op": "expectWire", "direction": "toNative", "message": { "event": "page.unheardByNative", "data": 2 } },
+    { "op": "expectNoWire", "forMs": 300, "note": "Neither side answers an event, with or without a listener (§6)." }
+  ]
+}

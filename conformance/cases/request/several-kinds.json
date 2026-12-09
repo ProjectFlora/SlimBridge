@@ -1,0 +1,18 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "request/several-kinds",
+  "title": "A request that also has members of another kind gets Invalid message",
+  "description": "The page sends requests that also have event, result, or error members. Each has a valid id, so the native side answers with -32600, even when params is also wrong.",
+  "spec": ["§3", "§11"],
+  "steps": [
+    { "op": "send", "text": "{\"id\":\"raw-kinds-1\",\"method\":\"device.getInfo\",\"params\":[],\"event\":\"device.changed\"}", "invalid": true, "note": "The example in spec §11: members of several kinds and a params array. The -32600 row comes first." },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-kinds-1\",\"method\":\"device.getInfo\",\"params\":[],\"event\":\"device.changed\"}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-kinds-1", "error": { "code": -32600, "message": { "$type": "string" } } } },
+    { "op": "send", "text": "{\"id\":\"raw-kinds-2\",\"method\":\"conformance.echo\",\"result\":1}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-kinds-2\",\"method\":\"conformance.echo\",\"result\":1}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-kinds-2", "error": { "code": -32600, "message": { "$type": "string" } } } },
+    { "op": "send", "text": "{\"id\":\"raw-kinds-3\",\"method\":\"conformance.echo\",\"error\":{\"code\":1,\"message\":\"x\"}}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-kinds-3\",\"method\":\"conformance.echo\",\"error\":{\"code\":1,\"message\":\"x\"}}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-kinds-3", "error": { "code": -32600, "message": { "$type": "string" } } } }
+  ]
+}

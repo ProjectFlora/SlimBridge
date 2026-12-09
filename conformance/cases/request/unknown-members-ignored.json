@@ -1,0 +1,12 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "request/unknown-members-ignored",
+  "title": "A receiver ignores unknown top-level members of a request",
+  "description": "The page sends a conformance.echo request with an extra top-level member that v1 does not define. The native side answers it as if the member were absent, and its response adds no members of its own.",
+  "spec": ["§3"],
+  "steps": [
+    { "op": "send", "message": { "id": "raw-ext-1", "method": "conformance.echo", "params": { "a": 1 }, "ext": { "later": true } }, "note": "ext is not a member of v1. The receiver ignores it." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "raw-ext-1", "method": "conformance.echo", "params": { "a": 1 }, "ext": { "later": true } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-ext-1", "result": { "a": 1 } } }
+  ]
+}

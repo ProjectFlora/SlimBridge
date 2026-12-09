@@ -1,0 +1,27 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "response/result-values",
+  "title": "A success response carries any JSON value as result, null included",
+  "description": "The page calls conformance.slowReply with no result, and with the results null, false, 0, \"\", and []. Each response has a result member with exactly that value, and no error member.",
+  "spec": ["§5"],
+  "steps": [
+    { "op": "call", "method": "conformance.slowReply", "params": { "delayMs": 0 }, "expect": { "result": null }, "note": "Without result, conformance.slowReply returns null: a method that returns nothing answers \"result\": null (§5)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "absentId" }, "method": "conformance.slowReply", "params": { "delayMs": 0 } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "absentId" }, "result": null } },
+    { "op": "call", "method": "conformance.slowReply", "params": { "delayMs": 0, "result": null }, "expect": { "result": null } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "nullId" }, "method": "conformance.slowReply", "params": { "delayMs": 0, "result": null } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "nullId" }, "result": null } },
+    { "op": "call", "method": "conformance.slowReply", "params": { "delayMs": 0, "result": false }, "expect": { "result": false } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "falseId" }, "method": "conformance.slowReply", "params": { "delayMs": 0, "result": false } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "falseId" }, "result": false } },
+    { "op": "call", "method": "conformance.slowReply", "params": { "delayMs": 0, "result": 0 }, "expect": { "result": 0 } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "zeroId" }, "method": "conformance.slowReply", "params": { "delayMs": 0, "result": 0 } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "zeroId" }, "result": 0 } },
+    { "op": "call", "method": "conformance.slowReply", "params": { "delayMs": 0, "result": "" }, "expect": { "result": "" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "emptyId" }, "method": "conformance.slowReply", "params": { "delayMs": 0, "result": "" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "emptyId" }, "result": "" } },
+    { "op": "call", "method": "conformance.slowReply", "params": { "delayMs": 0, "result": [] }, "expect": { "result": [] } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "arrayId" }, "method": "conformance.slowReply", "params": { "delayMs": 0, "result": [] } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "arrayId" }, "result": [] } }
+  ]
+}

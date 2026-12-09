@@ -1,0 +1,21 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "event/invalid-event-dropped",
+  "title": "The native side drops invalid events and messages of no kind without answering",
+  "description": "The page sends an event with an invalid name, an event with an id, an event whose name is a number, and an object with only data. None has method, so the native side drops each without answering, even the one with an id.",
+  "spec": ["§3", "§6", "§11"],
+  "steps": [
+    { "op": "send", "text": "{\"event\":\"Page.changed\"}", "invalid": true, "note": "Not a valid name (§8)." },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"event\":\"Page.changed\"}" },
+    { "op": "send", "text": "{\"event\":\"page.changed\",\"id\":\"raw-event-1\"}", "invalid": true, "note": "An event must not have an id (§3)." },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"event\":\"page.changed\",\"id\":\"raw-event-1\"}" },
+    { "op": "send", "text": "{\"event\":1}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"event\":1}" },
+    { "op": "send", "text": "{\"data\":{\"orphan\":true}}", "invalid": true, "note": "No kind at all." },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"data\":{\"orphan\":true}}" },
+    { "op": "expectNoWire", "direction": "toJs", "forMs": 300 },
+    { "op": "call", "method": "conformance.echo", "params": { "still": "processing" }, "expect": { "result": { "still": "processing" } }, "note": "The receiver keeps processing later messages (§11)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "alive" }, "method": "conformance.echo", "params": { "still": "processing" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "alive" }, "result": { "still": "processing" } } }
+  ]
+}
