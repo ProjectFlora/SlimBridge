@@ -26,7 +26,11 @@
   Every `send` message or text is checked as written: it must be a valid
   message unless the step is marked `invalid`, and then it must not be one
   (text that is not JSON, has duplicate member names, or uses NaN, Infinity,
-  or -Infinity, is invalid). Case files are read with the same strict rules.
+  or -Infinity, is invalid, and so is text over the spec §10 limits of the
+  default native configuration: more than 1,048,576 bytes as UTF-8, or arrays
+  and objects nested more than 512 levels deep; a `message` is measured as
+  the compact JSON text the page sends). Case files are read with the same
+  strict rules.
 - `setup` and `requires` agree: a non-default native configuration needs a
   fresh page, native versions other than [1] need `nativeVersions`, and a
   call to conformance.events needs `nativeEvents`.
@@ -75,6 +79,10 @@ SAMPLES: dict[str, list] = {"null": [None], "string": ["sample.name"], "integer"
                             "object": [{}, {"code": 0, "message": "sample.name"}, {"event": "sample.name"}],
                             "array": [[]]}
 SAMPLES["any"] = [value for values in SAMPLES.values() for value in values]
+# Spec §10 limits of the default native configuration: a `send` message or
+# text above them is dropped unread, so it is not a valid message.
+MAX_MESSAGE_SIZE = 1_048_576
+MAX_NESTING_DEPTH = 512
 # The most combinations of $type alternatives tried for one wire pattern,
 # counting only the positions the message schema constrains.
 MAX_TYPE_CHOICES = 4096
@@ -89,6 +97,47 @@ def loads_strict(text: str):
     """Parses JSON text strictly: duplicate member names and the non-JSON
     constants NaN, Infinity, and -Infinity are errors."""
     return json.loads(text, object_pairs_hook=reject_duplicates, parse_constant=reject_constant)
+
+
+def nesting_depth(text: str) -> int:
+    """The deepest nesting of arrays and objects in JSON text, counting the
+    top-level array or object as 1. Brackets inside strings do not count.
+    Scans the text without parsing it, so text of any depth is measured."""
+    depth = deepest = 0
+    in_string = escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif char in "]}":
+            depth -= 1
+    return deepest
+
+
+def limit_errors(text: str) -> list[str]:
+    """Spec §10 limits that `text` exceeds, as error messages."""
+    errors = []
+    size = len(text.encode("utf-8"))
+    if size > MAX_MESSAGE_SIZE:
+        errors.append(f"{size} bytes, over the {MAX_MESSAGE_SIZE}-byte size limit (spec §10)")
+    depth = nesting_depth(text)
+    if depth > MAX_NESTING_DEPTH:
+        errors.append(f"nested {depth} levels deep, over the {MAX_NESTING_DEPTH}-level limit (spec §10)")
+    return errors
+
+
+def compact_json(value) -> str:
+    """The compact JSON text the page sends for a `send` step's `message`."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
 def reject_constant(name: str):
@@ -425,13 +474,14 @@ class CaseChecker:
             if errors:
                 self.problem(where, "not a valid message: " + "; ".join(errors))
 
-    def check_sent(self, message, where: str, invalid: bool, parse_error: str | None = None) -> None:
-        """Checks a message the page sends exactly as written: the message
-        schema is applied to the value itself, without matcher substitution."""
-        if parse_error is not None:
-            errors = [parse_error]
-        else:
-            errors = schema_errors(self.message_validator, message)
+    def check_sent(self, text: str, message, where: str, invalid: bool, parse_error: str | None = None) -> None:
+        """Checks a message the page sends exactly as written: `text` must be
+        within the spec §10 limits, and the message schema is applied to the
+        parsed value itself, without matcher substitution."""
+        # Text over the limits is dropped unread (spec §10.2), whatever its shape.
+        errors = limit_errors(text)
+        if not errors:
+            errors = [parse_error] if parse_error is not None else schema_errors(self.message_validator, message)
         if not invalid and errors:
             self.problem(where, "not a valid message: " + "; ".join(errors) + "; mark the step \"invalid\" if that is intended")
         elif invalid and not errors:
@@ -493,14 +543,15 @@ class CaseChecker:
                 invalid = step.get("invalid", False)
                 if "message" in step:
                     self.check_literal(step["message"], f"{where}/message")
-                    self.check_sent(step["message"], f"{where}/message", invalid)
+                    self.check_sent(compact_json(step["message"]), step["message"], f"{where}/message", invalid)
                 else:
+                    text = step["text"]
                     try:
-                        parsed = loads_strict(step["text"])
-                    except ValueError as error:
-                        self.check_sent(None, f"{where}/text", invalid, parse_error=f"not valid JSON ({error})")
+                        parsed = loads_strict(text)
+                    except (ValueError, RecursionError) as error:
+                        self.check_sent(text, None, f"{where}/text", invalid, parse_error=f"not valid JSON ({error})")
                     else:
-                        self.check_sent(parsed, f"{where}/text", invalid)
+                        self.check_sent(text, parsed, f"{where}/text", invalid)
             elif op == "expectWire":
                 if "message" in step:
                     self.check_wire_pattern(step["message"], f"{where}/message")

@@ -194,6 +194,76 @@ class StrictJsonTest(unittest.TestCase):
             vc.loads_strict('{"a": NaN}')
 
 
+class SizeLimitTest(unittest.TestCase):
+    """Spec §10: a `send` over the limits of the default native configuration
+    is dropped unread, so it is not a valid message even when its shape is
+    one. §10 cases mark such steps `invalid` and assert the receiver's
+    behavior (no answer) with `expectNoWire`."""
+
+    @staticmethod
+    def request_text(size: int) -> str:
+        """A structurally valid request whose text is exactly `size` bytes."""
+        head = '{"id":"js-1","method":"conformance.echo","params":{"pad":"'
+        tail = '"}}'
+        return head + "x" * (size - len(head) - len(tail)) + tail
+
+    @staticmethod
+    def send(step: dict, invalid: bool) -> list[str]:
+        step = dict(step, op="send")
+        if invalid:
+            step["invalid"] = True
+        return problems([step])
+
+    def test_request_over_the_size_limit_is_invalid(self):
+        text = self.request_text(vc.MAX_MESSAGE_SIZE + 72)
+        self.assertIsInstance(vc.loads_strict(text), dict)
+        self.assertEqual(self.send({"text": text}, invalid=True), [])
+        found = self.send({"text": text}, invalid=False)
+        self.assertEqual(len(found), 1)
+        self.assertIn("size limit", found[0])
+
+    def test_request_at_the_size_limit_is_valid(self):
+        text = self.request_text(vc.MAX_MESSAGE_SIZE)
+        self.assertEqual(len(text.encode("utf-8")), vc.MAX_MESSAGE_SIZE)
+        self.assertEqual(self.send({"text": text}, invalid=False), [])
+        self.assertEqual(len(self.send({"text": text}, invalid=True)), 1)
+
+    def test_size_is_counted_in_utf8_bytes(self):
+        # 3 bytes per character: within the limit in characters, over it in bytes.
+        head = '{"event":"page.ready","data":"'
+        tail = '"}'
+        text = head + "あ" * ((vc.MAX_MESSAGE_SIZE - len(head) - len(tail)) // 3 + 1) + tail
+        self.assertLess(len(text), vc.MAX_MESSAGE_SIZE)
+        self.assertEqual(self.send({"text": text}, invalid=True), [])
+
+    def test_message_is_measured_as_compact_json(self):
+        message = vc.loads_strict(self.request_text(vc.MAX_MESSAGE_SIZE + 1))
+        self.assertEqual(self.send({"message": message}, invalid=True), [])
+        message = vc.loads_strict(self.request_text(vc.MAX_MESSAGE_SIZE))
+        self.assertEqual(self.send({"message": message}, invalid=False), [])
+
+    @staticmethod
+    def nested_text(depth: int) -> str:
+        """An event whose text nests arrays and objects `depth` levels deep."""
+        return '{"event":"page.ready","data":' + "[" * (depth - 1) + "]" * (depth - 1) + "}"
+
+    def test_nesting_over_the_limit_is_invalid(self):
+        self.assertEqual(self.send({"text": self.nested_text(vc.MAX_NESTING_DEPTH)}, invalid=False), [])
+        text = self.nested_text(vc.MAX_NESTING_DEPTH + 1)
+        self.assertEqual(self.send({"text": text}, invalid=True), [])
+        found = self.send({"text": text}, invalid=False)
+        self.assertEqual(len(found), 1)
+        self.assertIn("level limit", found[0])
+
+    def test_nesting_far_over_the_limit_is_measured(self):
+        self.assertEqual(self.send({"text": self.nested_text(5000)}, invalid=True), [])
+
+    def test_brackets_in_strings_are_not_nesting(self):
+        self.assertEqual(vc.nesting_depth('{"a":"[[{\\"\\\\","b":[1]}'), 2)
+        text = '{"event":"page.ready","data":"' + "[" * 600 + '"}'
+        self.assertEqual(self.send({"text": text}, invalid=False), [])
+
+
 class HandleReplyTest(unittest.TestCase):
     """handle.reply is sent as written, so its error must be a valid BridgeError."""
 

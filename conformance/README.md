@@ -126,7 +126,7 @@ which runners ignore. Steps run in order; a step that fails ends the case.
 | `handle` | `method`, `reply`, `delayMs`? | Registers a JS method with `bridge.handle`. Every call to it is answered after `delayMs` with `reply`: `{ "result": … }`, `{ "error": { "code", "message", "data"? } }` (thrown as a `BridgeError`, so the case schema requires a signed 32-bit integer `code` and a string `message`, as in `spec/schema/error.schema.json`), or `{ "throw": true }` (throws an error that is not a `BridgeError`, which the bridge answers with -32603) |
 | `on` | `event`, `as` | Listens for an event with `bridge.on`, and records every delivery under `as` |
 | `emit` | `event`, `data`? | Sends an event with `bridge.emit`. Without `data`, the event carries no payload |
-| `send` | `message` or `text`, `invalid`? | Sends one message straight to the transport, bypassing the bridge: `message` as compact JSON text, or `text` exactly as given (for invalid JSON, duplicate member names, and other input a bridge never sends). Set `invalid: true` when the message is deliberately not a valid message |
+| `send` | `message` or `text`, `invalid`? | Sends one message straight to the transport, bypassing the bridge: `message` as compact JSON text, or `text` exactly as given (for invalid JSON, duplicate member names, and other input a bridge never sends). Set `invalid: true` when the message is deliberately not a valid message, including a message over the [size and nesting limits](#native-configurations) |
 | `expectWire` | `direction`, `message` or `text`, `withinMs`? | The next unconsumed message in `direction` (`toNative` or `toJs`) must arrive within `withinMs` (default 2000) and match `message` (as JSON, see [Matching](#matching)) or `text` (the exact text) |
 | `expectNoWire` | `direction`?, `forMs` | No new message arrives in `direction` (both directions when absent) for `forMs` milliseconds. For "the receiver does not answer" rules |
 | `expectEvent` | `listener`, `deliveries`, `withinMs`? | Within `withinMs` (default 2000), the listener recorded exactly these deliveries, in order. `{}` is a delivery without a payload, and `{ "data": null }` one whose payload is `null` (spec §6) |
@@ -240,6 +240,12 @@ The harness attaches the native side as `setup.native` asks:
 - `attach`: when the harness attaches the adapter to the WebView: before the
   page loads, after it has loaded (after `attachDelayMs`), or never. See
   [The case transport](#the-case-transport) for how the page sees each.
+
+Every native configuration uses the spec §10 minimum limits: 1,048,576 bytes
+per message, and arrays and objects nested 512 levels deep. Cases cannot
+change them, and the harness must not raise them, even where the platform
+lets an app do so, so that a message over either limit is dropped on every
+platform.
 
 ### The case transport
 
@@ -456,6 +462,11 @@ reports its own failures:
   `{ "$type": "string" }` for error messages the case did not choose.
 - Use `send` for messages a conforming bridge never sends, and mark them
   `invalid` when they are not valid messages.
+- For a receiver-drop case of spec §10.2, `send` text over a
+  [limit](#native-configurations), mark it `invalid` even when its shape is a
+  valid request, and assert the drop with `expectNoWire`: a message over the
+  limits is dropped unread, so it is not a valid message. Such a request is
+  never [outstanding](#native-work-left-at-the-end-of-a-case).
 - Keep timings short and generous at once: `withinMs` and `forMs` of a few
   hundred milliseconds, so a slow CI machine does not make a case flaky.
 
@@ -469,7 +480,10 @@ message under [`spec/schema/`](../spec/schema/) (a `$capture` may hold any
 value its position allows, and a `$ref` the same value, so every message that
 uses a capture must accept one value), that every `send` message
 or text is one as written unless the step is marked `invalid` (and is not
-one when it is), that `setup` and `requires` agree, and that the example reports
+one when it is; text over the size or nesting limits of the
+[native configuration](#native-configurations) is not a valid message,
+whatever its shape, and a `message` is measured as the compact JSON text the
+page sends), that `setup` and `requires` agree, and that the example reports
 follow the result schema. It needs Python 3.9 or later and the packages in
 [`tools/requirements.txt`](tools/requirements.txt) (dev-only):
 
