@@ -49,7 +49,9 @@ sequenceDiagram
   target in #33, and so on) creates the WebView, attaches the adapter under
   test with the native test API registered, loads the runner page, and
   collects the report.
-- **A new bridge per case.** The page uses only the injected shim. At start,
+- **A new bridge per case.** The page uses only the shim, injected by the
+  adapter (or, for a late attachment, by the harness; see
+  [Late attachment](#late-attachment)). At start,
   it closes the shim's own `SlimBridge.bridge`, so that no other bridge
   answers the native side's messages. For each case it creates a bridge with
   `SlimBridge.createBridge` on a [case transport](#the-case-transport): a
@@ -260,13 +262,50 @@ How each `setup.native.attach` plays out:
 | `attach` | What the harness does | What the case observes |
 |---|---|---|
 | `beforeLoad` | Attaches the adapter before loading the page | The platform transport is found at once. The bridge's first hello is answered |
-| `afterLoad` | Loads the page, waits `attachDelayMs`, then attaches in two steps: it makes the platform channel available (on WebKit, registers the script message handler; on Android and WebView2 the channel exists from the start), waits until `transport` is `"found"`, and only then lets the adapter start, so that the adapter's `slimbridge.ready` reaches the case's bridge | The first hello is recorded and lost (no channel yet), or sent to a channel nobody answers. The adapter's `slimbridge.ready` makes the same bridge send a new hello, which is answered, and the bridge becomes `connected` |
+| `afterLoad` | Loads the page with the shim but without the adapter (see [Late attachment](#late-attachment)), waits `attachDelayMs`, then attaches in two steps: it attaches the adapter with its ready signal held back, which makes the platform channel available (on WebKit, registers the script message handler; on Android and WebView2 the channel exists from the start), waits until `transport` is `"found"`, and only then releases the ready signal, so that the adapter's `slimbridge.ready` reaches the case's bridge | The first hello is recorded and lost (no channel yet), or sent to a channel nobody answers. The adapter's `slimbridge.ready` makes the same bridge send a new hello, which is answered, and the bridge becomes `connected` |
 | `never` | Loads the page and attaches nothing | No message ever arrives from the native side. The bridge's hellos are recorded in `toNative` (whether a channel exists or not; cases must not depend on which), the bridge becomes `unavailable` after `setup.bridge.handshakeTimeoutMs`, and calls reject with -32004 |
 
 The two steps for `afterLoad` are part of the harness contract: the native
 side is only required to send `slimbridge.ready` once per page, so a ready
 sent before the case transport has subscribed would be lost, and the case
 would fail for a reason that is not a protocol bug.
+
+#### Late attachment
+
+Decided in [#30](https://github.com/ProjectFlora/SlimBridge/issues/30): every
+platform's adapter must let its harness **hold back `slimbridge.ready`** after
+attaching, and send it later on the harness's signal. The contract is the
+same on every platform and does not depend on timing; no page-side buffering
+of an early ready is used. For an `afterLoad` page, the harness:
+
+1. **Gives the page the bridge API before attaching.** It loads the page with
+   the adapter's own shim (the same file the adapter injects) but without the
+   adapter, for example as a document-start script that the harness adds
+   itself. The page therefore still uses only the shim, and `SlimBridge`
+   exists before the adapter does. On WebKit, the shim finds no channel at
+   that time, so `SlimBridge.bridge` is a bridge with no transport that holds
+   no receiver; on other platforms the page closes it at start, as on every
+   page. When the adapter attaches and injects the shim again, the second
+   copy keeps the first (`SlimBridge` already exists) and starts no bridge.
+2. **Lets the case transport own the receiver.** Attaching with the ready
+   signal held back makes the platform channel available. The case
+   transport's next detection finds it and subscribes, which installs the
+   transport's receiver (on WebKit, `window.__slimbridgeReceive`). No other
+   bridge holds it: the shim's bridge has none or is closed.
+3. **Releases ready after `"found"`.** The harness reads
+   `globalThis.__slimbridgeConformance.transport` until it is `"found"`, and
+   only then tells the adapter to send `slimbridge.ready`. A harness that
+   cannot read `"found"` within the case's `timeoutMs` fails the case.
+
+On Apple, the public `Bridge.attach(to: WKWebView)` installs the channel,
+injects the shim, and sends ready in one call, so it cannot be used for
+`afterLoad`. [#33](https://github.com/ProjectFlora/SlimBridge/issues/33) adds
+a test-only hook to the Apple adapter that attaches without sending ready
+and sends it later (for example `@_spi(Conformance)` `attach(to:sendsReady:)`
+and `sendReady()`; #33 settles the names). #33 also adds an integration test
+in which ready is sent before the case transport's next detection, which
+must fail without the hold and pass with it. Runners for other platforms
+provide the same hold for their adapters.
 
 ### Capabilities
 
