@@ -5,6 +5,7 @@ import WebKit
 ///
 /// These tests load the conformance page in a WKWebView, run all cases,
 /// and fail on any failing case.
+@MainActor
 final class ConformanceTests: XCTestCase {
     
     private var webView: WKWebView!
@@ -12,7 +13,8 @@ final class ConformanceTests: XCTestCase {
     
     override func setUp() {
         super.setUp()
-        webView = WKWebView()
+        let configuration = WKWebViewConfiguration()
+        webView = WKWebView(frame: .zero, configuration: configuration)
         expectation = expectation(description: "Conformance tests completed")
     }
     
@@ -31,12 +33,11 @@ final class ConformanceTests: XCTestCase {
             return
         }
         
-        let configuration = WKWebViewConfiguration()
+        let configuration = webView.configuration
         let script = WKUserScript(source: loadRunnerScript(), injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         configuration.userContentController.addUserScript(script)
         
-        webView.configuration = configuration
-        webView.loadRequest(URLRequest(url: url))
+        webView.load(URLRequest(url: url))
         
         // Wait for the page to load
         let delegate = NavigationDelegate()
@@ -77,7 +78,7 @@ final class ConformanceTests: XCTestCase {
     
     /// Waits for the specified time interval.
     private func waitForTimeout() {
-        let deadline = DispatchTime.now() + .seconds(30)
+        let deadline = Date().addingTimeInterval(30)
         RunLoop.current.run(until: deadline)
     }
 }

@@ -34,7 +34,12 @@ let package = Package(
         .testTarget(
             name: "SlimBridgeTests",
             dependencies: ["SlimBridge"],
-            path: "apple/Tests/SlimBridgeTests"
+            path: "apple/Tests/SlimBridgeTests",
+            resources: [
+                .copy("conformance.html"),
+                .copy("../../conformance/cases.js"),
+                .copy("../../conformance/runner.js"),
+            ]
         ),
     ]
 )
