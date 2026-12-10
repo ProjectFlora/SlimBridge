@@ -140,7 +140,10 @@ WebKit.
     Handlers that take no parameters ignore any `params` sent.
   - Give the closure's parameter and return types, as above, so that the
     right overload is chosen.
-  - Handlers run off the main actor.
+  - Handlers run off the main actor, and `P` and `R` are decoded and encoded
+    there, so both must also conform to `SendableMetatype`. Ordinary
+    `Codable` types do so implicitly; a type whose `Decodable` or `Encodable`
+    conformance is isolated to the main actor cannot be used.
   - `JSONValue` can be used as `P` or `R` to read or return JSON of any shape.
     It is passed and written as is, so its numbers keep their exact text.
 - `emit(_ event:data:)`: sends an event to the page, fire and forget. `data`

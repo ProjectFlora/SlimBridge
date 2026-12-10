@@ -121,7 +121,7 @@ public final class Bridge {
     ///
     /// - Throws: ``BridgeRegistrationError`` when the name is not valid, is in
     ///   the reserved `slimbridge` module, or already has a handler.
-    public func register<P: Decodable, R: Encodable>(
+    public func register<P: Decodable & SendableMetatype, R: Encodable & SendableMetatype>(
         _ method: String,
         handler: @escaping @Sendable (P) async throws -> R
     ) throws {
@@ -132,7 +132,7 @@ public final class Bridge {
     }
 
     /// Registers a handler that returns nothing: the page receives `null`.
-    public func register<P: Decodable>(
+    public func register<P: Decodable & SendableMetatype>(
         _ method: String,
         handler: @escaping @Sendable (P) async throws -> Void
     ) throws {
@@ -145,7 +145,7 @@ public final class Bridge {
 
     /// Registers a handler that takes no parameters. Any `params` the page
     /// sends are ignored.
-    public func register<R: Encodable>(
+    public func register<R: Encodable & SendableMetatype>(
         _ method: String,
         handler: @escaping @Sendable () async throws -> R
     ) throws {
@@ -749,7 +749,7 @@ struct ResultEncodingError: Error {
 /// the page's bridge treats as an unanswered request; nothing more is
 /// possible, because a diagnostic would need the very bridge that is gone.
 @MainActor
-private final class MessageHandler: NSObject, @preconcurrency WKScriptMessageHandlerWithReply {
+private final class MessageHandler: NSObject, WKScriptMessageHandlerWithReply {
     weak var bridge: Bridge?
 
     init(bridge: Bridge) {
@@ -775,7 +775,7 @@ private final class MessageHandler: NSObject, @preconcurrency WKScriptMessageHan
 /// configuration that owns one) that outlives the bridge does not keep it
 /// alive. When the bridge is already released, the message is ignored.
 @MainActor
-private final class PageStartHandler: NSObject, @preconcurrency WKScriptMessageHandler {
+private final class PageStartHandler: NSObject, WKScriptMessageHandler {
     weak var bridge: Bridge?
 
     init(bridge: Bridge) {
