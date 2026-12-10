@@ -1,0 +1,25 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "malformed/not-an-object",
+  "title": "The native side drops JSON whose top-level value is not an object",
+  "description": "The page sends an empty array, an array holding a request, a string, a number, null, and true. The native side answers none of them.",
+  "spec": ["§2", "§11"],
+  "steps": [
+    { "op": "send", "text": "[]", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "[]" },
+    { "op": "send", "text": "[{\"id\":\"raw-array-1\",\"method\":\"conformance.echo\"}]", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "[{\"id\":\"raw-array-1\",\"method\":\"conformance.echo\"}]" },
+    { "op": "send", "text": "\"conformance.echo\"", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "\"conformance.echo\"" },
+    { "op": "send", "text": "1", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "1" },
+    { "op": "send", "text": "null", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "null" },
+    { "op": "send", "text": "true", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "true" },
+    { "op": "expectNoWire", "direction": "toJs", "forMs": 300 },
+    { "op": "call", "method": "conformance.echo", "params": { "still": "processing" }, "expect": { "result": { "still": "processing" } }, "note": "The receiver keeps processing later messages (§11)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "alive" }, "method": "conformance.echo", "params": { "still": "processing" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "alive" }, "result": { "still": "processing" } } }
+  ]
+}

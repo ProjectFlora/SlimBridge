@@ -1,0 +1,24 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "names/reserved-module",
+  "title": "Names in the reserved slimbridge module that v1 does not define get Method not found or are dropped",
+  "description": "After its handshake, the native side answers a slimbridge.other request with -32601, and drops a slimbridge.ready event and a slimbridge.other event from the page silently.",
+  "spec": ["§8", "§13.3"],
+  "setup": { "wire": { "includeHandshake": true } },
+  "steps": [
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "hello" }, "method": "slimbridge.hello", "params": { "versions": [1] } }, "note": "The case's own bridge connects first. Handshake messages are in the wire log for this case." },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "hello" }, "result": { "version": 1 } } },
+    { "op": "expectState", "state": "connected" },
+    { "op": "send", "message": { "id": "raw-reserved-1", "method": "slimbridge.other" }, "note": "Not defined by v1: answered like any method that is not registered." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "raw-reserved-1", "method": "slimbridge.other" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-reserved-1", "error": { "code": -32601, "message": { "$type": "string" } } } },
+    { "op": "send", "message": { "event": "slimbridge.ready" }, "note": "Only the native side sends slimbridge.ready; the native side drops it." },
+    { "op": "expectWire", "direction": "toNative", "message": { "event": "slimbridge.ready" } },
+    { "op": "send", "message": { "event": "slimbridge.other", "data": 1 } },
+    { "op": "expectWire", "direction": "toNative", "message": { "event": "slimbridge.other", "data": 1 } },
+    { "op": "expectNoWire", "direction": "toJs", "forMs": 300 },
+    { "op": "call", "method": "conformance.echo", "params": { "still": "processing" }, "expect": { "result": { "still": "processing" } }, "note": "The receiver keeps processing later messages (§11)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "alive" }, "method": "conformance.echo", "params": { "still": "processing" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "alive" }, "result": { "still": "processing" } } }
+  ]
+}

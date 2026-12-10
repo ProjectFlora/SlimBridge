@@ -1,0 +1,18 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "response/reserved-code-passthrough",
+  "title": "A reserved error code that v1 does not define is passed on unchanged in both directions",
+  "description": "-32050 is in the reserved range but not listed in v1. The native side answers a conformance.fail call with it, and the page answers a native call with it; each receiver reports the error with the same code, as an error with an unknown code.",
+  "spec": ["§9.2", "§12"],
+  "steps": [
+    { "op": "call", "method": "conformance.fail", "params": { "code": -32050, "message": "Reserved for a later version" }, "expect": { "error": { "code": -32050, "message": "Reserved for a later version" } }, "note": "The native test API produces a reserved code that v1 does not define. The page passes it on unchanged." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "fail" }, "method": "conformance.fail", "params": { "code": -32050, "message": "Reserved for a later version" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "fail" }, "error": { "code": -32050, "message": "Reserved for a later version" } } },
+    { "op": "handle", "method": "page.reserved", "reply": { "error": { "code": -32050, "message": "Reserved for a later version" } } },
+    { "op": "call", "method": "conformance.callJs", "params": { "method": "page.reserved" }, "expect": { "result": { "error": { "code": -32050, "message": "Reserved for a later version" } } }, "note": "The other direction: the native side passes the code on unchanged." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "outer" }, "method": "conformance.callJs", "params": { "method": "page.reserved" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$capture": "inner" }, "method": "page.reserved" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$ref": "inner" }, "error": { "code": -32050, "message": "Reserved for a later version" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "outer" }, "result": { "error": { "code": -32050, "message": "Reserved for a later version" } } } }
+  ]
+}

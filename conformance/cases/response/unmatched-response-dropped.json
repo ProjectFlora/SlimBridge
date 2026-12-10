@@ -1,0 +1,17 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "response/unmatched-response-dropped",
+  "title": "The native side drops responses that match no outstanding request, without answering",
+  "description": "The page sends a success response and an error response whose ids the native side never used. The native side drops both silently.",
+  "spec": ["§5", "§11"],
+  "steps": [
+    { "op": "send", "message": { "id": "raw-unmatched-1", "result": 1 }, "note": "No request with this id is outstanding on the native side." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "raw-unmatched-1", "result": 1 } },
+    { "op": "send", "message": { "id": "raw-unmatched-2", "error": { "code": -32603, "message": "Internal error" } }, "note": "Error responses are never answered (§11)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "raw-unmatched-2", "error": { "code": -32603, "message": "Internal error" } } },
+    { "op": "expectNoWire", "direction": "toJs", "forMs": 300 },
+    { "op": "call", "method": "conformance.echo", "params": { "still": "processing" }, "expect": { "result": { "still": "processing" } }, "note": "The receiver keeps processing later messages (§11)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "alive" }, "method": "conformance.echo", "params": { "still": "processing" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "alive" }, "result": { "still": "processing" } } }
+  ]
+}

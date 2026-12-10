@@ -38,7 +38,9 @@ export type Fault =
   /** Events from the page are not recorded for `conformance.events`. */
   | 'eventsNotRecorded'
   /** `conformance.callJs` calls the JS method without its params. */
-  | 'callJsDropsParams';
+  | 'callJsDropsParams'
+  /** The next call to the page reuses the ID of a call that timed out. */
+  | 'reusesTimedOutId';
 
 export const FAULTS: readonly Fault[] = [
   'echoWithoutEmptyParams',
@@ -47,6 +49,7 @@ export const FAULTS: readonly Fault[] = [
   'emitAfterResponse',
   'eventsNotRecorded',
   'callJsDropsParams',
+  'reusesTimedOutId',
 ];
 
 export interface ReferenceNativeOptions {
@@ -135,6 +138,8 @@ export class ReferenceNative {
   readonly #outstanding = new Map<string, { settle: (outcome: JsonObject) => void; timer: NodeJS.Timeout }>();
   readonly #timers = new Set<NodeJS.Timeout>();
   #nextId = 1;
+  /** With the `reusesTimedOutId` fault, the ID that the next call reuses. */
+  #timedOutId: string | undefined;
   #events: JsonObject[] = [];
   #closed = false;
 
@@ -315,7 +320,9 @@ export class ReferenceNative {
 
   /** Calls a JS method, and settles with `{ result }` or `{ error }`. */
   #callJs(method: string, params: JsonObject | undefined, timeoutMs: number, settle: (outcome: JsonObject) => void): void {
-    const id = `native-${this.#nextId++}`;
+    const reused = this.#timedOutId;
+    this.#timedOutId = undefined;
+    const id = reused ?? `native-${this.#nextId++}`;
     const text = JSON.stringify(params === undefined ? { id, method } : { id, method, params });
     if (!this.#sendOrQueue(text)) {
       settle({ error: { code: ErrorCode.MessageTooLarge, message: 'Message too large: the request exceeds the limit' } });
@@ -324,6 +331,7 @@ export class ReferenceNative {
     const timer = setTimeout(() => {
       this.#timers.delete(timer);
       this.#outstanding.delete(id);
+      if (this.#faults.has('reusesTimedOutId')) this.#timedOutId = id;
       // A call that times out while queued is never sent (spec §13.6).
       const queued = this.#queue.indexOf(text);
       if (queued >= 0) this.#queue.splice(queued, 1);

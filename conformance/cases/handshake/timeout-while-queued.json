@@ -1,0 +1,16 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "handshake/timeout-while-queued",
+  "title": "A call that times out while queued is never sent",
+  "description": "The harness attaches the native side 500 ms after the page loads. A call made while connecting, with a 100 ms timeout, fails with -32001; when the bridge connects, it does not send it.",
+  "spec": ["§9.3", "§13.6"],
+  "setup": { "page": "fresh", "native": { "attach": "afterLoad", "attachDelayMs": 500 } },
+  "steps": [
+    { "op": "call", "method": "conformance.echo", "params": { "queued": "times out" }, "timeoutMs": 100, "expect": { "error": { "code": -32001, "message": { "$type": "string" } } }, "note": "Queued while connecting, and times out before the native side attaches." },
+    { "op": "expectState", "state": "connected", "withinMs": 5000 },
+    { "op": "expectNoWire", "direction": "toNative", "forMs": 300, "note": "The call that timed out was removed from the queue and is never sent (§13.6)." },
+    { "op": "call", "method": "conformance.echo", "params": { "after": "connect" }, "expect": { "result": { "after": "connect" } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "after" }, "method": "conformance.echo", "params": { "after": "connect" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "after" }, "result": { "after": "connect" } } }
+  ]
+}

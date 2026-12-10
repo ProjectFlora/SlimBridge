@@ -1,0 +1,23 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "malformed/request-without-valid-id",
+  "title": "The native side drops a request with no id, or an id that is not a string, without answering",
+  "description": "The page sends requests with no id, and with an id that is null, an object, or an array, including one that is also invalid in other ways. With no id to answer to, the native side drops each.",
+  "spec": ["§7", "§11"],
+  "steps": [
+    { "op": "send", "text": "{\"method\":\"conformance.echo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"method\":\"conformance.echo\"}" },
+    { "op": "send", "text": "{\"id\":null,\"method\":\"conformance.echo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":null,\"method\":\"conformance.echo\"}" },
+    { "op": "send", "text": "{\"id\":{\"n\":1},\"method\":\"conformance.echo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":{\"n\":1},\"method\":\"conformance.echo\"}" },
+    { "op": "send", "text": "{\"id\":[\"raw-noid-1\"],\"method\":\"conformance.echo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":[\"raw-noid-1\"],\"method\":\"conformance.echo\"}" },
+    { "op": "send", "text": "{\"method\":\"getInfo\",\"params\":[]}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"method\":\"getInfo\",\"params\":[]}" },
+    { "op": "expectNoWire", "direction": "toJs", "forMs": 300, "note": "The protocol never sends a response without a valid id (§11)." },
+    { "op": "call", "method": "conformance.echo", "params": { "still": "processing" }, "expect": { "result": { "still": "processing" } }, "note": "The receiver keeps processing later messages (§11)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "alive" }, "method": "conformance.echo", "params": { "still": "processing" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "alive" }, "result": { "still": "processing" } } }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "malformed/invalid-json",
+  "title": "The native side drops text that is not valid JSON, without answering",
+  "description": "The page sends truncated JSON, a bare word, a trailing comma, single quotes, and NaN. Some contain an id, but none can be parsed, so the native side answers none of them and keeps processing.",
+  "spec": ["§2", "§9.2", "§11"],
+  "steps": [
+    { "op": "send", "text": "{", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{" },
+    { "op": "send", "text": "{\"id\":\"raw-json-1\",\"method\":\"conformance.echo\"", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-json-1\",\"method\":\"conformance.echo\"" },
+    { "op": "send", "text": "conformance.echo", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "conformance.echo" },
+    { "op": "send", "text": "{\"id\":\"raw-json-2\",\"method\":\"conformance.echo\",}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-json-2\",\"method\":\"conformance.echo\",}" },
+    { "op": "send", "text": "{'id':'raw-json-3','method':'conformance.echo'}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{'id':'raw-json-3','method':'conformance.echo'}" },
+    { "op": "send", "text": "{\"id\":\"raw-json-4\",\"method\":\"conformance.echo\",\"params\":{\"n\":NaN}}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-json-4\",\"method\":\"conformance.echo\",\"params\":{\"n\":NaN}}" },
+    { "op": "expectNoWire", "direction": "toJs", "forMs": 300, "note": "Parse errors go to the diagnostics hook only; nothing is sent (§9.2)." },
+    { "op": "call", "method": "conformance.echo", "params": { "still": "processing" }, "expect": { "result": { "still": "processing" } }, "note": "The receiver keeps processing later messages (§11)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "alive" }, "method": "conformance.echo", "params": { "still": "processing" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "alive" }, "result": { "still": "processing" } } }
+  ]
+}

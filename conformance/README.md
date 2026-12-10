@@ -10,12 +10,11 @@ This document is the format every runner follows: how a case is written
 ([Native test API](#native-test-api)), and how results are reported
 ([Results](#results)).
 
-Status: the format is defined, with one example case per message kind, and
-the runner page runs them against a reference native side in Node in CI
-([Running the suite](#running-the-suite)). The full v1 case set comes with
-[#32](https://github.com/ProjectFlora/SlimBridge/issues/32), and the first
-platform runner (Apple) with
-[#33](https://github.com/ProjectFlora/SlimBridge/issues/33).
+Status: the format and the v1 case set are defined, with the runner page
+running them against a reference native side in Node in CI
+([Running the suite](#running-the-suite)) and a [Coverage](#coverage) table
+mapping each rule of the spec to its cases. The first platform runner (Apple)
+comes with [#33](https://github.com/ProjectFlora/SlimBridge/issues/33).
 
 | Path | Contents |
 | --- | --- |
@@ -76,8 +75,8 @@ sequenceDiagram
 ## Cases
 
 A case is a JSON object in its own file, at `cases/{area}/{name}.json`.
-Areas group cases by spec topic (`request`, `response`, `event`, and later
-`ids`, `names`, `size`, `malformed`, `handshake`, …).
+Areas group cases by spec topic: `request`, `response`, `event`, `ids`,
+`names`, `size`, `malformed`, `timeout`, and `handshake`.
 
 ```json
 {
@@ -477,6 +476,83 @@ reports its own failures:
 - Keep timings short and generous at once: `withinMs` and `forMs` of a few
   hundred milliseconds, so a slow CI machine does not make a case flaky.
 
+## Coverage
+
+Each MUST and MUST NOT of [`spec/protocol.md`](../spec/protocol.md) is
+listed below, with the cases that check it, or why the page cannot check
+it. The cases drive the native side only through the
+[native test API](#native-test-api), which has no method that sends a raw
+message to the page. Rules where the **JS side receives** a malformed or
+unexpected message are therefore not testable from the page ("no raw send"
+below); the JS package's own tests cover them.
+
+Some checks run in every case, so they are not repeated per row:
+`expectWire` patterns match objects with exactly their members (spec §3:
+senders add no members), `$ref` on IDs checks that the callee copied the
+`id` (§7), and strict wire fails a case on any extra message, such as a
+second response (§4).
+
+The five `size` cases over or near 1 MiB hold their padding in full
+(about 1 MiB of `x` each), because sent values are written as they are
+sent. Each case's `description` gives the padding length.
+
+| § | Rule | Cases |
+|---|---|---|
+| 2 | A message MUST NOT contain duplicate member names | Not testable from the page: the wire log compares parsed values, so a sender's duplicate names do not show |
+| 2 | Receivers MUST detect duplicate member names | Native side: `malformed/duplicate-members`. JS side: not testable (no raw send) |
+| 3 | Members of one kind MUST NOT be present in another | Native side as receiver: `request/several-kinds`, `event/invalid-event-dropped`, `malformed/no-kind`. Senders: every case |
+| 3 | Receivers MUST ignore unknown top-level members | Native side: `request/unknown-members-ignored`. JS side: not testable (no raw send) |
+| 3 | Senders MUST NOT add members | Every case |
+| 4 | `params` MUST be an object | `request/params-not-object` (-32602 for an array, `null`, a string, a number). Senders: every case with `params` |
+| 4 | A callee MUST treat absent `params` like `{}` | `request/js-to-native-echo` |
+| 4 | The callee MUST send exactly one response per valid request | Every case (strict wire), for example `request/js-to-native-echo`, `request/native-to-js-call` |
+| 4 | Callers MUST NOT rely on the order of responses | JS side: `request/out-of-order-responses`. Native side: `request/native-caller-out-of-order` |
+| 5 | A method that returns nothing MUST answer `"result": null` | Native side: `response/result-values`, `event/native-to-js`. JS side: not expressible as a `handle` reply, which always gives a value |
+| 6 | Absent `data` and `"data": null` MUST be passed on as different | JS side: `event/native-to-js`. Native side: `event/js-to-native-null-payload` (needs `nativeEvents`) |
+| 6 | A receiver with no listener MUST drop an event silently | `event/no-listener-dropped` (both directions) |
+| 7 | A caller MUST NOT reuse an ID within the page | Reuse of a timed-out ID while its late response is due: JS side `timeout/js-id-not-reused-after-timeout`, native side `timeout/native-id-not-reused-after-timeout` (the late response would settle the new call with the wrong result). Other reuse is not testable: matchers can show that two IDs are equal, not that they differ |
+| 7 | A callee MUST copy the `id` unchanged | `ids/id-copied-unchanged`, and `$ref` in every case (both directions in `request/native-to-js-call`) |
+| 8 | Applications MUST NOT register `slimbridge.*` names | Not testable: a rule for the application API, not the wire. Cases test the protocol, not argument checks |
+| 9.1 | Programs MUST NOT parse `message` | Not testable: a rule for applications. Cases follow it and check `message` only with `$type` |
+| 9.1 | `message` and `data` MUST NOT contain secrets | Not testable |
+| 9.2 | Applications MUST NOT produce unlisted reserved codes | Not testable: a rule for applications (`response/reserved-code-passthrough` produces one on purpose) |
+| 9.2 | A receiver MUST pass an unlisted reserved code on unchanged | `response/reserved-code-passthrough` (both directions) |
+| 9.2 | The native side MUST check the origin before it looks up the method | Not testable from the page: the harness always allows the page's origin. Each adapter's own tests cover it |
+| 10 | Every implementation MUST accept messages up to 1 MiB, and MUST NOT use a lower limit | `size/native-accepts-limit` (exactly 1,048,576 bytes), `size/round-trip-near-limit` (both sides) |
+| 10 | Every implementation MUST accept 512 levels of nesting, and MUST NOT use a lower limit | `size/nesting-at-limit` (both sides) |
+| 10 | A message nested too deeply MUST NOT be reported as -32700 | The drop is checked by `size/nesting-over-limit`. What goes to the diagnostics hook is local and not observable from the page |
+| 10.1 | Senders MUST check the size before sending | JS side: `size/request-too-large` (request), `size/result-too-large-from-js` (response). Native side: not testable, because the native test API cannot make an oversized message from a request within the limit (an echo response is shorter than its request) |
+| 10.2 | A receiver MUST drop a message over its limit without parsing it | Native side: `size/native-drops-oversized` (1,048,577 bytes). JS side: not testable (no raw send) |
+| 11 | Receivers MUST NOT throw, crash, or stop processing because of a bad message | Native side: every drop case ends with a call that must still work: `malformed/*`, `ids/invalid-id-dropped`, `event/invalid-event-dropped`, `response/unmatched-response-dropped`, `names/reserved-module`, `size/native-drops-oversized`, `size/nesting-over-limit`. JS side: not testable (no raw send) |
+| 13.2 | Every package MUST document the protocol versions it supports | Not testable: documentation |
+| 13.3 | `version` MUST be one the JS side offered and the native side supports | `handshake/native-late`, `handshake/version-fixed` |
+| 13.3 | Receivers MUST ignore unknown members in handshake messages, and `data` on `slimbridge.ready` | Native side: `handshake/version-fixed` (an unknown `params` member). JS side: not testable (no raw send) |
+| 13.3 | Implementations MUST NOT pass `slimbridge.*` messages to application handlers | `names/reserved-module` (the native side handles them itself: -32601, or dropped). Whether an application handler was called is not observable from the page |
+| 13.4 | The native side MUST answer every hello | `handshake/native-late`, `handshake/version-fixed`, `handshake/version-mismatch` |
+| 13.4 | The native side MUST NOT change the fixed version | `handshake/version-fixed` (needs `nativeVersions`) |
+
+The rows of the table in spec §11, and the rules of §9.3 and §13.5–§13.7
+that are not written as MUST:
+
+| § | Rule | Cases |
+|---|---|---|
+| 9.3 | A call that times out fails locally with -32001; its late response is dropped | JS side: `timeout/js-call-timeout`. Native side: `timeout/native-call-timeout`. Cancellation: not testable, because steps cannot abort a call |
+| 11 | Not valid JSON: dropped | `malformed/invalid-json` |
+| 11 | Duplicate member names: dropped, even with an `id` | `malformed/duplicate-members` |
+| 11 | Top-level value not an object: dropped | `malformed/not-an-object` |
+| 11 | Invalid `method` name, or members of several kinds: -32600 | `names/invalid-method-name`, `request/several-kinds` |
+| 11 | `params` not an object: -32602 | `request/params-not-object` |
+| 11 | `method` with a missing or invalid `id`: dropped | `malformed/request-without-valid-id`, `ids/invalid-id-dropped` |
+| 11 | A request before the handshake completes: -32004 | `handshake/version-mismatch` (the native side's handshake never completes) |
+| 11 | A method that is not registered: -32601 | `response/error-response`, `names/longest-name`, `names/reserved-module`, `response/js-callee-errors` (JS side) |
+| 11 | No kind and no `method`: dropped | `malformed/no-kind`, `event/invalid-event-dropped` |
+| 11 | A response that matches no outstanding request: dropped silently | `response/unmatched-response-dropped`, `timeout/js-call-timeout`, `timeout/native-call-timeout` |
+| 11 | An event before the handshake completes: dropped | `handshake/version-mismatch`, `handshake/event-before-handshake` (a raw hello then completes the handshake, and the event log holds only a later event) |
+| 11 | An event with no listener: dropped silently | `event/no-listener-dropped`, `names/reserved-module` |
+| 13.4 | Native side first, or attached late | `handshake/native-first`, `handshake/native-late`, `handshake/unavailable-then-attached` |
+| 13.5 | JS side states: `connected`, `unavailable`, `incompatible` | `handshake/native-late`, `handshake/native-missing`, `handshake/unavailable-then-attached`, `handshake/version-mismatch`. A hello result with a version the page did not offer, or a -32005 without `error.data.versions`: not testable (no raw send) |
+| 13.6 | Queued calls and events are sent after the handshake, in one first-in, first-out order; a queued call that times out is never sent | `handshake/native-late` (a call, an event, and a second call), `handshake/timeout-while-queued`. The native side's queue: not testable, because the native test API cannot make the native side call the page before its handshake completes |
+| 13.7 | Receiving before the handshake completes | Native side: `handshake/version-mismatch` (-32004 for requests, `slimbridge.other` included, and dropped events), `handshake/event-before-handshake` (the dropped event is not recorded). JS side: not testable (no raw send) |
 ## Running the suite
 
 The runner page is [`runner/index.html`](runner/index.html). It loads
@@ -507,7 +583,8 @@ npm run test:conformance   # the tests of the suite itself
 
 The tests check that every case passes against the reference, that a
 deliberately broken reference (`faults` in `native.ts`) fails exactly the
-matching cases, and the runner rules above, including both tests described
+cases that observe the fault (each case then runs on a page of its own, so
+that a stray message the fault leaves behind cannot fail a later case), and the runner rules above, including both tests described
 in [Native work left at the end of a case](#native-work-left-at-the-end-of-a-case).
 They run in the js CI job (`npm test`) and in the conformance job.
 

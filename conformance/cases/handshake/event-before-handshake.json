@@ -1,0 +1,27 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "handshake/event-before-handshake",
+  "title": "The native side drops an event received before its handshake completes",
+  "description": "The native side supports only version 2, so the page's hello fails and the native side's handshake stays incomplete. An event sent then is dropped, not recorded. A raw hello that offers version 2 then completes the native side's handshake, and its event log holds only the event sent after that.",
+  "spec": ["§11", "§13.7"],
+  "requires": ["nativeEvents", "nativeVersions"],
+  "setup": { "page": "fresh", "native": { "versions": [2], "attach": "afterLoad" }, "wire": { "includeHandshake": true } },
+  "steps": [
+    { "op": "expectState", "state": "incompatible", "withinMs": 5000 },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "lost" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "second" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "event": "slimbridge.ready" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "second" }, "error": { "code": -32005, "message": { "$type": "string" }, "data": { "versions": [2] } } } },
+    { "op": "send", "message": { "event": "page.early" }, "note": "Dropped: an event before the native side's handshake completes (§13.7)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "event": "page.early" } },
+    { "op": "expectNoWire", "direction": "toJs", "forMs": 300 },
+    { "op": "send", "message": { "id": "raw-hello", "method": "slimbridge.hello", "params": { "versions": [2] } }, "note": "Completes the native side's handshake, so that its event log can be read. The bridge drops the result, which matches none of its requests." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "raw-hello", "method": "slimbridge.hello", "params": { "versions": [2] } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-hello", "result": { "version": 2 } } },
+    { "op": "send", "message": { "event": "page.late" }, "note": "A positive control: recorded, because the handshake is now complete." },
+    { "op": "expectWire", "direction": "toNative", "message": { "event": "page.late" } },
+    { "op": "send", "message": { "id": "raw-events", "method": "conformance.events" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "raw-events", "method": "conformance.events" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-events", "result": { "events": [{ "event": "page.late" }] } }, "note": "page.early is not in the log: it was dropped, not recorded." }
+  ]
+}

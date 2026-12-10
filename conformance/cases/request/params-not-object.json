@@ -1,0 +1,21 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "request/params-not-object",
+  "title": "A request whose params is not an object gets Invalid params",
+  "description": "The page sends conformance.echo requests whose params is an array, null, a string, and a number, straight to the transport. Each has a valid id and method name, so the native side answers each with -32602 and the request's id.",
+  "spec": ["§4", "§11"],
+  "steps": [
+    { "op": "send", "text": "{\"id\":\"raw-params-1\",\"method\":\"conformance.echo\",\"params\":[1]}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-params-1\",\"method\":\"conformance.echo\",\"params\":[1]}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-params-1", "error": { "code": -32602, "message": { "$type": "string" } } } },
+    { "op": "send", "text": "{\"id\":\"raw-params-2\",\"method\":\"conformance.echo\",\"params\":null}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-params-2\",\"method\":\"conformance.echo\",\"params\":null}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-params-2", "error": { "code": -32602, "message": { "$type": "string" } } } },
+    { "op": "send", "text": "{\"id\":\"raw-params-3\",\"method\":\"conformance.echo\",\"params\":\"params\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-params-3\",\"method\":\"conformance.echo\",\"params\":\"params\"}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-params-3", "error": { "code": -32602, "message": { "$type": "string" } } } },
+    { "op": "send", "text": "{\"id\":\"raw-params-4\",\"method\":\"conformance.echo\",\"params\":1}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-params-4\",\"method\":\"conformance.echo\",\"params\":1}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-params-4", "error": { "code": -32602, "message": { "$type": "string" } } } }
+  ]
+}

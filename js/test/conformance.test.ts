@@ -24,6 +24,23 @@ function failedIds(report: Report): string[] {
   return report.results.filter((result) => result.status === 'fail').map((result) => result.id).sort();
 }
 
+/** How many single-case suites `failedAlone` runs at once. */
+const ALONE_CONCURRENCY = 4;
+
+/** Runs each case in a suite of its own, with `faults`, and returns the IDs of the cases that fail. */
+async function failedAlone(cases: readonly Case[], faults: readonly Fault[]): Promise<string[]> {
+  const failed: string[] = [];
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < cases.length) {
+      const testCase = cases[next++] as Case;
+      failed.push(...failedIds(await runSuite({ cases: [testCase], faults })));
+    }
+  };
+  await Promise.all(Array.from({ length: ALONE_CONCURRENCY }, worker));
+  return failed.sort();
+}
+
 /** A shared case that calls conformance.echo and checks its wire messages: passes on a clean page. */
 function echoCase(id: string): Case {
   return {
@@ -75,18 +92,29 @@ describe('conformance suite', () => {
   });
 
   describe('a broken reference native side fails the matching cases', () => {
+    // Every case that observes the fault directly. Each case runs in its own
+    // page, so that a stray message a fault leaves behind (a duplicate
+    // response, a late event) cannot fail a later case on a shared page.
     const expected: Record<Fault, string[]> = {
-      echoWithoutEmptyParams: ['request/js-to-native-echo'],
-      duplicateEchoResponse: ['request/js-to-native-echo'],
+      echoWithoutEmptyParams: ['ids/id-copied-unchanged', 'request/js-to-native-echo'],
+      duplicateEchoResponse: [
+        'handshake/native-late',
+        'request/js-to-native-echo',
+        'request/out-of-order-responses',
+        'request/unknown-members-ignored',
+        'size/native-accepts-limit',
+        'size/nesting-at-limit',
+        'size/round-trip-near-limit',
+      ],
       errorDropsData: ['response/error-response'],
-      emitAfterResponse: ['event/native-to-js'],
-      eventsNotRecorded: ['event/js-to-native'],
-      callJsDropsParams: ['request/native-to-js-call'],
+      emitAfterResponse: ['event/native-to-js', 'event/no-listener-dropped'],
+      eventsNotRecorded: ['event/js-to-native', 'event/js-to-native-null-payload', 'handshake/event-before-handshake'],
+      callJsDropsParams: ['request/native-to-js-call', 'response/js-callee-errors'],
+      reusesTimedOutId: ['timeout/native-id-not-reused-after-timeout'],
     };
     for (const fault of FAULTS) {
       test(fault, async () => {
-        const report = await runSuite({ faults: [fault] });
-        assert.deepEqual(failedIds(report), expected[fault]);
+        assert.deepEqual(await failedAlone(await readCases(), [fault]), expected[fault]);
       });
     }
   });

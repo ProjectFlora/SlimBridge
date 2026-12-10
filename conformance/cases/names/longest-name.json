@@ -1,0 +1,12 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "names/longest-name",
+  "title": "A method name of 128 characters is valid",
+  "description": "The page sends a request for a 128-character method name in the conformance module that the harness did not register. The name is valid, so the native side answers with -32601 (Method not found), not -32600.",
+  "spec": ["§8", "§11"],
+  "steps": [
+    { "op": "send", "message": { "id": "raw-names-longest", "method": "conformance.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, "note": "A valid name of 128 characters that the harness did not register." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "raw-names-longest", "method": "conformance.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-names-longest", "error": { "code": -32601, "message": { "$type": "string" } } } }
+  ]
+}

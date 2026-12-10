@@ -1,0 +1,16 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "request/out-of-order-responses",
+  "title": "The page matches responses that arrive in a different order from their requests",
+  "description": "The page calls conformance.slowReply (300 ms) and then conformance.echo without waiting. The echo response arrives first; the page settles each call with its own response, by id.",
+  "spec": ["§4", "§7"],
+  "steps": [
+    { "op": "call", "method": "conformance.slowReply", "params": { "delayMs": 300, "result": "slow" }, "as": "slow", "expect": { "result": "slow" } },
+    { "op": "call", "method": "conformance.echo", "params": { "order": "fast" }, "as": "fast", "expect": { "result": { "order": "fast" } } },
+    { "op": "await", "calls": ["fast", "slow"], "inOrder": true },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "slowId" }, "method": "conformance.slowReply", "params": { "delayMs": 300, "result": "slow" } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "fastId" }, "method": "conformance.echo", "params": { "order": "fast" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "fastId" }, "result": { "order": "fast" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "slowId" }, "result": "slow" }, "withinMs": 2000 }
+  ]
+}

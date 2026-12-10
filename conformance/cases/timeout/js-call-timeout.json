@@ -1,0 +1,14 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "timeout/js-call-timeout",
+  "title": "A call from the page that times out fails with -32001, and its late response is dropped",
+  "description": "The page calls conformance.slowReply (1000 ms) with a 200 ms timeout. The call fails locally with -32001 and nothing is sent about it; the response that arrives later settles nothing and is not answered.",
+  "spec": ["§9.3", "§11"],
+  "steps": [
+    { "op": "call", "method": "conformance.slowReply", "params": { "delayMs": 1000, "result": "late" }, "timeoutMs": 200, "expect": { "error": { "code": -32001, "message": { "$type": "string" } } }, "note": "The call times out locally after 200 ms." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "slow" }, "method": "conformance.slowReply", "params": { "delayMs": 1000, "result": "late" } } },
+    { "op": "expectNoWire", "direction": "toNative", "forMs": 300, "note": "Nothing is sent to the native side when the call times out (§9.3)." },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "slow" }, "result": "late" }, "withinMs": 2000, "note": "The native side may still answer; the late response matches no outstanding request and is dropped silently." },
+    { "op": "expectNoWire", "direction": "toNative", "forMs": 300 }
+  ]
+}

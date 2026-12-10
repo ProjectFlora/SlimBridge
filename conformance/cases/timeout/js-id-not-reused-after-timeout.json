@@ -1,0 +1,15 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "timeout/js-id-not-reused-after-timeout",
+  "title": "The page does not reuse the id of a call that timed out",
+  "description": "The page calls conformance.slowReply (1000 ms) with a 200 ms timeout, then calls conformance.slowReply (1500 ms) again while the first response is still due. The late response to the first call arrives while the second is outstanding; it must not settle the second call, which ends with its own result. A caller that reused the timed-out id would settle the second call with the first result.",
+  "spec": ["§7", "§9.3"],
+  "steps": [
+    { "op": "call", "method": "conformance.slowReply", "params": { "delayMs": 1000, "result": "first" }, "timeoutMs": 200, "expect": { "error": { "code": -32001, "message": { "$type": "string" } } }, "note": "The first call times out locally after 200 ms." },
+    { "op": "call", "method": "conformance.slowReply", "params": { "delayMs": 1500, "result": "second" }, "expect": { "result": "second" }, "note": "The response to the first call arrives while this call is outstanding (§7)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "first" }, "method": "conformance.slowReply", "params": { "delayMs": 1000, "result": "first" } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "second" }, "method": "conformance.slowReply", "params": { "delayMs": 1500, "result": "second" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "first" }, "result": "first" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "second" }, "result": "second" } }
+  ]
+}

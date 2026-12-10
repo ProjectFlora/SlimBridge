@@ -1,0 +1,20 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "event/js-to-native-null-payload",
+  "title": "An event from the page with the payload null stays apart from one without a payload",
+  "description": "The page emits page.changed with data null and then without data. The native side records the first with a data member whose value is null and the second with no data member.",
+  "spec": ["§6", "§12"],
+  "requires": ["nativeEvents"],
+  "steps": [
+    { "op": "call", "method": "conformance.events", "expect": { "result": { "events": { "$type": "array" } } }, "note": "Clears what earlier cases in the page left in the native side's event log." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "clear" }, "method": "conformance.events" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "clear" }, "result": { "events": { "$type": "array" } } } },
+    { "op": "emit", "event": "page.changed", "data": null },
+    { "op": "emit", "event": "page.changed" },
+    { "op": "call", "method": "conformance.events", "expect": { "result": { "events": [{ "event": "page.changed", "data": null }, { "event": "page.changed" }] } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "event": "page.changed", "data": null } },
+    { "op": "expectWire", "direction": "toNative", "message": { "event": "page.changed" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "read" }, "method": "conformance.events" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "read" }, "result": { "events": [{ "event": "page.changed", "data": null }, { "event": "page.changed" }] } } }
+  ]
+}

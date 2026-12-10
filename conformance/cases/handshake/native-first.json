@@ -1,0 +1,14 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "handshake/native-first",
+  "title": "With the native side attached before the page loads, the page's first hello connects",
+  "description": "The harness attaches the native side before loading the page. The case's bridge sends its hello, the native side answers it, and the bridge becomes connected; a call then works.",
+  "spec": ["§13.4", "§13.5"],
+  "setup": { "page": "fresh" },
+  "steps": [
+    { "op": "expectState", "state": "connected" },
+    { "op": "call", "method": "conformance.echo", "params": { "first": "native" }, "expect": { "result": { "first": "native" } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "after" }, "method": "conformance.echo", "params": { "first": "native" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "after" }, "result": { "first": "native" } } }
+  ]
+}

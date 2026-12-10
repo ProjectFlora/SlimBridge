@@ -1,0 +1,33 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "names/invalid-method-name",
+  "title": "A request whose method is not a valid name gets Invalid message",
+  "description": "The page sends requests whose method has one segment, a segment that starts with an uppercase letter, an empty segment, a trailing dot, a hyphen, 129 characters, or a trailing newline. Each has a valid id, so the native side answers with -32600.",
+  "spec": ["§8", "§11"],
+  "steps": [
+    { "op": "send", "text": "{\"id\":\"raw-names-1\",\"method\":\"getInfo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-names-1\",\"method\":\"getInfo\"}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-names-1", "error": { "code": -32600, "message": { "$type": "string" } } } },
+    { "op": "send", "text": "{\"id\":\"raw-names-2\",\"method\":\"Camera.takePhoto\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-names-2\",\"method\":\"Camera.takePhoto\"}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-names-2", "error": { "code": -32600, "message": { "$type": "string" } } } },
+    { "op": "send", "text": "{\"id\":\"raw-names-3\",\"method\":\"conformance..echo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-names-3\",\"method\":\"conformance..echo\"}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-names-3", "error": { "code": -32600, "message": { "$type": "string" } } } },
+    { "op": "send", "text": "{\"id\":\"raw-names-4\",\"method\":\"conformance.\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-names-4\",\"method\":\"conformance.\"}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-names-4", "error": { "code": -32600, "message": { "$type": "string" } } } },
+    { "op": "send", "text": "{\"id\":\"raw-names-5\",\"method\":\"conformance.echo-2\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-names-5\",\"method\":\"conformance.echo-2\"}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-names-5", "error": { "code": -32600, "message": { "$type": "string" } } } },
+    { "op": "send", "text": "{\"id\":\"raw-names-6\",\"method\":\"conformance.Echo\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-names-6\",\"method\":\"conformance.Echo\"}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-names-6", "error": { "code": -32600, "message": { "$type": "string" } } } },
+    { "op": "send", "text": "{\"id\":\"raw-names-7\",\"method\":\"conformance.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-names-7\",\"method\":\"conformance.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-names-7", "error": { "code": -32600, "message": { "$type": "string" } } } },
+    { "op": "send", "text": "{\"id\":\"raw-names-8\",\"method\":\"conformance.echo\\n\"}", "invalid": true },
+    { "op": "expectWire", "direction": "toNative", "text": "{\"id\":\"raw-names-8\",\"method\":\"conformance.echo\\n\"}" },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-names-8", "error": { "code": -32600, "message": { "$type": "string" } } } }
+  ]
+}
