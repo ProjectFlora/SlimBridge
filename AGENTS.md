@@ -1,0 +1,56 @@
+# AGENTS.md
+
+Instructions for coding agents working in this repository. Keep this file short: it is loaded into every session.
+
+## Project
+
+SlimBridge is a small, dependency-free bridge between WebView content and native code.
+
+- `spec/`: the protocol, defined once. It is the source of truth for every implementation
+- `js/`: the web-content package (`slimbridge` on npm), shared by every platform
+- `apple/` (Swift, WKWebView), `android/`, `windows/` (.NET, WebView2), `linux/` (WebKitGTK): one native adapter per platform
+- `conformance/`: shared test cases that every implementation must pass
+
+Design rules that are easy to break:
+
+- No third-party runtime dependencies. Use only each platform's standard WebView APIs
+- Change the protocol in `spec/` first, then the conformance cases, then the implementations. Never let one implementation drift from the spec
+- The bridge exposes native functionality to web content. Treat origin checks, message validation, and size limits as security features: do not loosen them to make something work
+- Platform minimums (iOS/iPadOS 18, macOS 15) are decided. Do not change them without an issue
+- Pre-1.0: protocol and API changes are allowed, but call them out in the PR description
+
+Conventions (branches, commits, PRs, license): [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Checks
+
+Run what matches the files you changed. CI runs the full set per platform.
+
+```sh
+cd js && npm ci && npm run typecheck && npm test   # js/ changes
+cd js && npm run check:shim && npm run check:pack  # shim or packaging changes
+cd js && npm run check:cases && npm run conformance   # spec/ or conformance/ changes
+.venv/bin/python conformance/tools/validate_cases.py   # conformance case changes (setup: conformance/README.md)
+swift test                                         # apple/ changes (macOS)
+```
+
+If a check cannot run in your environment (no Xcode, no Android SDK, no Windows), say so in your report. Never write that it passed.
+
+## Working on issues
+
+For issue/PR work, follow [docs/agent-workflows/issue-to-pr.md](docs/agent-workflows/issue-to-pr.md), and read [common-rules.md](docs/agent-workflows/common-rules.md) first.
+
+- The maintainer does the final merge. Bring the PR to a mergeable state and report
+- Everything posted to GitHub (comments, PRs, commits, branch names) is in English
+- Talk to the person running you in their language
+
+## When you get stuck
+
+These rules apply in every session, not only in the issue workflow.
+
+- If you repeat the same command, edit, or reasoning without new information (3 times for reasoning, 5 for actions), stop. Do not try a variation of the same thing
+- If your output was cut off, or the user tells you that you were looping, do not resume the previous line of thought
+- In both cases, output only the following and wait for the user's decision:
+  1. **Current state**: what you tried, in order, and the result of each
+  2. **Problem**: why you cannot proceed, with the evidence (logs, errors) and any hypothesis about the cause
+  3. **Options**: possible next steps, with the risk or cost of each, and which one you recommend
+- Keep this summary short. Do not start new work in the same message
