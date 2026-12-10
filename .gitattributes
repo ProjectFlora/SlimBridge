@@ -12,3 +12,7 @@ apple/Sources/SlimBridge/Resources/slimbridge.js text eol=lf
 android/shim/slimbridge.js text eol=lf
 windows/shim/slimbridge.js text eol=lf
 linux/shim/slimbridge.js text eol=lf
+
+# The generated conformance cases: always LF, so that they match a fresh
+# build on every OS (conformance/reference/build-cases.ts --check)
+conformance/runner/cases.js text eol=lf
