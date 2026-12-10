@@ -555,8 +555,10 @@ repository stores no npm token. This needs:
 The workflow chooses the dist-tag from the version: a version with a
 pre-release part, such as `0.2.0-beta.1`, is published under the `next`
 dist-tag, and a stable version is published under the default `latest`
-dist-tag. npm 11 rejects publishing a prerelease version without an
-explicit `--tag`, so the workflow passes `--tag next` for prereleases.
+dist-tag. Versions with build metadata (such as `0.2.0+build.123`) are
+treated as stable releases. npm 11 rejects publishing a prerelease version
+without an explicit `--tag`, so the workflow passes `--tag next` for
+prereleases.
 
 The package's publishing access is set to "Require two-factor
 authentication and disallow tokens", so the workflow is the only way to
