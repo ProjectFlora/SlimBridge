@@ -44,6 +44,16 @@ use `.upToNextMinor(from: "0.2.0")` to stay on 0.2.x.
 The page's bridge comes with the package: the adapter injects the
 [JS shim](#js-shim), so the page needs no npm package.
 
+### Supported Xcode versions
+
+Xcode 26 or later (today, Xcode 26 and Xcode 27). These are the versions that
+App Store Connect accepts: since April 28, 2026, apps uploaded to it must be
+built with Xcode 26 or later
+([SDK minimum requirements](https://developer.apple.com/news/upcoming-requirements/?id=04282026a)),
+so an app that embeds this package cannot ship from an older Xcode. CI builds
+and tests the package on both the latest and the minimum Xcode. When Apple
+raises that requirement, the minimum here rises with it.
+
 ## Protocol versions
 
 This package supports SlimBridge protocol version **1** (`Bridge.protocolVersions`
@@ -353,7 +363,8 @@ xcodebuild build -scheme SlimBridge -destination 'generic/platform=iOS' CODE_SIG
 ```
 
 `swift test` runs the unit tests and a WKWebView-backed integration test
-(macOS only). CI runs all three commands on macOS.
+(macOS only). CI runs all three commands on macOS, once with Xcode 27 and
+once with Xcode 26 (see [Supported Xcode versions](#supported-xcode-versions)).
 
 ## JS shim
 

@@ -16,7 +16,7 @@ current sources.
 
 ## Run it
 
-Requirements: Xcode 16 or later, iOS 18 or macOS 15.
+Requirements: Xcode 26 or later, iOS 18 or macOS 15.
 
 1. Open `examples/apple/ExampleApp.xcodeproj` in Xcode.
 2. Pick the `ExampleApp-macOS` scheme and "My Mac", or the `ExampleApp-iOS`
