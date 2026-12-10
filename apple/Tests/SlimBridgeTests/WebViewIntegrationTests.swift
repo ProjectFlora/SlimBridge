@@ -932,10 +932,81 @@ final class WebViewIntegrationTests: XCTestCase {
     }
 
     /// A log of the diagnostics the bridge reports, so that a test can assert
-    /// that a message from a web view other than the served one was refused.
+    /// which message path refused a message from a web view other than the
+    /// served one.
     @MainActor
     private final class DiagnosticLog {
-        var kinds: [Diagnostic.Kind] = []
+        var entries: [Diagnostic] = []
+
+        /// The `unexpectedWebView` refusals of page-start messages
+        /// (`pageStart: true`) or of messages to the `slimbridge` handler
+        /// (`pageStart: false`).
+        func refusals(pageStart: Bool) -> Int {
+            entries.filter { $0.kind == .unexpectedWebView && $0.message.contains("page-start") == pageStart }.count
+        }
+    }
+
+    /// Waits until `condition` holds, or fails and returns `false`. It sleeps
+    /// between checks, so that the run loop can deliver messages and release
+    /// objects in the meantime.
+    @MainActor
+    private func waitUntil(_ description: String, _ condition: () -> Bool) async throws -> Bool {
+        let clock = ContinuousClock()
+        let limit = clock.now.advanced(by: .seconds(5))
+        while !condition() {
+            guard clock.now < limit else {
+                XCTFail("Timed out waiting until \(description)")
+                return false
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return true
+    }
+
+    /// Loads `view`, a web view created from the bridge's configuration that
+    /// the bridge does not serve, and checks that each message path refuses
+    /// its messages with its own `unexpectedWebView` diagnostic.
+    @MainActor
+    private func assertRefused(_ view: WKWebView, log: DiagnosticLog) async throws {
+        let start = log.entries.count
+        try await load(view)
+
+        // The page start and the page bridge's hello are both refused, each by
+        // its own path. Waiting for both keeps them out of the counts below.
+        guard try await waitUntil("the page start and the hello are refused", {
+            log.refusals(pageStart: true) >= 1 && log.refusals(pageStart: false) >= 1
+        }) else { return }
+        XCTAssertEqual(log.entries[start...].map(\.kind), Array(repeating: .unexpectedWebView, count: log.entries.count - start))
+        let state = try await evaluate("return SlimBridge.bridge.state;", in: view)
+        XCTAssertEqual(state, "connecting")
+
+        // A controlled page start is refused by the page-start path alone.
+        let pageStarts = log.refusals(pageStart: true)
+        let messages = log.refusals(pageStart: false)
+        _ = try await evaluate("""
+            window.webkit.messageHandlers.\(Shim.pageStartName).postMessage({ kind: 'start', page: 'controlled' });
+            return 'posted';
+            """, in: view)
+        guard try await waitUntil("the controlled page start is refused", {
+            log.refusals(pageStart: true) == pageStarts + 1
+        }) else { return }
+        XCTAssertEqual(log.refusals(pageStart: false), messages)
+
+        // A raw request gets no reply, and the `slimbridge` path reports its
+        // own refusal before the reply is returned.
+        let refused = try await evaluate("""
+            try {
+                const result = await window.webkit.messageHandlers.slimbridge.postMessage(
+                    JSON.stringify({ id: 'js-raw-1', method: 'math.add', params: { a: 2, b: 2 } }));
+                return JSON.stringify({ reply: result ?? null });
+            } catch (e) {
+                return JSON.stringify({ rejected: String(e) });
+            }
+            """, in: view)
+        XCTAssertEqual(refused, #"{"reply":null}"#)
+        XCTAssertEqual(log.refusals(pageStart: false), messages + 1)
+        XCTAssertEqual(log.refusals(pageStart: true), pageStarts + 1)
+        XCTAssertEqual(log.entries[start...].map(\.kind), Array(repeating: .unexpectedWebView, count: log.entries.count - start))
     }
 
     @MainActor
@@ -946,7 +1017,7 @@ final class WebViewIntegrationTests: XCTestCase {
         // to the diagnostics hook (issue #85).
         let log = DiagnosticLog()
         let bridge = try makeBridge(options: .init(onDiagnostic: { [log] diagnostic in
-            log.kinds.append(diagnostic.kind)
+            log.entries.append(diagnostic)
         }))
         let configuration = WKWebViewConfiguration()
         bridge.attach(to: configuration)
@@ -956,40 +1027,37 @@ final class WebViewIntegrationTests: XCTestCase {
         let added = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: first)
         XCTAssertEqual(added, ["result": 3])
 
-        // A second web view from the same configuration: its page-start and
-        // shim messages are refused, and it never connects.
         let second = WKWebView(frame: .zero, configuration: configuration)
-        try await load(second)
-
-        // Wait until the second web view's page has posted its messages, so the
-        // refusal is observed instead of racing the load.
-        let clock = ContinuousClock()
-        let limit = clock.now.advanced(by: .seconds(5))
-        while log.kinds.isEmpty {
-            guard clock.now < limit else {
-                return XCTFail("No diagnostic was reported for the second web view")
-            }
-            await Task.yield()
-        }
-
-        // The second web view's page cannot tell the bridge: its request gets no
-        // reply, and its bridge never connects.
-        let state = try await evaluate("return SlimBridge.bridge.state;", in: second)
-        XCTAssertEqual(state, "connecting")
-        let refused = try await evaluate("""
-            try {
-                const result = await window.webkit.messageHandlers.slimbridge.postMessage(
-                    JSON.stringify({ id: 'js-raw-1', method: 'math.add', params: { a: 2, b: 2 } }));
-                return JSON.stringify({ reply: result ?? null });
-            } catch (e) {
-                return JSON.stringify({ rejected: String(e) });
-            }
-            """, in: second)
-        XCTAssertEqual(refused, #"{"reply":null}"#)
+        try await assertRefused(second, log: log)
 
         // The served web view's handshake is untouched: its calls still work.
         let stillAdded = try await callFromPage("math.add", "{ a: 2, b: 2 }", in: first)
         XCTAssertEqual(stillAdded, ["result": 4])
+    }
+
+    @MainActor
+    func testAWebViewSharingTheConfigurationIsRefusedAfterTheServedOneIsReleased() async throws {
+        // The bridge holds the served web view weakly. Once it is released, a
+        // surviving web view that shares its configuration must still be
+        // refused instead of being adopted in its place.
+        let log = DiagnosticLog()
+        let bridge = try makeBridge(options: .init(onDiagnostic: { [log] diagnostic in
+            log.entries.append(diagnostic)
+        }))
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        weak var released: WKWebView?
+        do {
+            let first = WKWebView(frame: .zero, configuration: configuration)
+            released = first
+            try await load(first)
+            try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: first)
+        }
+        guard try await waitUntil("the served web view is released", { released == nil }) else { return }
+
+        let second = WKWebView(frame: .zero, configuration: configuration)
+        try await assertRefused(second, log: log)
+        withExtendedLifetime(bridge) {}
     }
 }
 #endif

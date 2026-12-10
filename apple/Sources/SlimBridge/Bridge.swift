@@ -28,8 +28,9 @@ import WebKit
 /// answers the page's requests. A message from a web view other than the one
 /// the bridge serves — a second web view created from the same configuration,
 /// such as a popup — is dropped and reported to
-/// ``Options/onDiagnostic``, without touching the served web view's state:
-/// give each web view its own configuration and its own bridge. ``detach()``
+/// ``Options/onDiagnostic``, without touching the served web view's state,
+/// also after the served web view is released: give each web view its own
+/// configuration and its own bridge. ``detach()``
 /// ends that: it removes the bridge's script message handlers, and a detached
 /// bridge cannot be re-attached.
 ///
@@ -83,7 +84,12 @@ public final class Bridge {
     private let options: Options
     private var isAttached = false
     private var isDetached = false
+    /// The web view the bridge serves, and the target of its deliveries.
     private weak var webView: WKWebView?
+    /// Whether the bridge serves a web view already. It stays `true` after
+    /// that web view is released, so that the weak `webView` turning `nil`
+    /// never lets another web view take its place.
+    private var isBound = false
     private weak var controller: WKUserContentController?
 
     /// Creates a bridge. Attach it to a configuration or a web view with
@@ -356,6 +362,7 @@ public final class Bridge {
     /// - Precondition: the bridge is not attached yet.
     public func attach(to webView: WKWebView) {
         self.webView = webView
+        isBound = true
         install(into: webView.configuration.userContentController)
         // The core starts with a new page's state, so the loaded page only
         // needs the shim and the ready signal. Resetting here instead could
@@ -479,20 +486,33 @@ public final class Bridge {
 
     // MARK: - Messages
 
+    /// Decides whether a message from `view` may be handled. The first web
+    /// view that posts a message is adopted, unless attaching to a web view
+    /// named one already. After that, only that web view is accepted, also
+    /// once it is released, so that a surviving web view that shares its
+    /// configuration never takes its place. A message without a web view is
+    /// accepted, as before.
+    private func adopt(_ view: WKWebView?) -> Bool {
+        guard let view else { return true }
+        guard isBound else {
+            webView = view
+            isBound = true
+            return true
+        }
+        return view === webView
+    }
+
     /// Handles a message the page posted to the `slimbridge` handler, and
     /// returns the reply for it, if any.
     fileprivate func receive(_ message: WKScriptMessage) async -> String? {
         guard !isDetached else { return nil }
-        if let view = message.webView {
-            // A message from a web view other than the one the bridge serves is
-            // refused, without touching the served web view's state: a second
-            // web view created from the same configuration (such as a popup)
-            // must not take over the handshake state and the delivery target.
-            if let known = webView, view !== known {
-                core.report(.unexpectedWebView, "Dropped a message from a web view other than the one the bridge serves")
-                return nil
-            }
-            webView = view
+        // A message from a web view other than the one the bridge serves is
+        // refused, without touching the served web view's state: a second web
+        // view created from the same configuration (such as a popup) must not
+        // take over the handshake state and the delivery target.
+        guard adopt(message.webView) else {
+            core.report(.unexpectedWebView, "Dropped a message from a web view other than the one the bridge serves")
+            return nil
         }
         let frame = message.frameInfo
         let origin = frame.securityOrigin
@@ -523,16 +543,13 @@ public final class Bridge {
             core.report(.notMainFrame, "Ignored a page-start message from a frame other than the main frame")
             return
         }
-        if let view = message.webView {
-            // A page-start message from a web view other than the one the
-            // bridge serves is refused, without touching the served web view's
-            // state: a second web view created from the same configuration
-            // (such as a popup) must not reset the handshake state.
-            if let known = webView, view !== known {
-                core.report(.unexpectedWebView, "Ignored a page-start message from a web view other than the one the bridge serves")
-                return
-            }
-            webView = view
+        // A page-start message from a web view other than the one the bridge
+        // serves is refused, without touching the served web view's state: a
+        // second web view created from the same configuration (such as a
+        // popup) must not reset the handshake state.
+        guard adopt(message.webView) else {
+            core.report(.unexpectedWebView, "Ignored a page-start message from a web view other than the one the bridge serves")
+            return
         }
         guard let body = message.body as? [String: Any],
               let kind = (body["kind"] as? String).flatMap(Shim.PageMessageKind.init(rawValue:)),

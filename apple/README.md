@@ -117,8 +117,9 @@ WebKit.
   is attached once. A message from a web view other than the one the bridge
   serves — a second web view created from the same configuration, such as a
   popup — is dropped and reported to `onDiagnostic`, without touching the
-  served web view's state: give each web view its own
-  `WKWebViewConfiguration` and its own bridge.
+  served web view's state. This holds also after the served web view is
+  released: the bridge never serves another web view. Give each web view its
+  own `WKWebViewConfiguration` and its own bridge.
   - `maxMessageSize`: the size limit in UTF-8 bytes, at least 1 MiB (the
     default). Use the same limit on the page's bridge.
   - `injectsShim`: `true` (the default) injects the JS shim into every page.
