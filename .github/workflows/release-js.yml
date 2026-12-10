@@ -126,8 +126,17 @@ jobs:
       # or dependency code: it uploads the tarball the build job produced.
       # The ./ prefix is required: npm reads a bare `tarball/name.tgz` as the
       # GitHub shorthand `owner/repo` and tries to clone it over SSH.
+      #
+      # npm 11 rejects publishing a prerelease version without an explicit
+      # --tag, so the dist-tag is chosen from the version: prereleases go to
+      # `next`, stable releases to the default `latest`.
       - name: Publish to npm
-        run: npm publish ./tarball/*.tgz
+        run: |
+          version="${GITHUB_REF#refs/tags/js-v}"
+          case "$version" in
+            *-*) npm publish --tag next ./tarball/*.tgz ;;
+            *) npm publish ./tarball/*.tgz ;;
+          esac
 
   github-release:
     name: Create the GitHub Release
