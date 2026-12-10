@@ -547,12 +547,12 @@ that are not written as MUST:
 | 11 | A method that is not registered: -32601 | `response/error-response`, `names/longest-name`, `names/reserved-module`, `response/js-callee-errors` (JS side) |
 | 11 | No kind and no `method`: dropped | `malformed/no-kind`, `event/invalid-event-dropped` |
 | 11 | A response that matches no outstanding request: dropped silently | `response/unmatched-response-dropped`, `timeout/js-call-timeout`, `timeout/native-call-timeout` |
-| 11 | An event before the handshake completes: dropped | `handshake/version-mismatch` |
+| 11 | An event before the handshake completes: dropped | `handshake/version-mismatch`, `handshake/event-before-handshake` (a raw hello then completes the handshake, and the event log holds only a later event) |
 | 11 | An event with no listener: dropped silently | `event/no-listener-dropped`, `names/reserved-module` |
 | 13.4 | Native side first, or attached late | `handshake/native-first`, `handshake/native-late`, `handshake/unavailable-then-attached` |
 | 13.5 | JS side states: `connected`, `unavailable`, `incompatible` | `handshake/native-late`, `handshake/native-missing`, `handshake/unavailable-then-attached`, `handshake/version-mismatch`. A hello result with a version the page did not offer, or a -32005 without `error.data.versions`: not testable (no raw send) |
-| 13.6 | Queued calls are sent after the handshake, in order; a queued call that times out is never sent | `handshake/native-late`, `handshake/timeout-while-queued`. The native side's queue: not testable, because the native test API cannot make the native side call the page before its handshake completes |
-| 13.7 | Receiving before the handshake completes | Native side: `handshake/version-mismatch` (-32004 for requests, `slimbridge.other` included, and dropped events). JS side: not testable (no raw send) |
+| 13.6 | Queued calls and events are sent after the handshake, in one first-in, first-out order; a queued call that times out is never sent | `handshake/native-late` (a call, an event, and a second call), `handshake/timeout-while-queued`. The native side's queue: not testable, because the native test API cannot make the native side call the page before its handshake completes |
+| 13.7 | Receiving before the handshake completes | Native side: `handshake/version-mismatch` (-32004 for requests, `slimbridge.other` included, and dropped events), `handshake/event-before-handshake` (the dropped event is not recorded). JS side: not testable (no raw send) |
 ## Running the suite
 
 The runner page is [`runner/index.html`](runner/index.html). It loads
@@ -583,7 +583,8 @@ npm run test:conformance   # the tests of the suite itself
 
 The tests check that every case passes against the reference, that a
 deliberately broken reference (`faults` in `native.ts`) fails exactly the
-matching cases, and the runner rules above, including both tests described
+cases that observe the fault (each case then runs on a page of its own, so
+that a stray message the fault leaves behind cannot fail a later case), and the runner rules above, including both tests described
 in [Native work left at the end of a case](#native-work-left-at-the-end-of-a-case).
 They run in the js CI job (`npm test`) and in the conformance job.
 

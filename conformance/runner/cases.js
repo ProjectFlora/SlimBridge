@@ -591,6 +591,194 @@ globalThis.__slimbridgeConformanceCases = [
     ]
   },
   {
+    "id": "handshake/event-before-handshake",
+    "title": "The native side drops an event received before its handshake completes",
+    "description": "The native side supports only version 2, so the page's hello fails and the native side's handshake stays incomplete. An event sent then is dropped, not recorded. A raw hello that offers version 2 then completes the native side's handshake, and its event log holds only the event sent after that.",
+    "spec": [
+      "§11",
+      "§13.7"
+    ],
+    "requires": [
+      "nativeEvents",
+      "nativeVersions"
+    ],
+    "setup": {
+      "page": "fresh",
+      "native": {
+        "versions": [
+          2
+        ],
+        "attach": "afterLoad"
+      },
+      "wire": {
+        "includeHandshake": true
+      }
+    },
+    "steps": [
+      {
+        "op": "expectState",
+        "state": "incompatible",
+        "withinMs": 5000
+      },
+      {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "id": {
+            "$capture": "lost"
+          },
+          "method": "slimbridge.hello",
+          "params": {
+            "versions": [
+              1
+            ]
+          }
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "id": {
+            "$capture": "second"
+          },
+          "method": "slimbridge.hello",
+          "params": {
+            "versions": [
+              1
+            ]
+          }
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toJs",
+        "message": {
+          "event": "slimbridge.ready"
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toJs",
+        "message": {
+          "id": {
+            "$ref": "second"
+          },
+          "error": {
+            "code": -32005,
+            "message": {
+              "$type": "string"
+            },
+            "data": {
+              "versions": [
+                2
+              ]
+            }
+          }
+        }
+      },
+      {
+        "op": "send",
+        "message": {
+          "event": "page.early"
+        },
+        "note": "Dropped: an event before the native side's handshake completes (§13.7)."
+      },
+      {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "event": "page.early"
+        }
+      },
+      {
+        "op": "expectNoWire",
+        "direction": "toJs",
+        "forMs": 300
+      },
+      {
+        "op": "send",
+        "message": {
+          "id": "raw-hello",
+          "method": "slimbridge.hello",
+          "params": {
+            "versions": [
+              2
+            ]
+          }
+        },
+        "note": "Completes the native side's handshake, so that its event log can be read. The bridge drops the result, which matches none of its requests."
+      },
+      {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "id": "raw-hello",
+          "method": "slimbridge.hello",
+          "params": {
+            "versions": [
+              2
+            ]
+          }
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toJs",
+        "message": {
+          "id": "raw-hello",
+          "result": {
+            "version": 2
+          }
+        }
+      },
+      {
+        "op": "send",
+        "message": {
+          "event": "page.late"
+        },
+        "note": "A positive control: recorded, because the handshake is now complete."
+      },
+      {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "event": "page.late"
+        }
+      },
+      {
+        "op": "send",
+        "message": {
+          "id": "raw-events",
+          "method": "conformance.events"
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "id": "raw-events",
+          "method": "conformance.events"
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toJs",
+        "message": {
+          "id": "raw-events",
+          "result": {
+            "events": [
+              {
+                "event": "page.late"
+              }
+            ]
+          }
+        },
+        "note": "page.early is not in the log: it was dropped, not recorded."
+      }
+    ]
+  },
+  {
     "id": "handshake/native-first",
     "title": "With the native side attached before the page loads, the page's first hello connects",
     "description": "The harness attaches the native side before loading the page. The case's bridge sends its hello, the native side answers it, and the bridge becomes connected; a call then works.",
@@ -648,7 +836,7 @@ globalThis.__slimbridgeConformanceCases = [
   {
     "id": "handshake/native-late",
     "title": "A native side attached after the page loads connects through slimbridge.ready",
-    "description": "The harness attaches the native side 200 ms after the page loads. The first hello is lost; the native side's slimbridge.ready makes the bridge send a second hello, the native side answers it with version 1, and the call queued while connecting is sent after that.",
+    "description": "The harness attaches the native side 200 ms after the page loads. The first hello is lost; the native side's slimbridge.ready makes the bridge send a second hello, the native side answers it with version 1, and the call, event, and call queued while connecting are sent after that, in the order they were made (§13.6: requests and events share one first-in, first-out queue).",
     "spec": [
       "§13.3",
       "§13.4",
@@ -681,6 +869,28 @@ globalThis.__slimbridgeConformanceCases = [
         "note": "Made while connecting: queued."
       },
       {
+        "op": "emit",
+        "event": "page.queued",
+        "data": {
+          "n": 2
+        },
+        "note": "Emitted while connecting: queued after the first call."
+      },
+      {
+        "op": "call",
+        "method": "conformance.echo",
+        "params": {
+          "queued": "last"
+        },
+        "as": "last",
+        "expect": {
+          "result": {
+            "queued": "last"
+          }
+        },
+        "note": "Made while connecting: queued after the event."
+      },
+      {
         "op": "expectState",
         "state": "connected",
         "withinMs": 5000
@@ -688,7 +898,8 @@ globalThis.__slimbridgeConformanceCases = [
       {
         "op": "await",
         "calls": [
-          "early"
+          "early",
+          "last"
         ]
       },
       {
@@ -737,6 +948,30 @@ globalThis.__slimbridgeConformanceCases = [
       },
       {
         "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "event": "page.queued",
+          "data": {
+            "n": 2
+          }
+        },
+        "note": "The queued event keeps its place between the two calls (§13.6)."
+      },
+      {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "id": {
+            "$capture": "queuedLast"
+          },
+          "method": "conformance.echo",
+          "params": {
+            "queued": "last"
+          }
+        }
+      },
+      {
+        "op": "expectWire",
         "direction": "toJs",
         "message": {
           "event": "slimbridge.ready"
@@ -763,6 +998,18 @@ globalThis.__slimbridgeConformanceCases = [
           },
           "result": {
             "queued": true
+          }
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toJs",
+        "message": {
+          "id": {
+            "$ref": "queuedLast"
+          },
+          "result": {
+            "queued": "last"
           }
         }
       }

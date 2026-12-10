@@ -2,18 +2,23 @@
   "$schema": "../../schema/case.schema.json",
   "id": "handshake/native-late",
   "title": "A native side attached after the page loads connects through slimbridge.ready",
-  "description": "The harness attaches the native side 200 ms after the page loads. The first hello is lost; the native side's slimbridge.ready makes the bridge send a second hello, the native side answers it with version 1, and the call queued while connecting is sent after that.",
+  "description": "The harness attaches the native side 200 ms after the page loads. The first hello is lost; the native side's slimbridge.ready makes the bridge send a second hello, the native side answers it with version 1, and the call, event, and call queued while connecting are sent after that, in the order they were made (§13.6: requests and events share one first-in, first-out queue).",
   "spec": ["§13.3", "§13.4", "§13.5", "§13.6"],
   "setup": { "page": "fresh", "native": { "attach": "afterLoad", "attachDelayMs": 200 }, "wire": { "includeHandshake": true } },
   "steps": [
     { "op": "call", "method": "conformance.echo", "params": { "queued": true }, "as": "early", "expect": { "result": { "queued": true } }, "note": "Made while connecting: queued." },
+    { "op": "emit", "event": "page.queued", "data": { "n": 2 }, "note": "Emitted while connecting: queued after the first call." },
+    { "op": "call", "method": "conformance.echo", "params": { "queued": "last" }, "as": "last", "expect": { "result": { "queued": "last" } }, "note": "Made while connecting: queued after the event." },
     { "op": "expectState", "state": "connected", "withinMs": 5000 },
-    { "op": "await", "calls": ["early"] },
+    { "op": "await", "calls": ["early", "last"] },
     { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "lost" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
     { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "second" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
     { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "queued" }, "method": "conformance.echo", "params": { "queued": true } }, "note": "The queued call is sent only after the hello result (§13.6)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "event": "page.queued", "data": { "n": 2 } }, "note": "The queued event keeps its place between the two calls (§13.6)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "queuedLast" }, "method": "conformance.echo", "params": { "queued": "last" } } },
     { "op": "expectWire", "direction": "toJs", "message": { "event": "slimbridge.ready" } },
     { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "second" }, "result": { "version": 1 } } },
-    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "queued" }, "result": { "queued": true } } }
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "queued" }, "result": { "queued": true } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "queuedLast" }, "result": { "queued": "last" } } }
   ]
 }
