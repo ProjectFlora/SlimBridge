@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "platform": "node-reference",
+  "implementation": {
+    "name": "SlimBridge Node reference native side"
+  },
+  "protocolVersions": [
+    1
+  ],
+  "capabilities": [
+    "nativeEvents",
+    "nativeVersions"
+  ],
+  "startedAt": "2026-12-10T00:15:57Z",
+  "results": [
+    {
+      "id": "event/js-to-native",
+      "status": "pass",
+      "durationMs": 201
+    },
+    {
+      "id": "event/native-to-js",
+      "status": "pass",
+      "durationMs": 2
+    },
+    {
+      "id": "request/js-to-native-echo",
+      "status": "pass",
+      "durationMs": 0
+    },
+    {
+      "id": "request/native-to-js-call",
+      "status": "pass",
+      "durationMs": 2
+    },
+    {
+      "id": "response/error-response",
+      "status": "pass",
+      "durationMs": 1
+    }
+  ]
+}
