@@ -230,6 +230,17 @@ describe('call', () => {
     assert.equal((error as BridgeError).code, ErrorCode.MessageTooLarge);
     assert.deepEqual(transport.sent, []);
   });
+
+  test('rejects a too-deep request locally with -32003 and sends nothing', async () => {
+    const { bridge, transport } = setup();
+    // 600 levels of arrays, over the 512-level limit.
+    let nested: unknown = 1;
+    for (let i = 0; i < 600; i++) nested = [nested];
+    const error = await rejection(bridge.call('a.b', { x: nested }));
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error.code, ErrorCode.MessageTooLarge);
+    assert.deepEqual(transport.sent, []);
+  });
 });
 
 describe('call (timeout and cancellation)', () => {
@@ -828,6 +839,19 @@ describe('emit (events to the native side)', () => {
     assert.deepEqual(kinds(diagnostics), ['messageTooLarge']);
   });
 
+  test('throws a BridgeError for a too-deep event and reports it', () => {
+    const { bridge, transport, diagnostics } = setup();
+    // 600 levels of arrays, over the 512-level limit.
+    let data: unknown = 1;
+    for (let i = 0; i < 600; i++) data = [data];
+    assert.throws(
+      () => bridge.emit('page.dump', data),
+      (error: unknown) => error instanceof BridgeError && error.code === ErrorCode.MessageTooLarge,
+    );
+    assert.deepEqual(transport.sent, []);
+    assert.deepEqual(kinds(diagnostics), ['tooDeep']);
+  });
+
   test('throws a TypeError for invalid names and data that is not JSON', () => {
     const { bridge, transport } = setup();
     assert.throws(() => bridge.emit('loaded'), TypeError);
@@ -966,6 +990,20 @@ describe('handle (calls from the native side)', () => {
     const error = transport.lastSent()['error'] as Record<string, unknown>;
     assert.equal(error['code'], ErrorCode.MessageTooLarge);
     assert.ok(!('data' in error));
+  });
+
+  test('replaces a too-deep result with -32003', async () => {
+    const { bridge, transport } = setup();
+    // 600 levels of arrays, over the 512-level limit.
+    let result: unknown = 1;
+    for (let i = 0; i < 600; i++) result = [result];
+    bridge.handle('a.big', () => result);
+    transport.deliverJson({ id: 'native-1', method: 'a.big' });
+    await flush();
+    const response = transport.lastSent();
+    assert.equal(response['id'], 'native-1');
+    assert.equal((response['error'] as { code: number }).code, ErrorCode.MessageTooLarge);
+    assert.ok(!('result' in response));
   });
 
   test('answers -32601 for a method that is not registered, including reserved ones', async () => {
@@ -1139,6 +1177,17 @@ describe('malformed and unexpected messages (spec §11)', () => {
     transport.deliverJson({ event: 'a.b', data: 'x'.repeat(DEFAULT_MAX_MESSAGE_SIZE) });
     assert.deepEqual(kinds(diagnostics), ['messageTooLarge']);
     assert.equal(diagnostics[0]?.code, ErrorCode.MessageTooLarge);
+  });
+
+  test('drops a message nested too deep without parsing it, and reports it, not as a parse error', () => {
+    const { bridge, transport, diagnostics } = setup();
+    bridge.on('a.b', () => assert.fail('must not be delivered'));
+    // 600 levels of arrays, over the 512-level limit.
+    let data: unknown = 1;
+    for (let i = 0; i < 600; i++) data = [data];
+    transport.deliverJson({ event: 'a.b', data });
+    assert.deepEqual(kinds(diagnostics), ['tooDeep']);
+    assert.ok(!('code' in diagnostics[0]!));
   });
 
   test('accepts larger messages when the limit is raised', () => {

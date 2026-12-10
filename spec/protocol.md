@@ -269,7 +269,7 @@ familiar; the codes from -32099 to -32000 are SlimBridge-specific.
 | -32000 | Origin not allowed | The origin of the web content is not allowed to use this method's module | The native side, as callee |
 | -32001 | Timeout | No response arrived within the caller's timeout | The caller, locally; never sent ([Call timeout and cancellation](#93-call-timeout-and-cancellation)) |
 | -32002 | Cancelled | The caller cancelled the request, for example with an `AbortSignal` | The caller, locally; never sent ([Call timeout and cancellation](#93-call-timeout-and-cancellation)) |
-| -32003 | Message too large | A message exceeded the size limit | The caller, locally, for a request; the callee, in a response, for a result |
+| -32003 | Message too large | A message exceeded the size limit or the depth limit | The caller, locally, for a request; the callee, in a response, for a result |
 | -32004 | Not connected | The handshake has not completed, or it ended without a native side | The caller, locally, for a call it cannot send ([Before the handshake completes](#136-sending-before-the-handshake-completes)); the callee, in a response, for a request received before its handshake completed ([Receiving before the handshake completes](#137-receiving-before-the-handshake-completes)) |
 | -32005 | Unsupported protocol version | The two sides have no protocol version in common, or a later hello in a page does not offer the version already fixed for it | The native side, in its response to `slimbridge.hello`; the JS side, locally, for calls it cannot send because of that ([JS side states](#135-js-side-states)) |
 
@@ -286,7 +286,8 @@ familiar; the codes from -32099 to -32000 are SlimBridge-specific.
   (Timeout, Cancelled, Message too large for an outgoing request, Not
   connected, and Unsupported protocol version for a call it cannot send) to its
   caller with the same error object, so the application handles local and
-  remote failures the same way.
+  remote failures the same way. A message over the depth limit is rejected
+  locally the same way as one over the size limit.
 
 Examples of reserved codes in error responses:
 
@@ -359,15 +360,19 @@ Examples of reserved codes in error responses:
 
 ### 10.1 Sending
 
-Senders MUST check the size before sending, because the receiver cannot
-answer a message it does not parse.
+Senders MUST check the size and the depth before sending, because the receiver
+cannot answer a message it does not parse.
 
-| Oversized message | What the sender does |
+| Message over the limit | What the sender does |
 |---|---|
 | Request | Do not send it. Reject the call locally with -32003 (Message too large) |
 | Success response | Do not send it. Send an error response with the same `id` and -32003 instead |
 | Error response | Do not send it. Send an error response with the same `id`, code -32003, and no `data` instead |
 | Event | Do not send it. Report it to the diagnostics hook, and, if the API that emits events can return an error, return -32003 there |
+
+The same rules apply to a message over the depth limit: the sender does not
+send it, and rejects the call locally with -32003, or, for an event, reports it
+to the diagnostics hook and returns -32003 there.
 
 An error response sent in place of an oversized result:
 
@@ -377,10 +382,11 @@ An error response sent in place of an oversized result:
 
 ### 10.2 Receiving
 
-- A receiver that gets a message above its limit MUST drop it without parsing
-  it, and report it to the diagnostics hook. It does not answer, because it
-  cannot read the `id` without parsing; a caller whose request is dropped
-  this way sees a timeout (-32001).
+- A receiver that gets a message above its size limit, or nested deeper than
+  its depth limit, MUST drop it without parsing it, and report it to the
+  diagnostics hook. It does not answer, because it cannot read the `id`
+  without parsing; a caller whose request is dropped this way sees a timeout
+  (-32001).
 
 ## 11. Malformed and unexpected messages
 
@@ -393,7 +399,8 @@ receiver can handle (a request for a registered method, a response that
 matches an outstanding request, or an event with a listener). It continues
 through normal processing: the request is dispatched to its handler, the
 response settles its request, and the event is delivered to its listeners.
-The size limit ([Size limits](#10-size-limits)) applies before this table.
+The size limit and the depth limit ([Size limits](#10-size-limits)) apply
+before this table.
 Handshake messages count as a registered method or an event with a listener
 on the side that handles them ([Handshake messages](#133-handshake-messages)).
 On the native side, a request that reaches the Method not found row is first

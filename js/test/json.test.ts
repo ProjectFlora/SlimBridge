@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { exceedsUtf8Limit, findDuplicateMemberName, parseMessageText, utf8ByteLength } from '../src/json.ts';
+import { countNestingDepth, exceedsUtf8Limit, findDuplicateMemberName, parseMessageText, utf8ByteLength } from '../src/json.ts';
 
 describe('utf8ByteLength', () => {
   test('matches TextEncoder for ASCII, multi-byte, and astral characters', () => {
@@ -25,6 +25,35 @@ describe('exceedsUtf8Limit', () => {
     assert.equal(exceedsUtf8Limit('€€', 5), true); // 6 bytes, 2 code units
     assert.equal(exceedsUtf8Limit('😀', 4), false); // 4 bytes, 2 code units
     assert.equal(exceedsUtf8Limit('😀', 3), true);
+  });
+});
+
+describe('countNestingDepth', () => {
+  test('counts the deepest nesting of arrays and objects', () => {
+    assert.equal(countNestingDepth('[]'), 1);
+    assert.equal(countNestingDepth('{}'), 1);
+    assert.equal(countNestingDepth('[[]]'), 2);
+    assert.equal(countNestingDepth('{"a":{"b":[]}}'), 3);
+    assert.equal(countNestingDepth('[[[[]]]]'), 4);
+    assert.equal(countNestingDepth('"a"'), 0);
+    assert.equal(countNestingDepth('1'), 0);
+  });
+
+  test('does not count braces and brackets inside a string', () => {
+    assert.equal(countNestingDepth('"{"'), 0);
+    assert.equal(countNestingDepth('{"a":"[["}'), 1);
+    assert.equal(countNestingDepth('{"a":"\\""}'), 1);
+  });
+
+  test('does not count an escaped quote as the end of a string', () => {
+    assert.equal(countNestingDepth('{"a":"[\\"]"}'), 1);
+    assert.equal(countNestingDepth('{"a":"\\\\"}'), 1);
+  });
+
+  test('does not overflow the stack on deeply nested input', () => {
+    const depth = 200_000;
+    const text = `${'[{"a":'.repeat(depth)}1${'}]'.repeat(depth)}`;
+    assert.equal(countNestingDepth(text), 2 * depth);
   });
 });
 
