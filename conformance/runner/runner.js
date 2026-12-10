@@ -387,7 +387,15 @@
       outstanding: function () {
         var answered = Object.create(null);
         all.toJs.forEach(function (entry) {
-          if (entry.json && isResponse(entry.value) && typeof entry.value.id === 'string') answered[entry.value.id] = true;
+          if (entry.json && isResponse(entry.value) && typeof entry.value.id === 'string') {
+            var value = entry.value;
+            // Validate response shape: must have either result or error, not both
+            var hasResult = hasOwn(value, 'result');
+            var hasError = hasOwn(value, 'error');
+            if (hasResult !== hasError) {
+              answered[value.id] = true;
+            }
+          }
         });
         var ids = [];
         all.toNative.forEach(function (entry) {
