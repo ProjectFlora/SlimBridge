@@ -1,0 +1,21 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "timeout/native-id-not-reused-after-timeout",
+  "title": "The native side does not reuse the id of a call that timed out",
+  "description": "The page registers page.slow (answers after 1000 ms) and page.slower (answers after 1500 ms). The native side calls page.slow with a 200 ms timeout, then calls page.slower while the page's answer to page.slow is still due. That late answer arrives while page.slower is outstanding; it must not settle the page.slower call, which ends with its own result. A caller that reused the timed-out id would settle it with the page.slow result.",
+  "spec": ["§7", "§9.3", "§12"],
+  "steps": [
+    { "op": "handle", "method": "page.slow", "reply": { "result": "first" }, "delayMs": 1000 },
+    { "op": "handle", "method": "page.slower", "reply": { "result": "second" }, "delayMs": 1500 },
+    { "op": "call", "method": "conformance.callJs", "params": { "method": "page.slow", "timeoutMs": 200 }, "expect": { "result": { "error": { "code": -32001, "message": { "$type": "string" } } } }, "note": "The native call to page.slow times out locally after 200 ms." },
+    { "op": "call", "method": "conformance.callJs", "params": { "method": "page.slower" }, "expect": { "result": { "result": "second" } }, "note": "The page's answer to page.slow arrives while this call is outstanding (§7)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "outerSlow" }, "method": "conformance.callJs", "params": { "method": "page.slow", "timeoutMs": 200 } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$capture": "innerSlow" }, "method": "page.slow" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "outerSlow" }, "result": { "error": { "code": -32001, "message": { "$type": "string" } } } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "outerSlower" }, "method": "conformance.callJs", "params": { "method": "page.slower" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$capture": "innerSlower" }, "method": "page.slower" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$ref": "innerSlow" }, "result": "first" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$ref": "innerSlower" }, "result": "second" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "outerSlower" }, "result": { "result": "second" } } }
+  ]
+}

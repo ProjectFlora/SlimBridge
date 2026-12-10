@@ -5938,6 +5938,95 @@ globalThis.__slimbridgeConformanceCases = [
     ]
   },
   {
+    "id": "timeout/js-id-not-reused-after-timeout",
+    "title": "The page does not reuse the id of a call that timed out",
+    "description": "The page calls conformance.slowReply (1000 ms) with a 200 ms timeout, then calls conformance.slowReply (1500 ms) again while the first response is still due. The late response to the first call arrives while the second is outstanding; it must not settle the second call, which ends with its own result. A caller that reused the timed-out id would settle the second call with the first result.",
+    "spec": [
+      "§7",
+      "§9.3"
+    ],
+    "steps": [
+      {
+        "op": "call",
+        "method": "conformance.slowReply",
+        "params": {
+          "delayMs": 1000,
+          "result": "first"
+        },
+        "timeoutMs": 200,
+        "expect": {
+          "error": {
+            "code": -32001,
+            "message": {
+              "$type": "string"
+            }
+          }
+        },
+        "note": "The first call times out locally after 200 ms."
+      },
+      {
+        "op": "call",
+        "method": "conformance.slowReply",
+        "params": {
+          "delayMs": 1500,
+          "result": "second"
+        },
+        "expect": {
+          "result": "second"
+        },
+        "note": "The response to the first call arrives while this call is outstanding (§7)."
+      },
+      {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "id": {
+            "$capture": "first"
+          },
+          "method": "conformance.slowReply",
+          "params": {
+            "delayMs": 1000,
+            "result": "first"
+          }
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "id": {
+            "$capture": "second"
+          },
+          "method": "conformance.slowReply",
+          "params": {
+            "delayMs": 1500,
+            "result": "second"
+          }
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toJs",
+        "message": {
+          "id": {
+            "$ref": "first"
+          },
+          "result": "first"
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toJs",
+        "message": {
+          "id": {
+            "$ref": "second"
+          },
+          "result": "second"
+        }
+      }
+    ]
+  },
+  {
     "id": "timeout/native-call-timeout",
     "title": "A call from the native side that times out fails with -32001, and the page's late response is dropped",
     "description": "The native side calls page.slow, which answers after 1000 ms, with a 200 ms timeout. The native call fails locally with -32001, which conformance.callJs returns; the page's later response gets no answer.",
@@ -6032,6 +6121,162 @@ globalThis.__slimbridgeConformanceCases = [
         "direction": "toJs",
         "forMs": 300,
         "note": "The native side drops the late response silently."
+      }
+    ]
+  },
+  {
+    "id": "timeout/native-id-not-reused-after-timeout",
+    "title": "The native side does not reuse the id of a call that timed out",
+    "description": "The page registers page.slow (answers after 1000 ms) and page.slower (answers after 1500 ms). The native side calls page.slow with a 200 ms timeout, then calls page.slower while the page's answer to page.slow is still due. That late answer arrives while page.slower is outstanding; it must not settle the page.slower call, which ends with its own result. A caller that reused the timed-out id would settle it with the page.slow result.",
+    "spec": [
+      "§7",
+      "§9.3",
+      "§12"
+    ],
+    "steps": [
+      {
+        "op": "handle",
+        "method": "page.slow",
+        "reply": {
+          "result": "first"
+        },
+        "delayMs": 1000
+      },
+      {
+        "op": "handle",
+        "method": "page.slower",
+        "reply": {
+          "result": "second"
+        },
+        "delayMs": 1500
+      },
+      {
+        "op": "call",
+        "method": "conformance.callJs",
+        "params": {
+          "method": "page.slow",
+          "timeoutMs": 200
+        },
+        "expect": {
+          "result": {
+            "error": {
+              "code": -32001,
+              "message": {
+                "$type": "string"
+              }
+            }
+          }
+        },
+        "note": "The native call to page.slow times out locally after 200 ms."
+      },
+      {
+        "op": "call",
+        "method": "conformance.callJs",
+        "params": {
+          "method": "page.slower"
+        },
+        "expect": {
+          "result": {
+            "result": "second"
+          }
+        },
+        "note": "The page's answer to page.slow arrives while this call is outstanding (§7)."
+      },
+      {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "id": {
+            "$capture": "outerSlow"
+          },
+          "method": "conformance.callJs",
+          "params": {
+            "method": "page.slow",
+            "timeoutMs": 200
+          }
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toJs",
+        "message": {
+          "id": {
+            "$capture": "innerSlow"
+          },
+          "method": "page.slow"
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toJs",
+        "message": {
+          "id": {
+            "$ref": "outerSlow"
+          },
+          "result": {
+            "error": {
+              "code": -32001,
+              "message": {
+                "$type": "string"
+              }
+            }
+          }
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "id": {
+            "$capture": "outerSlower"
+          },
+          "method": "conformance.callJs",
+          "params": {
+            "method": "page.slower"
+          }
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toJs",
+        "message": {
+          "id": {
+            "$capture": "innerSlower"
+          },
+          "method": "page.slower"
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "id": {
+            "$ref": "innerSlow"
+          },
+          "result": "first"
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "id": {
+            "$ref": "innerSlower"
+          },
+          "result": "second"
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toJs",
+        "message": {
+          "id": {
+            "$ref": "outerSlower"
+          },
+          "result": {
+            "result": "second"
+          }
+        }
       }
     ]
   }

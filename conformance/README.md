@@ -510,7 +510,7 @@ sent. Each case's `description` gives the padding length.
 | 5 | A method that returns nothing MUST answer `"result": null` | Native side: `response/result-values`, `event/native-to-js`. JS side: not expressible as a `handle` reply, which always gives a value |
 | 6 | Absent `data` and `"data": null` MUST be passed on as different | JS side: `event/native-to-js`. Native side: `event/js-to-native-null-payload` (needs `nativeEvents`) |
 | 6 | A receiver with no listener MUST drop an event silently | `event/no-listener-dropped` (both directions) |
-| 7 | A caller MUST NOT reuse an ID within the page | Not testable: matchers can show that two IDs are equal, not that they differ |
+| 7 | A caller MUST NOT reuse an ID within the page | Reuse of a timed-out ID while its late response is due: JS side `timeout/js-id-not-reused-after-timeout`, native side `timeout/native-id-not-reused-after-timeout` (the late response would settle the new call with the wrong result). Other reuse is not testable: matchers can show that two IDs are equal, not that they differ |
 | 7 | A callee MUST copy the `id` unchanged | `ids/id-copied-unchanged`, and `$ref` in every case (both directions in `request/native-to-js-call`) |
 | 8 | Applications MUST NOT register `slimbridge.*` names | Not testable: a rule for the application API, not the wire. Cases test the protocol, not argument checks |
 | 9.1 | Programs MUST NOT parse `message` | Not testable: a rule for applications. Cases follow it and check `message` only with `$type` |

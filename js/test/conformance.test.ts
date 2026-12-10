@@ -110,6 +110,7 @@ describe('conformance suite', () => {
       emitAfterResponse: ['event/native-to-js', 'event/no-listener-dropped'],
       eventsNotRecorded: ['event/js-to-native', 'event/js-to-native-null-payload', 'handshake/event-before-handshake'],
       callJsDropsParams: ['request/native-to-js-call', 'response/js-callee-errors'],
+      reusesTimedOutId: ['timeout/native-id-not-reused-after-timeout'],
     };
     for (const fault of FAULTS) {
       test(fault, async () => {
