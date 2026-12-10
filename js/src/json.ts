@@ -48,6 +48,44 @@ const CLOSE_OBJECT = 0x7d; // }
 const OPEN_ARRAY = 0x5b; // [
 const CLOSE_ARRAY = 0x5d; // ]
 
+/**
+ * The deepest nesting of arrays and objects this implementation accepts
+ * (spec §10): deeper input is dropped like an oversized message, and is never
+ * reported as a parse error. The spec requires every implementation to accept
+ * at least 512 levels, and forbids a limit below 512, so this is fixed at 512
+ * and not configurable, like the Apple adapter's `JSONParser.maxDepth`.
+ */
+export const MAX_DEPTH = 512;
+
+/**
+ * The deepest nesting of arrays and objects in `text`, in levels (spec §10).
+ *
+ * Braces and brackets inside a string never count, so the scan skips string
+ * contents. The count never builds a value tree, so deeply nested input
+ * cannot overflow the stack, and it never throws: an unterminated or malformed
+ * container simply has whatever depth its open containers reach.
+ */
+export function countNestingDepth(text: string): number {
+  let depth = 0;
+  let max = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text.charCodeAt(i);
+    if (inString) {
+      if (char === BACKSLASH) i++;
+      else if (char === QUOTE) inString = false;
+    } else if (char === QUOTE) {
+      inString = true;
+    } else if (char === OPEN_OBJECT || char === OPEN_ARRAY) {
+      depth++;
+      if (depth > max) max = depth;
+    } else if (char === CLOSE_OBJECT || char === CLOSE_ARRAY) {
+      depth--;
+    }
+  }
+  return max;
+}
+
 interface ObjectFrame {
   keys: Set<string>;
   expectingKey: boolean;

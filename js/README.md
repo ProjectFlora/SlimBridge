@@ -106,7 +106,7 @@ It rejects with:
 | Error | When |
 |---|---|
 | `BridgeError` with the response's `code`, `message`, and `data` | The native side answered with an error response |
-| `BridgeError` -32003 (Message too large) | The request is over the size limit. Nothing is sent |
+| `BridgeError` -32003 (Message too large) | The request is over the size limit or the depth limit. Nothing is sent |
 | `BridgeError` -32001 (Timeout) | No response arrived within the timeout (30 seconds by default) |
 | `BridgeError` -32002 (Cancelled) | The signal aborted, or the bridge was closed before the response arrived, or is closed |
 | `BridgeError` -32004 (Not connected) | The bridge is or becomes `unavailable`: no native side answered the handshake, or it refused it |
@@ -169,10 +169,11 @@ calls, and is sent once the bridge is `connected`. While the bridge is
 `unavailable` or `incompatible`, the event is dropped and reported as
 `eventDropped`, without throwing.
 
-It throws a `BridgeError` -32003 if the event is over the size limit (and
-reports `messageTooLarge`), a `BridgeError` -32002 if the bridge is closed, a
-`TypeError` for an invalid or reserved name or `data` that cannot be
-serialized as JSON, and the transport's error if `transport.send` throws.
+It throws a `BridgeError` -32003 if the event is over the size limit or the
+depth limit (and reports `messageTooLarge` or `tooDeep`), a `BridgeError`
+-32002 if the bridge is closed, a `TypeError` for an invalid or reserved name
+or `data` that cannot be serialized as JSON, and the transport's error if
+`transport.send` throws.
 
 ### `bridge.close(): void` and `bridge.closed`
 
@@ -322,6 +323,7 @@ are never sent to the other side (spec §1). Exceptions it throws are ignored.
 | `duplicateMember` | A received message has duplicate member names in some object (spec §2) |
 | `notAnObject` | A received message's top-level value is not an object |
 | `messageTooLarge` | A received message is over the size limit (dropped without parsing), or an emitted event is (`code` -32003) |
+| `tooDeep` | A received message, or an emitted event, nests deeper than the depth limit (dropped without parsing; no code, mirroring the Apple adapter's `.tooDeep` diagnostic) |
 | `requestWithoutId` | A received request has a missing or invalid `id`, so it cannot be answered |
 | `invalidMessage` | A received message matches no message kind |
 | `unknownResponse` | A received response matches no outstanding request, such as a late response to a call that timed out or was aborted |

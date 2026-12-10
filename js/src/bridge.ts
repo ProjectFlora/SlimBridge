@@ -6,7 +6,7 @@
 import { channelOf, nextRequestNumber } from './channels.ts';
 import { BridgeError, ErrorCode, toErrorObject, type ErrorObject } from './errors.ts';
 import { HELLO_METHOD, helloRequestText, isVersionList, parseHelloResult, READY_EVENT } from './handshake.ts';
-import { exceedsUtf8Limit, parseMessageText } from './json.ts';
+import { countNestingDepth, exceedsUtf8Limit, MAX_DEPTH, parseMessageText } from './json.ts';
 import { classifyMessage, isJsonObject, isReservedName, isValidName, type JsonObject } from './protocol.ts';
 import { PROTOCOL_VERSIONS } from './version.ts';
 
@@ -55,6 +55,8 @@ export type DiagnosticKind =
   | 'notAnObject'
   /** A received message, or an event the page tried to emit, is over the size limit. */
   | 'messageTooLarge'
+  /** A received message, or an event the page tried to emit, nests deeper than the depth limit (spec §10). */
+  | 'tooDeep'
   /** A received request has a missing or invalid `id`, so it cannot be answered. */
   | 'requestWithoutId'
   /** A received message matches no message kind. */
@@ -189,10 +191,10 @@ export interface Bridge {
    * once the bridge is `connected`; its timeout runs from when it was made.
    *
    * Rejects with a `BridgeError` for an error response, for a request over
-   * the size limit (-32003), when the call's timeout ends (-32001), when its
-   * `signal` aborts (-32002), when the bridge is closed (-32002), when the
-   * bridge is or becomes `unavailable` (-32004), and when it is or becomes
-   * `incompatible` (-32005).
+   * the size limit or the depth limit (-32003), when the call's timeout ends
+   * (-32001), when its `signal` aborts (-32002), when the bridge is closed
+   * (-32002), when the bridge is or becomes `unavailable` (-32004), and when
+   * it is or becomes `incompatible` (-32005).
    * Rejects with a `TypeError` for an invalid method name, `params` that are
    * not a JSON object, or a `signal` that is not an AbortSignal, with a
    * `RangeError` for a `timeout` outside 0 to 2147483647 milliseconds, and
@@ -239,9 +241,9 @@ export interface Bridge {
    * once the bridge is `connected`. While the bridge is `unavailable` or
    * `incompatible`, the event is dropped and reported as `eventDropped`.
    *
-   * Throws a `BridgeError` if the event is over the size limit (-32003) or the
-   * bridge is closed (-32002), and a `TypeError` for an invalid name or `data`
-   * that is not JSON.
+   * Throws a `BridgeError` if the event is over the size limit or the depth
+   * limit (-32003) or the bridge is closed (-32002), and a `TypeError` for an
+   * invalid name or `data` that is not JSON.
    */
   emit(event: string, data?: unknown): void;
 
@@ -489,10 +491,16 @@ export function createBridge(options: BridgeOptions): Bridge {
     return errorResponseText(id, { code: ErrorCode.InternalError, message: 'Internal error' });
   }
 
-  /** Builds the response to send, applying the size rules of spec §10.1. */
+  /** Builds the response to send, applying the size and depth rules of spec §10.1. */
   function responseText(id: string, outcome: { result: unknown } | { error: ErrorObject }): string {
     if ('error' in outcome) {
       const text = errorResponseText(id, outcome.error);
+      if (countNestingDepth(text) > MAX_DEPTH) {
+        return errorResponseText(id, {
+          code: ErrorCode.MessageTooLarge,
+          message: `Message too large: the error response nests deeper than the limit of ${MAX_DEPTH} levels`,
+        });
+      }
       if (!exceedsUtf8Limit(text, maxMessageSize)) return text;
       return errorResponseText(id, {
         code: ErrorCode.MessageTooLarge,
@@ -505,6 +513,12 @@ export function createBridge(options: BridgeOptions): Bridge {
       return internalErrorText(id);
     }
     const text = `{"id":${JSON.stringify(id)},"result":${resultText}}`;
+    if (countNestingDepth(text) > MAX_DEPTH) {
+      return errorResponseText(id, {
+        code: ErrorCode.MessageTooLarge,
+        message: `Message too large: the result nests deeper than the limit of ${MAX_DEPTH} levels`,
+      });
+    }
     if (!exceedsUtf8Limit(text, maxMessageSize)) return text;
     return errorResponseText(id, {
       code: ErrorCode.MessageTooLarge,
@@ -583,6 +597,13 @@ export function createBridge(options: BridgeOptions): Bridge {
         kind: 'messageTooLarge',
         code: ErrorCode.MessageTooLarge,
         message: `Dropped a message over the size limit of ${maxMessageSize} bytes`,
+      });
+      return;
+    }
+    if (countNestingDepth(text) > MAX_DEPTH) {
+      report({
+        kind: 'tooDeep',
+        message: `Dropped a message nested deeper than the limit of ${MAX_DEPTH} levels`,
       });
       return;
     }
@@ -1077,6 +1098,9 @@ export function createBridge(options: BridgeOptions): Bridge {
         if (exceedsUtf8Limit(text, maxMessageSize)) {
           throw new BridgeError(ErrorCode.MessageTooLarge, `Message too large: the request exceeds ${maxMessageSize} bytes`);
         }
+        if (countNestingDepth(text) > MAX_DEPTH) {
+          throw new BridgeError(ErrorCode.MessageTooLarge, `Message too large: the request nests deeper than the limit of ${MAX_DEPTH} levels`);
+        }
 
         // The handshake decides whether the call is sent now, queued, or refused (§13.5, §13.6).
         if (state === 'unavailable' || state === 'incompatible') throw refusedError();
@@ -1250,6 +1274,13 @@ export function createBridge(options: BridgeOptions): Bridge {
           message: `Did not send the event ${event}: it exceeds ${maxMessageSize} bytes`,
         });
         throw new BridgeError(ErrorCode.MessageTooLarge, `Message too large: the event exceeds ${maxMessageSize} bytes`);
+      }
+      if (countNestingDepth(text) > MAX_DEPTH) {
+        report({
+          kind: 'tooDeep',
+          message: `Did not send the event ${event}: it nests deeper than the limit of ${MAX_DEPTH} levels`,
+        });
+        throw new BridgeError(ErrorCode.MessageTooLarge, `Message too large: the event nests deeper than the limit of ${MAX_DEPTH} levels`);
       }
       if (state === 'unavailable' || state === 'incompatible') {
         reportDroppedEvent(event, refusedError().code);
