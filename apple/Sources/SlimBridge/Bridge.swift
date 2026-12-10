@@ -25,9 +25,13 @@ import WebKit
 ///
 /// One bridge serves one web view. It injects the JS shim (unless
 /// ``Options/injectsShim`` is `false`), runs the handshake in every page, and
-/// answers the page's requests. ``detach()`` ends that: it removes the
-/// bridge's script message handlers, and a detached bridge cannot be
-/// re-attached.
+/// answers the page's requests. A message from a web view other than the one
+/// the bridge serves — a second web view created from the same configuration,
+/// such as a popup — is dropped and reported to
+/// ``Options/onDiagnostic``, without touching the served web view's state:
+/// give each web view its own configuration and its own bridge. ``detach()``
+/// ends that: it removes the bridge's script message handlers, and a detached
+/// bridge cannot be re-attached.
 ///
 /// Keep a strong reference to the bridge for as long as the web view uses it,
 /// for example in a property next to the web view. WebKit holds the bridge
@@ -479,7 +483,15 @@ public final class Bridge {
     /// returns the reply for it, if any.
     fileprivate func receive(_ message: WKScriptMessage) async -> String? {
         guard !isDetached else { return nil }
-        if webView == nil, let view = message.webView {
+        if let view = message.webView {
+            // A message from a web view other than the one the bridge serves is
+            // refused, without touching the served web view's state: a second
+            // web view created from the same configuration (such as a popup)
+            // must not take over the handshake state and the delivery target.
+            if let known = webView, view !== known {
+                core.report(.unexpectedWebView, "Dropped a message from a web view other than the one the bridge serves")
+                return nil
+            }
             webView = view
         }
         let frame = message.frameInfo
@@ -512,6 +524,14 @@ public final class Bridge {
             return
         }
         if let view = message.webView {
+            // A page-start message from a web view other than the one the
+            // bridge serves is refused, without touching the served web view's
+            // state: a second web view created from the same configuration
+            // (such as a popup) must not reset the handshake state.
+            if let known = webView, view !== known {
+                core.report(.unexpectedWebView, "Ignored a page-start message from a web view other than the one the bridge serves")
+                return
+            }
             webView = view
         }
         guard let body = message.body as? [String: Any],

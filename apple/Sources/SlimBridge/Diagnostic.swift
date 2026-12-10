@@ -30,6 +30,11 @@ public struct Diagnostic: Sendable {
         case unknownResponse
         /// A message came from a frame other than the main frame.
         case notMainFrame
+        /// A message came from a web view other than the one the bridge
+        /// serves: a second web view was created from the same configuration
+        /// (such as a popup), and its messages are dropped, without touching
+        /// the served web view's handshake state, instead of taking it over.
+        case unexpectedWebView
         /// A request came from an origin that the method's module does not
         /// allow. The page receives -32000.
         case originNotAllowed

@@ -930,5 +930,66 @@ final class WebViewIntegrationTests: XCTestCase {
         let later = try await callFromPage("math.add", "{ a: 1, b: 1 }", in: webView)
         XCTAssertEqual(later, ["result": 2])
     }
+
+    /// A log of the diagnostics the bridge reports, so that a test can assert
+    /// that a message from a web view other than the served one was refused.
+    @MainActor
+    private final class DiagnosticLog {
+        var kinds: [Diagnostic.Kind] = []
+    }
+
+    @MainActor
+    func testAMessageFromASecondWebViewSharingTheConfigurationIsRefused() async throws {
+        // A second web view created from the same configuration (a popup, for
+        // example) posts to the same handlers: its messages must be refused,
+        // without touching the served web view's handshake state, and reported
+        // to the diagnostics hook (issue #85).
+        let log = DiagnosticLog()
+        let bridge = try makeBridge(options: .init(onDiagnostic: { [log] diagnostic in
+            log.kinds.append(diagnostic.kind)
+        }))
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        let first = WKWebView(frame: .zero, configuration: configuration)
+        try await load(first)
+        try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: first)
+        let added = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: first)
+        XCTAssertEqual(added, ["result": 3])
+
+        // A second web view from the same configuration: its page-start and
+        // shim messages are refused, and it never connects.
+        let second = WKWebView(frame: .zero, configuration: configuration)
+        try await load(second)
+
+        // Wait until the second web view's page has posted its messages, so the
+        // refusal is observed instead of racing the load.
+        let clock = ContinuousClock()
+        let limit = clock.now.advanced(by: .seconds(5))
+        while log.kinds.isEmpty {
+            guard clock.now < limit else {
+                return XCTFail("No diagnostic was reported for the second web view")
+            }
+            await Task.yield()
+        }
+
+        // The second web view's page cannot tell the bridge: its request gets no
+        // reply, and its bridge never connects.
+        let state = try await evaluate("return SlimBridge.bridge.state;", in: second)
+        XCTAssertEqual(state, "connecting")
+        let refused = try await evaluate("""
+            try {
+                const result = await window.webkit.messageHandlers.slimbridge.postMessage(
+                    JSON.stringify({ id: 'js-raw-1', method: 'math.add', params: { a: 2, b: 2 } }));
+                return JSON.stringify({ reply: result ?? null });
+            } catch (e) {
+                return JSON.stringify({ rejected: String(e) });
+            }
+            """, in: second)
+        XCTAssertEqual(refused, #"{"reply":null}"#)
+
+        // The served web view's handshake is untouched: its calls still work.
+        let stillAdded = try await callFromPage("math.add", "{ a: 2, b: 2 }", in: first)
+        XCTAssertEqual(stillAdded, ["result": 4])
+    }
 }
 #endif
