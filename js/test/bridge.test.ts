@@ -1006,6 +1006,40 @@ describe('handle (calls from the native side)', () => {
     assert.ok(!('result' in response));
   });
 
+  test('replaces a too-deep error response with -32003 and no data', async () => {
+    const { bridge, transport } = setup();
+    // 511 levels of arrays in the error's data: with the two response objects,
+    // the message reaches 513 levels, over the 512-level limit.
+    let data: unknown = 1;
+    for (let i = 0; i < 511; i++) data = [data];
+    bridge.handle('a.deep', () => {
+      throw new BridgeError(9, 'Deep', { data });
+    });
+    transport.deliverJson({ id: 'native-1', method: 'a.deep' });
+    await flush();
+    const error = transport.lastSent()['error'] as Record<string, unknown>;
+    assert.equal(error['code'], ErrorCode.MessageTooLarge);
+    assert.ok(!('data' in error));
+  });
+
+  test('sends an error response at the depth limit unchanged', async () => {
+    const { bridge, transport } = setup();
+    // 510 levels of arrays in the error's data: with the two response objects,
+    // the message reaches exactly 512 levels, the limit, so it is sent as is.
+    let data: unknown = 1;
+    for (let i = 0; i < 510; i++) data = [data];
+    bridge.handle('a.deep', () => {
+      throw new BridgeError(9, 'Deep', { data });
+    });
+    transport.deliverJson({ id: 'native-1', method: 'a.deep' });
+    await flush();
+    const response = transport.lastSent();
+    assert.equal(response['id'], 'native-1');
+    const error = response['error'] as Record<string, unknown>;
+    assert.equal(error['code'], 9);
+    assert.ok('data' in error);
+  });
+
   test('answers -32601 for a method that is not registered, including reserved ones', async () => {
     const { bridge, transport } = setup();
     transport.deliverJson({ id: 'native-1', method: 'camera.zoom' });

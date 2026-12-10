@@ -491,10 +491,16 @@ export function createBridge(options: BridgeOptions): Bridge {
     return errorResponseText(id, { code: ErrorCode.InternalError, message: 'Internal error' });
   }
 
-  /** Builds the response to send, applying the size rules of spec §10.1. */
+  /** Builds the response to send, applying the size and depth rules of spec §10.1. */
   function responseText(id: string, outcome: { result: unknown } | { error: ErrorObject }): string {
     if ('error' in outcome) {
       const text = errorResponseText(id, outcome.error);
+      if (countNestingDepth(text) > MAX_DEPTH) {
+        return errorResponseText(id, {
+          code: ErrorCode.MessageTooLarge,
+          message: `Message too large: the error response nests deeper than the limit of ${MAX_DEPTH} levels`,
+        });
+      }
       if (!exceedsUtf8Limit(text, maxMessageSize)) return text;
       return errorResponseText(id, {
         code: ErrorCode.MessageTooLarge,
