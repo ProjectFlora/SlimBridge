@@ -7,7 +7,8 @@ import { channelOf, nextRequestNumber } from './channels.ts';
 import { BridgeError, ErrorCode, toErrorObject, type ErrorObject } from './errors.ts';
 import { HELLO_METHOD, helloRequestText, isVersionList, parseHelloResult, READY_EVENT } from './handshake.ts';
 import { countNestingDepth, exceedsUtf8Limit, MAX_DEPTH, parseMessageText } from './json.ts';
-import { classifyMessage, isJsonObject, isReservedName, isValidName, type JsonObject } from './protocol.ts';
+import { classifyMessage, isJsonObject, type JsonObject } from './protocol.ts';
+import { abortedError, checkName, isValidTimeout, MAX_TIMEOUT, readCallOptions, toJsonText, toParamsText } from './validate.ts';
 import { PROTOCOL_VERSIONS } from './version.ts';
 
 // The host environment's timer functions. The package build (tsconfig.build.json)
@@ -302,31 +303,6 @@ export const DEFAULT_HANDSHAKE_TIMEOUT = 10_000;
 const MAX_ID_PREFIX_LENGTH = 48;
 const ID_PREFIX_PATTERN = /^[!-~]*$/;
 
-/**
- * The largest timeout a page can schedule, in milliseconds: a browser clamps
- * a `setTimeout` delay above 2^31-1 to 1 millisecond.
- */
-const MAX_TIMEOUT = 2_147_483_647;
-
-/** Whether `value` is a valid `CallOptions.timeout`: finite, 0 to 2^31-1 ms. */
-function isValidTimeout(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_TIMEOUT;
-}
-
-function isCallOptions(value: unknown): value is CallOptions {
-  return typeof value === 'object' && value !== null;
-}
-
-function isAbortSignalLike(value: unknown): value is AbortSignalLike {
-  if (typeof value !== 'object' || value === null) return false;
-  const { aborted, addEventListener, removeEventListener } = value as Partial<AbortSignalLike>;
-  return (
-    typeof aborted === 'boolean' &&
-    typeof addEventListener === 'function' &&
-    typeof removeEventListener === 'function'
-  );
-}
-
 interface PendingCall {
   resolve: (result: unknown) => void;
   reject: (error: unknown) => void;
@@ -419,25 +395,12 @@ export function createBridge(options: BridgeOptions): Bridge {
     }
   }
 
-  function checkName(name: unknown, what: 'method' | 'event'): asserts name is string {
-    if (!isValidName(name)) {
-      throw new TypeError(`Invalid ${what} name: ${String(name)} (expected lowerCamelCase segments such as module.member)`);
-    }
-    if (isReservedName(name)) {
-      throw new TypeError(`The ${what} name ${name} is in the reserved slimbridge module`);
-    }
-  }
-
   function closedError(): BridgeError {
     return new BridgeError(ErrorCode.Cancelled, 'Cancelled: the bridge is closed');
   }
 
   function timeoutError(timeout: number): BridgeError {
     return new BridgeError(ErrorCode.Timeout, `Timeout: no response within ${timeout} ms`);
-  }
-
-  function abortedError(): BridgeError {
-    return new BridgeError(ErrorCode.Cancelled, 'Cancelled: the request was aborted');
   }
 
   /** The error for a call that cannot be sent, while `unavailable` or `incompatible`. */
@@ -470,15 +433,6 @@ export function createBridge(options: BridgeOptions): Bridge {
   }
 
   // ---- Sending ----------------------------------------------------------
-
-  /** Serializes `value` as JSON, or returns undefined if it has no JSON form. */
-  function toJsonText(value: unknown): string | undefined {
-    try {
-      return JSON.stringify(value) as string | undefined;
-    } catch {
-      return undefined;
-    }
-  }
 
   function errorResponseText(id: string, error: ErrorObject): string {
     const text = toJsonText({ id, error });
@@ -1052,38 +1006,10 @@ export function createBridge(options: BridgeOptions): Bridge {
         if (closed) throw closedError();
         checkName(method, 'method');
 
-        let timeout = DEFAULT_TIMEOUT;
-        let signal: AbortSignalLike | undefined;
-        if (options !== undefined) {
-          if (!isCallOptions(options)) throw new TypeError('options must be an object');
-          // Read each option property once: a getter may return a different
-          // value on a later read, or throw. The call uses only the captured
-          // values, so validation and the call agree on them.
-          const rawTimeout = options.timeout;
-          if (rawTimeout !== undefined) {
-            if (!isValidTimeout(rawTimeout)) {
-              throw new RangeError(`timeout must be a finite number of milliseconds from 0 to ${MAX_TIMEOUT}, got ${String(rawTimeout)}`);
-            }
-            timeout = rawTimeout;
-          }
-          const rawSignal = options.signal;
-          if (rawSignal !== undefined) {
-            if (!isAbortSignalLike(rawSignal)) {
-              throw new TypeError('signal must be an AbortSignal, such as the signal of an AbortController');
-            }
-            signal = rawSignal;
-            if (signal.aborted) throw abortedError();
-          }
-        }
-
-        let paramsText: string | undefined;
-        if (params !== undefined) {
-          paramsText =
-            typeof params === 'object' && params !== null && !Array.isArray(params) ? toJsonText(params) : undefined;
-          if (paramsText === undefined || !paramsText.startsWith('{')) {
-            throw new TypeError('params must be an object that serializes to a JSON object');
-          }
-        }
+        // Options are read before params, so an aborted signal rejects the
+        // call before any params getter or toJSON() hook runs.
+        const { timeout, signal } = readCallOptions(options, DEFAULT_TIMEOUT);
+        const paramsText = toParamsText(params);
         // A getter or toJSON() hook may also have aborted the signal before the
         // listener below was attached, so its abort event cannot be observed.
         // A throwing `aborted` getter rejects the call.
