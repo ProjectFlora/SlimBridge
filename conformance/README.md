@@ -476,7 +476,6 @@ reports its own failures:
 - Keep timings short and generous at once: `withinMs` and `forMs` of a few
   hundred milliseconds, so a slow CI machine does not make a case flaky.
 
-<<<<<<< HEAD
 ## Coverage
 
 Each MUST and MUST NOT of [`spec/protocol.md`](../spec/protocol.md) is
@@ -554,7 +553,6 @@ that are not written as MUST:
 | 13.5 | JS side states: `connected`, `unavailable`, `incompatible` | `handshake/native-late`, `handshake/native-missing`, `handshake/unavailable-then-attached`, `handshake/version-mismatch`. A hello result with a version the page did not offer, or a -32005 without `error.data.versions`: not testable (no raw send) |
 | 13.6 | Queued calls are sent after the handshake, in order; a queued call that times out is never sent | `handshake/native-late`, `handshake/timeout-while-queued`. The native side's queue: not testable, because the native test API cannot make the native side call the page before its handshake completes |
 | 13.7 | Receiving before the handshake completes | Native side: `handshake/version-mismatch` (-32004 for requests, `slimbridge.other` included, and dropped events). JS side: not testable (no raw send) |
-=======
 ## Running the suite
 
 The runner page is [`runner/index.html`](runner/index.html). It loads
@@ -588,7 +586,6 @@ deliberately broken reference (`faults` in `native.ts`) fails exactly the
 matching cases, and the runner rules above, including both tests described
 in [Native work left at the end of a case](#native-work-left-at-the-end-of-a-case).
 They run in the js CI job (`npm test`) and in the conformance job.
->>>>>>> origin/main
 
 ## Checking the cases
 
