@@ -326,8 +326,10 @@
     }
 
     function subscribe(found) {
+      // Subscribe first, then publish the platform. If onMessage throws, the
+      // platform remains unset so detect will try again.
+      unsubscribePlatform = found.onMessage(deliver);
       platform = found;
-      unsubscribePlatform = platform.onMessage(deliver);
       state.transport = 'found';
     }
 
