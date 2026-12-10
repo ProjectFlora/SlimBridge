@@ -396,7 +396,12 @@ already `unavailable`, without the 10-second handshake wait, because no
 native side can answer without a transport (spec §13.5 allows ending the wait
 early in that case). `whenConnected()` and `call` reject at once with -32004,
 events are dropped, and `on`/`handle`/`onStateChange` registrations never
-fire, because there is no channel to receive on.
+fire, because there is no channel to receive on. Arguments are still checked
+as on any other bridge, so mistakes show up in a plain browser too: an invalid
+or reserved name, invalid call `options` or `params`, a listener or handler
+that is not a function, or event data that cannot be serialized as JSON
+throws (or rejects the call with) the same `TypeError` or `RangeError`, and
+registering a second handler for a method throws an `Error`.
 
 The automatic bridge supports one startup order: the platform transport
 present when the shim is injected, that is, the native side registers its

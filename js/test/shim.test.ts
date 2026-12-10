@@ -393,6 +393,74 @@ describe('the page bridge (SlimBridge.bridge)', () => {
     assert.throws(() => bridge.emit('demo.changed'));
   });
 
+  test('checks arguments like createBridge when no platform transport exists', async () => {
+    const bridge = inject().api.bridge;
+    assert.ok(bridge, 'Expected the shim to expose a bridge even without a transport');
+    // Errors come from the page's realm, so they are matched by name, not by class.
+    const rejection = (promise: Promise<unknown>): Promise<{ name: string; code?: number }> =>
+      promise.then(
+        () => assert.fail('Expected the call to reject'),
+        (reason: unknown) => reason as { name: string; code?: number },
+      );
+    const typeError = { name: 'TypeError' };
+    const anyBridge = bridge as unknown as Record<string, (...args: unknown[]) => unknown>;
+
+    // call: invalid or reserved method names, options, and params reject with
+    // the same errors as createBridge, not with -32004.
+    for (const method of ['bad', 'demo.Bad', '', 42, 'slimbridge.hello']) {
+      assert.equal((await rejection(anyBridge.call!(method) as Promise<unknown>)).name, 'TypeError', String(method));
+    }
+    assert.equal((await rejection(anyBridge.call!('demo.echo', undefined, 5) as Promise<unknown>)).name, 'TypeError');
+    assert.equal((await rejection(bridge.call('demo.echo', undefined, { timeout: -1 }))).name, 'RangeError');
+    assert.equal(
+      (await rejection(anyBridge.call!('demo.echo', undefined, { signal: {} }) as Promise<unknown>)).name,
+      'TypeError',
+    );
+    for (const params of [[1], 'text', { toJSON: () => 'text' }, { toJSON: () => { throw new Error('no'); } }]) {
+      assert.equal((await rejection(anyBridge.call!('demo.echo', params) as Promise<unknown>)).name, 'TypeError');
+    }
+    // An aborted signal rejects with -32002 before -32004, as on any bridge.
+    const controller = new AbortController();
+    controller.abort();
+    assert.equal(
+      (await rejection(anyBridge.call!('demo.echo', undefined, { signal: controller.signal }) as Promise<unknown>)).code,
+      -32002,
+    );
+    // Valid arguments still reject with -32004.
+    assert.equal((await rejection(bridge.call('demo.echo', { a: 1 }, { timeout: 5 }))).code, -32004);
+
+    // on / handle / onStateChange: invalid or reserved names and non-functions throw.
+    assert.throws(() => bridge.on('bad', () => {}), typeError);
+    assert.throws(() => bridge.on('slimbridge.ready', () => {}), typeError);
+    assert.throws(() => anyBridge.on!('demo.changed', 42), typeError);
+    assert.throws(() => bridge.handle('bad', () => 'pong'), typeError);
+    assert.throws(() => bridge.handle('slimbridge.hello', () => 'pong'), typeError);
+    assert.throws(() => anyBridge.handle!('demo.ping', 42), typeError);
+    assert.throws(() => anyBridge.onStateChange!(42), typeError);
+    assert.doesNotThrow(() => bridge.onStateChange(() => {}));
+
+    // handle: a second handler for the same method throws, until the first is removed.
+    const remove = bridge.handle('demo.ping', () => 'pong');
+    assert.throws(() => bridge.handle('demo.ping', () => 'pong'), { name: 'Error', message: /already registered/ });
+    remove();
+    assert.doesNotThrow(() => bridge.handle('demo.ping', () => 'pong'));
+
+    // emit: invalid or reserved names, and data with no JSON form, throw.
+    assert.throws(() => bridge.emit('bad'), typeError);
+    assert.throws(() => bridge.emit('slimbridge.ready'), typeError);
+    assert.throws(() => bridge.emit('demo.changed', { toJSON: () => { throw new Error('no'); } }), typeError);
+    assert.throws(() => bridge.emit('demo.changed', 1n), typeError);
+    assert.throws(() => bridge.emit('demo.changed', () => {}), typeError);
+    assert.doesNotThrow(() => bridge.emit('demo.changed', { a: 1 }));
+
+    // After close(), handle accepts a duplicate (it is a no-op, as on createBridge),
+    // and call and emit report the closed bridge first.
+    bridge.close();
+    assert.doesNotThrow(() => bridge.handle('demo.ping', () => 'pong'));
+    assert.equal((await rejection(anyBridge.call!('bad') as Promise<unknown>)).code, -32002);
+    assert.throws(() => bridge.emit('bad'), { code: -32002 });
+  });
+
   test('a page creates its own bridge when the platform API appears after injection', async () => {
     const posted: string[] = [];
     const sandbox = { setTimeout, clearTimeout } as Record<string, unknown>;

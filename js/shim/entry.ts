@@ -25,7 +25,8 @@ import {
   ErrorCode,
   PROTOCOL_VERSIONS,
 } from '../src/index.ts';
-import type { Bridge, BridgeState } from '../src/index.ts';
+import type { Bridge, BridgeState, CallOptions, EventListener, MethodHandler } from '../src/index.ts';
+import { abortedError, checkName, readCallOptions, toJsonText, toParamsText } from '../src/validate.ts';
 
 /**
  * A bridge for a page with no platform transport: `unavailable` from the
@@ -37,24 +38,59 @@ import type { Bridge, BridgeState } from '../src/index.ts';
  * reject with -32004, events are dropped, and `on`/`handle`/`onStateChange`
  * registrations never fire. It never reconnects, because no
  * `slimbridge.ready` could reach it.
+ *
+ * It checks its arguments like the bridge from `createBridge`, so a mistake
+ * such as an invalid name, a duplicate handler, or event data with no JSON
+ * form throws in a plain browser too, not only in the app.
  */
 function createNoTransportBridge(): Bridge {
   let closed = false;
   const notConnected = (): BridgeError =>
     new BridgeError(ErrorCode.NotConnected, 'Not connected: no platform transport was found, so no native side can answer');
   const closedError = (): BridgeError => new BridgeError(ErrorCode.Cancelled, 'Cancelled: the bridge is closed');
+  // Only for the duplicate check of `handle`: nothing is ever dispatched.
+  const handlers = new Map<string, object>();
   return {
-    call() {
-      return Promise.reject(closed ? closedError() : notConnected());
+    call<T = unknown>(method: string, params?: object, options?: CallOptions): Promise<T> {
+      // The same checks, in the same order, as `createBridge`: each throw becomes the rejection.
+      try {
+        if (closed) throw closedError();
+        checkName(method, 'method');
+        const { signal } = readCallOptions(options, DEFAULT_TIMEOUT);
+        toParamsText(params);
+        if (signal?.aborted) throw abortedError();
+        // Reading the options or the params runs getters and toJSON() hooks,
+        // which may have closed the bridge in the meantime.
+        if (closed) throw closedError();
+        throw notConnected();
+      } catch (error) {
+        return Promise.reject(error);
+      }
     },
-    on() {
+    on(event: string, listener: EventListener) {
+      checkName(event, 'event');
+      if (typeof listener !== 'function') throw new TypeError('listener must be a function');
       return () => {};
     },
-    handle() {
-      return () => {};
+    handle(method: string, handler: MethodHandler) {
+      checkName(method, 'method');
+      if (typeof handler !== 'function') throw new TypeError('handler must be a function');
+      if (closed) return () => {};
+      if (handlers.has(method)) throw new Error(`A handler is already registered for ${method}`);
+      const registration = {};
+      handlers.set(method, registration);
+      return () => {
+        if (handlers.get(method) === registration) handlers.delete(method);
+      };
     },
-    emit() {
+    emit(event: string, data?: unknown) {
       if (closed) throw closedError();
+      checkName(event, 'event');
+      if (data !== undefined) {
+        if (toJsonText(data) === undefined) throw new TypeError('data cannot be serialized as JSON');
+        // A getter or toJSON() hook may have closed the bridge during serialization.
+        if (closed) throw closedError();
+      }
       // Dropped, like an event on an unavailable bridge, with no hook to report to.
     },
     close() {
@@ -66,7 +102,8 @@ function createNoTransportBridge(): Bridge {
     get state(): BridgeState {
       return 'unavailable';
     },
-    onStateChange() {
+    onStateChange(listener: (state: BridgeState) => void) {
+      if (typeof listener !== 'function') throw new TypeError('listener must be a function');
       return () => {};
     },
     whenConnected() {
