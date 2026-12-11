@@ -424,12 +424,17 @@ bare version or one with a `v` prefix, so this package's tags are
 `v{version}`, while the other packages of this repository use their own
 prefixes (`js-v*` for npm, see [Publishing](../js/README.md#publishing)).
 
-To release a version:
+From 0.3.0 on, this package is released together with every other package of
+this repository, with the same version number, even when it has no changes
+since the previous release. The version, the release order, and the tags each
+release puts on one commit are set in
+[Versioning and releases](../CONTRIBUTING.md#versioning-and-releases). For
+this package:
 
-1. Merge any pull request the release needs (for example, README updates).
-   The package has no version number in its sources.
-2. Tag the merge commit on `main` `v{version}`, for example `v0.2.0`, and push
-   the tag.
+1. The package has no version number in its sources, so the release's version
+   bump changes nothing here.
+2. The merge commit on `main` gets the tag `v{version}`, for example `v0.3.0`,
+   next to the tags of the other packages.
 3. The [`release-apple.yml`](../.github/workflows/release-apple.yml) workflow
    checks that the tag is a semantic version, builds and tests the package on
    macOS, builds it for iOS, and creates the GitHub Release
