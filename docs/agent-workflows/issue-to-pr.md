@@ -132,8 +132,8 @@ Check the following lines in the target order (see "Target order" above; by defa
 0. **Reported PR that regressed** (needs `pr`): see "Rechecking reported PRs" below
 1. **PR phase** (needs `pr`): an open PR labeled `agent-pr` whose linked issue is labeled `agent-in-progress`, and that meets any of the following
    - The issue's last agent-marker comment (ignoring claim lifecycle comments; see [common-rules.md](common-rules.md)) is a `needs-input` marker with `phase=pr` for this PR. Decide from the label changes after that pause comment in the issue's timeline order, not from comments or timestamps (see "Pause or resume" under "Claiming an issue", item 7):
-     - `agent-needs-input` was added after the pause comment: the pause completed, and the issue is `agent-in-progress` again because I resumed it. Resume, with or without a comment from me (a label change alone means "continue as is")
-     - `agent-needs-input` was never added after the pause comment: the pause was interrupted before its label write. Finish it instead and do not resume, even if I commented in the meantime (the comment is read when I resume). This case takes precedence over every other condition of this line: none of them may resume an interrupted pause
+     - The pause is **settled**: a `labeled` entry for any `agent-` label other than `agent-in-progress` follows the pause comment (`agent-needs-input` when the pause completed, or another label when I moved the issue on), and the issue is `agent-in-progress` again because I resumed it. Resume, with or without a comment from me (a label change alone means "continue as is")
+     - The pause is not settled (no such entry after the pause comment): the pause was interrupted before its label write. Finish it instead and do not resume, even if I commented in the meantime (the comment is read when I resume). This case takes precedence over every other condition of this line: none of them may resume an interrupted pause
    - The issue or the PR has a comment from me posted after your last agent-marker post on either of them, ignoring claim lifecycle comments (for example, more work requested after the final report)
    - Has unhandled feedback (including new replies on threads you already replied to)
    - Has failing CI
@@ -227,10 +227,10 @@ A claim keeps two runs from working on the same issue, and tells later runs whet
    - Look only at the label entries that come **after it in timeline order**. Do not compare `created_at`: it has one-second precision, and the pause comment and its label write often share the same second
    - If the timeline cannot be read completely, or the pause comment is not in it, the order cannot be established: do not resume and do not change the label. Report the ambiguity in the run's output and leave the issue as it is
 
-   | Label entries after the pause comment, in timeline order | Meaning | Action |
+   | `labeled` entries after the pause comment, in timeline order | Meaning | Action |
    |---|---|---|
-   | None for `agent-needs-input` | Interrupted before the label write | Finish the pause: set `agent-needs-input`, release, end |
-   | `agent-needs-input` added, then removed (now `agent-in-progress`) | I resumed it, with or without a comment | Resume from step 6, reading my comments after the pause |
+   | No `agent-` label other than `agent-in-progress` | Interrupted before the label write | Finish the pause: set `agent-needs-input`, release, end |
+   | `agent-needs-input`, or another `agent-` label I set, and the issue is now `agent-in-progress` | I resumed it or moved it on and back, with or without a comment | Resume from step 6, reading my comments after the pause |
    | `agent-needs-input` added and still present | Waiting for me | Not a target |
 
 8. Lines 0 and 1 of "Choosing a target" skip a PR whose issue has an active claim (not withdrawn, not released, and `until` not yet past) from another run. It is picked up again once that claim is released or expires
