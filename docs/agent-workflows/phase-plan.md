@@ -66,5 +66,5 @@ This phase changes no code and opens no PR.
 ## When the phase ends
 - Manual mode: share the plan in this session and stop. I start the implement phase separately, or continue in this session if I asked for all phases
 - Scheduled mode: see "Ending each phase in scheduled mode" in [issue-to-pr.md](issue-to-pr.md)
-  - Split flow: change the label from `agent-in-progress` to `agent-plan-review` and end the run
+  - Split flow: hand off with `--label agent-plan-review --after {plan comment ID}` ("Claiming an issue", item 5, in [issue-to-pr.md](issue-to-pr.md)) and end the run
   - End-to-end flow: continue to [phase-implement.md](phase-implement.md) in the same run

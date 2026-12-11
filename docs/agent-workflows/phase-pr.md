@@ -6,7 +6,7 @@ Handle CI results and review feedback on an agent PR until it is ready to merge,
 - Read the PR, its linked issue, and the latest plan on the issue (see "Reading plan comments" in [common-rules.md](common-rules.md)), if there is one
 - Retrieve the PR state according to "Verification Rules" in [common-rules.md](common-rules.md)
 - When pausing for input in this phase (scheduled mode), use `phase=pr`, the PR number, and `resume-label=agent-in-progress`
-- Scheduled mode: claim the issue with `phase=pr` before any write to the PR or the issue, keep the claim alive after each push and each batch of review replies, and release it when the run ends (see "Claiming an issue" in [issue-to-pr.md](issue-to-pr.md), item 7). If another run holds an active claim on the issue, leave the PR alone
+- Scheduled mode: claim the issue with `phase=pr` before any write to the PR or the issue, keep the claim alive after each push and each batch of review replies, and hand off when the run ends (see "Claiming an issue" in [issue-to-pr.md](issue-to-pr.md), items 4–6). If another run holds an active claim on the issue, leave the PR alone
 
 ## 6. Handle CI and reviews
 - Retrieve CI results and feedback according to "Verification Rules" in [common-rules.md](common-rules.md)
@@ -54,7 +54,7 @@ Where to report:
 - Scheduled mode, in this order:
   1. Post the report as a PR comment starting with the final-report marker (see "Markers you write" in [common-rules.md](common-rules.md))
   2. Retrieve the feedback once more. Feedback posted after your evidence was read but before the report is older than the report, so the precheck (`scripts/agent-precheck.sh`) does not wake a later run for it. If any feedback is now unhandled, the report no longer holds: post a PR comment (with an agent marker) saying so, keep the label `agent-in-progress`, and continue with step 6 in the same run
-  3. Change the issue label from `agent-in-progress` to `agent-done`, applying the label-write guard first ("Claiming an issue", item 4, in [issue-to-pr.md](issue-to-pr.md)); it reads the issue's timeline after your claim comment, because the report is not on the issue
+  3. Run `scripts/agent-claim.sh handoff {issue} {claim id} --label agent-done --after {claim id}` ("Claiming an issue", item 5, in [issue-to-pr.md](issue-to-pr.md))
 
   A run that stops before step 3 leaves the label `agent-in-progress`, so a later run checks everything again. Feedback posted after step 2 is at least as new as the report, and the precheck wakes a later run for it
 

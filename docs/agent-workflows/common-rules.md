@@ -43,7 +43,7 @@ Only posts identified as "Me" count as my instructions or answers. This also app
   `Handled: {id}, {id}, ...`
 - When you post a plan (step 2), start the comment with this line instead:
   `<!-- agent-workflow:plan flow={end-to-end or split} -->`
-- When you claim an issue to work on it, start the comment with this line instead (see "Claiming an issue" in [issue-to-pr.md](issue-to-pr.md)):
+- Claim comments are written only by `scripts/agent-claim.sh` (see "Claiming an issue" in [issue-to-pr.md](issue-to-pr.md)); never post or edit them by hand. Their first line is:
   `<!-- agent-workflow:claim phase={plan, implement, or pr} flow={end-to-end or split} run={run id} until={UTC time, e.g. 2026-11-24T03:00:00Z} -->`
   - `run`: an id unique to this run, such as the start time plus a few random characters
   - A claim that won and that you are about to act on is edited to start with the same line with `claim` replaced by `claim-won`, keeping every field: `<!-- agent-workflow:claim-won phase=… flow=… run=… until=… -->` (see "Claiming an issue", item 3, in [issue-to-pr.md](issue-to-pr.md)). Later edits that move `until` or change `phase` keep `claim-won`. This includes a run that only finishes another run's handoff (see "Finishing a handoff" under "Stalled work" in [issue-to-pr.md](issue-to-pr.md))
@@ -148,7 +148,7 @@ Going back and forth over the same question can stall a run without any repeated
 ### Across scheduled runs
 - **Progress** on an issue is any of: a new commit on its issue branch, a new plan comment, a PR opened, a post with a `Handled:` line, a final report, or a handoff label set by an agent (`agent-plan-review`, `agent-done`, or `agent-needs-input`). Changing the label to `agent-in-progress` when starting or resuming work is not progress
 - **Counted claims** are agent claims on the issue that won (marked `claim-won` or `claim-released`; an unmarked claim never acted) and that are not withdrawn and not released with `outcome=waited` (a run that only found CI or a review still pending and did nothing else; see "Claiming an issue", item 7, in [issue-to-pr.md](issue-to-pr.md))
-- Count during the revalidation after your claim wins ("Claiming an issue", item 3, in [issue-to-pr.md](issue-to-pr.md)), leaving your own claim out. Act on the count only after that revalidation is complete: the issue still qualifies (you did not withdraw), your claim has not expired, and the freshly decided action is to start or resume phase work (an interrupted pause or handoff follows its own recovery instead). If those hold and 5 counted claims already exist since the last progress, do not repeat the work:
+- Count during the revalidation after your claim wins ("Claiming an issue", item 2, in [issue-to-pr.md](issue-to-pr.md)), leaving your own claim out. Act on the count only after that revalidation is complete: the issue still qualifies (you did not withdraw), your claim has not expired, and the freshly decided action is to start or resume phase work (an interrupted pause or handoff follows its own recovery instead). If those hold and 5 counted claims already exist since the last progress, do not repeat the work:
   1. Change the label to `agent-in-progress` as usual for the line you chose (this is not progress)
   2. Sort out what those runs did, using their claim comments, posts, commits, and the PR and CI history, and investigate why they made no progress
   3. Pause with that summary under your claim ("Pausing for input" in [issue-to-pr.md](issue-to-pr.md)), with `phase` set to the phase you would have run
