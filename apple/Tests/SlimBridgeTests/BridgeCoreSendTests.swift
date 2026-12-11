@@ -435,6 +435,37 @@ final class BridgeCoreSendTests: XCTestCase {
     }
 
     @MainActor
+    func testLeavingThePageEndsTheWaitForAStalledHelloResult() async throws {
+        let leaves: [(String, @MainActor (BridgeCore) -> Void)] = [
+            ("a new page", { $0.startPage(token: "next-page") }),
+            ("detach", { $0.detach() }),
+        ]
+        for (name, leave) in leaves {
+            let harness = Harness()
+            // The delivery stalls: its completion is held and never called
+            // unless released.
+            harness.transport.holdsNext = true
+            let hello = Task { @MainActor () async throws -> String? in
+                await harness.core.receive(Harness.hello, isMainFrame: true, origin: nil)
+            }
+            defer { hello.cancel() }
+            let clock = ContinuousClock()
+            let limit = clock.now.advanced(by: .seconds(5))
+            while harness.transport.delivered.isEmpty {
+                guard clock.now < limit else { return XCTFail("The hello result was not delivered (\(name))") }
+                await Task.yield()
+            }
+            // Leaving the page ends the wait, with no reply: no reply can
+            // reach the page that was left.
+            leave(harness.core)
+            let reply = try await awaitSettled(hello, "the hello after \(name)")
+            XCTAssertNil(reply, name)
+            // A late completion resumes nothing a second time.
+            harness.transport.releaseHeld(succeeded: false)
+        }
+    }
+
+    @MainActor
     func testALaterHelloOnAConnectedPageIsAnsweredWithTheReplyOnly() async throws {
         let harness = Harness()
         try await harness.connect()

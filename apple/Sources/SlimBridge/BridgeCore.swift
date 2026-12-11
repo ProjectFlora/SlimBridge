@@ -69,6 +69,10 @@ final class BridgeCore {
         /// are delivered after the messages that were already queued (the
         /// FIFO order of spec §13.6 is preserved).
         var flushing = false
+        /// The delivery of the hello result that completed this page's
+        /// handshake, while `receive` may still wait for it. Leaving the page
+        /// ends that wait (see ``HelloDelivery/abandon()``).
+        var helloDelivery: HelloDelivery?
     }
 
     /// A thread-safe signal that a call's task was cancelled (spec §9.3).
@@ -151,6 +155,17 @@ final class BridgeCore {
             self.delivered = delivered
             continuation?.resume(returning: delivered)
             continuation = nil
+        }
+
+        /// Ends the wait without a reply, because the page left (navigation,
+        /// a restore, or `detach()`) before the delivery finished: no reply
+        /// can reach that page any more. A delivery that stalls, such as in
+        /// an unresponsive web content process, may never call its
+        /// completion, and the waiting message-handler task, with the bridge
+        /// it retains, would otherwise stay pending. A later completion is
+        /// ignored.
+        func abandon() {
+            finish(delivered: true)
         }
 
         /// Whether the hello result reached the page.
@@ -355,6 +370,7 @@ final class BridgeCore {
                 report(.eventDropped, "Dropped the event \(name): \(reason)")
             }
         }
+        goneState.helloDelivery?.abandon()
     }
 
     private func savePage(token: String, _ saved: SavedPage) {
@@ -863,6 +879,7 @@ final class BridgeCore {
         // sent ahead of the queued messages, so the FIFO order of spec §13.6
         // is kept.
         let delivery = HelloDelivery()
+        page.helloDelivery = delivery
         page.flushing = true
         send(result, callId: nil, failOnMissingReceiver: true) { delivered in
             delivery.finish(delivered: delivered)

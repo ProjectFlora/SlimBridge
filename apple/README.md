@@ -324,8 +324,10 @@ reaches the page for it.
   `postMessage` promise with no reply, which the page's bridge treats as no
   reply. Only when the delivery does not reach the page (no receive
   function, or a failed delivery, reported as `deliveryError`) does the
-  result go back as the reply instead. A later hello on the same page, whose
-  version is already fixed, is answered with the reply.
+  result go back as the reply instead. If the page is left (a new page, a
+  restore, or `detach()`) before that delivery finishes, the wait ends with
+  no reply, since no reply can reach that page. A later hello on the same
+  page, whose version is already fixed, is answered with the reply.
 - Pages: a script injected at document start, before the shim, makes a
   random token for the page and posts it to the `__slimbridgePage` handler.
   The adapter then starts the page's handshake state and sends
