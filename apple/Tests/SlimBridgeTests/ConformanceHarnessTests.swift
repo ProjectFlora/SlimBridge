@@ -101,3 +101,26 @@ final class ConformanceHarnessEvaluationTests: XCTestCase {
         return webView
     }
 }
+
+#if os(iOS)
+/// The harness's pages are shown on iOS, so that WebKit does not suspend
+/// them as hidden pages.
+@MainActor
+final class ConformanceHarnessVisibilityTests: XCTestCase {
+    func testAHarnessPageIsVisible() async throws {
+        let page = ConformanceHarness().makePage(bridge: Bridge(), attachBeforeLoad: false)
+        defer { page.close() }
+        XCTAssertNotNil(page.webView.window, "The page's web view is in no window")
+        page.webView.loadHTMLString("<!doctype html><title>visibility</title>", baseURL: nil)
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(30))
+        guard await page.waitForLoad(until: deadline) == nil else {
+            XCTFail("The page did not load within 30 seconds")
+            throw TestBoundExceeded()
+        }
+        let state = try await ConformanceHarness.evaluate(
+            "return document.visibilityState", in: page.webView, until: deadline)
+        XCTAssertEqual(state, "visible")
+    }
+}
+#endif

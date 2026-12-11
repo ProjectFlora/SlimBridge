@@ -270,15 +270,33 @@ final class ConformanceHarness {
         private(set) var isLoaded = false
         private(set) var navigationFailure: (any Error)?
         private let clock = ContinuousClock()
+        #if os(iOS)
+        /// The window that shows the web view on iOS.
+        ///
+        /// A web view in no window is a hidden page (`visibilityState` is
+        /// `hidden`), and WebKit may suspend its web content process. On a
+        /// loaded CI iOS simulator, that suspended the runner page for
+        /// minutes and made cases miss their timeouts. In a shown window, the
+        /// page is visible and keeps running. xctest has no `UIApplication`,
+        /// but a window still gets a foreground screen-based scene.
+        private let window: UIWindow
+        #endif
 
         init(webView: WKWebView, bridge: Bridge, isAttached: Bool) {
             self.webView = webView
             self.bridge = bridge
             self.isAttached = isAttached
+            #if os(iOS)
+            window = UIWindow(frame: webView.frame)
+            #endif
             super.init()
             // The web view holds its delegate weakly; the harness keeps the
             // page alive for as long as it uses the web view.
             webView.navigationDelegate = self
+            #if os(iOS)
+            window.addSubview(webView)
+            window.isHidden = false
+            #endif
         }
 
         /// Attaches the bridge to the loaded page. With `sendsReady` false,
@@ -307,6 +325,10 @@ final class ConformanceHarness {
             if isAttached { bridge.detach() }
             webView.stopLoading()
             webView.navigationDelegate = nil
+            #if os(iOS)
+            webView.removeFromSuperview()
+            window.isHidden = true
+            #endif
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
