@@ -101,7 +101,8 @@ jobs:
           TEST_RUNNER_SLIMBRIDGE_CONFORMANCE_REPORT="$REPORT" xcodebuild test \
             -scheme SlimBridge \
             -destination "platform=iOS Simulator,id=$ID" \
-            -only-testing:SlimBridgeTests/ConformanceTests
+            -only-testing:SlimBridgeTests/ConformanceTests \
+            -only-testing:SlimBridgeTests/ConformanceHarnessVisibilityTests
 
       - name: Set up Python
         if: always()

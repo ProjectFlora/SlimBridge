@@ -384,8 +384,14 @@ to write the report there.
 SLIMBRIDGE_CONFORMANCE_REPORT=conformance-report-apple-macos.json swift test --filter ConformanceTests
 TEST_RUNNER_SLIMBRIDGE_CONFORMANCE_REPORT="$PWD/conformance-report-apple-ios-simulator.json" \
   xcodebuild test -scheme SlimBridge -destination 'platform=iOS Simulator,name=iPhone 17' \
-  -only-testing:SlimBridgeTests/ConformanceTests
+  -only-testing:SlimBridgeTests/ConformanceTests \
+  -only-testing:SlimBridgeTests/ConformanceHarnessVisibilityTests
 ```
+
+On iOS, each harness page shows its web view in a window of its own: a web
+view in no window is a hidden page, which WebKit may suspend.
+`ConformanceHarnessVisibilityTests` (iOS only) checks that the pages are
+visible.
 
 The `ci-conformance` workflow runs both, uploads each report, and fails on any
 failed case. Cases that need the `nativeEvents` or `nativeVersions`
