@@ -9,7 +9,7 @@
 # Generated JS shim copies: always LF, so that they match a fresh build on
 # every OS (js/scripts/shim.ts --check)
 apple/Sources/SlimBridge/Resources/slimbridge.js text eol=lf
-android/shim/slimbridge.js text eol=lf
+android/slimbridge/src/main/assets/slimbridge/slimbridge.js text eol=lf
 windows/shim/slimbridge.js text eol=lf
 linux/shim/slimbridge.js text eol=lf
 

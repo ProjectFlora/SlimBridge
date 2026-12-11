@@ -441,7 +441,7 @@ committed, and are listed in `SHIM_COPIES` in
 | Package | Copy |
 |---|---|
 | apple | [`apple/Sources/SlimBridge/Resources/slimbridge.js`](../apple/Sources/SlimBridge/Resources/slimbridge.js) (a SwiftPM resource) |
-| android | [`android/shim/slimbridge.js`](../android/shim/slimbridge.js) |
+| android | [`android/slimbridge/src/main/assets/slimbridge/slimbridge.js`](../android/slimbridge/src/main/assets/slimbridge/slimbridge.js) (an Android asset) |
 | windows | [`windows/shim/slimbridge.js`](../windows/shim/slimbridge.js) |
 | linux | [`linux/shim/slimbridge.js`](../linux/shim/slimbridge.js) |
 
