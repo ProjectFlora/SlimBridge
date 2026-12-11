@@ -178,17 +178,24 @@ final class ConformanceTests: XCTestCase {
         _ = harness
         let clock = ContinuousClock()
         let started = clock.now
-        XCTExpectFailure("The poll times out: the page never answers")
+        // Only the poll's own timeout failure is expected. Any other
+        // failure, such as the assertion below when the poll returns, is not.
+        let what = "a page that never answers answers"
+        let options = XCTExpectedFailure.Options()
+        options.issueMatcher = { $0.compactDescription.contains("Timed out waiting until \(what)") }
+        XCTExpectFailure("The poll times out: the page never answers", options: options)
+        var timedOut = false
         do {
             // The promise never settles, so WebKit never calls the
             // completion handler: what a stalled WebContent process looks like.
-            try await waitUntil("a page that never answers answers", within: .milliseconds(500)) { deadline in
+            try await waitUntil(what, within: .milliseconds(500)) { deadline in
                 try await ConformanceHarness.evaluate(
                     "return await new Promise(() => {})", in: page.webView, until: deadline) == "true"
             }
-            XCTFail("The poll of a page that never answers succeeded")
         } catch is TestBoundExceeded {
+            timedOut = true
         }
+        XCTAssertTrue(timedOut, "The poll of a page that never answers returned")
         XCTAssertLessThan(clock.now - started, .seconds(5))
     }
 
