@@ -82,8 +82,8 @@ number above both.
 To release a version:
 
 1. Merge one pull request that bumps the version in every package source
-   that records it (today only `version` in `js/package.json`, with the shim
-   copies rebuilt by `npm run build:shim`; the Swift package has no version
+   that records it (today only the JS package: see
+   [js/README.md](js/README.md#publishing); the Swift package has no version
    in its sources).
 2. Tag that merge commit on `main` once per package, with the same version
    (for example `v0.3.0` and `js-v0.3.0`), and push each tag separately

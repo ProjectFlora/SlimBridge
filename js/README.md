@@ -529,8 +529,9 @@ order, and the tags each release puts on one commit are set in
 [Versioning and releases](../CONTRIBUTING.md#versioning-and-releases). For
 this package:
 
-1. The release's version bump sets `version` in `package.json` and rebuilds
-   the shim copies (`npm run build:shim`).
+1. The release's version bump sets the version in `package.json` and
+   `package-lock.json` (`npm version {version} --no-git-tag-version`, run in
+   `js/`), and rebuilds the shim copies (`npm run build:shim`).
 2. The merge commit gets the tag `js-v{version}`, for example `js-v0.3.0`,
    next to the tags of the other packages. The `js-` prefix separates this
    package's tags from theirs.
