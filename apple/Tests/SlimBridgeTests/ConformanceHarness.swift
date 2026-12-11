@@ -1,0 +1,502 @@
+//
+// The Apple platform harness of the conformance suite: runs the runner page
+// (conformance/runner/) in a real WKWebView, with the Apple adapter and the
+// native test API as the native side, and collects the report
+// (conformance/README.md, "How the harness reads results").
+//
+
+import Foundation
+import WebKit
+@_spi(Conformance) @testable import SlimBridge
+
+@MainActor
+final class ConformanceHarness {
+    /// The scheme the runner page is served from. A custom scheme gives the
+    /// page a tuple origin (`slimbridge-test://conformance`) for the
+    /// allowlist, and keeps the query string for the runner.
+    nonisolated static let scheme = "slimbridge-test"
+    nonisolated static let host = "conformance"
+    nonisolated static let origin = "\(scheme)://\(host)"
+
+    /// The repository root, found from this file's path. The tests read the
+    /// repository's own runner files, so no copy can go stale. This also
+    /// works on the iOS simulator, which shares the host's file system.
+    nonisolated static let repositoryRoot: URL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent() // SlimBridgeTests
+        .deletingLastPathComponent() // Tests
+        .deletingLastPathComponent() // apple
+        .deletingLastPathComponent()
+
+    nonisolated static let runnerDirectory = repositoryRoot.appendingPathComponent("conformance/runner")
+    nonisolated static let casesDirectory = repositoryRoot.appendingPathComponent("conformance/cases")
+
+    /// The `platform` of the report.
+    nonisolated static let platform: String = {
+        #if os(macOS)
+        return "apple-macos"
+        #elseif targetEnvironment(simulator)
+        return "apple-ios-simulator"
+        #else
+        return "apple-ios"
+        #endif
+    }()
+
+    /// The harness offers neither `nativeEvents` nor `nativeVersions`: the
+    /// Apple adapter has no native event listener and a fixed version list.
+    nonisolated static let capabilities: [String] = []
+
+    nonisolated static let implementationName = "SlimBridge Apple adapter"
+
+    private nonisolated static let defaultCaseTimeoutMs = 15000
+    private nonisolated static let drainMs = 2000
+    private nonisolated static let pollInterval = Duration.milliseconds(50)
+
+    /// One result of the report: its JSON text, as the page wrote it, and
+    /// what the test needs to know about it.
+    struct CaseResult {
+        var id: String
+        var status: String
+        var failureMessage: String?
+        var failureStep: String?
+        /// The result's JSON text, written into the report unchanged.
+        var text: String
+    }
+
+    struct Report {
+        var startedAt: String
+        var results: [CaseResult]
+
+        /// The report's JSON text, following conformance/schema/result.schema.json.
+        var text: String {
+            let header: JSONValue = [
+                "format": 1,
+                "platform": .string(ConformanceHarness.platform),
+                "implementation": ["name": .string(ConformanceHarness.implementationName)],
+                "protocolVersions": .array(Bridge.protocolVersions.map { .number(String($0)) }),
+                "capabilities": .array(ConformanceHarness.capabilities.map { .string($0) }),
+                "startedAt": .string(startedAt),
+            ]
+            // `jsonText` ends the object with `}`: open it again for `results`.
+            let headerText = String(header.jsonText.dropLast())
+            return headerText + #","results":["# + results.map(\.text).joined(separator: ",") + "]}\n"
+        }
+
+        var failures: [CaseResult] { results.filter { $0.status == "fail" } }
+    }
+
+    /// A `fresh` entry of the page's state.
+    struct FreshEntry {
+        var id: String
+        var attach: String
+        var attachDelayMs: Int
+        var timeoutMs: Int
+    }
+
+    /// What the harness reads from `globalThis.__slimbridgeConformance`.
+    struct PageState {
+        var done: Bool
+        var transport: String?
+        var startedAt: String?
+        var results: [CaseResult]?
+        var fresh: [FreshEntry]
+        var error: String?
+    }
+
+    enum PageOutcome {
+        case report(PageState)
+        case failed(String)
+    }
+
+    let schemeHandler: RunnerSchemeHandler
+    private let clock = ContinuousClock()
+
+    init(extraPages: [String: String] = [:]) {
+        schemeHandler = RunnerSchemeHandler(extraPages: extraPages)
+    }
+
+    // MARK: - The suite
+
+    /// Runs every case, as `runSuite` in conformance/reference/harness.ts
+    /// does: the shared page first, then one page per `fresh` entry.
+    func runSuite() async -> Report {
+        let baseQuery = "?platform=\(Self.percentEncoded(Self.platform))&capabilities=\(Self.percentEncoded(Self.capabilities.joined(separator: ",")))"
+        var report = Report(startedAt: Self.utcNow(), results: [])
+        let cases = Self.caseTimeouts()
+        let sharedDeadline = cases.reduce(5000) { $0 + $1.timeoutMs + Self.drainMs }
+
+        let shared = await runPage(
+            query: baseQuery, attach: "beforeLoad", attachDelayMs: 0,
+            deadlineMs: sharedDeadline, attachDeadlineMs: sharedDeadline)
+        let sharedState: PageState
+        switch shared {
+        case .failed(let message):
+            report.results = cases.map { Self.failed($0.id, message, durationMs: 0) }
+            return report
+        case .report(let state):
+            guard let results = state.results else {
+                let message = "The page failed: \(state.error ?? "no report")"
+                report.results = cases.map { Self.failed($0.id, message, durationMs: 0) }
+                return report
+            }
+            if let startedAt = state.startedAt { report.startedAt = startedAt }
+            report.results.append(contentsOf: results)
+            sharedState = state
+        }
+
+        for entry in sharedState.fresh {
+            let started = clock.now
+            let page = await runPage(
+                query: "\(baseQuery)&case=\(Self.percentEncoded(entry.id))",
+                attach: entry.attach, attachDelayMs: entry.attachDelayMs,
+                // The case's own timeout, plus time to load and to report.
+                deadlineMs: entry.timeoutMs + 5000,
+                attachDeadlineMs: entry.timeoutMs)
+            switch page {
+            case .failed(let message):
+                report.results.append(Self.failed(entry.id, message, durationMs: Self.milliseconds(clock.now - started)))
+            case .report(let state):
+                if let result = state.results?.first {
+                    report.results.append(result)
+                } else {
+                    report.results.append(Self.failed(entry.id, "The page failed: \(state.error ?? "no result")", durationMs: 0))
+                }
+            }
+        }
+        return report
+    }
+
+    // MARK: - One page
+
+    /// Loads the runner page once, in a new web view with a new bridge,
+    /// with the native side attached as `attach` says.
+    ///
+    /// Each page gets its own `Bridge`: a bridge can be attached only once,
+    /// and the native handshake state lasts for the page (spec §13.4).
+    func runPage(query: String, attach: String, attachDelayMs: Int, deadlineMs: Int, attachDeadlineMs: Int) async -> PageOutcome {
+        let loadStarted = clock.now
+        let deadline = loadStarted.advanced(by: .milliseconds(deadlineMs))
+        let attachDeadline = loadStarted.advanced(by: .milliseconds(attachDeadlineMs))
+
+        let bridge = Bridge()
+        do {
+            try ConformanceNative.register(on: bridge, allowedOrigin: Self.origin)
+        } catch {
+            return .failed("The native test API could not be registered: \(error)")
+        }
+        let page = makePage(bridge: bridge, attachBeforeLoad: attach == "beforeLoad")
+        defer { page.close() }
+
+        guard let url = URL(string: "\(Self.origin)/index.html\(query)") else {
+            return .failed("Not a valid runner URL: \(query)")
+        }
+        page.webView.load(URLRequest(url: url))
+
+        if attach == "afterLoad" {
+            if let failure = await page.waitForLoad(until: attachDeadline) {
+                return .failed(failure)
+            }
+            try? await Task.sleep(for: .milliseconds(attachDelayMs))
+            // Attach with ready held back: the channel appears, and the
+            // adapter injects the shim again (conformance/README.md, "Late
+            // attachment").
+            page.attach(sendsReady: false)
+            while true {
+                if let state = try? await readState(page.webView), state.transport == "found" { break }
+                guard clock.now < attachDeadline else {
+                    return .failed("The case transport never found the platform transport")
+                }
+                try? await Task.sleep(for: Self.pollInterval)
+            }
+            bridge.sendReady()
+        }
+
+        var lastError: (any Error)?
+        while true {
+            if let failure = page.navigationFailure {
+                return .failed("The runner page did not load: \(failure)")
+            }
+            do {
+                if let state = try await readState(page.webView), state.done {
+                    return .report(state)
+                }
+            } catch {
+                lastError = error
+            }
+            guard clock.now < deadline else {
+                let detail = lastError.map { " (last script error: \($0))" } ?? ""
+                return .failed("The page did not report within \(deadlineMs) ms\(detail)")
+            }
+            try? await Task.sleep(for: Self.pollInterval)
+        }
+    }
+
+    /// A web view whose configuration serves the runner files. With
+    /// `attachBeforeLoad`, the bridge is attached to the configuration;
+    /// otherwise the page gets the adapter's own shim as a document-start
+    /// script that the harness adds itself, and the bridge stays detached
+    /// until ``Page/attach(sendsReady:)``.
+    func makePage(bridge: Bridge, attachBeforeLoad: Bool) -> Page {
+        let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(schemeHandler, forURLScheme: Self.scheme)
+        if attachBeforeLoad {
+            bridge.attach(to: configuration)
+        } else {
+            configuration.userContentController.addUserScript(WKUserScript(
+                source: Shim.source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        }
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), configuration: configuration)
+        return Page(webView: webView, bridge: bridge, isAttached: attachBeforeLoad)
+    }
+
+    /// One loaded page: its web view, its bridge, and its navigation state.
+    @MainActor
+    final class Page: NSObject, WKNavigationDelegate {
+        let webView: WKWebView
+        let bridge: Bridge
+        private(set) var isAttached: Bool
+        private(set) var isLoaded = false
+        private(set) var navigationFailure: (any Error)?
+        private let clock = ContinuousClock()
+
+        init(webView: WKWebView, bridge: Bridge, isAttached: Bool) {
+            self.webView = webView
+            self.bridge = bridge
+            self.isAttached = isAttached
+            super.init()
+            // The web view holds its delegate weakly; the harness keeps the
+            // page alive for as long as it uses the web view.
+            webView.navigationDelegate = self
+        }
+
+        /// Attaches the bridge to the loaded page. With `sendsReady` false,
+        /// ready is held back until `bridge.sendReady()`.
+        func attach(sendsReady: Bool) {
+            bridge.attach(to: webView, sendsReady: sendsReady)
+            isAttached = true
+        }
+
+        /// Waits until the page has loaded; returns why it did not, if it
+        /// did not by `deadline`.
+        func waitForLoad(until deadline: ContinuousClock.Instant) async -> String? {
+            while !isLoaded {
+                if let navigationFailure {
+                    return "The runner page did not load: \(navigationFailure)"
+                }
+                guard clock.now < deadline else {
+                    return "The runner page did not load in time"
+                }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return nil
+        }
+
+        func close() {
+            if isAttached { bridge.detach() }
+            webView.stopLoading()
+            webView.navigationDelegate = nil
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            isLoaded = true
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+            navigationFailure = error
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+            navigationFailure = error
+        }
+    }
+
+    // MARK: - Reading the page
+
+    /// Reads `globalThis.__slimbridgeConformance`, or `nil` while the page
+    /// has not set it. Each result keeps its JSON text as the page wrote
+    /// it, so the report has every member of it unchanged.
+    private static let readStateSource = """
+        const s = globalThis.__slimbridgeConformance;
+        if (!s) return null;
+        if (!s.done) return JSON.stringify({ done: false, transport: s.transport });
+        const r = s.report;
+        return JSON.stringify({
+          done: true,
+          transport: s.transport,
+          error: s.error === undefined ? null : String(s.error),
+          startedAt: r ? r.startedAt : null,
+          results: r ? r.results.map((x) => ({
+            id: x.id,
+            status: x.status,
+            message: x.failure ? String(x.failure.message) : null,
+            step: x.failure ? String(x.failure.step) : null,
+            text: JSON.stringify(x),
+          })) : null,
+          fresh: (s.fresh || []).map((e) => {
+            const native = (e.setup && e.setup.native) || {};
+            return {
+              id: e.id,
+              attach: native.attach || 'beforeLoad',
+              attachDelayMs: native.attachDelayMs || 0,
+              timeoutMs: e.timeoutMs,
+            };
+          }),
+        });
+        """
+
+    func readState(_ webView: WKWebView) async throws -> PageState? {
+        guard let text = try await Self.evaluate(Self.readStateSource, in: webView) else { return nil }
+        guard case .object(let state) = try JSONParser.parse(text) else { return nil }
+        let results: [CaseResult]? = state["results"]?.arrayValue?.compactMap { value in
+            guard let id = value["id"]?.stringValue, let status = value["status"]?.stringValue,
+                  let text = value["text"]?.stringValue else { return nil }
+            return CaseResult(
+                id: id, status: status,
+                failureMessage: value["message"]?.stringValue,
+                failureStep: value["step"]?.stringValue,
+                text: text)
+        }
+        let fresh: [FreshEntry] = state["fresh"]?.arrayValue?.compactMap { value in
+            guard let id = value["id"]?.stringValue else { return nil }
+            return FreshEntry(
+                id: id,
+                attach: value["attach"]?.stringValue ?? "beforeLoad",
+                attachDelayMs: value["attachDelayMs"]?.intValue ?? 0,
+                timeoutMs: value["timeoutMs"]?.intValue ?? Self.defaultCaseTimeoutMs)
+        } ?? []
+        return PageState(
+            done: state["done"] == .bool(true),
+            transport: state["transport"]?.stringValue,
+            startedAt: state["startedAt"]?.stringValue,
+            results: results,
+            fresh: fresh,
+            error: state["error"]?.stringValue)
+    }
+
+    /// Runs `body` as an async function in the page world and returns its
+    /// result, which must be a string or `null`.
+    static func evaluate(_ body: String, in webView: WKWebView) async throws -> String? {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String?, any Error>) in
+            webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: .page) { result in
+                switch result {
+                case .success(let value): continuation.resume(returning: value as? String)
+                case .failure(let error): continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    // MARK: - Cases and results
+
+    /// Every case's id and effective timeout, read from conformance/cases/.
+    /// A case file that cannot be read keeps the default timeout: the
+    /// timeouts only bound how long the shared page may take.
+    nonisolated static func caseTimeouts() -> [(id: String, timeoutMs: Int)] {
+        guard let enumerator = FileManager.default.enumerator(at: casesDirectory, includingPropertiesForKeys: nil) else { return [] }
+        var cases: [(id: String, timeoutMs: Int)] = []
+        for case let url as URL in enumerator where url.pathExtension == "json" {
+            // Cases live at cases/{area}/{name}.json, and the id is `{area}/{name}`.
+            let id = url.deletingLastPathComponent().lastPathComponent + "/" + url.deletingPathExtension().lastPathComponent
+            var timeoutMs = defaultCaseTimeoutMs
+            if let data = try? Data(contentsOf: url),
+               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let value = object["timeoutMs"] as? Int {
+                timeoutMs = value
+            }
+            cases.append((id, timeoutMs))
+        }
+        return cases.sorted { $0.id < $1.id }
+    }
+
+    nonisolated static func failed(_ id: String, _ message: String, durationMs: Int) -> CaseResult {
+        let value: JSONValue = [
+            "id": .string(id),
+            "status": "fail",
+            "durationMs": .number(String(durationMs)),
+            "failure": ["step": .null, "message": .string(message)],
+        ]
+        return CaseResult(id: id, status: "fail", failureMessage: message, failureStep: "null", text: value.jsonText)
+    }
+
+    nonisolated static func milliseconds(_ duration: Duration) -> Int {
+        let (seconds, attoseconds) = duration.components
+        return Int(seconds) * 1000 + Int(attoseconds / 1_000_000_000_000_000)
+    }
+
+    nonisolated static func percentEncoded(_ text: String) -> String {
+        text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? text
+    }
+
+    /// The current time in UTC, as RFC 3339 without fractional seconds.
+    nonisolated static func utcNow() -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: Date())
+    }
+}
+
+/// Serves the runner files (`index.html`, `cases.js`, `runner.js`) from
+/// conformance/runner/ for `slimbridge-test://conformance/`, and any extra
+/// pages a test adds.
+@MainActor
+final class RunnerSchemeHandler: NSObject, WKURLSchemeHandler {
+    private static let files: [String: (name: String, mimeType: String)] = [
+        "/index.html": ("index.html", "text/html"),
+        "/cases.js": ("cases.js", "text/javascript"),
+        "/runner.js": ("runner.js", "text/javascript"),
+    ]
+
+    /// Extra pages by path (such as `/ready-hold.html`), as HTML text.
+    let extraPages: [String: String]
+
+    init(extraPages: [String: String]) {
+        self.extraPages = extraPages
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        guard let url = urlSchemeTask.request.url, url.host == ConformanceHarness.host else {
+            urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+        let data: Data
+        let mimeType: String
+        if let html = extraPages[url.path] {
+            data = Data(html.utf8)
+            mimeType = "text/html"
+        } else if let file = Self.files[url.path],
+                  let contents = try? Data(contentsOf: ConformanceHarness.runnerDirectory.appendingPathComponent(file.name)) {
+            data = contents
+            mimeType = file.mimeType
+        } else {
+            urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+        urlSchemeTask.didReceive(URLResponse(url: url, mimeType: mimeType, expectedContentLength: data.count, textEncodingName: "utf-8"))
+        urlSchemeTask.didReceive(data)
+        urlSchemeTask.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
+}
+
+extension JSONValue {
+    subscript(member: String) -> JSONValue? {
+        guard case .object(let members) = self else { return nil }
+        return members[Key(member)]
+    }
+
+    var stringValue: String? {
+        guard case .string(let value) = self else { return nil }
+        return value
+    }
+
+    var arrayValue: [JSONValue]? {
+        guard case .array(let value) = self else { return nil }
+        return value
+    }
+
+    var intValue: Int? {
+        guard case .number(let text) = self else { return nil }
+        return Int(text) ?? Double(text).flatMap { Int(exactly: $0) }
+    }
+}
