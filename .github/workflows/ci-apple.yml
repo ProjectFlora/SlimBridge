@@ -29,8 +29,18 @@ concurrency:
 permissions:
   contents: read
 
+# The supported Xcode versions are the ones App Store Connect accepts (see
+# apple/README.md). Each macOS runner image carries one major Xcode version, so
+# the latest Xcode runs on its own image (xcode-27) and the minimum on
+# macos-latest (Xcode 26).
 jobs:
-  placeholder:
+  apple:
+    uses: ./.github/workflows/ci-platform.yml
+    with:
+      platform: apple
+      runner: xcode-27
+
+  apple-minimum:
     uses: ./.github/workflows/ci-platform.yml
     with:
       platform: apple

@@ -23,7 +23,9 @@ permissions:
 jobs:
   test:
     name: Test the Swift package
-    runs-on: macos-latest
+    # The latest supported Xcode. The minimum (Xcode 26) is checked on every
+    # change by the apple-minimum job in ci-apple.yml.
+    runs-on: xcode-27
     steps:
       # SwiftPM ignores a tag that is not a semantic version, so a malformed
       # tag fails here before a release is created for it.

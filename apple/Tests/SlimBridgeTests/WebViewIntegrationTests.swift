@@ -14,7 +14,7 @@ final class WebViewIntegrationTests: XCTestCase {
 
     /// Waits for navigations to finish.
     @MainActor
-    private final class NavigationWaiter: NSObject, @preconcurrency WKNavigationDelegate {
+    private final class NavigationWaiter: NSObject, WKNavigationDelegate {
         var expectation: XCTestExpectation?
         var error: (any Error)?
 
@@ -81,7 +81,7 @@ final class WebViewIntegrationTests: XCTestCase {
     /// Serves fixed pages for the `slimbridge-test` scheme, so that a test can
     /// load frames from several origins without a network.
     @MainActor
-    private final class PageSchemeHandler: NSObject, @preconcurrency WKURLSchemeHandler {
+    private final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
         static let scheme = "slimbridge-test"
         let pages: [String: String]
 
@@ -182,7 +182,7 @@ final class WebViewIntegrationTests: XCTestCase {
 
         // The page registers a listener for the event and keeps what it
         // receives; the test reads it back through a JSON round trip.
-        try await evaluate("""
+        _ = try await evaluate("""
             await SlimBridge.bridge.whenConnected();
             SlimBridge.bridge.on('page.changed', (data) => {
                 window.pageEvents = (window.pageEvents ?? []).concat([data]);
@@ -211,7 +211,7 @@ final class WebViewIntegrationTests: XCTestCase {
 
         // The page registers methods for the calls; `SlimBridge.bridge.handle`
         // stores them, so the requests find them when the handshake is done.
-        try await evaluate("""
+        _ = try await evaluate("""
             await SlimBridge.bridge.whenConnected();
             SlimBridge.bridge.handle('echo.value', (params) => params);
             SlimBridge.bridge.handle('app.greeting', (params) => ({ text: params.text, count: params.count }));
@@ -246,7 +246,7 @@ final class WebViewIntegrationTests: XCTestCase {
         bridge.attach(to: configuration)
         let webView = WKWebView(frame: .zero, configuration: configuration)
         try await load(webView)
-        try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: webView)
+        _ = try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: webView)
 
         // The page registered no such method: it answers -32601, and the
         // call throws the page's error object. The call is made in a task
@@ -485,7 +485,7 @@ final class WebViewIntegrationTests: XCTestCase {
         bridge.attach(to: configuration)
         let webView = WKWebView(frame: .zero, configuration: configuration)
         try await load(webView)
-        try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: webView)
+        _ = try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: webView)
 
         // The connected page deletes its own receive function.
         let deleted = try await evaluate("delete globalThis.__slimbridgeReceive; return 'deleted';", in: webView)
@@ -1023,7 +1023,7 @@ final class WebViewIntegrationTests: XCTestCase {
         bridge.attach(to: configuration)
         let first = WKWebView(frame: .zero, configuration: configuration)
         try await load(first)
-        try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: first)
+        _ = try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: first)
         let added = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: first)
         XCTAssertEqual(added, ["result": 3])
 
@@ -1051,7 +1051,7 @@ final class WebViewIntegrationTests: XCTestCase {
             let first = WKWebView(frame: .zero, configuration: configuration)
             released = first
             try await load(first)
-            try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: first)
+            _ = try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: first)
         }
         guard try await waitUntil("the served web view is released", { released == nil }) else { return }
 
