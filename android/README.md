@@ -66,9 +66,17 @@ The adapter needs two features of the installed WebView:
   injection origin rules and begin loading after registration. Attach before
   navigating, or reload an already loaded page to make the shim available there
 
-No WebView version number is fixed: the WebView updates independently of the
-OS, so the adapter checks the features at run time instead, with
-`WebViewFeature.isFeatureSupported`.
+The WebView updates independently of the OS, so the adapter checks the
+features at run time, with `WebViewFeature.isFeatureSupported`, instead of
+relying on the API level.
+
+The feature check alone may not be enough for the shim: the shim is built for
+ES2022 and calls `Object.hasOwn` (Chromium 93) during initialization, while
+the factory WebView of Android 10 runs Chromium 74. Before the adapter ships,
+[#121](https://github.com/ProjectFlora/SlimBridge/issues/121) finds the oldest
+WebView that passes the feature check, and either makes the shim run on it or
+adds a WebView version floor to the support check below, so that every WebView
+the adapter accepts can run the shim.
 
 ### When a feature is missing
 
