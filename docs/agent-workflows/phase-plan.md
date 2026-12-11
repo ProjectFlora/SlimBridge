@@ -11,6 +11,9 @@ This phase changes no code and opens no PR.
 - Read the issue body and comments with `gh issue view {number} --comments`, and review the related code
 - If an earlier plan comment exists, read it and every comment from me after it (see "Post Markers" in [common-rules.md](common-rules.md)). My comments after a plan are change requests for the next plan
 - Identify the goal, the acceptance criteria, and the scope of impact
+- **Workflow issues**: if the issue asks you to change the workflow rules you are following (files in `docs/agent-workflows/` or `scripts/agent-precheck.sh`):
+  - Scheduled mode: check the issue's `Effort` field first. Unless it is `Very High`, do not plan it: pause ("Pausing for input" in [issue-to-pr.md](issue-to-pr.md)) and ask me to set `Effort` to `Very High` or to run it manually
+  - Manual mode, or `Effort` is `Very High`: read [design-notes.md](design-notes.md) as well, and check your plan against its "Sequences to check"
 
 ## 2. Decide on the approach and post the plan
 - Choosing between approaches is part of this phase. When the issue leaves the approach open or lists options, decide this way:
@@ -54,6 +57,7 @@ This phase changes no code and opens no PR.
 - {Related problems you noticed but will not fix}
 ```
 
+- Changes to the workflow rules (`docs/agent-workflows/`, `scripts/agent-precheck.sh`) are always `Very High`
 - Estimate the Effort from the plan itself: about `Very Low` for a change to one file with no new tests, up to `Very High` for changes across modules, public API, or security-sensitive logic. A smaller model may implement plans estimated `Low` or `Very Low`, so keep those plans short, with exact files and steps
 - If the issue already has an Effort, write the plan for that Effort (a `Low` or `Very Low` issue gets a short, exact plan). If your estimate differs, say so in the Effort estimate; do not change the field
 - A plan is ready only when it has no open questions. Do not leave "TBD" or "to be decided during implementation"
