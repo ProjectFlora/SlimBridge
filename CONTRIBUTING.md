@@ -46,6 +46,55 @@ force-push.
   and reports; the maintainer merges.
 - Do not merge, or change the CI configuration, to make checks pass.
 
+## Versioning and releases
+
+From 0.3.0 on, every package of this repository is released together, with
+one version number. Before that, each package had its own version (the JS
+package reached `js-v0.1.2`, the Swift package `v0.2.0`); 0.3.0 is the first
+number above both.
+
+- **One version for every package.** Each release publishes every released
+  package with the same version, including a package with no changes since
+  the previous release. A package that is not released yet (Android,
+  Windows, Linux) joins at the version of the release that first publishes
+  it.
+- **Pre-1.0 semantics.** Until 1.0, a minor version (0.3.0 → 0.4.0) may make
+  breaking changes to the protocol or any package's API; a patch version
+  (0.3.0 → 0.3.1) does not. This applies to every package. The protocol
+  version is a separate number (see
+  [Protocol versions and package versions](spec/protocol.md#132-protocol-versions-and-package-versions)).
+- **Tags keep their per-package prefixes.** Each package's release workflow
+  triggers on its own tag, and SwiftPM resolves only `v{version}` (or a bare
+  version). A release therefore puts all of its tags on the same commit:
+
+  | Package | Tag | Release procedure |
+  | --- | --- | --- |
+  | `SlimBridge` (Swift) | `v{version}` | [apple/README.md](apple/README.md#releasing) |
+  | `slimbridge` (npm) | `js-v{version}` | [js/README.md](js/README.md#publishing) |
+
+  Later packages add their own prefix on that same commit (Maven,
+  [#39](https://github.com/ProjectFlora/SlimBridge/issues/39); NuGet,
+  [#46](https://github.com/ProjectFlora/SlimBridge/issues/46)), and a row
+  here.
+- **Milestones carry the version they release**, for example
+  "M4: Android (v0.4.0)".
+
+To release a version:
+
+1. Merge one pull request that bumps the version in every package source
+   that records it (today only the JS package: see
+   [js/README.md](js/README.md#publishing); the Swift package has no version
+   in its sources).
+2. Tag that merge commit on `main` once per package, with the same version
+   (for example `v0.3.0` and `js-v0.3.0`), and push each tag separately
+   (`git push origin v0.3.0`, then `git push origin js-v0.3.0`). GitHub
+   Actions creates no push event when more than three tags are pushed at
+   once, so a combined push of every package's tag could leave the release
+   workflows unstarted.
+3. Each tag starts its package's release workflow, which checks, publishes,
+   and creates that package's GitHub Release. The package READMEs linked in
+   the table above describe what each workflow does and needs.
+
 ## License
 
 SlimBridge is Apache-2.0 (see [LICENSE](LICENSE)). By submitting a pull

@@ -519,10 +519,12 @@ so it needs no new top-level members.
 
 ### 13.2 Protocol versions and package versions
 
-- The protocol version and the version of each SlimBridge package (the npm
-  package, the Swift package, and the other platform packages) are
-  independent numbers. A package release does not change the protocol
-  version, and a package's version number does not encode it.
+- The protocol version is independent of the package version. A package
+  release does not change the protocol version, and a package's version
+  number does not encode it. From 0.3.0 on, every SlimBridge package (the
+  npm package, the Swift package, and the other platform packages) is
+  released with one shared version number; see
+  [Versioning and releases](../CONTRIBUTING.md#versioning-and-releases).
 - Every package MUST document the protocol versions it supports, in its
   README and in the release notes of every release that changes them. The JS
   side's list is built into the injected shim

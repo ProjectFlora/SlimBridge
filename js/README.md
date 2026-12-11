@@ -523,14 +523,18 @@ decision in [#11](https://github.com/ProjectFlora/SlimBridge/issues/11): it
 matches the product and the SwiftPM package name, and the name was unclaimed
 on npm when it was decided. The first release is 0.1.0 (milestone M1).
 
-To release a version:
+From 0.3.0 on, this package is released together with every other package of
+this repository, with the same version number. The version, the release
+order, and the tags each release puts on one commit are set in
+[Versioning and releases](../CONTRIBUTING.md#versioning-and-releases). For
+this package:
 
-1. Merge a pull request that bumps `version` in `package.json` and rebuilds
-   the shim copies (`npm run build:shim`).
-2. Tag the merge commit `js-v{version}`, for example `js-v0.1.0`, and push
-   the tag. The `js-` prefix separates this package's tags from the tags of
-   the other packages of this repository ([#39](https://github.com/ProjectFlora/SlimBridge/issues/39) for Maven,
-   [#46](https://github.com/ProjectFlora/SlimBridge/issues/46) for NuGet).
+1. The release's version bump sets the version in `package.json` and
+   `package-lock.json` (`npm version {version} --no-git-tag-version`, run in
+   `js/`), and rebuilds the shim copies (`npm run build:shim`).
+2. The merge commit gets the tag `js-v{version}`, for example `js-v0.3.0`,
+   next to the tags of the other packages. The `js-` prefix separates this
+   package's tags from theirs.
 3. The [`release-js.yml`](../.github/workflows/release-js.yml) workflow
    verifies that the tag matches the version in `package.json`, runs the
    type check, tests, shim check, and build, checks the files the package
