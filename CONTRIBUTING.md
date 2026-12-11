@@ -86,7 +86,11 @@ To release a version:
    copies rebuilt by `npm run build:shim`; the Swift package has no version
    in its sources).
 2. Tag that merge commit on `main` once per package, with the same version
-   (for example `v0.3.0` and `js-v0.3.0`), and push the tags.
+   (for example `v0.3.0` and `js-v0.3.0`), and push each tag separately
+   (`git push origin v0.3.0`, then `git push origin js-v0.3.0`). GitHub
+   Actions creates no push event when more than three tags are pushed at
+   once, so a combined push of every package's tag could leave the release
+   workflows unstarted.
 3. Each tag starts its package's release workflow, which checks, publishes,
    and creates that package's GitHub Release. The package READMEs linked in
    the table above describe what each workflow does and needs.
