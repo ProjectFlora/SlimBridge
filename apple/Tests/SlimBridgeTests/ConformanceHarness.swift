@@ -120,10 +120,22 @@ final class ConformanceHarness {
 
     /// Runs every case, as `runSuite` in conformance/reference/harness.ts
     /// does: the shared page first, then one page per `fresh` entry.
-    func runSuite() async -> Report {
+    ///
+    /// First it runs `warmUp` (by default ``warmUp()``). If WebKit cannot be
+    /// started, no page can load: every case fails with `failure.step`
+    /// `null`, as for a shared page that did not load, so that the report is
+    /// still written.
+    func runSuite(warmUp: () async throws -> Void = { try await ConformanceHarness.warmUp() }) async -> Report {
         let baseQuery = "?platform=\(Self.percentEncoded(Self.platform))&capabilities=\(Self.percentEncoded(Self.capabilities.joined(separator: ",")))"
         var report = Report(startedAt: Self.utcNow(), results: [])
         let cases = Self.cases()
+        do {
+            try await warmUp()
+        } catch {
+            let message = "WebKit did not start: \(error)"
+            report.results = cases.map { Self.failed($0.id, message, durationMs: 0) }
+            return report
+        }
         let sharedDeadline = cases.reduce(5000) { $0 + $1.timeoutMs + Self.drainMs }
 
         let shared = await runPage(

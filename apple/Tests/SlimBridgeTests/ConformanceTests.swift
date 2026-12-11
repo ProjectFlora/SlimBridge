@@ -9,14 +9,7 @@ import XCTest
 ///
 /// CI runs these tests in the `ci-conformance` workflow, on macOS
 /// (`swift test --filter ConformanceTests`) and on an iOS simulator.
-final class ConformanceTests: XCTestCase {
-    /// Starts WebKit's processes before the first test loads a page (see
-    /// ``ConformanceHarness/warmUp()``).
-    override func setUp() async throws {
-        try await super.setUp()
-        try await ConformanceHarness.warmUp()
-    }
-    /// The environment variable that names the file to write the report to.
+final class ConformanceTests: XCTestCase {    /// The environment variable that names the file to write the report to.
     static let reportPathVariable = "SLIMBRIDGE_CONFORMANCE_REPORT"
 
     /// Runs every case, writes the report, and fails once per failed case.

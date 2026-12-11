@@ -29,6 +29,27 @@ final class ConformanceHarnessTests: XCTestCase {
         XCTAssertTrue(ids.contains("size/nesting-at-limit"))
     }
 
+    /// A warm-up that fails still gives a report: one failure per case.
+    @MainActor
+    func testAFailedWarmUpFailsEveryCase() async throws {
+        let report = await ConformanceHarness().runSuite(warmUp: {
+            throw ConformanceHarness.PageLoadFailed(description: "injected warm-up failure")
+        })
+        let ids = ConformanceHarness.cases().map(\.id)
+        XCTAssertEqual(report.results.map(\.id), ids)
+        for result in report.results {
+            XCTAssertEqual(result.status, "fail", result.id)
+            XCTAssertEqual(result.failureStep, "null", result.id)
+            XCTAssertEqual(result.failureMessage, "WebKit did not start: injected warm-up failure", result.id)
+        }
+        // The report is complete and follows the result schema's shape.
+        XCTAssertEqual(ConformanceHarness.idProblems(in: report.results.map(\.id), expected: ids), [])
+        guard case .object(let parsed) = try JSONParser.parse(report.text) else {
+            return XCTFail("The report is not a JSON object")
+        }
+        XCTAssertEqual(parsed["results"]?.arrayValue?.count, ids.count)
+    }
+
     func testReadsAReportedState() throws {
         let text = #"""
             {"done":true,"transport":"found","error":null,"startedAt":"2026-01-01T00:00:00Z",
