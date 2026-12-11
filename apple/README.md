@@ -364,7 +364,33 @@ xcodebuild build -scheme SlimBridge -destination 'generic/platform=iOS' CODE_SIG
 
 `swift test` runs the unit tests and a WKWebView-backed integration test
 (macOS only). CI runs all three commands on macOS, once with Xcode 27 and
-once with Xcode 26 (see [Supported Xcode versions](#supported-xcode-versions)).
+once with Xcode 26 (see [Supported Xcode versions](#supported-xcode-versions)),
+with `swift test --skip ConformanceTests`.
+
+### Conformance suite
+
+`ConformanceTests` runs the shared [conformance suite](../conformance/README.md)
+in a real WKWebView, with this adapter as the native side: it serves
+`conformance/runner/` from the repository through a `slimbridge-test://conformance`
+scheme handler, registers the native test API (`ConformanceNative.swift`), and
+fails once per failed case. Set `SLIMBRIDGE_CONFORMANCE_REPORT` to a file path
+to write the report there.
+
+```sh
+SLIMBRIDGE_CONFORMANCE_REPORT=conformance-report-apple-macos.json swift test --filter ConformanceTests
+TEST_RUNNER_SLIMBRIDGE_CONFORMANCE_REPORT="$PWD/conformance-report-apple-ios-simulator.json"   xcodebuild test -scheme SlimBridge -destination 'platform=iOS Simulator,name=iPhone 17'   -only-testing:SlimBridgeTests/ConformanceTests
+```
+
+The `ci-conformance` workflow runs both, uploads each report, and fails on any
+failed case. Cases that need the `nativeEvents` or `nativeVersions`
+capability are reported `skipped`: this adapter has no native event listener
+and a fixed version list.
+
+For cases whose native side attaches after the page has loaded, the adapter
+has a test-only hook, `@_spi(Conformance)` `attach(to:sendsReady:)` and
+`sendReady()`: it attaches to a loaded web view without sending
+`slimbridge.ready`, and sends it later (conformance/README.md, "Late
+attachment"). Apps use `attach(to:)`.
 
 ## JS shim
 

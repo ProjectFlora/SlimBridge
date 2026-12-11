@@ -13,8 +13,9 @@ This document is the format every runner follows: how a case is written
 Status: the format and the v1 case set are defined, with the runner page
 running them against a reference native side in Node in CI
 ([Running the suite](#running-the-suite)) and a [Coverage](#coverage) table
-mapping each rule of the spec to its cases. The first platform runner (Apple)
-comes with [#33](https://github.com/ProjectFlora/SlimBridge/issues/33).
+mapping each rule of the spec to its cases. The first platform runner,
+Apple (`apple-macos` and `apple-ios-simulator`), runs the page in a real
+WKWebView ([Platform runners](#platform-runners)).
 
 | Path | Contents |
 | --- | --- |
@@ -323,13 +324,13 @@ of an early ready is used. For an `afterLoad` page, the harness:
 
 On Apple, the public `Bridge.attach(to: WKWebView)` installs the channel,
 injects the shim, and sends ready in one call, so it cannot be used for
-`afterLoad`. [#33](https://github.com/ProjectFlora/SlimBridge/issues/33) adds
-a test-only hook to the Apple adapter that attaches without sending ready
-and sends it later (for example `@_spi(Conformance)` `attach(to:sendsReady:)`
-and `sendReady()`; #33 settles the names). #33 also adds an integration test
-in which ready is sent before the case transport's next detection, which
-must fail without the hold and pass with it. Runners for other platforms
-provide the same hold for their adapters.
+`afterLoad`. The adapter has a test-only hook instead,
+`@_spi(Conformance)` `attach(to:sendsReady:)` and `sendReady()`
+([#33](https://github.com/ProjectFlora/SlimBridge/issues/33)): it attaches
+without sending ready, and sends it later. `ConformanceTests.testReadyHold`
+shows that a ready sent before the page's transport subscribes is lost, and
+that the page connects when ready is held back until then. Runners for other
+platforms provide the same hold for their adapters.
 
 ### Native work left at the end of a case
 
@@ -587,6 +588,20 @@ cases that observe the fault (each case then runs on a page of its own, so
 that a stray message the fault leaves behind cannot fail a later case), and the runner rules above, including both tests described
 in [Native work left at the end of a case](#native-work-left-at-the-end-of-a-case).
 They run in the js CI job (`npm test`) and in the conformance job.
+
+## Platform runners
+
+| Platform | Harness | Capabilities |
+|---|---|---|
+| `node-reference` | [`reference/harness.ts`](reference/harness.ts) (above) | `nativeEvents`, `nativeVersions` |
+| `apple-macos`, `apple-ios-simulator` | [`ConformanceTests`](../apple/Tests/SlimBridgeTests/ConformanceTests.swift) (see [apple/README.md](../apple/README.md#conformance-suite)) | none |
+
+The Apple harness serves this directory's `runner/` to a WKWebView through a
+`slimbridge-test://conformance` scheme handler, so the page has a tuple
+origin to allow and keeps its query string. The `ci-conformance` workflow
+runs it on macOS and on an iOS simulator, validates each report with
+[`tools/validate_report.py`](tools/validate_report.py), uploads it as
+`conformance-report-{platform}.json`, and fails on any failed case.
 
 ## Checking the cases
 

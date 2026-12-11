@@ -77,7 +77,7 @@ enum ConformanceNative {
             }
             guard let bridge else { throw notConnected() }
             do {
-                let result = try await bridge.call(method, params: callParams, timeout: .milliseconds(timeoutMs))
+                let result: JSONValue = try await bridge.call(method, params: callParams, timeout: .milliseconds(timeoutMs))
                 return ["result": result]
             } catch let error as BridgeError {
                 // The call's failure is the result, so that the case sees

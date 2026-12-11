@@ -155,7 +155,7 @@ final class ConformanceNativeTests: XCTestCase {
         }
         XCTAssertEqual(Set(result.keys), ["error"])
         XCTAssertEqual(error["code"], .number("-32004"))
-        guard case .string? = error["message"] else { return XCTFail("No message: \(error)") }
+        guard case .string(_)? = error["message"] else { return XCTFail("No message: \(error)") }
     }
 
     @MainActor
