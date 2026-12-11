@@ -101,6 +101,15 @@ elif tail[1] == "labels":
             if name not in state["labels"]:
                 state["labels"].append(name)
                 state["timeline"].append({"event": "labeled", "label": {"name": name}})
+    elif method == "PUT":
+        new = fields.get("labels[]", [])
+        for name in new:
+            if name not in state["labels"]:
+                state["timeline"].append({"event": "labeled", "label": {"name": name}})
+        for name in state["labels"]:
+            if name not in new:
+                state["timeline"].append({"event": "unlabeled", "label": {"name": name}})
+        state["labels"] = list(new)
     elif method == "DELETE":
         state["labels"].remove(tail[2])
         state["timeline"].append({"event": "unlabeled", "label": {"name": tail[2]}})
@@ -180,7 +189,7 @@ class AgentClaimTestCase(unittest.TestCase):
         env = dict(os.environ, PATH=self.bin_dir + os.pathsep + os.environ["PATH"],
                    CLAIM_STATE=self.state_path, JQ=JQ, FAKE_GH_FAIL=fail)
         return subprocess.run([BASH, CLAIM] + [str(a) for a in args], env=env,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, timeout=30)
 
     def result(self, *args, **kwargs):
         run = self.run_claim(*args, **kwargs)
@@ -318,13 +327,59 @@ class AgentClaimTestCase(unittest.TestCase):
         run = self.run_claim("handoff", self.ISSUE, cid, "--label", "agent-plan-review", "--after", cid)
         self.assertNotEqual(run.returncode, 0)
 
-    def test_failed_label_write_is_an_error(self):
+    def test_failed_label_write_leaves_everything_unchanged(self):
+        # The label change is a single write: if it fails, the issue keeps
+        # agent-in-progress alone, the claim stays won, and a later run can
+        # finish the same handoff.
         cid = self.won_claim()
         plan = self.add_comment("<!-- agent-workflow:plan flow=split -->")
         run = self.run_claim("handoff", self.ISSUE, cid, "--label", "agent-plan-review", "--after", plan,
-                             fail="POST N/labels")
+                             fail="PUT N/labels")
         self.assertNotEqual(run.returncode, 0)
+        self.assertEqual(self.state()["labels"], ["agent-in-progress"])
         self.assertTrue(self.body(cid).startswith("<!-- agent-workflow:claim-won "))
+        self.assertEqual(self.result("handoff", self.ISSUE, cid, "--label", "agent-plan-review", "--after", plan),
+                         "done agent-plan-review")
+        self.assertEqual(self.state()["labels"], ["agent-plan-review"])
+
+    def test_handoff_keeps_unrelated_labels(self):
+        self.set_labels(["enhancement", "agent-in-progress", "area:apple"])
+        cid = self.won_claim()
+        pause = self.add_comment("<!-- agent-workflow:needs-input phase=plan step=2 resume-label=agent-plan -->")
+        self.assertEqual(self.result("handoff", self.ISSUE, cid, "--label", "agent-needs-input", "--after", pause),
+                         "done agent-needs-input")
+        self.assertEqual(sorted(self.state()["labels"]), ["agent-needs-input", "area:apple", "enhancement"])
+
+    def test_repeated_won_on_an_expired_won_claim(self):
+        cid = self.won_claim(minutes=-1)
+        self.assertEqual(self.result("won", self.ISSUE, cid), "expired")
+
+    def test_repeated_won_on_an_active_won_claim(self):
+        cid = self.won_claim()
+        self.assertEqual(self.result("won", self.ISSUE, cid), "ok")
+
+    def test_renew_with_hours_covers_a_long_action(self):
+        cid = self.won_claim(minutes=10)
+        word, new_until = self.result("renew", self.ISSUE, cid, "--hours", "5").split()
+        self.assertEqual(word, "ok")
+        self.assertGreater(new_until, iso(4 * 60 + 50))
+        self.assertLess(new_until, iso(5 * 60 + 10))
+
+    def test_renew_with_hours_never_revives_an_expired_claim(self):
+        cid = self.won_claim(minutes=-1)
+        self.assertEqual(self.result("renew", self.ISSUE, cid, "--hours", "5"), "expired")
+
+    def test_bad_hours_is_refused(self):
+        cid = self.won_claim()
+        for value in ("0", "25", "two"):
+            self.assertNotEqual(self.run_claim("renew", self.ISSUE, cid, "--hours", value).returncode, 0, value)
+
+    def test_missing_option_value_exits(self):
+        for args in (("claim", self.ISSUE, "--phase"), ("claim", self.ISSUE, "--phase", "plan", "--flow"),
+                     ("renew", self.ISSUE, 100, "--hours")):
+            run = self.run_claim(*args)
+            self.assertNotEqual(run.returncode, 0, args)
+            self.assertIn("needs a value", run.stderr)
 
 
 if __name__ == "__main__":

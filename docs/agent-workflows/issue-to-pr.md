@@ -210,6 +210,7 @@ Do every claim step with `scripts/agent-claim.sh` (Windows: through Git Bash). E
 4. **Keep it alive**: `scripts/agent-claim.sh renew {issue} {id}` after each pushed plan step (in the PR phase: after each push and after each batch of review replies), before any action you expect to take more than 30 minutes, and right before posting a handoff (the PR, the plan, the pause, or the final report)
    - `ok {until}`: go on
    - `expired`: stop writing to the issue and its branch, and end the run. A later run resumes from what was pushed. Never revive an expired claim
+   - If one action may take longer than 2 hours, renew right before it with `--hours {N}` (a whole number of hours, up to 24) so that the claim covers it
    - **Transfer**: when the same run continues into the next phase (end-to-end: plan, then implement), use `renew` with `--phase implement`. Do not post a second claim
 5. **Hand off**: when your phase ends, post what the next step needs, then run `scripts/agent-claim.sh handoff {issue} {id} --label {label} --after {comment id}`:
 

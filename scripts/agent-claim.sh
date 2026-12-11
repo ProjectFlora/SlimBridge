@@ -6,7 +6,7 @@
 #
 #   scripts/agent-claim.sh claim    ISSUE --phase PHASE --flow FLOW [--note TEXT]
 #   scripts/agent-claim.sh won      ISSUE CLAIM_ID
-#   scripts/agent-claim.sh renew    ISSUE CLAIM_ID [--phase PHASE]
+#   scripts/agent-claim.sh renew    ISSUE CLAIM_ID [--phase PHASE] [--hours N]
 #   scripts/agent-claim.sh withdraw ISSUE CLAIM_ID
 #   scripts/agent-claim.sh handoff  ISSUE CLAIM_ID --label LABEL --after COMMENT_ID [--waited]
 #
@@ -39,19 +39,29 @@ case "$cmd" in
   won|renew|withdraw|handoff) claim_id="${1:-}"; [ $# -gt 0 ] && shift ;;
   -h|--help|"") sed -n '2,25p' "$0"; exit 0 ;;
 esac
-phase="" flow="" note="" label="" after="" waited=0
+phase="" flow="" note="" label="" after="" waited=0 hours=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --phase) phase="${2:-}"; shift 2 ;;
-    --flow) flow="${2:-}"; shift 2 ;;
-    --note) note="${2:-}"; shift 2 ;;
-    --label) label="${2:-}"; shift 2 ;;
-    --after) after="${2:-}"; shift 2 ;;
+    --phase|--flow|--note|--label|--after|--repo|--hours)
+      [ $# -ge 2 ] || die "$1 needs a value"
+      case "$1" in
+        --phase) phase="$2" ;;
+        --flow) flow="$2" ;;
+        --note) note="$2" ;;
+        --label) label="$2" ;;
+        --after) after="$2" ;;
+        --repo) repo="$2" ;;
+        --hours) hours="$2" ;;
+      esac
+      shift 2 ;;
     --waited) waited=1; shift ;;
-    --repo) repo="${2:-}"; shift 2 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
+if [ -n "$hours" ]; then
+  [[ "$hours" =~ ^[0-9]+$ ]] && [ "$hours" -ge 1 ] && [ "$hours" -le 24 ] || die "--hours must be a whole number from 1 to 24"
+  [ "$cmd" = renew ] || die "--hours only goes with renew"
+fi
 
 [[ "$issue" =~ ^[0-9]+$ ]] || die "ISSUE must be a number"
 case "$cmd" in
@@ -77,7 +87,7 @@ to_epoch() {
 iso_from_epoch() {
   date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ
 }
-until_from_now() { iso_from_epoch $(( $(now_epoch) + claim_hours * 3600 )); }
+until_from_now() { iso_from_epoch $(( $(now_epoch) + ${1:-$claim_hours} * 3600 )); }
 
 # --- comments --------------------------------------------------------------
 comment_body() {
@@ -159,9 +169,10 @@ case "$cmd" in
 
   won)
     read_claim
-    [ "$kind" = claim-won ] && { echo ok; exit 0; }
-    [ "$kind" = claim ] || die "claim $claim_id is $kind"
+    [ "$kind" = claim ] || [ "$kind" = claim-won ] || die "claim $claim_id is $kind"
+    # Checked for a repeated call too: an expired claim is never acted on.
     if ! time_left 1; then echo expired; exit 0; fi
+    [ "$kind" = claim-won ] && { echo ok; exit 0; }
     set_body "$claim_id" "$(with_rest "${marker/agent-workflow:claim /agent-workflow:claim-won }")" ||
       die "could not mark claim $claim_id won"
     echo ok
@@ -171,7 +182,7 @@ case "$cmd" in
     read_claim
     [ "$kind" = claim-won ] || die "claim $claim_id is $kind; only a won claim is renewed"
     if ! time_left 1; then echo expired; exit 0; fi
-    new_until="$(until_from_now)"
+    new_until="$(until_from_now "$hours")"
     line="$(sed "s/ until=[^ ]*/ until=$new_until/" <<< "$marker")"
     [ -n "$phase" ] && line="$(sed "s/ phase=[^ ]*/ phase=$phase/" <<< "$line")"
     set_body "$claim_id" "$(with_rest "$line")" || die "could not renew claim $claim_id"
@@ -231,10 +242,17 @@ case "$cmd" in
       echo "moved ${now_label:-none}"
       exit 0
     fi
-    gh api -X POST "repos/$repo/issues/$issue/labels" -f "labels[]=$label" --jq 'length' >/dev/null ||
-      die "could not add $label"
-    gh api -X DELETE "repos/$repo/issues/$issue/labels/agent-in-progress" --jq 'length' >/dev/null ||
-      die "could not remove agent-in-progress (added $label)"
+    # The reads above take time: check the margin again right before the write.
+    if ! time_left $(( guard_minutes * 60 )); then echo stop; exit 0; fi
+    # One write replaces agent-in-progress with the new label and keeps every
+    # other label, so a failure never leaves both workflow labels behind.
+    args=()
+    while IFS= read -r name; do
+      [ -n "$name" ] && [ "$name" != agent-in-progress ] && [ "$name" != "$label" ] && args+=(-f "labels[]=$name")
+    done <<< "$labels"
+    args+=(-f "labels[]=$label")
+    gh api -X PUT "repos/$repo/issues/$issue/labels" "${args[@]}" --jq 'length' >/dev/null ||
+      die "could not set $label (the labels may be unchanged; nothing else was written)"
     release "$label"
     echo "done $label"
     ;;
