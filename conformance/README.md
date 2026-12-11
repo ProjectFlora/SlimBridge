@@ -316,7 +316,8 @@ of an early ready is used. For an `afterLoad` page, the harness:
    only then tells the adapter to send `slimbridge.ready`. The deadline is
    the `timeoutMs` of the case's `fresh` entry (see
    [How the harness reads results](#how-the-harness-reads-results)), counted
-   from when the harness started loading the page. If it has not read
+   from when the page finished loading (see
+   [Page load](#page-load)). If it has not read
    `"found"` by then, the harness does not release ready and does not wait
    for the page's report: it records the case itself as `fail`, with
    `failure.step` `null` and a `message` saying that the case transport never
@@ -445,7 +446,10 @@ reports its own failures:
 - The harness reads that object with its platform's script evaluation API
   (`evaluateJavaScript` on WKWebView, `ExecuteScriptAsync` on WebView2,
   `evaluateJavascript` on Android, direct access in Node), polling until
-  `done` is true or its overall timeout ends.
+  `done` is true or its overall timeout ends. The overall timeout is counted
+  from when the page finished loading (see [Page load](#page-load)): for the
+  shared page, 5000 ms plus each case's effective timeout and 2000 ms; for a
+  `fresh` page, the entry's `timeoutMs` plus 5000 ms.
 - For each entry of `fresh`, the harness attaches the native side as its
   `setup.native` says, loads `index.html?platform=…&capabilities=…&case={id}`,
   and reads the one result the same way, unless it already failed the case
@@ -455,6 +459,24 @@ reports its own failures:
 - CI writes the report as `conformance-report-{platform}.json`, uploads it,
   and fails the job if any result is `fail`. Reports from different platforms
   compare by case `id`.
+
+#### Page load
+
+Loading a page is not part of any case: a WebView may take seconds to start
+its processes on a loaded machine, which says nothing about the bridge. So
+the harness bounds the load on its own:
+
+- The page has **60000 ms** to finish loading, counted from when the harness
+  started loading it. On WebKit and WebView2, the page has loaded when the
+  navigation finishes; on Android, when `onPageFinished` is called; in Node,
+  when the runner script has run.
+- Every other deadline of the page (the [Late attachment](#late-attachment)
+  deadline and the overall timeout above) is counted from when the page
+  finished loading, so that a slow load never uses up a case's own time.
+- If the page has not loaded in time, or its navigation fails, the harness
+  does not read the page. It records the page's cases as `fail` itself, with
+  `failure.step` `null` and a `message` saying that the runner page did not
+  load: every case for the shared page, or the one case for a `fresh` page.
 
 ## Writing a case
 

@@ -26,6 +26,8 @@ export const PROTOCOL_VERSIONS: readonly number[] = [1];
 const DEFAULT_CASE_TIMEOUT_MS = 15000;
 const DRAIN_MS = 2000;
 const POLL_MS = 10;
+/** How long a page may take to load (conformance/README.md, "Page load"). */
+const LOAD_TIMEOUT_MS = 60000;
 
 const RUNNER_JS = new URL('../runner/runner.js', import.meta.url);
 
@@ -100,9 +102,9 @@ interface PageOptions {
   query: string;
   setup: Setup;
   casesJs: string;
-  /** How long the page may take to report. */
+  /** How long the page may take to report, from the end of the load. */
   deadlineMs: number;
-  /** For `afterLoad`: how long the case transport may take to find the channel, from the load. */
+  /** For `afterLoad`: how long the case transport may take to find the channel, from the end of the load. */
   attachDeadlineMs: number;
   suite: SuiteOptions;
 }
@@ -158,6 +160,11 @@ async function runPage(options: PageOptions): Promise<PageOutcome> {
     vm.runInContext(shim, context, { filename: 'slimbridge.js' });
     vm.runInContext(options.casesJs, context, { filename: 'cases.js' });
     vm.runInContext(runner, context, { filename: 'runner.js' });
+    // The page has loaded: every other deadline counts from here.
+    const loaded = Date.now();
+    if (loaded - loadStarted >= LOAD_TIMEOUT_MS) {
+      return { kind: 'failed', message: `The runner page did not load within ${LOAD_TIMEOUT_MS} ms` };
+    }
 
     const state = (): PageState => context['__slimbridgeConformance'] as PageState;
 
@@ -167,7 +174,7 @@ async function runPage(options: PageOptions): Promise<PageOutcome> {
       attachChannel();
       vm.runInContext(shim, context, { filename: 'slimbridge.js' });
       while (state().transport !== 'found') {
-        if (Date.now() - loadStarted >= options.attachDeadlineMs) {
+        if (Date.now() - loaded >= options.attachDeadlineMs) {
           return { kind: 'failed', message: 'The case transport never found the platform transport' };
         }
         await delay(POLL_MS);
@@ -176,7 +183,7 @@ async function runPage(options: PageOptions): Promise<PageOutcome> {
     }
 
     while (!state().done) {
-      if (Date.now() - loadStarted >= options.deadlineMs) {
+      if (Date.now() - loaded >= options.deadlineMs) {
         return { kind: 'failed', message: `The page did not report within ${options.deadlineMs} ms` };
       }
       await delay(POLL_MS);
@@ -238,7 +245,7 @@ export async function runSuite(options: SuiteOptions = {}): Promise<Report> {
       query: `${baseQuery}&case=${encodeURIComponent(entry.id)}`,
       setup: entry.setup,
       casesJs,
-      // The case's own timeout, plus time to load and to report.
+      // The case's own timeout, plus time to report. The load has its own bound.
       deadlineMs: entry.timeoutMs + 5000,
       attachDeadlineMs: entry.timeoutMs,
       suite: options,
