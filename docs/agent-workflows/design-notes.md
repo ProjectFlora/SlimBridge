@@ -36,7 +36,7 @@ The precheck applies the filters the way "Priority and Effort filters" describes
 
 ## Workflow issues
 
-An issue that changes these rules asks the agent to reason about the rules it is following at the same time. Smaller models confuse the two and loop. Such issues are planned only when their `Effort` is `Very High`, which routes them to the Claude automation (see "Workflow issues" in [phase-plan.md](phase-plan.md)); set `Effort` to `Very High` when creating one, or run it manually.
+An issue that changes these rules asks the agent to reason about the rules it is following at the same time. Smaller models confuse the two and loop. In scheduled mode, such issues are planned only when their `Effort` is `Very High`, which routes them to the Claude automation (see "Workflow issues" in [phase-plan.md](phase-plan.md)). A manual run is not gated. Set `Effort` to `Very High` when creating one, or run it manually.
 
 ## Claims
 

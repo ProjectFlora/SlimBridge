@@ -11,7 +11,9 @@ This phase changes no code and opens no PR.
 - Read the issue body and comments with `gh issue view {number} --comments`, and review the related code
 - If an earlier plan comment exists, read it and every comment from me after it (see "Post Markers" in [common-rules.md](common-rules.md)). My comments after a plan are change requests for the next plan
 - Identify the goal, the acceptance criteria, and the scope of impact
-- **Workflow issues**: if the issue asks you to change the workflow rules you are following (files in `docs/agent-workflows/` or `scripts/agent-precheck.sh`), check its `Effort` field first. Unless it is `Very High`, do not plan it: pause (scheduled mode: "Pausing for input" in [issue-to-pr.md](issue-to-pr.md)) and ask me to set `Effort` to `Very High` or to run it manually. If it is `Very High`, read [design-notes.md](design-notes.md) as well, and check your plan against its "Sequences to check"
+- **Workflow issues**: if the issue asks you to change the workflow rules you are following (files in `docs/agent-workflows/` or `scripts/agent-precheck.sh`):
+  - Scheduled mode: check the issue's `Effort` field first. Unless it is `Very High`, do not plan it: pause ("Pausing for input" in [issue-to-pr.md](issue-to-pr.md)) and ask me to set `Effort` to `Very High` or to run it manually
+  - Manual mode, or `Effort` is `Very High`: read [design-notes.md](design-notes.md) as well, and check your plan against its "Sequences to check"
 
 ## 2. Decide on the approach and post the plan
 - Choosing between approaches is part of this phase. When the issue leaves the approach open or lists options, decide this way:
