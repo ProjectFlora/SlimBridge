@@ -48,6 +48,7 @@ for each package's release notes.
 | --- | --- |
 | iOS, iPadOS | 18 |
 | macOS | 15 |
+| Android | 10 (API level 29) |
 
 The Apple minimums were decided in
 [#12](https://github.com/ProjectFlora/SlimBridge/issues/12) and are declared
@@ -74,7 +75,17 @@ an update within a generation may be available only for some devices (see
 latest security-patched OS version available for each device.
 
 The minimums follow Apple's security-update window, so they are rechecked
-before 1.0. The minimums for Android, Windows, and Linux are not decided yet.
+before 1.0.
+
+The Android minimum was decided in
+[#34](https://github.com/ProjectFlora/SlimBridge/issues/34) by the same rule:
+Android 10 is the oldest version whose Android System WebView still receives
+security fixes, since Chromium 139 dropped Android 8 and 9. The adapter also
+needs two WebView features at run time, and refuses to attach to a WebView
+that lacks them. See [Minimums](android/README.md#minimums) in
+`android/README.md` for the details and the rationale.
+
+The minimums for Windows and Linux are not decided yet.
 
 ## Non-goals
 
