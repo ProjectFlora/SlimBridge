@@ -85,6 +85,10 @@ export interface SuiteOptions {
   faults?: readonly Fault[];
   /** See `ReferenceNativeOptions.malformedReplyDelayMs`. */
   malformedReplyDelayMs?: number;
+  /** How long a page may take to load. Default: 60000 ms (conformance/README.md, "Page load"). For tests. */
+  loadTimeoutMs?: number;
+  /** A script the page runs before the shim, for tests of the harness (for example, one that never returns). */
+  pageStartupScript?: string;
 }
 
 let shimText: Promise<string> | undefined;
@@ -151,20 +155,43 @@ async function runPage(options: PageOptions): Promise<PageOutcome> {
     context['webkit'] = { messageHandlers: { slimbridge: handler } };
   };
 
+  const loadTimeoutMs = options.suite.loadTimeoutMs ?? LOAD_TIMEOUT_MS;
+  const loadFailure = `The runner page did not load within ${loadTimeoutMs} ms`;
+  /**
+   * Runs one of the page's startup scripts within what is left of the load
+   * budget. Returns false when the budget ran out, even inside a script that
+   * never returns.
+   */
+  const load = (code: string, filename: string): boolean => {
+    const remaining = loadTimeoutMs - (Date.now() - loadStarted);
+    if (remaining <= 0) return false;
+    try {
+      vm.runInContext(code, context, { filename, timeout: Math.ceil(remaining) });
+    } catch (error) {
+      if ((error as { code?: unknown }).code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') return false;
+      throw error;
+    }
+    return true;
+  };
+
   try {
     if (attach === 'beforeLoad') {
       // Attached before the page loads: the channel exists, and ready is sent at once.
       attachChannel();
       reference.sendReady();
     }
-    vm.runInContext(shim, context, { filename: 'slimbridge.js' });
-    vm.runInContext(options.casesJs, context, { filename: 'cases.js' });
-    vm.runInContext(runner, context, { filename: 'runner.js' });
+    const scripts: [string, string][] = [
+      ...(options.suite.pageStartupScript !== undefined ? [[options.suite.pageStartupScript, 'startup.js'] as [string, string]] : []),
+      [shim, 'slimbridge.js'],
+      [options.casesJs, 'cases.js'],
+      [runner, 'runner.js'],
+    ];
+    for (const [code, filename] of scripts) {
+      if (!load(code, filename)) return { kind: 'failed', message: loadFailure };
+    }
     // The page has loaded: every other deadline counts from here.
     const loaded = Date.now();
-    if (loaded - loadStarted >= LOAD_TIMEOUT_MS) {
-      return { kind: 'failed', message: `The runner page did not load within ${LOAD_TIMEOUT_MS} ms` };
-    }
+    if (loaded - loadStarted >= loadTimeoutMs) return { kind: 'failed', message: loadFailure };
 
     const state = (): PageState => context['__slimbridgeConformance'] as PageState;
 

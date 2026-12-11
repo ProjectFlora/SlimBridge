@@ -177,6 +177,23 @@ describe('the runner page', () => {
     assert.deepEqual(report.results[0]?.failure, { step: null, message: 'The case did not finish within 100 ms' });
   });
 
+  test('a page that does not load in time fails every case with step null', async () => {
+    const report = await runSuite({
+      cases: [
+        { id: 'runner/load-a', title: 'Never runs', spec: ['§4'], steps: [] },
+        { id: 'runner/load-b', title: 'Never runs either', spec: ['§4'], steps: [] },
+      ],
+      loadTimeoutMs: 200,
+      // A startup script that never returns: the page never finishes loading.
+      pageStartupScript: 'for (;;) {}',
+    });
+    const failure = { step: null, message: 'The runner page did not load within 200 ms' };
+    assert.deepEqual(report.results.map((result) => [result.id, result.status, result.failure]), [
+      ['runner/load-a', 'fail', failure],
+      ['runner/load-b', 'fail', failure],
+    ]);
+  });
+
   test('await checks the settling order only with inOrder', async () => {
     const start = [
       { op: 'call', method: 'conformance.slowReply', params: { delayMs: 200, result: 'slow' }, as: 'slow', expect: { result: 'slow' } },
