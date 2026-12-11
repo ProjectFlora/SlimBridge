@@ -143,6 +143,24 @@ final class JSONParserTests: XCTestCase {
         XCTAssertEqual(try JSONParser.parse(value.jsonText), value)
     }
 
+    func testWritesNestedAndEmptyContainers() throws {
+        let value = try JSONParser.parse(#"{"b":{},"a":[[],{},[1,[2,{"k":[3],"j":null}]]]}"#)
+        XCTAssertEqual(value.jsonText, #"{"a":[[],{},[1,[2,{"j":null,"k":[3]}]]],"b":{}}"#)
+        XCTAssertTrue(value.hasValidNumbers)
+        let badNumber = JSONValue.array([.number("1"), .object(["k": .array([.number("01")])])])
+        XCTAssertFalse(badNumber.hasValidNumbers)
+    }
+
+    func testWritesAValueNestedAtTheLimitOffTheMainThread() async throws {
+        // Handler results are checked and written off the main actor, on
+        // threads with small stacks: neither may take one call per level.
+        let text = String(repeating: "[", count: JSONParser.maxDepth) + "1.5" + String(repeating: "]", count: JSONParser.maxDepth)
+        let value = try JSONParser.parse(text)
+        let (written, valid) = await Task.detached { (value.jsonText, value.hasValidNumbers) }.value
+        XCTAssertEqual(written, text)
+        XCTAssertTrue(valid)
+    }
+
     func testCodableRoundTrip() throws {
         let value: JSONValue = ["n": 3, "f": .number("0.5"), "s": "x", "a": [true, .null], "o": ["k": "v"]]
         let data = try JSONEncoder().encode(value)
