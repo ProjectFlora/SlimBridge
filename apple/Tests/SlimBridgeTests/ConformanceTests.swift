@@ -116,22 +116,44 @@ final class ConformanceTests: XCTestCase {
         }
     }
 
+    /// How long one web view may take to load the ready-hold page before it
+    /// is replaced by a new one.
+    private static let loadAttemptLimit: Duration = .seconds(30)
+
+    /// How long loading the ready-hold page may take in all, across web views.
+    private static let loadLimit: Duration = .seconds(120)
+
     /// Loads the ready-hold page with the harness's own shim and the bridge
     /// detached, as for an `afterLoad` case.
+    ///
+    /// On a CI iOS simulator, the first page of the run waits for WebKit's
+    /// processes to launch, which has taken over 15 s, and its web content
+    /// process has been seen to become unresponsive and never finish the
+    /// load, while later web views in the same process load normally. So a
+    /// web view that has not loaded the page after `loadAttemptLimit` is
+    /// closed and the page is loaded in a new one, within `loadLimit` in all.
     @MainActor
     private func loadReadyHoldPage() async throws -> (ConformanceHarness, ConformanceHarness.Page) {
         let harness = ConformanceHarness(extraPages: ["/ready-hold.html": Self.readyHoldPage])
-        let page = harness.makePage(bridge: Bridge(), attachBeforeLoad: false)
-        page.webView.load(URLRequest(url: URL(string: "\(ConformanceHarness.origin)/ready-hold.html")!))
         let clock = ContinuousClock()
-        // Generous: on a CI iOS simulator, the first page of the run waits
-        // for WebKit's processes to launch, which has taken over 15 s.
-        if let failure = await page.waitForLoad(until: clock.now.advanced(by: .seconds(120))) {
+        let deadline = clock.now.advanced(by: Self.loadLimit)
+        var attempt = 0
+        while true {
+            attempt += 1
+            let page = harness.makePage(bridge: Bridge(), attachBeforeLoad: false)
+            page.webView.load(URLRequest(url: URL(string: "\(ConformanceHarness.origin)/ready-hold.html")!))
+            let attemptDeadline = min(clock.now.advanced(by: Self.loadAttemptLimit), deadline)
+            guard let failure = await page.waitForLoad(until: attemptDeadline) else {
+                return (harness, page)
+            }
             page.close()
-            XCTFail(failure)
-            throw TestBoundExceeded()
+            // A navigation failure is not a slow process launch: retrying
+            // would hide it.
+            guard page.navigationFailure == nil, clock.now < deadline else {
+                XCTFail("\(failure) (attempt \(attempt))")
+                throw TestBoundExceeded()
+            }
         }
-        return (harness, page)
     }
 
     /// Subscribes the page's bridge to the platform transport, once the
