@@ -107,6 +107,12 @@ final class ConformanceHarnessEvaluationTests: XCTestCase {
 /// them as hidden pages.
 @MainActor
 final class ConformanceHarnessVisibilityTests: XCTestCase {
+    /// Starts WebKit's processes before the first test loads a page (see
+    /// ``ConformanceHarness/warmUp()``).
+    override func setUp() async throws {
+        try await super.setUp()
+        try await ConformanceHarness.warmUp()
+    }
     func testAHarnessPageIsVisible() async throws {
         let page = ConformanceHarness().makePage(bridge: Bridge(), attachBeforeLoad: false)
         defer { page.close() }

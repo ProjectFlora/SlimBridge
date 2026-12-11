@@ -10,6 +10,12 @@ import XCTest
 /// CI runs these tests in the `ci-conformance` workflow, on macOS
 /// (`swift test --filter ConformanceTests`) and on an iOS simulator.
 final class ConformanceTests: XCTestCase {
+    /// Starts WebKit's processes before the first test loads a page (see
+    /// ``ConformanceHarness/warmUp()``).
+    override func setUp() async throws {
+        try await super.setUp()
+        try await ConformanceHarness.warmUp()
+    }
     /// The environment variable that names the file to write the report to.
     static let reportPathVariable = "SLIMBRIDGE_CONFORMANCE_REPORT"
 
@@ -119,43 +125,17 @@ final class ConformanceTests: XCTestCase {
         }
     }
 
-    /// How long one web view may take to load the ready-hold page before it
-    /// is replaced by a new one.
-    private static let loadAttemptLimit: Duration = .seconds(30)
-
-    /// How long loading the ready-hold page may take in all, across web views.
-    private static let loadLimit: Duration = .seconds(120)
-
     /// Loads the ready-hold page with the harness's own shim and the bridge
-    /// detached, as for an `afterLoad` case.
-    ///
-    /// On a CI iOS simulator, the first page of the run waits for WebKit's
-    /// processes to launch, which has taken over 15 s, and its web content
-    /// process has been seen to become unresponsive and never finish the
-    /// load, while later web views in the same process load normally. So a
-    /// web view that has not loaded the page after `loadAttemptLimit` is
-    /// closed and the page is loaded in a new one, within `loadLimit` in all.
+    /// detached, as for an `afterLoad` case, retrying in a new web view as
+    /// ``ConformanceHarness/loadRetrying(path:)`` does.
     @MainActor
     private func loadReadyHoldPage() async throws -> (ConformanceHarness, ConformanceHarness.Page) {
         let harness = ConformanceHarness(extraPages: ["/ready-hold.html": Self.readyHoldPage])
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: Self.loadLimit)
-        var attempt = 0
-        while true {
-            attempt += 1
-            let page = harness.makePage(bridge: Bridge(), attachBeforeLoad: false)
-            page.webView.load(URLRequest(url: URL(string: "\(ConformanceHarness.origin)/ready-hold.html")!))
-            let attemptDeadline = min(clock.now.advanced(by: Self.loadAttemptLimit), deadline)
-            guard let failure = await page.waitForLoad(until: attemptDeadline) else {
-                return (harness, page)
-            }
-            page.close()
-            // A navigation failure is not a slow process launch: retrying
-            // would hide it.
-            guard page.navigationFailure == nil, clock.now < deadline else {
-                XCTFail("\(failure) (attempt \(attempt))")
-                throw TestBoundExceeded()
-            }
+        do {
+            return (harness, try await harness.loadRetrying(path: "/ready-hold.html"))
+        } catch let error as ConformanceHarness.PageLoadFailed {
+            XCTFail(error.description)
+            throw TestBoundExceeded()
         }
     }
 
@@ -196,7 +176,10 @@ final class ConformanceTests: XCTestCase {
             timedOut = true
         }
         XCTAssertTrue(timedOut, "The poll of a page that never answers returned")
-        XCTAssertLessThan(clock.now - started, .seconds(5))
+        // A poll that hangs never gets here. This bound catches one that
+        // ends long after its 500 ms deadline, with room for XCTest to record
+        // the expected failure, which has taken over 5 s on a simulator.
+        XCTAssertLessThan(clock.now - started, .seconds(30))
     }
 
     /// Polls `condition` until it holds, and fails after `limit`.

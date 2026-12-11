@@ -251,6 +251,67 @@ final class ConformanceHarness {
         }
     }
 
+    // MARK: - Loading with retries
+
+    /// A page could not be loaded, even in new web views.
+    struct PageLoadFailed: Error, CustomStringConvertible {
+        var description: String
+    }
+
+    /// How long one web view may take to load a page in ``loadRetrying(path:)``
+    /// before it is replaced by a new one.
+    nonisolated static let loadAttemptLimit: Duration = .seconds(30)
+
+    /// How long ``loadRetrying(path:)`` may take in all, across web views.
+    nonisolated static let loadRetryLimit: Duration = .seconds(120)
+
+    /// Loads `path` with the harness's own shim and the bridge detached, as
+    /// for an `afterLoad` case, and returns the loaded page.
+    ///
+    /// On a CI iOS simulator, the first web view of a test process waits for
+    /// WebKit's processes to launch, which has taken over 20 s, and its web
+    /// content process has been seen to become unresponsive and never finish
+    /// the load, while later web views in the same process load normally. So
+    /// a web view that has not loaded the page after ``loadAttemptLimit`` is
+    /// closed and the page is loaded in a new one, within ``loadRetryLimit``
+    /// in all. A navigation failure is not retried: it is not a slow launch.
+    func loadRetrying(path: String) async throws -> Page {
+        let deadline = clock.now.advanced(by: Self.loadRetryLimit)
+        var attempt = 0
+        while true {
+            attempt += 1
+            let page = makePage(bridge: Bridge(), attachBeforeLoad: false)
+            page.webView.load(URLRequest(url: URL(string: "\(Self.origin)\(path)")!))
+            let attemptDeadline = min(clock.now.advanced(by: Self.loadAttemptLimit), deadline)
+            guard let failure = await page.waitForLoad(until: attemptDeadline) else {
+                return page
+            }
+            page.close()
+            guard page.navigationFailure == nil, clock.now < deadline else {
+                throw PageLoadFailed(description: "\(failure) (attempt \(attempt))")
+            }
+        }
+    }
+
+    private static var isWarm = false
+
+    /// Loads a blank page once per test process, with the retries of
+    /// ``loadRetrying(path:)``, so that WebKit's processes have started
+    /// before a test loads its first page.
+    ///
+    /// The first web view of a process is the one that has been seen to
+    /// stall on a CI iOS simulator, and the test that happens to run first
+    /// should not pay for it. This runs before a harness starts loading any
+    /// page, so it does not change the page-load contract
+    /// (conformance/README.md, "Page load").
+    static func warmUp() async throws {
+        guard !isWarm else { return }
+        let harness = ConformanceHarness(extraPages: ["/warm-up.html": "<!doctype html><title>warm-up</title>"])
+        let page = try await harness.loadRetrying(path: "/warm-up.html")
+        page.close()
+        isWarm = true
+    }
+
     /// A web view whose configuration serves the runner files. With
     /// `attachBeforeLoad`, the bridge is attached to the configuration;
     /// otherwise the page gets the adapter's own shim as a document-start
