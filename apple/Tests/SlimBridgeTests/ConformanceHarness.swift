@@ -121,7 +121,7 @@ final class ConformanceHarness {
     func runSuite() async -> Report {
         let baseQuery = "?platform=\(Self.percentEncoded(Self.platform))&capabilities=\(Self.percentEncoded(Self.capabilities.joined(separator: ",")))"
         var report = Report(startedAt: Self.utcNow(), results: [])
-        let cases = Self.caseTimeouts()
+        let cases = Self.cases()
         let sharedDeadline = cases.reduce(5000) { $0 + $1.timeoutMs + Self.drainMs }
 
         let shared = await runPage(
@@ -155,9 +155,14 @@ final class ConformanceHarness {
             case .failed(let message):
                 report.results.append(Self.failed(entry.id, message, durationMs: Self.milliseconds(clock.now - started)))
             case .report(let state):
-                if let result = state.results?.first {
-                    report.results.append(result)
-                } else {
+                // A fresh page runs one case: exactly one result, for it.
+                switch state.results {
+                case let results? where results.count == 1 && results[0].id == entry.id:
+                    report.results.append(results[0])
+                case let results?:
+                    let ids = results.map(\.id).joined(separator: ", ")
+                    report.results.append(Self.failed(entry.id, "The page reported [\(ids)] instead of one result for \(entry.id)", durationMs: 0))
+                case nil:
                     report.results.append(Self.failed(entry.id, "The page failed: \(state.error ?? "no result")", durationMs: 0))
                 }
             }
@@ -201,7 +206,13 @@ final class ConformanceHarness {
             // attachment").
             page.attach(sendsReady: false)
             while true {
-                if let state = try? await readState(page.webView), state.transport == "found" { break }
+                do {
+                    if let state = try await readState(page.webView), state.transport == "found" { break }
+                } catch let error as MalformedState {
+                    return .failed(error.message)
+                } catch {
+                    // The page may not be ready for scripts yet: poll again.
+                }
                 guard clock.now < attachDeadline else {
                     return .failed("The case transport never found the platform transport")
                 }
@@ -219,6 +230,8 @@ final class ConformanceHarness {
                 if let state = try await readState(page.webView), state.done {
                     return .report(state)
                 }
+            } catch let error as MalformedState {
+                return .failed(error.message)
             } catch {
                 lastError = error
             }
@@ -343,26 +356,53 @@ final class ConformanceHarness {
         });
         """
 
+    /// A page state the harness cannot read. The page reports it once, so
+    /// the harness fails the page rather than drop the entries it cannot
+    /// read, which would let cases go missing from the report.
+    struct MalformedState: Error {
+        var message: String
+    }
+
     func readState(_ webView: WKWebView) async throws -> PageState? {
         guard let text = try await Self.evaluate(Self.readStateSource, in: webView) else { return nil }
-        guard case .object(let state) = try JSONParser.parse(text) else { return nil }
-        let results: [CaseResult]? = state["results"]?.arrayValue?.compactMap { value in
-            guard let id = value["id"]?.stringValue, let status = value["status"]?.stringValue,
-                  let text = value["text"]?.stringValue else { return nil }
-            return CaseResult(
-                id: id, status: status,
-                failureMessage: value["message"]?.stringValue,
-                failureStep: value["step"]?.stringValue,
-                text: text)
+        return try Self.parseState(text)
+    }
+
+    /// Parses the text that `readStateSource` returns.
+    nonisolated static func parseState(_ text: String) throws -> PageState {
+        let parsed: JSONValue
+        do {
+            parsed = try JSONParser.parse(text)
+        } catch {
+            throw MalformedState(message: "The page state is not JSON: \(error)")
         }
-        let fresh: [FreshEntry] = state["fresh"]?.arrayValue?.compactMap { value in
-            guard let id = value["id"]?.stringValue else { return nil }
+        guard case .object(let state) = parsed else {
+            throw MalformedState(message: "The page state is not an object")
+        }
+        var results: [CaseResult]?
+        if let values = state["results"]?.arrayValue {
+            results = try values.enumerated().map { index, value in
+                guard let id = value["id"]?.stringValue, let status = value["status"]?.stringValue,
+                      let text = value["text"]?.stringValue else {
+                    throw MalformedState(message: "Result \(index) of the page has no id, status, or text")
+                }
+                return CaseResult(
+                    id: id, status: status,
+                    failureMessage: value["message"]?.stringValue,
+                    failureStep: value["step"]?.stringValue,
+                    text: text)
+            }
+        }
+        let fresh: [FreshEntry] = try (state["fresh"]?.arrayValue ?? []).enumerated().map { index, value in
+            guard let id = value["id"]?.stringValue else {
+                throw MalformedState(message: "Fresh entry \(index) of the page has no id")
+            }
             return FreshEntry(
                 id: id,
                 attach: value["attach"]?.stringValue ?? "beforeLoad",
                 attachDelayMs: value["attachDelayMs"]?.intValue ?? 0,
-                timeoutMs: value["timeoutMs"]?.intValue ?? Self.defaultCaseTimeoutMs)
-        } ?? []
+                timeoutMs: value["timeoutMs"]?.intValue ?? defaultCaseTimeoutMs)
+        }
         return PageState(
             done: state["done"] == .bool(true),
             transport: state["transport"]?.stringValue,
@@ -388,23 +428,46 @@ final class ConformanceHarness {
     // MARK: - Cases and results
 
     /// Every case's id and effective timeout, read from conformance/cases/.
+    /// These are the ids the report must have, one result each.
     /// A case file that cannot be read keeps the default timeout: the
     /// timeouts only bound how long the shared page may take.
-    nonisolated static func caseTimeouts() -> [(id: String, timeoutMs: Int)] {
+    nonisolated static func cases() -> [(id: String, timeoutMs: Int)] {
         guard let enumerator = FileManager.default.enumerator(at: casesDirectory, includingPropertiesForKeys: nil) else { return [] }
         var cases: [(id: String, timeoutMs: Int)] = []
         for case let url as URL in enumerator where url.pathExtension == "json" {
-            // Cases live at cases/{area}/{name}.json, and the id is `{area}/{name}`.
-            let id = url.deletingLastPathComponent().lastPathComponent + "/" + url.deletingPathExtension().lastPathComponent
+            // Cases live at cases/{area}/{name}.json, and the id is
+            // `{area}/{name}` (conformance/tools/validate_cases.py checks it).
+            var id = url.deletingLastPathComponent().lastPathComponent + "/" + url.deletingPathExtension().lastPathComponent
             var timeoutMs = defaultCaseTimeoutMs
             if let data = try? Data(contentsOf: url),
-               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-               let value = object["timeoutMs"] as? Int {
-                timeoutMs = value
+               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                if let value = object["id"] as? String { id = value }
+                if let value = object["timeoutMs"] as? Int { timeoutMs = value }
             }
             cases.append((id, timeoutMs))
         }
         return cases.sorted { $0.id < $1.id }
+    }
+
+    /// What is wrong with the result ids of a report, compared with the
+    /// ids of the cases: every case must have exactly one result, and every
+    /// result must belong to a case. Empty when the ids match.
+    nonisolated static func idProblems(in ids: [String], expected: [String]) -> [String] {
+        var counts: [String: Int] = [:]
+        for id in ids { counts[id, default: 0] += 1 }
+        let expectedSet = Set(expected)
+        var problems: [String] = []
+        for id in expected.sorted() where counts[id] == nil {
+            problems.append("\(id): the report has no result for this case")
+        }
+        for (id, count) in counts.sorted(by: { $0.key < $1.key }) {
+            if !expectedSet.contains(id) {
+                problems.append("\(id): the report has a result for no known case")
+            } else if count > 1 {
+                problems.append("\(id): the report has \(count) results for this case")
+            }
+        }
+        return problems
     }
 
     nonisolated static func failed(_ id: String, _ message: String, durationMs: Int) -> CaseResult {

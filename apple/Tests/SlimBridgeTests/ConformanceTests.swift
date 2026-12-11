@@ -29,6 +29,12 @@ final class ConformanceTests: XCTestCase {
         add(attachment)
 
         XCTAssertFalse(report.results.isEmpty, "The suite ran no case")
+        // Every case must have exactly one result: a case that went missing
+        // would otherwise pass unnoticed, as the schema allows any subset.
+        let expected = ConformanceHarness.cases().map(\.id)
+        for problem in ConformanceHarness.idProblems(in: report.results.map(\.id), expected: expected) {
+            XCTFail(problem)
+        }
         for failure in report.failures {
             let step = failure.failureStep.map { " (step \($0))" } ?? ""
             XCTFail("\(failure.id)\(step): \(failure.failureMessage ?? "failed")")
@@ -118,7 +124,9 @@ final class ConformanceTests: XCTestCase {
         let page = harness.makePage(bridge: Bridge(), attachBeforeLoad: false)
         page.webView.load(URLRequest(url: URL(string: "\(ConformanceHarness.origin)/ready-hold.html")!))
         let clock = ContinuousClock()
-        if let failure = await page.waitForLoad(until: clock.now.advanced(by: .seconds(30))) {
+        // Generous: on a CI iOS simulator, the first page of the run waits
+        // for WebKit's processes to launch, which has taken over 15 s.
+        if let failure = await page.waitForLoad(until: clock.now.advanced(by: .seconds(120))) {
             page.close()
             XCTFail(failure)
             throw TestBoundExceeded()

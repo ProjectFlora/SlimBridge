@@ -1,0 +1,60 @@
+import XCTest
+@_spi(Conformance) @testable import SlimBridge
+
+/// The checks the conformance harness (``ConformanceHarness``) applies to
+/// what the runner page reports, without a web view.
+final class ConformanceHarnessTests: XCTestCase {
+    func testIdsMatchWhenEveryCaseHasOneResult() {
+        XCTAssertEqual(ConformanceHarness.idProblems(in: ["b/y", "a/x"], expected: ["a/x", "b/y"]), [])
+    }
+
+    func testFindsAMissingCaseInANonemptyReport() {
+        // The other cases passed: only the id check notices the gap.
+        XCTAssertEqual(
+            ConformanceHarness.idProblems(in: ["a/x", "c/z"], expected: ["a/x", "b/y", "c/z"]),
+            ["b/y: the report has no result for this case"])
+    }
+
+    func testFindsDuplicateAndUnknownResults() {
+        XCTAssertEqual(
+            ConformanceHarness.idProblems(in: ["a/x", "a/x", "b/y", "q/q"], expected: ["a/x", "b/y"]),
+            ["a/x: the report has 2 results for this case", "q/q: the report has a result for no known case"])
+    }
+
+    func testTheCaseIdsAreTheCaseFiles() {
+        let ids = ConformanceHarness.cases().map(\.id)
+        XCTAssertFalse(ids.isEmpty, "No case was found in \(ConformanceHarness.casesDirectory.path)")
+        XCTAssertEqual(Set(ids).count, ids.count)
+        XCTAssertTrue(ids.contains("size/nesting-at-limit"))
+    }
+
+    func testReadsAReportedState() throws {
+        let text = #"""
+            {"done":true,"transport":"found","error":null,"startedAt":"2026-01-01T00:00:00Z",
+             "results":[{"id":"a/x","status":"fail","message":"m","step":"2","text":"{}"}],
+             "fresh":[{"id":"b/y","attach":"afterLoad","attachDelayMs":100,"timeoutMs":3000}]}
+            """#
+        let state = try ConformanceHarness.parseState(text)
+        XCTAssertTrue(state.done)
+        XCTAssertEqual(state.results?.map(\.id), ["a/x"])
+        XCTAssertEqual(state.results?.first?.failureStep, "2")
+        XCTAssertEqual(state.fresh.map(\.id), ["b/y"])
+        XCTAssertEqual(state.fresh.first?.attach, "afterLoad")
+        XCTAssertEqual(state.fresh.first?.timeoutMs, 3000)
+    }
+
+    func testRejectsAResultItCannotRead() {
+        // Dropping the entry would lose the case from the report.
+        let text = #"{"done":true,"results":[{"id":"a/x","status":"pass","text":"{}"},{"status":"pass","text":"{}"}],"fresh":[]}"#
+        XCTAssertThrowsError(try ConformanceHarness.parseState(text)) { error in
+            XCTAssertEqual((error as? ConformanceHarness.MalformedState)?.message, "Result 1 of the page has no id, status, or text")
+        }
+    }
+
+    func testRejectsAFreshEntryItCannotRead() {
+        let text = #"{"done":true,"results":[],"fresh":[{"attach":"beforeLoad"}]}"#
+        XCTAssertThrowsError(try ConformanceHarness.parseState(text)) { error in
+            XCTAssertEqual((error as? ConformanceHarness.MalformedState)?.message, "Fresh entry 0 of the page has no id")
+        }
+    }
+}

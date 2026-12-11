@@ -373,12 +373,15 @@ with `swift test --skip ConformanceTests`.
 in a real WKWebView, with this adapter as the native side: it serves
 `conformance/runner/` from the repository through a `slimbridge-test://conformance`
 scheme handler, registers the native test API (`ConformanceNative.swift`), and
-fails once per failed case. Set `SLIMBRIDGE_CONFORMANCE_REPORT` to a file path
+fails once per failed case, and once per case that does not have exactly one
+result in the report. Set `SLIMBRIDGE_CONFORMANCE_REPORT` to a file path
 to write the report there.
 
 ```sh
 SLIMBRIDGE_CONFORMANCE_REPORT=conformance-report-apple-macos.json swift test --filter ConformanceTests
-TEST_RUNNER_SLIMBRIDGE_CONFORMANCE_REPORT="$PWD/conformance-report-apple-ios-simulator.json"   xcodebuild test -scheme SlimBridge -destination 'platform=iOS Simulator,name=iPhone 17'   -only-testing:SlimBridgeTests/ConformanceTests
+TEST_RUNNER_SLIMBRIDGE_CONFORMANCE_REPORT="$PWD/conformance-report-apple-ios-simulator.json" \
+  xcodebuild test -scheme SlimBridge -destination 'platform=iOS Simulator,name=iPhone 17' \
+  -only-testing:SlimBridgeTests/ConformanceTests
 ```
 
 The `ci-conformance` workflow runs both, uploads each report, and fails on any
