@@ -441,7 +441,7 @@ committed, and are listed in `SHIM_COPIES` in
 | Package | Copy |
 |---|---|
 | apple | [`apple/Sources/SlimBridge/Resources/slimbridge.js`](../apple/Sources/SlimBridge/Resources/slimbridge.js) (a SwiftPM resource) |
-| android | [`android/shim/slimbridge.js`](../android/shim/slimbridge.js) |
+| android | [`android/slimbridge/src/main/assets/slimbridge/slimbridge.js`](../android/slimbridge/src/main/assets/slimbridge/slimbridge.js) (an Android asset) |
 | windows | [`windows/shim/slimbridge.js`](../windows/shim/slimbridge.js) |
 | linux | [`linux/shim/slimbridge.js`](../linux/shim/slimbridge.js) |
 
@@ -462,19 +462,24 @@ WebViews:
 - WKWebView on the minimum iOS / macOS (iOS 18 / macOS 15, decided in
   [#12](https://github.com/ProjectFlora/SlimBridge/issues/12)), which is the
   Safari 18 WebKit
-- Android System WebView
+- Android System WebView on Android 10 (API level 29, decided in
+  [#34](https://github.com/ProjectFlora/SlimBridge/issues/34)) or later, that
+  supports the WebView features the adapter needs
 - WebView2 on Windows
 - WebKitGTK on Linux
 
 An engine name does not fix a version floor, so the target is justified only
-against the decided minimums, which are Apple's: their WKWebView is the
-Safari 18 WebKit, which supports all of ES2022, and the shim's source uses
-nothing beyond ES2022. The minimums for Android, Windows, and Linux are not
-decided yet, and the floor they end up setting depends on the decision — the
-first Android 5.0 WebView ran Chromium 37, which predates the
-`Object.hasOwn` the shim calls during initialization.
-When those minimums are decided, verify both the generated syntax and the
-built-ins used by the shim. Lower the build target for unsupported syntax.
+against the decided minimums. Apple's WKWebView is the Safari 18 WebKit, which
+supports all of ES2022, and the shim's source uses nothing beyond ES2022. The
+Android minimum fixes no WebView version: the adapter checks the WebView's
+features at run time instead (see
+[Minimums](../android/README.md#minimums)). Checking the shim against the
+oldest WebView that passes that check is tracked in
+[#121](https://github.com/ProjectFlora/SlimBridge/issues/121) — the factory
+WebView of Android 10 runs Chromium 74, which predates the `Object.hasOwn` the
+shim calls during initialization. The minimums for Windows and Linux are not
+decided yet. When a minimum is decided, verify both the generated syntax and
+the built-ins used by the shim. Lower the build target for unsupported syntax.
 For a missing built-in, replace or polyfill it, or raise the WebView minimum.
 
 A build check for out-of-target built-ins is not needed. The
