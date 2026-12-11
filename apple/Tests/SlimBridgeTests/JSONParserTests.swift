@@ -151,9 +151,12 @@ final class JSONParserTests: XCTestCase {
         XCTAssertFalse(badNumber.hasValidNumbers)
     }
 
+    @MainActor
     func testWritesAValueNestedAtTheLimitOffTheMainThread() async throws {
         // Handler results are checked and written off the main actor, on
         // threads with small stacks: neither may take one call per level.
+        // Messages are parsed on the main actor, as the bridge does, and the
+        // test keeps the value, so it is also released there.
         let text = String(repeating: "[", count: JSONParser.maxDepth) + "1.5" + String(repeating: "]", count: JSONParser.maxDepth)
         let value = try JSONParser.parse(text)
         let (written, valid) = await Task.detached { (value.jsonText, value.hasValidNumbers) }.value
