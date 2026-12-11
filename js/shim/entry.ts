@@ -95,6 +95,9 @@ function createNoTransportBridge(): Bridge {
     },
     close() {
       closed = true;
+      // Release the registry, like `createBridge` does, so a closed bridge holds
+      // no method names. A disposer obtained before the close is then a no-op.
+      handlers.clear();
     },
     get closed() {
       return closed;
