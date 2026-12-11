@@ -129,6 +129,10 @@ final class BridgeCoreSendTests: XCTestCase {
     @MainActor
     private final class Transport {
         private(set) var delivered: [JSONValue] = []
+        /// The delivered messages the page received, in order: a failed
+        /// delivery, or one to a page without a receive function, is in
+        /// `delivered` but not here.
+        private(set) var received: [JSONValue] = []
         private(set) var callIds: [String?] = []
         /// Whether the page still has a receive function.
         var missingReceiver = false
@@ -138,12 +142,14 @@ final class BridgeCoreSendTests: XCTestCase {
         /// Holds the next delivery's completion, for a delivery that finishes late.
         var holdsNext = false
         private var heldCompletion: (@MainActor (Bool, (any Error)?) -> Void)?
+        private var heldMessage: JSONValue?
         var onMessage: (@MainActor (String) -> Void)?
 
         func install(into core: BridgeCore) {
             core.deliver = { [weak self] text, callId, failOnMissingReceiver, completion in
                 guard let self else { return }
-                self.delivered.append((try? JSONParser.parse(text)) ?? .null)
+                let message = (try? JSONParser.parse(text)) ?? .null
+                self.delivered.append(message)
                 self.callIds.append(callId)
                 self.failOnMissingReceivers.append(failOnMissingReceiver)
                 if self.missingReceiver {
@@ -160,6 +166,7 @@ final class BridgeCoreSendTests: XCTestCase {
                 if self.holdsNext {
                     self.holdsNext = false
                     self.heldCompletion = completion
+                    self.heldMessage = message
                     return
                 }
                 if self.failsNext {
@@ -167,6 +174,7 @@ final class BridgeCoreSendTests: XCTestCase {
                     completion(false, DeliveryFailure())
                     return
                 }
+                self.received.append(message)
                 completion(true, nil)
                 self.onMessage?(text)
             }
@@ -174,6 +182,10 @@ final class BridgeCoreSendTests: XCTestCase {
 
         /// Releases the held completion, so that the late delivery finishes.
         func releaseHeld(succeeded: Bool) {
+            if succeeded, let heldMessage {
+                received.append(heldMessage)
+            }
+            heldMessage = nil
             heldCompletion?(succeeded, succeeded ? nil : DeliveryFailure())
             heldCompletion = nil
         }
@@ -228,14 +240,29 @@ final class BridgeCoreSendTests: XCTestCase {
         }
 
         /// The text of the hello the page sends.
-        private static let hello = #"{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}"#
+        static let hello = #"{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}"#
 
-        /// Completes the page's handshake, like the page does.
-        func connect() async throws {
-            guard let reply = await core.receive(Self.hello, isMainFrame: true, origin: nil) else {
-                return XCTFail("The hello was not answered")
+        /// The result of `hello`.
+        static let helloResult: JSONValue = ["id": "js-1", "result": ["version": 1]]
+
+        /// Completes the page's handshake, like the page does, and checks that
+        /// the page got exactly one response to its hello (spec §4): over the
+        /// delivery channel, or, when that did not reach the page, as the
+        /// reply.
+        ///
+        /// - Returns: the reply, or `nil` when there was none.
+        @discardableResult
+        func connect(file: StaticString = #filePath, line: UInt = #line) async throws -> String? {
+            let receivedBefore = transport.received.count
+            let reply = await core.receive(Self.hello, isMainFrame: true, origin: nil)
+            let replied = try reply.map { try JSONParser.parse($0) }
+            if let replied {
+                XCTAssertEqual(replied, Self.helloResult, "The reply is not the hello result", file: file, line: line)
             }
-            XCTAssertEqual(try JSONParser.parse(reply), ["id": "js-1", "result": ["version": 1]])
+            let responses = transport.received.dropFirst(receivedBefore).filter { $0 == Self.helloResult }.count
+                + (replied == nil ? 0 : 1)
+            XCTAssertEqual(responses, 1, "The page got \(responses) responses to its hello", file: file, line: line)
+            return reply
         }
 
         /// Answers a delivered request, like the page's bridge would: through
@@ -341,13 +368,81 @@ final class BridgeCoreSendTests: XCTestCase {
     @MainActor
     func testTheHelloResultGoesOnTheDeliveryChannel() async throws {
         let harness = Harness()
-        try await harness.connect()
+        let reply = try await harness.connect()
         // The hello result went over the delivery channel, ahead of anything else.
         XCTAssertEqual(harness.transport.delivered.count, 1)
         XCTAssertEqual(delivered(harness, 0), ["id": "js-1", "result": ["version": 1]])
+        // It is the hello's only response (spec §4): the page received it,
+        // so there is no reply.
+        XCTAssertNil(reply)
         // It is not a request, so it settles nothing.
         XCTAssertEqual(harness.transport.callIds, [nil])
+        XCTAssertEqual(harness.transport.failOnMissingReceivers, [true])
         XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
+    func testTheHelloResultIsTheReplyWhenThePageHasNoReceiveFunction() async throws {
+        let harness = Harness()
+        harness.transport.missingReceiver = true
+        // The delivery fails, so the result goes back as the reply instead,
+        // and the failed delivery is reported.
+        let reply = try await harness.connect()
+        XCTAssertNotNil(reply)
+        XCTAssertEqual(harness.transport.received, [])
+        XCTAssertEqual(harness.kinds, [.deliveryError])
+        XCTAssertTrue(harness.core.isHandshakeComplete)
+    }
+
+    @MainActor
+    func testTheHelloResultIsTheReplyWhenItsDeliveryFails() async throws {
+        let harness = Harness()
+        harness.transport.failsNext = true
+        let reply = try await harness.connect()
+        XCTAssertNotNil(reply)
+        XCTAssertEqual(harness.kinds, [.deliveryError])
+    }
+
+    @MainActor
+    func testTheHelloWaitsForItsResultsDelivery() async throws {
+        for succeeded in [true, false] {
+            let harness = Harness()
+            harness.transport.holdsNext = true
+            let hello = Task { @MainActor () async throws -> String? in
+                await harness.core.receive(Harness.hello, isMainFrame: true, origin: nil)
+            }
+            defer { hello.cancel() }
+            // Observed explicitly: the hello result was handed to the
+            // transport, and its delivery has not finished.
+            let clock = ContinuousClock()
+            let limit = clock.now.advanced(by: .seconds(5))
+            while harness.transport.delivered.isEmpty {
+                guard clock.now < limit else { return XCTFail("The hello result was not delivered") }
+                await Task.yield()
+            }
+            XCTAssertTrue(harness.core.isHandshakeComplete)
+            // The reply is decided only when the delivery finishes.
+            harness.transport.releaseHeld(succeeded: succeeded)
+            let reply = try await awaitSettled(hello, "the hello")
+            if succeeded {
+                XCTAssertNil(reply)
+                XCTAssertEqual(harness.kinds, [])
+            } else {
+                XCTAssertEqual(try reply.map { try JSONParser.parse($0) }, Harness.helloResult)
+                XCTAssertEqual(harness.kinds, [.deliveryError])
+            }
+        }
+    }
+
+    @MainActor
+    func testALaterHelloOnAConnectedPageIsAnsweredWithTheReplyOnly() async throws {
+        let harness = Harness()
+        try await harness.connect()
+        // The version is fixed: the hello is answered with the reply, and
+        // nothing more goes over the delivery channel.
+        let reply = try await harness.connect()
+        XCTAssertNotNil(reply)
+        XCTAssertEqual(harness.transport.delivered.count, 1)
     }
 
     // MARK: - Queue and flush
@@ -895,9 +990,10 @@ final class BridgeCoreSendTests: XCTestCase {
         // page's own hello completes the handshake (spec §13.3).
         harness.core.sendReady()
         XCTAssertEqual(harness.kinds, [])
-        // The hello result and the ready were both sent with
-        // `failOnMissingReceiver` false.
-        XCTAssertEqual(harness.transport.failOnMissingReceivers, [false, false])
+        // The ready was sent with `failOnMissingReceiver` false; the hello
+        // result, which goes back as the reply when it cannot be delivered,
+        // with it true.
+        XCTAssertEqual(harness.transport.failOnMissingReceivers, [true, false])
     }
 
     @MainActor

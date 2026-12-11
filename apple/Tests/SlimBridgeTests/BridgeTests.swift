@@ -489,7 +489,10 @@ final class BridgeTests: XCTestCase {
         try allowTestModules(bridge)
         let page = PageStub(bridge: bridge)
         let reply = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
-        XCTAssertEqual(reply, #"{"id":"js-0","result":{"version":1}}"#)
+        // The page received the hello result over the delivery channel, so
+        // there is no reply: one response per request (spec §4).
+        XCTAssertNil(reply)
+        XCTAssertEqual(page.delivered, [#"{"id":"js-0","result":{"version":1}}"#])
         return (bridge, page)
     }
 

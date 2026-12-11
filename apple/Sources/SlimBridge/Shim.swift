@@ -107,11 +107,11 @@ enum Shim {
     /// If the receive function is absent and `failOnMissingReceiver` is true,
     /// the script throws, so that WebKit reports a failed delivery: the
     /// native side settles the request with -32004 (spec §13.6) instead of
-    /// letting it time out, or wait forever. With it false
-    /// (`slimbridge.ready` and the hello result) it returns `false` instead:
-    /// the page's own hello, or the reply channel, completes the handshake
-    /// without the delivery channel, so a receiver that is not there yet is
-    /// no failure.
+    /// letting it time out, or wait forever, and sends the hello result as
+    /// the reply instead. With it false (`slimbridge.ready`) it returns
+    /// `false` instead: the page's own hello completes the handshake without
+    /// the delivery channel, so a receiver that is not there yet is no
+    /// failure.
     static let deliverSource = """
         const f = globalThis[receiveName];
         if (typeof f !== 'function') {

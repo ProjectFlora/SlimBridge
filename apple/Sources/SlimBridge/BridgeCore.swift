@@ -34,13 +34,14 @@ final class BridgeCore {
     /// `callId` is the ID of the request the message carries, or `nil` for
     /// events and `slimbridge.ready`.
     /// `failOnMissingReceiver` tells the delivery script to report a failed
-    /// delivery when the page has no receive function. It is `true` for calls
-    /// and application events: a connected page that lost its receiver must
-    /// not make a request wait for its timeout, or forever, instead of
-    /// settling with -32004. It is `false` for `slimbridge.ready` and the
-    /// hello result: the page's own hello, or the reply channel, completes
-    /// the handshake without the delivery channel, so a receiver that is not
-    /// there yet is not a failure.
+    /// delivery when the page has no receive function. It is `true` for calls,
+    /// application events, and the hello result: a connected page that lost
+    /// its receiver must not make a request wait for its timeout, or forever,
+    /// instead of settling with -32004, and a hello result that did not reach
+    /// the page goes back as the reply instead. It is `false` for
+    /// `slimbridge.ready`: the page's own hello completes the handshake
+    /// without the delivery channel, so a receiver that is not there yet is
+    /// not a failure.
     /// `completion` runs on the main actor when the delivery finishes, with
     /// `false` and the error when the page did not receive the message.
     var deliver: (@MainActor (String, String?, Bool, @escaping @MainActor (Bool, (any Error)?) -> Void) -> Void)?
@@ -128,6 +129,43 @@ final class BridgeCore {
         case drop
         case reply(String)
         case dispatch(id: String, handler: Handler, params: JSONValue?)
+        /// The hello result that completed the handshake, sent over the
+        /// delivery channel: the reply is `nil` when that delivery reached
+        /// the page, and the result otherwise (spec §4, §13.6).
+        case helloDelivered(HelloDelivery, result: String)
+    }
+
+    /// The delivery of the hello result that completes a page's handshake,
+    /// which `receive` waits for before it decides on the reply.
+    ///
+    /// The delivery can finish before `receive` waits for it (a transport
+    /// that completes synchronously), or after; either way the outcome is
+    /// read once.
+    @MainActor
+    private final class HelloDelivery {
+        private var delivered: Bool?
+        private var continuation: CheckedContinuation<Bool, Never>?
+
+        func finish(delivered: Bool) {
+            guard self.delivered == nil else { return }
+            self.delivered = delivered
+            continuation?.resume(returning: delivered)
+            continuation = nil
+        }
+
+        /// Whether the hello result reached the page.
+        func wait() async -> Bool {
+            if let delivered { return delivered }
+            return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                MainActor.assumeIsolated {
+                    if let delivered = self.delivered {
+                        continuation.resume(returning: delivered)
+                    } else {
+                        self.continuation = continuation
+                    }
+                }
+            }
+        }
     }
 
     let maxMessageSize: Int
@@ -476,7 +514,14 @@ final class BridgeCore {
     /// WebKit runs `callAsyncJavaScript` jobs in the order they are issued,
     /// which is what keeps the hello result, the queue, and later messages in
     /// order on the page (spec §13.7).
-    private func send(_ text: String, callId: String?, failOnMissingReceiver: Bool) {
+    ///
+    /// `completion`, if given, runs after the delivery is handled, with
+    /// whether the page received the message; with no transport installed it
+    /// runs at once, with `false`.
+    private func send(
+        _ text: String, callId: String?, failOnMissingReceiver: Bool,
+        completion: (@MainActor (Bool) -> Void)? = nil
+    ) {
         guard let deliver else {
             // No transport is installed (a `BridgeCore` without a `Bridge`):
             // the page never receives the message. A request that is not
@@ -487,6 +532,7 @@ final class BridgeCore {
                     code: ErrorCode.notConnected,
                     message: "Not connected: the message was not delivered to the page")))
             }
+            completion?(false)
             return
         }
         // The page generation the message was sent to: if the page goes away
@@ -495,6 +541,7 @@ final class BridgeCore {
         let generation = pageGeneration
         deliver(text, callId, failOnMissingReceiver) { [weak self] succeeded, error in
             self?.deliveryCompleted(callId: callId, generation: generation, succeeded: succeeded, error: error)
+            completion?(succeeded)
         }
     }
 
@@ -641,6 +688,12 @@ final class BridgeCore {
             return nil
         case .reply(let text):
             return text
+        case .helloDelivered(let delivery, let result):
+            // Exactly one response per request (spec §4): the page that
+            // received the hello result over the delivery channel gets no
+            // reply, which its bridge treats as no reply. The reply carries
+            // the result only when the delivery did not reach the page.
+            return await delivery.wait() ? nil : result
         case .dispatch(let id, let handler, let params):
             do {
                 let resultText = try await handler(params)
@@ -752,7 +805,7 @@ final class BridgeCore {
         }
         // The `slimbridge` module is not subject to the allowlist (spec §13.3).
         if method == "slimbridge.hello" {
-            return .reply(hello(id: id, params: params))
+            return hello(id: id, params: params)
         }
         guard isHandshakeComplete else {
             return .reply(errorResponse(id: id, BridgeError(
@@ -776,44 +829,47 @@ final class BridgeCore {
     }
 
     /// Answers `slimbridge.hello` (spec §13.3, §13.4).
-    private func hello(id: String, params: JSONValue?) -> String {
+    private func hello(id: String, params: JSONValue?) -> Outcome {
         guard case .object(let members)? = params,
               case .array(let elements)? = members["versions"],
               let offered = Self.versions(elements) else {
-            return errorResponse(id: id, BridgeError(
+            return .reply(errorResponse(id: id, BridgeError(
                 code: ErrorCode.invalidParams,
-                message: "Invalid params: versions must be a non-empty array of unique positive integers"))
+                message: "Invalid params: versions must be a non-empty array of unique positive integers")))
         }
         if let fixed = page.version {
             guard offered.contains(fixed) else {
-                return errorResponse(id: id, Self.versionMismatch([fixed]))
+                return .reply(errorResponse(id: id, Self.versionMismatch([fixed])))
             }
-            return ProtocolRules.successResponse(id: id, resultText: #"{"version":\#(fixed)}"#)
+            return .reply(ProtocolRules.successResponse(id: id, resultText: #"{"version":\#(fixed)}"#))
         }
         guard let version = ProtocolRules.supportedVersions.filter({ offered.contains($0) }).max() else {
-            return errorResponse(id: id, Self.versionMismatch(ProtocolRules.supportedVersions))
+            return .reply(errorResponse(id: id, Self.versionMismatch(ProtocolRules.supportedVersions)))
         }
         page.version = version
         let result = ProtocolRules.successResponse(id: id, resultText: #"{"version":\#(version)}"#)
         // The page must be connected before it receives queued application
         // messages, or it would answer them with -32004 (spec §13.6, §13.7):
-        // the hello result also goes over the delivery channel, ahead of the
-        // queue. WebKit runs `callAsyncJavaScript` jobs in issue order, and
-        // the page ignores the duplicate once it is connected (spec §13.5).
-        // The page that sent the hello reached the native side through the
-        // message channel, and the duplicate is answered there too, so a
-        // missing receive function is not a failed delivery for it.
+        // the hello result goes over the delivery channel, ahead of the
+        // queue. WebKit runs `callAsyncJavaScript` jobs in issue order.
+        // It is the hello's only response (spec §4): `receive` waits for the
+        // delivery, and replies with the result only when the delivery did
+        // not reach the page (no receive function, or a failed delivery,
+        // which is reported like any other).
         //
         // The flush is marked pending before the hello result is delivered:
         // a synchronous delivery failure reports a diagnostic, and a message
         // made by the diagnostic callback joins the queue instead of being
         // sent ahead of the queued messages, so the FIFO order of spec §13.6
         // is kept.
+        let delivery = HelloDelivery()
         page.flushing = true
-        send(result, callId: nil, failOnMissingReceiver: false)
+        send(result, callId: nil, failOnMissingReceiver: true) { delivered in
+            delivery.finish(delivered: delivered)
+        }
         flushQueue()
         page.flushing = false
-        return result
+        return .helloDelivered(delivery, result: result)
     }
 
     /// The versions in a hello, or `nil` when they are not a non-empty array of

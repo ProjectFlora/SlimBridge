@@ -317,12 +317,15 @@ reaches the page for it.
   after the hello result, so the page receives them once it is connected
   instead of answering them with -32004. A message made while the queue is
   being sent joins it, keeping its place.
-- The hello result, twice (spec §13.5): the hello result that completes the
-  page's handshake is the reply to the page's `postMessage` promise, and it
-  is also sent through the delivery channel, ahead of the queued messages.
-  The page's bridge ignores the duplicate once it is connected; the copy on
-  the delivery channel is what makes the queued messages reach the page only
-  after it is connected.
+- The hello result, once (spec §4): the hello result that completes the
+  page's handshake is sent through the delivery channel, ahead of the queued
+  messages, which is what makes them reach the page only after it is
+  connected. The adapter waits for that delivery, then answers the page's
+  `postMessage` promise with no reply, which the page's bridge treats as no
+  reply. Only when the delivery does not reach the page (no receive
+  function, or a failed delivery, reported as `deliveryError`) does the
+  result go back as the reply instead. A later hello on the same page, whose
+  version is already fixed, is answered with the reply.
 - Pages: a script injected at document start, before the shim, makes a
   random token for the page and posts it to the `__slimbridgePage` handler.
   The adapter then starts the page's handshake state and sends
