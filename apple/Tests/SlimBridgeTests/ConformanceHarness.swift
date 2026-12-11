@@ -50,6 +50,8 @@ final class ConformanceHarness {
     private nonisolated static let defaultCaseTimeoutMs = 15000
     private nonisolated static let drainMs = 2000
     private nonisolated static let pollInterval = Duration.milliseconds(50)
+    /// How long a page may take to load (conformance/README.md, "Page load").
+    nonisolated static let loadTimeoutMs = 60000
 
     /// One result of the report: its JSON text, as the page wrote it, and
     /// what the test needs to know about it.
@@ -148,7 +150,7 @@ final class ConformanceHarness {
             let page = await runPage(
                 query: "\(baseQuery)&case=\(Self.percentEncoded(entry.id))",
                 attach: entry.attach, attachDelayMs: entry.attachDelayMs,
-                // The case's own timeout, plus time to load and to report.
+                // The case's own timeout, plus time to report. The load has its own bound.
                 deadlineMs: entry.timeoutMs + 5000,
                 attachDeadlineMs: entry.timeoutMs)
             switch page {
@@ -177,10 +179,12 @@ final class ConformanceHarness {
     ///
     /// Each page gets its own `Bridge`: a bridge can be attached only once,
     /// and the native handshake state lasts for the page (spec §13.4).
+    ///
+    /// The page has ``loadTimeoutMs`` to load. `deadlineMs` and
+    /// `attachDeadlineMs` count from when it has loaded, so that a slow load
+    /// never uses up a case's own time (conformance/README.md, "Page load").
     func runPage(query: String, attach: String, attachDelayMs: Int, deadlineMs: Int, attachDeadlineMs: Int) async -> PageOutcome {
-        let loadStarted = clock.now
-        let deadline = loadStarted.advanced(by: .milliseconds(deadlineMs))
-        let attachDeadline = loadStarted.advanced(by: .milliseconds(attachDeadlineMs))
+        let loadDeadline = clock.now.advanced(by: .milliseconds(Self.loadTimeoutMs))
 
         let bridge = Bridge()
         do {
@@ -195,11 +199,15 @@ final class ConformanceHarness {
             return .failed("Not a valid runner URL: \(query)")
         }
         page.webView.load(URLRequest(url: url))
+        if let failure = await page.waitForLoad(until: loadDeadline) {
+            return .failed(page.navigationFailure == nil
+                ? "The runner page did not load within \(Self.loadTimeoutMs) ms" : failure)
+        }
+        let loaded = clock.now
+        let deadline = loaded.advanced(by: .milliseconds(deadlineMs))
+        let attachDeadline = loaded.advanced(by: .milliseconds(attachDeadlineMs))
 
         if attach == "afterLoad" {
-            if let failure = await page.waitForLoad(until: attachDeadline) {
-                return .failed(failure)
-            }
             try? await Task.sleep(for: .milliseconds(attachDelayMs))
             // Attach with ready held back: the channel appears, and the
             // adapter injects the shim again (conformance/README.md, "Late
