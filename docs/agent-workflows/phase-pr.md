@@ -54,7 +54,7 @@ Where to report:
 - Scheduled mode, in this order:
   1. Post the report as a PR comment starting with the final-report marker (see "Markers you write" in [common-rules.md](common-rules.md))
   2. Retrieve the feedback once more. Feedback posted after your evidence was read but before the report is older than the report, so the precheck (`scripts/agent-precheck.sh`) does not wake a later run for it. If any feedback is now unhandled, the report no longer holds: post a PR comment (with an agent marker) saying so, keep the label `agent-in-progress`, and continue with step 6 in the same run
-  3. Change the issue label from `agent-in-progress` to `agent-done`
+  3. Change the issue label from `agent-in-progress` to `agent-done`, applying the label-write guard first ("Claiming an issue", item 4, in [issue-to-pr.md](issue-to-pr.md)); it reads the issue's timeline after your claim comment, because the report is not on the issue
 
   A run that stops before step 3 leaves the label `agent-in-progress`, so a later run checks everything again. Feedback posted after step 2 is at least as new as the report, and the precheck wakes a later run for it
 
