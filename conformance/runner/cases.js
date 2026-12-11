@@ -937,7 +937,7 @@ globalThis.__slimbridgeConformanceCases = [
         "direction": "toNative",
         "message": {
           "id": {
-            "$capture": "queued"
+            "$type": "string"
           },
           "method": "conformance.echo",
           "params": {
@@ -962,7 +962,7 @@ globalThis.__slimbridgeConformanceCases = [
         "direction": "toNative",
         "message": {
           "id": {
-            "$capture": "queuedLast"
+            "$type": "string"
           },
           "method": "conformance.echo",
           "params": {
@@ -994,24 +994,36 @@ globalThis.__slimbridgeConformanceCases = [
         "direction": "toJs",
         "message": {
           "id": {
-            "$ref": "queued"
+            "$type": "string"
           },
           "result": {
-            "queued": true
+            "queued": {
+              "$type": [
+                "boolean",
+                "string"
+              ]
+            }
           }
-        }
+        },
+        "note": "One of the two echo responses. The native side may answer them in any order (§4); the await above checks that each call got its own result."
       },
       {
         "op": "expectWire",
         "direction": "toJs",
         "message": {
           "id": {
-            "$ref": "queuedLast"
+            "$type": "string"
           },
           "result": {
-            "queued": "last"
+            "queued": {
+              "$type": [
+                "boolean",
+                "string"
+              ]
+            }
           }
-        }
+        },
+        "note": "The other echo response."
       }
     ]
   },
@@ -2987,7 +2999,7 @@ globalThis.__slimbridgeConformanceCases = [
   {
     "id": "request/native-caller-out-of-order",
     "title": "The native side matches responses that arrive in a different order from its requests",
-    "description": "The page registers page.slow (answers after 300 ms) and page.fast, and asks the native side to call both with two conformance.callJs calls. The page answers page.fast first; the native side settles each of its calls with its own response, by id.",
+    "description": "The page registers page.slow (answers after 300 ms) and page.fast, and asks the native side to call both with two conformance.callJs calls. The page asks for page.fast only after page.slow has reached it, because the native side may handle the two callJs requests in any order (§4). The page answers page.fast first; the native side settles each of its calls with its own response, by id.",
     "spec": [
       "§4",
       "§7",
@@ -3023,6 +3035,30 @@ globalThis.__slimbridgeConformanceCases = [
         }
       },
       {
+        "op": "expectWire",
+        "direction": "toNative",
+        "message": {
+          "id": {
+            "$capture": "outerSlow"
+          },
+          "method": "conformance.callJs",
+          "params": {
+            "method": "page.slow"
+          }
+        }
+      },
+      {
+        "op": "expectWire",
+        "direction": "toJs",
+        "message": {
+          "id": {
+            "$capture": "innerSlow"
+          },
+          "method": "page.slow"
+        },
+        "note": "The native side's call to page.slow has reached the page before the page asks for page.fast."
+      },
+      {
         "op": "call",
         "method": "conformance.callJs",
         "params": {
@@ -3048,35 +3084,12 @@ globalThis.__slimbridgeConformanceCases = [
         "direction": "toNative",
         "message": {
           "id": {
-            "$capture": "outerSlow"
-          },
-          "method": "conformance.callJs",
-          "params": {
-            "method": "page.slow"
-          }
-        }
-      },
-      {
-        "op": "expectWire",
-        "direction": "toNative",
-        "message": {
-          "id": {
             "$capture": "outerFast"
           },
           "method": "conformance.callJs",
           "params": {
             "method": "page.fast"
           }
-        }
-      },
-      {
-        "op": "expectWire",
-        "direction": "toJs",
-        "message": {
-          "id": {
-            "$capture": "innerSlow"
-          },
-          "method": "page.slow"
         }
       },
       {
