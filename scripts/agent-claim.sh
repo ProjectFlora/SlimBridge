@@ -39,7 +39,7 @@ case "$cmd" in
   won|renew|withdraw|handoff) claim_id="${1:-}"; [ $# -gt 0 ] && shift ;;
   -h|--help|"") sed -n '2,25p' "$0"; exit 0 ;;
 esac
-phase="" flow="" note="" label="" after="" waited=0 hours=""
+phase="" flow="" note="" label="" after="" waited=0 hours="" hours_set=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --phase|--flow|--note|--label|--after|--repo|--hours)
@@ -51,15 +51,17 @@ while [ $# -gt 0 ]; do
         --label) label="$2" ;;
         --after) after="$2" ;;
         --repo) repo="$2" ;;
-        --hours) hours="$2" ;;
+        --hours) hours="$2"; hours_set=1 ;;
       esac
       shift 2 ;;
     --waited) waited=1; shift ;;
     *) die "unknown argument: $1" ;;
   esac
 done
-if [ -n "$hours" ]; then
-  [[ "$hours" =~ ^[0-9]+$ ]] && [ "$hours" -ge 1 ] && [ "$hours" -le 24 ] || die "--hours must be a whole number from 1 to 24"
+if [ "$hours_set" -eq 1 ]; then
+  [[ "$hours" =~ ^[0-9]{1,2}$ ]] || die "--hours must be a whole number from 1 to 24"
+  hours=$(( 10#$hours ))   # decimal, also for a leading zero such as 08
+  [ "$hours" -ge 1 ] && [ "$hours" -le 24 ] || die "--hours must be a whole number from 1 to 24"
   [ "$cmd" = renew ] || die "--hours only goes with renew"
 fi
 
@@ -182,7 +184,8 @@ case "$cmd" in
     read_claim
     [ "$kind" = claim-won ] || die "claim $claim_id is $kind; only a won claim is renewed"
     if ! time_left 1; then echo expired; exit 0; fi
-    new_until="$(until_from_now "$hours")"
+    new_until="$(until_from_now "$hours")" && [[ "$new_until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+      die "could not compute the new until; the claim is unchanged"
     line="$(sed "s/ until=[^ ]*/ until=$new_until/" <<< "$marker")"
     [ -n "$phase" ] && line="$(sed "s/ phase=[^ ]*/ phase=$phase/" <<< "$line")"
     set_body "$claim_id" "$(with_rest "$line")" || die "could not renew claim $claim_id"
@@ -242,10 +245,21 @@ case "$cmd" in
       echo "moved ${now_label:-none}"
       exit 0
     fi
-    # The reads above take time: check the margin again right before the write.
+    # The reads above take time. Read the labels again, so that the write
+    # keeps unrelated label changes made meanwhile, and check the margin again
+    # right before the write.
+    labels="$(issue_labels)" || die "could not read the labels"
+    if ! grep -qx agent-in-progress <<< "$labels"; then
+      now_label="$(current_agent_label "$labels")"
+      release "$now_label"
+      echo "moved ${now_label:-none}"
+      exit 0
+    fi
     if ! time_left $(( guard_minutes * 60 )); then echo stop; exit 0; fi
     # One write replaces agent-in-progress with the new label and keeps every
-    # other label, so a failure never leaves both workflow labels behind.
+    # other label, so a failure never leaves both workflow labels behind. A
+    # label change in the second between this read and the write is lost: the
+    # accepted race in design-notes.md ("Label-write guard").
     args=()
     while IFS= read -r name; do
       [ -n "$name" ] && [ "$name" != agent-in-progress ] && [ "$name" != "$label" ] && args+=(-f "labels[]=$name")

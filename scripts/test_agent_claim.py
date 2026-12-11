@@ -116,7 +116,20 @@ elif tail[1] == "labels":
     save()
     out([{"name": n} for n in state["labels"]], rest)
 elif tail[1] == "timeline":
-    out(state["timeline"], rest)
+    # FAKE_GH_ON_TIMELINE=add:NAME or remove:NAME changes a label while the
+    # timeline is read, as someone else would between the script's reads.
+    change = os.environ.get("FAKE_GH_ON_TIMELINE", "")
+    snapshot = list(state["timeline"])
+    if change:
+        action, _, name = change.partition(":")
+        if action == "add":
+            state["labels"].append(name)
+            state["timeline"].append({"event": "labeled", "label": {"name": name}})
+        else:
+            state["labels"].remove(name)
+            state["timeline"].append({"event": "unlabeled", "label": {"name": name}})
+        save()
+    out(snapshot, rest)
 else:
     sys.exit("fake gh: unexpected endpoint %s" % endpoint)
 '''
@@ -185,9 +198,10 @@ class AgentClaimTestCase(unittest.TestCase):
         return self.add_comment("<!-- agent-workflow:claim-won phase=%s flow=split run=r until=%s -->\nnote"
                                 % (phase, iso(minutes)))
 
-    def run_claim(self, *args, fail=""):
+    def run_claim(self, *args, fail="", on_timeline=""):
         env = dict(os.environ, PATH=self.bin_dir + os.pathsep + os.environ["PATH"],
-                   CLAIM_STATE=self.state_path, JQ=JQ, FAKE_GH_FAIL=fail)
+                   CLAIM_STATE=self.state_path, JQ=JQ, FAKE_GH_FAIL=fail,
+                   FAKE_GH_ON_TIMELINE=on_timeline)
         return subprocess.run([BASH, CLAIM] + [str(a) for a in args], env=env,
                               capture_output=True, text=True, timeout=30)
 
@@ -350,6 +364,39 @@ class AgentClaimTestCase(unittest.TestCase):
                          "done agent-needs-input")
         self.assertEqual(sorted(self.state()["labels"]), ["agent-needs-input", "area:apple", "enhancement"])
 
+    def test_handoff_keeps_a_label_added_during_the_timeline_read(self):
+        cid = self.won_claim()
+        pause = self.add_comment("<!-- agent-workflow:needs-input phase=plan step=2 resume-label=agent-plan -->")
+        run = self.run_claim("handoff", self.ISSUE, cid, "--label", "agent-needs-input", "--after", pause,
+                             on_timeline="add:bug")
+        self.assertEqual(run.stdout.strip(), "done agent-needs-input", run.stderr)
+        self.assertEqual(sorted(self.state()["labels"]), ["agent-needs-input", "bug"])
+
+    def test_handoff_keeps_a_label_removed_during_the_timeline_read(self):
+        self.set_labels(["agent-in-progress", "bug"])
+        cid = self.won_claim()
+        pause = self.add_comment("<!-- agent-workflow:needs-input phase=plan step=2 resume-label=agent-plan -->")
+        run = self.run_claim("handoff", self.ISSUE, cid, "--label", "agent-needs-input", "--after", pause,
+                             on_timeline="remove:bug")
+        self.assertEqual(run.stdout.strip(), "done agent-needs-input", run.stderr)
+        self.assertEqual(self.state()["labels"], ["agent-needs-input"])
+
+    def test_handoff_sees_an_owner_move_during_the_timeline_read(self):
+        cid = self.won_claim()
+        plan = self.add_comment("<!-- agent-workflow:plan flow=split -->")
+        run = self.run_claim("handoff", self.ISSUE, cid, "--label", "agent-plan-review", "--after", plan,
+                             on_timeline="remove:agent-in-progress")
+        self.assertEqual(run.stdout.strip(), "moved none", run.stderr)
+        self.assertEqual(self.state()["labels"], [])
+        self.assertTrue(self.body(cid).startswith("<!-- agent-workflow:claim-released next-label=none -->"))
+
+    def test_renew_hours_with_a_leading_zero_is_decimal(self):
+        cid = self.won_claim(minutes=10)
+        word, new_until = self.result("renew", self.ISSUE, cid, "--hours", "08").split()
+        self.assertEqual(word, "ok")
+        self.assertGreater(new_until, iso(7 * 60 + 50))
+        self.assertIn("until=%s -->" % new_until, self.body(cid))
+
     def test_repeated_won_on_an_expired_won_claim(self):
         cid = self.won_claim(minutes=-1)
         self.assertEqual(self.result("won", self.ISSUE, cid), "expired")
@@ -371,7 +418,7 @@ class AgentClaimTestCase(unittest.TestCase):
 
     def test_bad_hours_is_refused(self):
         cid = self.won_claim()
-        for value in ("0", "25", "two"):
+        for value in ("0", "00", "25", "two", "100", ""):
             self.assertNotEqual(self.run_claim("renew", self.ISSUE, cid, "--hours", value).returncode, 0, value)
 
     def test_missing_option_value_exits(self):
