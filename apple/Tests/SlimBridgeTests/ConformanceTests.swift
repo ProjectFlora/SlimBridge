@@ -94,10 +94,12 @@ final class ConformanceTests: XCTestCase {
                     completion(succeeded, error)
                 }
             }
-            try await waitUntil("ready is delivered to the page", within: .seconds(5)) { readyDelivered.isSet }
+            try await waitUntil("ready is delivered to the page", within: .seconds(5)) { _ in readyDelivered.isSet }
             try await connect(page)
             try await Task.sleep(for: .seconds(1))
-            let state = try await ConformanceHarness.evaluate("return window.readyHoldBridge.state", in: page.webView)
+            let state = try await ConformanceHarness.evaluate(
+                "return window.readyHoldBridge.state", in: page.webView,
+                until: ContinuousClock().now.advanced(by: .seconds(5)))
             XCTAssertNotEqual(state, "connected", "A ready sent before the transport subscribed reached the page")
         }
 
@@ -110,8 +112,9 @@ final class ConformanceTests: XCTestCase {
             page.attach(sendsReady: false)
             try await connect(page)
             page.bridge.sendReady()
-            try await waitUntil("the page's bridge connects", within: .seconds(2)) {
-                try await ConformanceHarness.evaluate("return window.readyHoldBridge.state", in: page.webView) == "connected"
+            try await waitUntil("the page's bridge connects", within: .seconds(2)) { deadline in
+                try await ConformanceHarness.evaluate(
+                    "return window.readyHoldBridge.state", in: page.webView, until: deadline) == "connected"
             }
         }
     }
@@ -160,21 +163,52 @@ final class ConformanceTests: XCTestCase {
     /// attached adapter has made the channel available.
     @MainActor
     private func connect(_ page: ConformanceHarness.Page) async throws {
-        try await waitUntil("the page finds the platform transport", within: .seconds(5)) {
-            try await ConformanceHarness.evaluate("return String(window.readyHoldConnect())", in: page.webView) == "true"
+        try await waitUntil("the page finds the platform transport", within: .seconds(5)) { deadline in
+            try await ConformanceHarness.evaluate(
+                "return String(window.readyHoldConnect())", in: page.webView, until: deadline) == "true"
         }
     }
 
+    /// A ready-hold poll whose page never answers fails at the poll's
+    /// deadline, instead of waiting forever inside the evaluation.
+    @MainActor
+    func testReadyHoldPollFailsWhenThePageNeverAnswers() async throws {
+        let (harness, page) = try await loadReadyHoldPage()
+        defer { page.close() }
+        _ = harness
+        let clock = ContinuousClock()
+        let started = clock.now
+        XCTExpectFailure("The poll times out: the page never answers")
+        do {
+            // The promise never settles, so WebKit never calls the
+            // completion handler: what a stalled WebContent process looks like.
+            try await waitUntil("a page that never answers answers", within: .milliseconds(500)) { deadline in
+                try await ConformanceHarness.evaluate(
+                    "return await new Promise(() => {})", in: page.webView, until: deadline) == "true"
+            }
+            XCTFail("The poll of a page that never answers succeeded")
+        } catch is TestBoundExceeded {
+        }
+        XCTAssertLessThan(clock.now - started, .seconds(5))
+    }
+
+    /// Polls `condition` until it holds, and fails after `limit`.
+    /// `condition` gets the poll's deadline, to bound its own evaluations:
+    /// an evaluation that times out fails the wait like the poll itself.
     @MainActor
     private func waitUntil(
         _ what: String, within limit: Duration,
         file: StaticString = #filePath, line: UInt = #line,
-        _ condition: () async throws -> Bool
+        _ condition: (ContinuousClock.Instant) async throws -> Bool
     ) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: limit)
         while true {
-            if try await condition() { return }
+            do {
+                if try await condition(deadline) { return }
+            } catch is ConformanceHarness.EvaluationTimedOut {
+                // The deadline has passed: fail below.
+            }
             guard clock.now < deadline else {
                 XCTFail("Timed out waiting until \(what)", file: file, line: line)
                 throw TestBoundExceeded()

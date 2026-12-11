@@ -415,12 +415,13 @@ final class ConformanceHarness {
     /// Runs `body` as an async function in the page world and returns its
     /// result, which must be a string or `null`.
     ///
-    /// With a `deadline`, throws ``EvaluationTimedOut`` when the page has not
-    /// answered by then. A stalled WebContent process never calls the
-    /// completion handler, so without the bound the harness could neither
-    /// enforce its page deadlines nor write a failure report.
+    /// Throws ``EvaluationTimedOut`` when the page has not answered by
+    /// `deadline`. A stalled WebContent process never calls the completion
+    /// handler, so without the bound a caller could neither enforce its
+    /// deadlines nor report a failure. The deadline is required, so that no
+    /// caller can leave an evaluation unbounded.
     static func evaluate(
-        _ body: String, in webView: WKWebView, until deadline: ContinuousClock.Instant? = nil
+        _ body: String, in webView: WKWebView, until deadline: ContinuousClock.Instant
     ) async throws -> String? {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String?, any Error>) in
             let once = ResumeOnce(continuation)
@@ -430,11 +431,9 @@ final class ConformanceHarness {
                 case .failure(let error): once.resume(with: .failure(error))
                 }
             }
-            if let deadline {
-                Task { @MainActor in
-                    try? await Task.sleep(until: deadline, clock: .continuous)
-                    once.resume(with: .failure(EvaluationTimedOut()))
-                }
+            Task { @MainActor in
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                once.resume(with: .failure(EvaluationTimedOut()))
             }
         }
     }
