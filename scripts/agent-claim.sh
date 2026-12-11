@@ -137,6 +137,17 @@ issue_labels() {
 current_agent_label() { # the agent- label now on the issue, other than agent-pr
   grep '^agent-' <<< "$1" | grep -v '^agent-pr$' | head -n 1
 }
+# moved_label LABELS: prints the workflow label the issue was moved to, if
+# any. The issue was moved on when agent-in-progress is gone, or when another
+# workflow label is already there (for example an approval added before the
+# owner removed agent-in-progress). Prints nothing while the issue is still
+# only agent-in-progress.
+moved_label() {
+  local other
+  other="$(grep '^agent-' <<< "$1" | grep -v -x -e agent-pr -e agent-in-progress | head -n 1)"
+  if [ -n "$other" ]; then echo "$other"; return; fi
+  grep -qx agent-in-progress <<< "$1" || echo none
+}
 release() { # release NEXT_LABEL
   local line="<!-- agent-workflow:claim-released next-label=${1:-none}"
   [ "$waited" -eq 1 ] && line="$line outcome=waited"
@@ -218,10 +229,10 @@ case "$cmd" in
     # Label-write guard ("Claiming an issue", item 4).
     if ! time_left $(( guard_minutes * 60 )); then echo stop; exit 0; fi
     labels="$(issue_labels)" || die "could not read the labels"
-    if ! grep -qx agent-in-progress <<< "$labels"; then
-      now_label="$(current_agent_label "$labels")"
+    now_label="$(moved_label "$labels")"
+    if [ -n "$now_label" ]; then
       release "$now_label"
-      echo "moved ${now_label:-none}"
+      echo "moved $now_label"
       exit 0
     fi
     # Label entries after the handoff comment, in timeline order.
@@ -249,10 +260,10 @@ case "$cmd" in
     # keeps unrelated label changes made meanwhile, and check the margin again
     # right before the write.
     labels="$(issue_labels)" || die "could not read the labels"
-    if ! grep -qx agent-in-progress <<< "$labels"; then
-      now_label="$(current_agent_label "$labels")"
+    now_label="$(moved_label "$labels")"
+    if [ -n "$now_label" ]; then
       release "$now_label"
-      echo "moved ${now_label:-none}"
+      echo "moved $now_label"
       exit 0
     fi
     if ! time_left $(( guard_minutes * 60 )); then echo stop; exit 0; fi

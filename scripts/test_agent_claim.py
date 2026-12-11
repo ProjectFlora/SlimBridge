@@ -390,6 +390,32 @@ class AgentClaimTestCase(unittest.TestCase):
         self.assertEqual(self.state()["labels"], [])
         self.assertTrue(self.body(cid).startswith("<!-- agent-workflow:claim-released next-label=none -->"))
 
+    def test_handoff_sees_an_approval_added_during_the_timeline_read(self):
+        # The owner adds agent-implement before removing agent-in-progress:
+        # the fresh labels already show the approval, so nothing is written.
+        cid = self.won_claim()
+        plan = self.add_comment("<!-- agent-workflow:plan flow=split -->")
+        run = self.run_claim("handoff", self.ISSUE, cid, "--label", "agent-plan-review", "--after", plan,
+                             on_timeline="add:agent-implement")
+        self.assertEqual(run.stdout.strip(), "moved agent-implement", run.stderr)
+        self.assertEqual(sorted(self.state()["labels"]), ["agent-implement", "agent-in-progress"])
+        self.assertNotIn("agent-plan-review", [e.get("label", {}).get("name") for e in self.state()["timeline"]])
+        self.assertTrue(self.body(cid).startswith("<!-- agent-workflow:claim-released next-label=agent-implement -->"))
+
+    def test_handoff_sees_a_second_workflow_label_before_reading_the_timeline(self):
+        self.set_labels(["agent-in-progress", "agent-implement"])
+        cid = self.won_claim()
+        plan = self.add_comment("<!-- agent-workflow:plan flow=split -->")
+        self.assertEqual(self.result("handoff", self.ISSUE, cid, "--label", "agent-plan-review", "--after", plan),
+                         "moved agent-implement")
+
+    def test_agent_pr_label_does_not_count_as_moved(self):
+        self.set_labels(["agent-in-progress", "agent-pr"])
+        cid = self.won_claim()
+        plan = self.add_comment("<!-- agent-workflow:plan flow=split -->")
+        self.assertEqual(self.result("handoff", self.ISSUE, cid, "--label", "agent-plan-review", "--after", plan),
+                         "done agent-plan-review")
+
     def test_renew_hours_with_a_leading_zero_is_decimal(self):
         cid = self.won_claim(minutes=10)
         word, new_until = self.result("renew", self.ISSUE, cid, "--hours", "08").split()
