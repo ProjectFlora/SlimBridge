@@ -207,7 +207,7 @@ final class ConformanceHarness {
             page.attach(sendsReady: false)
             while true {
                 do {
-                    if let state = try await readState(page.webView), state.transport == "found" { break }
+                    if let state = try await readState(page.webView, until: attachDeadline), state.transport == "found" { break }
                 } catch let error as MalformedState {
                     return .failed(error.message)
                 } catch {
@@ -227,7 +227,7 @@ final class ConformanceHarness {
                 return .failed("The runner page did not load: \(failure)")
             }
             do {
-                if let state = try await readState(page.webView), state.done {
+                if let state = try await readState(page.webView, until: deadline), state.done {
                     return .report(state)
                 }
             } catch let error as MalformedState {
@@ -363,8 +363,8 @@ final class ConformanceHarness {
         var message: String
     }
 
-    func readState(_ webView: WKWebView) async throws -> PageState? {
-        guard let text = try await Self.evaluate(Self.readStateSource, in: webView) else { return nil }
+    func readState(_ webView: WKWebView, until deadline: ContinuousClock.Instant) async throws -> PageState? {
+        guard let text = try await Self.evaluate(Self.readStateSource, in: webView, until: deadline) else { return nil }
         return try Self.parseState(text)
     }
 
@@ -414,14 +414,49 @@ final class ConformanceHarness {
 
     /// Runs `body` as an async function in the page world and returns its
     /// result, which must be a string or `null`.
-    static func evaluate(_ body: String, in webView: WKWebView) async throws -> String? {
+    ///
+    /// With a `deadline`, throws ``EvaluationTimedOut`` when the page has not
+    /// answered by then. A stalled WebContent process never calls the
+    /// completion handler, so without the bound the harness could neither
+    /// enforce its page deadlines nor write a failure report.
+    static func evaluate(
+        _ body: String, in webView: WKWebView, until deadline: ContinuousClock.Instant? = nil
+    ) async throws -> String? {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String?, any Error>) in
+            let once = ResumeOnce(continuation)
             webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: .page) { result in
                 switch result {
-                case .success(let value): continuation.resume(returning: value as? String)
-                case .failure(let error): continuation.resume(throwing: error)
+                case .success(let value): once.resume(with: .success(value as? String))
+                case .failure(let error): once.resume(with: .failure(error))
                 }
             }
+            if let deadline {
+                Task { @MainActor in
+                    try? await Task.sleep(until: deadline, clock: .continuous)
+                    once.resume(with: .failure(EvaluationTimedOut()))
+                }
+            }
+        }
+    }
+
+    /// The page did not answer an evaluation by its deadline.
+    struct EvaluationTimedOut: Error, CustomStringConvertible {
+        var description: String { "The page did not answer a script evaluation in time" }
+    }
+
+    /// Resumes a continuation once: the first of the completion handler and
+    /// the deadline wins, and the other is ignored.
+    @MainActor
+    final class ResumeOnce {
+        private var continuation: CheckedContinuation<String?, any Error>?
+
+        init(_ continuation: CheckedContinuation<String?, any Error>) {
+            self.continuation = continuation
+        }
+
+        func resume(with result: Result<String?, any Error>) {
+            continuation?.resume(with: result)
+            continuation = nil
         }
     }
 

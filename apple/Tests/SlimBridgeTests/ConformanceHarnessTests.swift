@@ -1,3 +1,4 @@
+import WebKit
 import XCTest
 @_spi(Conformance) @testable import SlimBridge
 
@@ -56,5 +57,47 @@ final class ConformanceHarnessTests: XCTestCase {
         XCTAssertThrowsError(try ConformanceHarness.parseState(text)) { error in
             XCTAssertEqual((error as? ConformanceHarness.MalformedState)?.message, "Fresh entry 0 of the page has no id")
         }
+    }
+}
+
+/// The bound on the harness's script evaluations, in a real web view.
+@MainActor
+final class ConformanceHarnessEvaluationTests: XCTestCase {
+    func testABoundedEvaluationReturnsTheResult() async throws {
+        let webView = try await loadedWebView()
+        let clock = ContinuousClock()
+        let value = try await ConformanceHarness.evaluate(
+            "return 'ok'", in: webView, until: clock.now.advanced(by: .seconds(5)))
+        XCTAssertEqual(value, "ok")
+    }
+
+    func testAnEvaluationThatNeverSettlesTimesOutAtTheDeadline() async throws {
+        let webView = try await loadedWebView()
+        let clock = ContinuousClock()
+        let started = clock.now
+        // The promise never settles, so WebKit never calls the completion
+        // handler: what the harness sees from a stalled WebContent process.
+        do {
+            _ = try await ConformanceHarness.evaluate(
+                "return await new Promise(() => {})", in: webView, until: started.advanced(by: .milliseconds(300)))
+            XCTFail("An evaluation that never settles returned")
+        } catch is ConformanceHarness.EvaluationTimedOut {
+        }
+        XCTAssertLessThan(clock.now - started, .seconds(5))
+    }
+
+    private func loadedWebView() async throws -> WKWebView {
+        let webView = WKWebView()
+        webView.loadHTMLString("<!doctype html><title>evaluate</title>", baseURL: nil)
+        let clock = ContinuousClock()
+        let limit = clock.now.advanced(by: .seconds(10))
+        while webView.isLoading || webView.url == nil {
+            guard clock.now < limit else {
+                XCTFail("The page did not load within 10 seconds")
+                throw TestBoundExceeded()
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return webView
     }
 }
