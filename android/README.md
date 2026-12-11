@@ -62,7 +62,9 @@ The adapter needs two features of the installed WebView:
   messages from the page, with the sender's origin and a reply proxy for the
   sending frame. The per-module origin allowlist depends on that origin
 - `DOCUMENT_START_SCRIPT` (`WebViewCompat.addDocumentStartJavaScript`):
-  injects the shim into every frame before the page's own scripts run
+  registers the shim to run before page scripts in frames that match the
+  injection origin rules and begin loading after registration. Attach before
+  navigating, or reload an already loaded page to make the shim available there
 
 No WebView version number is fixed: the WebView updates independently of the
 OS, so the adapter checks the features at run time instead, with
