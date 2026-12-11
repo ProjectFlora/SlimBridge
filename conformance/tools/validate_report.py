@@ -7,7 +7,8 @@ conformance/README.md, "How the harness reads results"):
     python conformance/tools/validate_report.py conformance-report-apple-macos.json
 
 Exits with status 1 and lists the problems when the report is missing, is not
-valid JSON, or does not follow the schema. Dev-only: needs the packages in
+valid JSON (duplicate member names and NaN or Infinity included), or does not
+follow the schema. Dev-only: needs the packages in
 requirements.txt.
 """
 
@@ -18,6 +19,10 @@ import sys
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from validate_cases import loads_strict  # noqa: E402
 
 SCHEMA = Path(__file__).resolve().parent.parent / "schema" / "result.schema.json"
 
@@ -37,11 +42,11 @@ def main(argv: list[str]) -> int:
         return 2
     path = Path(argv[1])
     try:
-        report = json.loads(path.read_text(encoding="utf-8"))
+        report = loads_strict(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         print(f"FAIL: {path}: no report was written", file=sys.stderr)
         return 1
-    except json.JSONDecodeError as error:
+    except ValueError as error:
         print(f"FAIL: {path}: not valid JSON: {error}", file=sys.stderr)
         return 1
     errors = report_errors(report)

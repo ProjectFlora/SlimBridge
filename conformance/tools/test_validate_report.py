@@ -52,6 +52,17 @@ class ValidateReportTests(unittest.TestCase):
     def test_invalid_json_fails(self) -> None:
         self.assertEqual(self.run_on("{"), 1)
 
+    def test_non_json_constant_fails(self) -> None:
+        text = EXAMPLE.read_text(encoding="utf-8")
+        self.assertIn('"actual": null', text)
+        self.assertEqual(self.run_on(text.replace('"actual": null', '"actual": NaN', 1)), 1)
+
+    def test_duplicate_member_fails(self) -> None:
+        # A second "status" would otherwise silently replace the first.
+        text = EXAMPLE.read_text(encoding="utf-8")
+        self.assertIn('"status": "pass"', text)
+        self.assertEqual(self.run_on(text.replace('"status": "pass"', '"status": "fail", "status": "pass"', 1)), 1)
+
     def test_schema_violation_fails(self) -> None:
         report = json.loads(EXAMPLE.read_text(encoding="utf-8"))
         report["results"][0]["status"] = "unknown"
