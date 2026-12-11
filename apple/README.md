@@ -26,7 +26,7 @@ Add the package with Swift Package Manager. In `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ProjectFlora/SlimBridge.git", from: "0.2.0"),
+    .package(url: "https://github.com/ProjectFlora/SlimBridge.git", from: "0.3.0"),
 ],
 targets: [
     .target(name: "MyApp", dependencies: [
@@ -38,8 +38,8 @@ targets: [
 In Xcode, choose File > Add Package Dependencies, enter
 `https://github.com/ProjectFlora/SlimBridge.git`, and add the `SlimBridge`
 library to your app target. Before 1.0, a minor version may make breaking
-changes, so `from: "0.2.0"` (up to the next major version) can pick one up;
-use `.upToNextMinor(from: "0.2.0")` to stay on 0.2.x.
+changes, so `from: "0.3.0"` (up to the next major version) can pick one up;
+use `.upToNextMinor(from: "0.3.0")` to stay on 0.3.x.
 
 The page's bridge comes with the package: the adapter injects the
 [JS shim](#js-shim), so the page needs no npm package.

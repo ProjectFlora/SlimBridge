@@ -17,7 +17,7 @@ Released packages:
 | Package | Platform | Install |
 | --- | --- | --- |
 | [`slimbridge`](https://www.npmjs.com/package/slimbridge) ([`js/`](js/)) | Web content | `npm install slimbridge` |
-| `SlimBridge` ([`apple/`](apple/)) | iOS, iPadOS, macOS | Swift Package Manager, from `0.2.0` (see [Installation](apple/README.md#installation)) |
+| `SlimBridge` ([`apple/`](apple/)) | iOS, iPadOS, macOS | Swift Package Manager, from `0.3.0` (see [Installation](apple/README.md#installation)) |
 
 The Android, Windows, and Linux adapters are not released yet. See the
 [milestones](https://github.com/ProjectFlora/SlimBridge/milestones) for the
