@@ -317,12 +317,17 @@ reaches the page for it.
   after the hello result, so the page receives them once it is connected
   instead of answering them with -32004. A message made while the queue is
   being sent joins it, keeping its place.
-- The hello result, twice (spec §13.5): the hello result that completes the
-  page's handshake is the reply to the page's `postMessage` promise, and it
-  is also sent through the delivery channel, ahead of the queued messages.
-  The page's bridge ignores the duplicate once it is connected; the copy on
-  the delivery channel is what makes the queued messages reach the page only
-  after it is connected.
+- The hello result, once (spec §4): the hello result that completes the
+  page's handshake is sent through the delivery channel, ahead of the queued
+  messages, which is what makes them reach the page only after it is
+  connected. The adapter waits for that delivery, then answers the page's
+  `postMessage` promise with no reply, which the page's bridge treats as no
+  reply. Only when the delivery does not reach the page (no receive
+  function, or a failed delivery, reported as `deliveryError`) does the
+  result go back as the reply instead. If the page is left (a new page, a
+  restore, or `detach()`) before that delivery finishes, the wait ends with
+  no reply, since no reply can reach that page. A later hello on the same
+  page, whose version is already fixed, is answered with the reply.
 - Pages: a script injected at document start, before the shim, makes a
   random token for the page and posts it to the `__slimbridgePage` handler.
   The adapter then starts the page's handshake state and sends
@@ -364,7 +369,42 @@ xcodebuild build -scheme SlimBridge -destination 'generic/platform=iOS' CODE_SIG
 
 `swift test` runs the unit tests and a WKWebView-backed integration test
 (macOS only). CI runs all three commands on macOS, once with Xcode 27 and
-once with Xcode 26 (see [Supported Xcode versions](#supported-xcode-versions)).
+once with Xcode 26 (see [Supported Xcode versions](#supported-xcode-versions)),
+with `swift test --skip ConformanceTests`.
+
+### Conformance suite
+
+`ConformanceTests` runs the shared [conformance suite](../conformance/README.md)
+in a real WKWebView, with this adapter as the native side: it serves
+`conformance/runner/` from the repository through a `slimbridge-test://conformance`
+scheme handler, registers the native test API (`ConformanceNative.swift`), and
+fails once per failed case, and once per case that does not have exactly one
+result in the report. Set `SLIMBRIDGE_CONFORMANCE_REPORT` to a file path
+to write the report there.
+
+```sh
+SLIMBRIDGE_CONFORMANCE_REPORT=conformance-report-apple-macos.json swift test --filter ConformanceTests
+TEST_RUNNER_SLIMBRIDGE_CONFORMANCE_REPORT="$PWD/conformance-report-apple-ios-simulator.json" \
+  xcodebuild test -scheme SlimBridge -destination 'platform=iOS Simulator,name=iPhone 17' \
+  -only-testing:SlimBridgeTests/ConformanceTests \
+  -only-testing:SlimBridgeTests/ConformanceHarnessVisibilityTests
+```
+
+On iOS, each harness page shows its web view in a window of its own: a web
+view in no window is a hidden page, which WebKit may suspend.
+`ConformanceHarnessVisibilityTests` (iOS only) checks that the pages are
+visible.
+
+The `ci-conformance` workflow runs both, uploads each report, and fails on any
+failed case. Cases that need the `nativeEvents` or `nativeVersions`
+capability are reported `skipped`: this adapter has no native event listener
+and a fixed version list.
+
+For cases whose native side attaches after the page has loaded, the adapter
+has a test-only hook, `@_spi(Conformance)` `attach(to:sendsReady:)` and
+`sendReady()`: it attaches to a loaded web view without sending
+`slimbridge.ready`, and sends it later (conformance/README.md, "Late
+attachment"). Apps use `attach(to:)`.
 
 ## JS shim
 

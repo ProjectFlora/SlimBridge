@@ -111,6 +111,21 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testJSONValueEchoesAValueNestedAtTheLimit() async throws {
+        // Spec §10: a request nested 512 levels deep (the request, params,
+        // and 510 arrays) is answered, and so is its echo. The handler's
+        // result is checked and written off the main actor, on a thread with
+        // a small stack, so neither may take one call per level.
+        let bridge = try await connectedBridge()
+        try bridge.register("echo.value") { (p: JSONValue) async throws -> JSONValue in p }
+        let depth = JSONParser.maxDepth - 2
+        let nested = String(repeating: "[", count: depth) + "1" + String(repeating: "]", count: depth)
+        let text = #"{"id":"js-1","method":"echo.value","params":{"n":"# + nested + "}}"
+        let reply = await bridge.core.receive(text, isMainFrame: true, origin: Self.origin)
+        XCTAssertEqual(reply, #"{"id":"js-1","result":{"n":"# + nested + "}}")
+    }
+
+    @MainActor
     func testMemberNamesWithLoneSurrogatesStayDistinct() async throws {
         // `JSON.stringify` writes these two distinct JavaScript names as
         // `"\ud800"` and `"\ufffd"`: the handler gets both members, and the
@@ -474,7 +489,10 @@ final class BridgeTests: XCTestCase {
         try allowTestModules(bridge)
         let page = PageStub(bridge: bridge)
         let reply = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
-        XCTAssertEqual(reply, #"{"id":"js-0","result":{"version":1}}"#)
+        // The page received the hello result over the delivery channel, so
+        // there is no reply: one response per request (spec §4).
+        XCTAssertNil(reply)
+        XCTAssertEqual(page.delivered, [#"{"id":"js-0","result":{"version":1}}"#])
         return (bridge, page)
     }
 

@@ -42,36 +42,55 @@ public enum JSONValue: Sendable, Equatable, Hashable {
         return output
     }
 
+    /// One step of ``write(to:keepsLoneSurrogates:)``.
+    private enum WriteStep {
+        case value(JSONValue)
+        case member(Key)
+        case text(String)
+    }
+
+    /// Writes this value with an explicit stack of pending steps rather than
+    /// one call per level: a value may nest 512 levels deep (spec §10), and
+    /// handler results are written off the main actor, on threads whose
+    /// stacks are too small for that many recursive calls.
     private func write(to output: inout String, keepsLoneSurrogates: Bool) {
-        switch self {
-        case .null:
-            output += "null"
-        case .bool(let value):
-            output += value ? "true" : "false"
-        case .number(let text):
-            output += text
-        case .string(let value):
-            JSONValue.writeString(value, to: &output)
-        case .array(let elements):
-            output += "["
-            for (index, element) in elements.enumerated() {
-                if index > 0 { output += "," }
-                element.write(to: &output, keepsLoneSurrogates: keepsLoneSurrogates)
-            }
-            output += "]"
-        case .object(let members):
-            output += "{"
-            for (index, key) in members.keys.sorted().enumerated() {
-                if index > 0 { output += "," }
+        var pending: [WriteStep] = [.value(self)]
+        while let step = pending.popLast() {
+            switch step {
+            case .text(let text):
+                output += text
+            case .member(let key):
                 if keepsLoneSurrogates {
                     JSONValue.writeString(codeUnits: key.codeUnits, to: &output)
                 } else {
                     JSONValue.writeString(key.name, to: &output)
                 }
                 output += ":"
-                members[key]!.write(to: &output, keepsLoneSurrogates: keepsLoneSurrogates)
+            case .value(.null):
+                output += "null"
+            case .value(.bool(let value)):
+                output += value ? "true" : "false"
+            case .value(.number(let text)):
+                output += text
+            case .value(.string(let value)):
+                JSONValue.writeString(value, to: &output)
+            case .value(.array(let elements)):
+                output += "["
+                // Pushed in reverse, so that they are popped in order.
+                pending.append(.text("]"))
+                for (index, element) in elements.enumerated().reversed() {
+                    pending.append(.value(element))
+                    if index > 0 { pending.append(.text(",")) }
+                }
+            case .value(.object(let members)):
+                output += "{"
+                pending.append(.text("}"))
+                for (index, key) in members.keys.sorted().enumerated().reversed() {
+                    pending.append(.value(members[key]!))
+                    pending.append(.member(key))
+                    if index > 0 { pending.append(.text(",")) }
+                }
             }
-            output += "}"
         }
     }
 
@@ -195,17 +214,24 @@ extension JSONValue {
 extension JSONValue {
     /// Whether every number in this value is a valid JSON number text, so
     /// that ``jsonText`` is valid JSON.
+    ///
+    /// Like ``jsonText``, it walks the value with an explicit stack, so that
+    /// a value nested 512 levels deep can be checked off the main actor.
     var hasValidNumbers: Bool {
-        switch self {
-        case .null, .bool, .string:
-            return true
-        case .number(let text):
-            return JSONParser.isNumber(text)
-        case .array(let elements):
-            return elements.allSatisfy(\.hasValidNumbers)
-        case .object(let members):
-            return members.values.allSatisfy(\.hasValidNumbers)
+        var pending: [JSONValue] = [self]
+        while let value = pending.popLast() {
+            switch value {
+            case .null, .bool, .string:
+                continue
+            case .number(let text):
+                guard JSONParser.isNumber(text) else { return false }
+            case .array(let elements):
+                pending.append(contentsOf: elements)
+            case .object(let members):
+                pending.append(contentsOf: members.values)
+            }
         }
+        return true
     }
 
     /// The value of the JSON number `text` as an `Int32`, or `nil` when the

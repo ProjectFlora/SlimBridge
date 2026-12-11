@@ -93,12 +93,13 @@ jobs:
       # The SwiftPM manifest at the root defines the Apple target under apple/.
       # `swift test` runs the unit tests and the WKWebView integration test on
       # macOS; the xcodebuild step checks that the package also builds for iOS.
+      # The conformance suite (ConformanceTests) runs in ci-conformance.yml.
       - name: Describe, build, and test the Swift package
         if: inputs.platform == 'apple'
         run: |
           swift package describe
           swift build
-          swift test
+          swift test --skip ConformanceTests
 
       - name: Build the Swift package for iOS
         if: inputs.platform == 'apple'

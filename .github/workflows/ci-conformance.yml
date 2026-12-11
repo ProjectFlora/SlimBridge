@@ -7,6 +7,8 @@ on:
       - 'conformance/**'
       - 'spec/**'
       - 'js/**'
+      - 'apple/**'
+      - 'Package.swift'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-conformance.yml'
   push:
@@ -15,6 +17,8 @@ on:
       - 'conformance/**'
       - 'spec/**'
       - 'js/**'
+      - 'apple/**'
+      - 'Package.swift'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-conformance.yml'
 
@@ -31,3 +35,93 @@ jobs:
     with:
       platform: conformance
       runner: ubuntu-latest
+
+  # The Apple runner (#33): the runner page in a real WKWebView with the
+  # Apple adapter as the native side (apple/Tests/SlimBridgeTests/
+  # ConformanceTests.swift). Each job uploads its report, also when a case
+  # fails, and fails on any failed case.
+  apple-macos:
+    name: apple-macos
+    runs-on: macos-latest
+    env:
+      REPORT: ${{ github.workspace }}/conformance-report-apple-macos.json
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run the conformance suite on macOS
+        run: SLIMBRIDGE_CONFORMANCE_REPORT="$REPORT" swift test --filter ConformanceTests
+
+      - name: Set up Python
+        if: always()
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: conformance/tools/requirements.txt
+
+      - name: Validate the report against the result schema
+        if: always()
+        run: |
+          python -m pip install -r conformance/tools/requirements.txt
+          python conformance/tools/validate_report.py "$REPORT"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conformance-report-apple-macos
+          path: ${{ env.REPORT }}
+          if-no-files-found: warn
+
+  apple-ios-simulator:
+    name: apple-ios-simulator
+    runs-on: macos-latest
+    env:
+      REPORT: ${{ github.workspace }}/conformance-report-apple-ios-simulator.json
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The first available iPhone simulator of the runner image. The test
+      # runner passes TEST_RUNNER_-prefixed variables to the tests without
+      # the prefix; the simulator shares the host's file system.
+      - name: Run the conformance suite on an iOS simulator
+        run: |
+          ID=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          ids = [d["udid"] for runtime, ds in sorted(devices.items(), reverse=True) if "iOS" in runtime for d in ds if d["name"].startswith("iPhone")]
+          print(ids[0] if ids else "")
+          ')
+          if [ -z "$ID" ]; then
+            echo "No available iPhone simulator" >&2
+            exit 1
+          fi
+          TEST_RUNNER_SLIMBRIDGE_CONFORMANCE_REPORT="$REPORT" xcodebuild test \
+            -scheme SlimBridge \
+            -destination "platform=iOS Simulator,id=$ID" \
+            -only-testing:SlimBridgeTests/ConformanceTests \
+            -only-testing:SlimBridgeTests/ConformanceHarnessVisibilityTests
+
+      - name: Set up Python
+        if: always()
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: conformance/tools/requirements.txt
+
+      - name: Validate the report against the result schema
+        if: always()
+        run: |
+          python -m pip install -r conformance/tools/requirements.txt
+          python conformance/tools/validate_report.py "$REPORT"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conformance-report-apple-ios-simulator
+          path: ${{ env.REPORT }}
+          if-no-files-found: warn

@@ -13,12 +13,12 @@
     { "op": "await", "calls": ["early", "last"] },
     { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "lost" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
     { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "second" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
-    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "queued" }, "method": "conformance.echo", "params": { "queued": true } }, "note": "The queued call is sent only after the hello result (§13.6)." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$type": "string" }, "method": "conformance.echo", "params": { "queued": true } }, "note": "The queued call is sent only after the hello result (§13.6)." },
     { "op": "expectWire", "direction": "toNative", "message": { "event": "page.queued", "data": { "n": 2 } }, "note": "The queued event keeps its place between the two calls (§13.6)." },
-    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "queuedLast" }, "method": "conformance.echo", "params": { "queued": "last" } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$type": "string" }, "method": "conformance.echo", "params": { "queued": "last" } } },
     { "op": "expectWire", "direction": "toJs", "message": { "event": "slimbridge.ready" } },
     { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "second" }, "result": { "version": 1 } } },
-    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "queued" }, "result": { "queued": true } } },
-    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "queuedLast" }, "result": { "queued": "last" } } }
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$type": "string" }, "result": { "queued": { "$type": ["boolean", "string"] } } }, "note": "One of the two echo responses. The native side may answer them in any order (§4); the await above checks that each call got its own result." },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$type": "string" }, "result": { "queued": { "$type": ["boolean", "string"] } } }, "note": "The other echo response." }
   ]
 }

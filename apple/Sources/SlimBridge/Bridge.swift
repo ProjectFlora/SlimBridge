@@ -361,6 +361,23 @@ public final class Bridge {
     ///
     /// - Precondition: the bridge is not attached yet.
     public func attach(to webView: WKWebView) {
+        attach(to: webView, sendsReady: true)
+    }
+
+    /// Attaches the bridge to a web view that already exists, like
+    /// `attach(to:)`, but sends `slimbridge.ready` only when
+    /// `sendsReady` is `true`. With `false`, the bridge installs its handlers
+    /// and injects the page script and the shim as usual, and the caller
+    /// sends ready later with ``sendReady()``.
+    ///
+    /// For the conformance harness only (conformance/README.md, "Late
+    /// attachment"): the native side sends ready once per page, so a harness
+    /// holds it back until the page's case transport has subscribed to the
+    /// channel. Apps use `attach(to:)`.
+    ///
+    /// - Precondition: the bridge is not attached yet.
+    @_spi(Conformance)
+    public func attach(to webView: WKWebView, sendsReady: Bool) {
         self.webView = webView
         isBound = true
         install(into: webView.configuration.userContentController)
@@ -377,7 +394,7 @@ public final class Bridge {
             }
         }
         guard options.injectsShim else {
-            sendReady()
+            if sendsReady { sendReady() }
             return
         }
         // `;true` gives the script a result that WebKit can return.
@@ -388,7 +405,7 @@ public final class Bridge {
                 if let failure {
                     self.core.report(.deliveryError, "Could not inject the shim into the loaded page", failure)
                 }
-                self.sendReady()
+                if sendsReady { self.sendReady() }
             }
         }
     }
@@ -579,7 +596,13 @@ public final class Bridge {
         }
     }
 
-    private func sendReady() {
+    /// Sends `slimbridge.ready` to the current page (spec §13.4).
+    ///
+    /// For the conformance harness only: it releases the ready signal that
+    /// ``attach(to:sendsReady:)`` held back. The bridge sends ready on its
+    /// own at every page start.
+    @_spi(Conformance)
+    public func sendReady() {
         core.sendReady()
     }
 }

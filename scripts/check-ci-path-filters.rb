@@ -12,12 +12,12 @@ SHARED_WORKFLOW = '.github/workflows/ci-platform.yml'
 
 FIXTURES = {
   'docs/README.md' => [],
-  'apple/Sources/SlimBridge/SlimBridge.swift' => %w[apple],
-  'apple/Sources/SlimBridge/Resources/slimbridge.js' => %w[apple js],
+  'apple/Sources/SlimBridge/SlimBridge.swift' => %w[apple conformance],
+  'apple/Sources/SlimBridge/Resources/slimbridge.js' => %w[apple conformance js],
   'android/shim/slimbridge.js' => %w[android js],
   'windows/shim/slimbridge.js' => %w[js windows],
   'linux/shim/slimbridge.js' => %w[js linux],
-  'Package.swift' => %w[apple],
+  'Package.swift' => %w[apple conformance],
   'spec/protocol.md' => PLATFORMS,
   'js/src/index.ts' => PLATFORMS,
   'conformance/tests/suite.md' => %w[conformance],
@@ -58,6 +58,8 @@ CALLERS.each do |workflow|
   failures << "#{workflow}: push.paths and pull_request.paths differ" unless push_paths == pull_request_paths
 
   required = ["#{platform}/**", 'spec/**', 'js/**', SHARED_WORKFLOW, workflow]
+  # The Apple conformance runner (#33) runs in ci-conformance.yml.
+  required += ['apple/**', 'Package.swift'] if platform == 'conformance'
   required << 'Package.swift' if platform == 'apple'
   required.each do |pattern|
     failures << "#{workflow}: missing #{pattern}" unless push_paths.include?(pattern)
