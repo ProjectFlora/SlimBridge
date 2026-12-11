@@ -28,7 +28,8 @@ Run what matches the files you changed. CI runs the full set per platform.
 ```sh
 cd js && npm ci && npm run typecheck && npm test   # js/ changes
 cd js && npm ci && npm run check:shim && npm run build && npm run check:pack  # shim or packaging changes
-cd js && npm run check:cases && npm run conformance   # spec/ or conformance/ changes
+cd js && npm ci && npm run check:cases && npm run conformance   # spec/ or conformance/ changes
+.venv/bin/python spec/tools/validate_examples.py     # spec/ example changes (setup: spec/README.md)
 .venv/bin/python conformance/tools/validate_cases.py   # conformance case changes (setup: conformance/README.md)
 swift test                                         # apple/ changes (macOS)
 ```
