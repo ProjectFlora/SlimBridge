@@ -338,7 +338,8 @@ internal class BridgeCore(
 
     private fun sendResult(reply: Reply, id: String, value: JsonValue) {
         val result = StringBuilder()
-        if (!JsonWriter.write(value, result, JsonParser.MAX_DEPTH)) {
+        // The response object adds one level.
+        if (!JsonWriter.write(value, result, JsonParser.MAX_DEPTH - 1)) {
             tooLarge(reply, id, "result", "nests deeper than ${JsonParser.MAX_DEPTH} levels")
             return
         }

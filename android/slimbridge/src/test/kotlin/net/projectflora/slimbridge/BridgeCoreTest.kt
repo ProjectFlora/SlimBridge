@@ -357,8 +357,8 @@ class BridgeCoreTest {
         core.register("app.bigError") { throw BridgeError(1, "big", JsonString("x".repeat(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE))) }
         core.register("app.deep") {
             var value: JsonValue = JsonArray()
-            repeat(512) { value = JsonArray(value) }
-            value
+            repeat(511) { value = JsonArray(value) }
+            value // 512 levels, inside the response object: 513
         }
         val sent = connect()
         receive("""{"id":"js-2","method":"app.big"}""")
