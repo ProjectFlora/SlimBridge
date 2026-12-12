@@ -87,7 +87,11 @@ internal data class WebOrigin(
                 val close = authority.indexOf(']')
                 if (close < 0) return null
                 val address = authority.substring(1, close)
-                if (address.isEmpty() || !address.all { it.isIPv6Character() }) return null
+                // A bracketed host is an IPv6 address: it must contain a colon
+                // (so it is not a plain host name in brackets), and its
+                // characters must be IPv6 characters. fromParts serializes it,
+                // which rejects an address that is not valid.
+                if (address.isEmpty() || !address.contains(':') || !address.all { it.isIPv6Character() }) return null
                 host = "[$address]"
                 val rest = authority.substring(close + 1)
                 portText = when {

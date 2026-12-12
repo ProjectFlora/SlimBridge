@@ -431,6 +431,13 @@ class BridgeCoreTest {
                 core.setAllowedOrigins("math", AllowedOrigins.Origins(setOf("https://app.example", "app.example")))
             }.reason,
         )
+        // A bracketed host that is not an IPv6 address.
+        assertEquals(
+            BridgeRegistrationException.Reason.INVALID_ORIGIN,
+            assertThrows(BridgeRegistrationException::class.java) {
+                core.setAllowedOrigins("math", AllowedOrigins.Origins(setOf("https://[abcd]")))
+            }.reason,
+        )
         // The allowlist does not change when the registration throws: `math`
         // still allows the test origin, so the request passes the origin check
         // and gets -32601 for the method that is not registered.

@@ -149,6 +149,9 @@ class OriginTest {
             "https://app.example:%34%34%33", "http://[::1]:", "http://[::1]:99999999999999999999",
             // Invalid IPv6 addresses.
             "http://[1::2::3]", "http://[1:2:3]",
+            // A bracketed host must be an IPv6 address: it needs a colon, so
+            // `[abcd]` is not one (it is not the host name `abcd` either).
+            "https://[abcd]", "https://[123]", "https://[:::]",
             // Hosts of special schemes that end in a number but are not valid
             // IPv4 addresses.
             "http://256.0.0.1", "http://1.2.3.4.5", "https://app.123", "https://09.0.0.1",
