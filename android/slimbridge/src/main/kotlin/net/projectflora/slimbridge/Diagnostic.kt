@@ -1,0 +1,69 @@
+//
+// The diagnostics hook (spec section 1): protocol problems reported locally.
+//
+
+package net.projectflora.slimbridge
+
+/**
+ * A protocol problem reported to [Bridge.Options.onDiagnostic]. Nothing
+ * reported here is sent to the web content.
+ *
+ * @property kind what happened.
+ * @property message a description for logs.
+ * @property cause the underlying error, if any.
+ */
+public class Diagnostic(
+    public val kind: Kind,
+    public val message: String,
+    public val cause: Throwable? = null,
+) {
+    /** What happened. */
+    public enum class Kind {
+        /** A message is not valid JSON (-32700). */
+        PARSE_ERROR,
+
+        /**
+         * A message's arrays and objects nest deeper than 512 levels (spec
+         * section 10). Dropped like an oversized message; no answer is sent.
+         */
+        TOO_DEEP,
+
+        /** An object in a message has two members with the same name. */
+        DUPLICATE_MEMBER,
+
+        /** A message's top-level value is not an object. */
+        NOT_AN_OBJECT,
+
+        /** A message is not valid: not a string, an invalid response or event, or no kind. */
+        INVALID_MESSAGE,
+
+        /** A request has no valid `id`, so it cannot be answered. */
+        MISSING_ID,
+
+        /** A received message is larger than the size limit. */
+        MESSAGE_TOO_LARGE,
+
+        /** An application event arrived before the page's handshake completed. */
+        RECEIVED_BEFORE_HANDSHAKE,
+
+        /** A response matches no outstanding request. */
+        UNKNOWN_RESPONSE,
+
+        /** A message came from a frame other than the main frame. */
+        NOT_MAIN_FRAME,
+
+        /** A handler threw an error other than [BridgeError]. The page receives -32603 without details. */
+        HANDLER_ERROR,
+
+        /**
+         * A response was larger than the size limit, or nested deeper than
+         * the depth limit, and was replaced with -32003.
+         */
+        RESPONSE_TOO_LARGE,
+
+        /** A message to the page could not be delivered. */
+        DELIVERY_ERROR,
+    }
+
+    override fun toString(): String = "Diagnostic($kind: $message)"
+}

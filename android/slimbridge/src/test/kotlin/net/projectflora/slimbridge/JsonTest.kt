@@ -1,0 +1,138 @@
+package net.projectflora.slimbridge
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class JsonTest {
+    private fun reason(text: String): JsonParseException.Reason =
+        assertThrows(JsonParseException::class.java) { JsonValue.parse(text) }.reason
+
+    private fun nested(levels: Int): String = "[".repeat(levels) + "]".repeat(levels)
+
+    @Test
+    fun parsesEveryKindOfValue() {
+        val value = JsonValue.parse(""" { "a" : [ 1, -0.5e+3, true, false, null, "x" ], "b": {} } """)
+        assertEquals(
+            JsonObject(
+                "a" to JsonArray(
+                    JsonNumber("1"), JsonNumber("-0.5e+3"), JsonBool.TRUE, JsonBool.FALSE, JsonNull, JsonString("x"),
+                ),
+                "b" to JsonObject.EMPTY,
+            ),
+            value,
+        )
+    }
+
+    @Test
+    fun keepsNumberText() {
+        assertEquals("0.80", (JsonValue.parse("0.80") as JsonNumber).text)
+        assertEquals("12345678901234567890123", JsonValue.parse("12345678901234567890123").toJsonText())
+    }
+
+    @Test
+    fun keepsMemberOrder() {
+        val value = JsonValue.parse("""{"b":1,"a":2}""") as JsonObject
+        assertEquals(listOf("b", "a"), value.keys.toList())
+        assertEquals("""{"b":1,"a":2}""", value.toJsonText())
+    }
+
+    @Test
+    fun decodesEscapes() {
+        val value = JsonValue.parse(""""\"\\\/\b\f\n\r\t\u00e9\ud83d\ude00"""") as JsonString
+        assertEquals("\"\\/\b\u000C\n\r\t\u00e9\uD83D\uDE00", value.value)
+    }
+
+    @Test
+    fun keepsLoneSurrogates() {
+        val value = JsonValue.parse(""""\ud800"""") as JsonString
+        assertEquals("\uD800", value.value)
+        assertEquals(""""\ud800"""", value.toJsonText())
+    }
+
+    @Test
+    fun rejectsInvalidJson() {
+        listOf(
+            "", " ", "{", "[1,]", "{\"a\":1,}", "01", "1.", ".5", "+1", "1e", "-", "tru", "nul", "\"a",
+            "\"\\x\"", "\"\\u12\"", "\"\u0001\"", "{a:1}", "[1 2]", "1 2", "'a'", "NaN", "Infinity",
+            "\"\\u٠٠٠٠\"",
+        ).forEach { text ->
+            assertEquals(text, JsonParseException.Reason.SYNTAX, reason(text))
+        }
+    }
+
+    @Test
+    fun detectsDuplicateMembersAtAnyDepth() {
+        assertEquals(JsonParseException.Reason.DUPLICATE_MEMBER, reason("""{"a":1,"a":2}"""))
+        assertEquals(JsonParseException.Reason.DUPLICATE_MEMBER, reason("""{"x":[{"a":1,"\u0061":2}]}"""))
+        // Different UTF-16 code units are different names, even when they look alike.
+        JsonValue.parse("""{"\u00e9":1,"e\u0301":2}""")
+        JsonValue.parse("""{"\ud800":1,"\ufffd":2}""")
+    }
+
+    @Test
+    fun reportsInvalidJsonBeforeDuplicates() {
+        assertEquals(JsonParseException.Reason.SYNTAX, reason("""{"a":1,"a":2"""))
+    }
+
+    @Test
+    fun limitsNestingTo512Levels() {
+        assertEquals(nested(512), JsonValue.parse(nested(512)).toJsonText())
+        assertEquals(JsonParseException.Reason.TOO_DEEP, reason(nested(513)))
+        // Stops at the limit, before the rest of the text is read.
+        assertEquals(JsonParseException.Reason.TOO_DEEP, reason("[".repeat(513) + "oops"))
+    }
+
+    @Test
+    fun writesStringsAsJsonStringifyDoes() {
+        assertEquals(""""a\"\\\b\f\n\r\t\u0001\u001f/é😀"""", JsonString("a\"\\\b\u000C\n\r\t\u0001\u001f/é\uD83D\uDE00").toJsonText())
+        assertEquals(""""\udc00x"""", JsonString("\uDC00x").toJsonText())
+    }
+
+    @Test
+    fun writesDeeplyNestedValuesWithoutRecursion() {
+        var value: JsonValue = JsonArray()
+        repeat(100_000) { value = JsonArray(value) }
+        assertEquals(200_002, value.toJsonText().length)
+        val output = StringBuilder()
+        assertFalse(JsonWriter.write(value, output, maxDepth = 512))
+        assertTrue(JsonWriter.write(JsonValue.parse(nested(512)), StringBuilder(), maxDepth = 512))
+    }
+
+    @Test
+    fun validatesNumberText() {
+        listOf("0", "-0", "1", "10", "1.5", "1e5", "1E+5", "1e-5", "-0.0e0").forEach { JsonNumber(it) }
+        listOf("", "01", "1.", ".1", "+1", "1e", "1e+", "--1", "0x1", "NaN", " 1").forEach { text ->
+            assertThrows(text, IllegalArgumentException::class.java) { JsonNumber(text) }
+        }
+    }
+
+    @Test
+    fun convertsNumbers() {
+        assertEquals(1, JsonNumber("1.0").toIntOrNull())
+        assertEquals(1, JsonNumber("1e0").toIntOrNull())
+        assertEquals(100, JsonNumber("1e2").toIntOrNull())
+        assertNull(JsonNumber("1.5").toIntOrNull())
+        assertNull(JsonNumber("2147483648").toIntOrNull())
+        assertEquals(2147483648L, JsonNumber("2147483648").toLongOrNull())
+        assertNull(JsonNumber("1e99999999999").toIntOrNull())
+        assertEquals("3", JsonNumber.of(3.0).text)
+        assertEquals("0", JsonNumber.of(-0.0).text)
+        assertEquals("0.5", JsonNumber.of(0.5).text)
+        assertThrows(IllegalArgumentException::class.java) { JsonNumber.of(Double.NaN) }
+    }
+
+    @Test
+    fun comparesValues() {
+        assertEquals(JsonObject("a" to JsonNumber.of(1), "b" to JsonNull), JsonObject("b" to JsonNull, "a" to JsonNumber.of(1)))
+        assertEquals(
+            JsonObject("a" to JsonNumber.of(1)).hashCode(),
+            (JsonValue.parse("""{"a":1}""")).hashCode(),
+        )
+        assertFalse(JsonNumber("1") == JsonNumber("1.0"))
+        assertEquals(JsonArray(JsonString("x")), JsonArray(listOf(JsonString("x"))))
+    }
+}
