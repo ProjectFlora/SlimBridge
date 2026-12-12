@@ -3,6 +3,7 @@ package net.projectflora.slimbridge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
@@ -18,6 +19,23 @@ class BridgeCoreTest {
         mainExecutor = { mainQueue.addLast(it) },
     )
 
+    /**
+     * The modules the tests use, allowed for the test page's origin: a module
+     * without an allowlist is not callable from any origin, so the tests that
+     * reach a handler allow it first, as the Apple adapter's tests do.
+     */
+    @Before
+    fun allowTestModules() {
+        allowTestOrigin(core, "app", "camera", "device", "math")
+    }
+
+    /** Allows the test page's origin for [modules] of [core]. */
+    private fun allowTestOrigin(core: BridgeCore, vararg modules: String) {
+        for (module in modules) {
+            core.setAllowedOrigins(module, AllowedOrigins.Origins(setOf(TEST_ORIGIN)))
+        }
+    }
+
     /** One page: what the core sent to it. */
     private class Page {
         val sent = mutableListOf<String>()
@@ -31,7 +49,7 @@ class BridgeCoreTest {
     }
 
     private fun receive(text: String?, page: Page = this.page, isMainFrame: Boolean = true) {
-        core.receive(text, isMainFrame, "https://app.example", page, page.reply)
+        core.receive(text, isMainFrame, TEST_ORIGIN, page, page.reply)
         runMain()
     }
 
@@ -319,6 +337,110 @@ class BridgeCoreTest {
     }
 
     @Test
+    fun servesOnlyTheOriginsOnTheModuleAllowlist() {
+        // `math` allows the test origin (allowTestModules); `guarded` has no
+        // allowlist, so no origin may call it.
+        core.register("math.add") { params ->
+            val a = (params["a"] as JsonNumber).toIntOrNull()!!
+            val b = (params["b"] as JsonNumber).toIntOrNull()!!
+            JsonNumber.of(a + b)
+        }
+        core.register("guarded.echo") { JsonString("ok") }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"math.add","params":{"a":1,"b":2}}""")
+        receive("""{"id":"js-3","method":"guarded.echo"}""")
+        // A disallowed origin gets -32000 for methods that do not exist too,
+        // so it cannot learn which ones do (spec section 9.2): the check comes
+        // before the method lookup.
+        receive("""{"id":"js-4","method":"guarded.missing"}""")
+        val originNotAllowed = """{"id":"js-%s","error":{"code":-32000,"message":"Origin not allowed: $TEST_ORIGIN"}}"""
+        assertEquals(listOf("""{"id":"js-2","result":3}""", originNotAllowed.format(3), originNotAllowed.format(4)), sent)
+        assertEquals(List(2) { Diagnostic.Kind.ORIGIN_NOT_ALLOWED }, kinds())
+    }
+
+    @Test
+    fun allowsAnyOriginWhenTheModuleAllowsIt() {
+        core.setAllowedOrigins("open", AllowedOrigins.AnyOrigin)
+        core.register("open.echo") { JsonString("ok") }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"open.echo"}""")
+        assertEquals(listOf("""{"id":"js-2","result":"ok"}"""), sent)
+        // An opaque origin (the platform reports none) is allowed too.
+        core.receive("""{"id":"js-3","method":"open.echo"}""", true, null, page, page.reply)
+        runMain()
+        assertEquals(listOf("""{"id":"js-2","result":"ok"}""", """{"id":"js-3","result":"ok"}"""), sent)
+    }
+
+    @Test
+    fun refusesOpaqueOriginsForExactAllowlists() {
+        core.register("math.add") { JsonNull }
+        // The handshake is not subject to allowlists, so it completes...
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        page.sent.clear()
+        // ...but a request from an opaque origin matches no entry.
+        core.receive("""{"id":"js-2","method":"math.add"}""", true, null, page, page.reply)
+        runMain()
+        assertEquals(
+            listOf("""{"id":"js-2","error":{"code":-32000,"message":"Origin not allowed: null"}}"""),
+            page.sent,
+        )
+        assertEquals(listOf(Diagnostic.Kind.ORIGIN_NOT_ALLOWED), kinds())
+    }
+
+    @Test
+    fun removesAnAllowlistSoNoOriginMayCallTheModule() {
+        core.setAllowedOrigins("temp", AllowedOrigins.Origins(setOf(TEST_ORIGIN)))
+        core.register("temp.echo") { JsonString("ok") }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"temp.echo"}""")
+        assertEquals(listOf("""{"id":"js-2","result":"ok"}"""), sent)
+        assertTrue(core.removeAllowedOrigins("temp"))
+        receive("""{"id":"js-3","method":"temp.echo"}""")
+        assertEquals(
+            listOf(
+                """{"id":"js-2","result":"ok"}""",
+                """{"id":"js-3","error":{"code":-32000,"message":"Origin not allowed: $TEST_ORIGIN"}}""",
+            ),
+            sent,
+        )
+        // Removing again reports that the module had none.
+        assertTrue(!core.removeAllowedOrigins("temp"))
+    }
+
+    @Test
+    fun checksOriginAllowlistRegistrations() {
+        val reasons = listOf("Math", "math.add", "my-module", "", "slimbridge").map { module ->
+            assertThrows(BridgeRegistrationException::class.java) {
+                core.setAllowedOrigins(module, AllowedOrigins.AnyOrigin)
+            }.reason
+        }
+        assertEquals(
+            listOf(
+                BridgeRegistrationException.Reason.INVALID_MODULE,
+                BridgeRegistrationException.Reason.INVALID_MODULE,
+                BridgeRegistrationException.Reason.INVALID_MODULE,
+                BridgeRegistrationException.Reason.INVALID_MODULE,
+                BridgeRegistrationException.Reason.RESERVED_NAME,
+            ),
+            reasons,
+        )
+        // An entry that is not an origin.
+        assertEquals(
+            BridgeRegistrationException.Reason.INVALID_ORIGIN,
+            assertThrows(BridgeRegistrationException::class.java) {
+                core.setAllowedOrigins("math", AllowedOrigins.Origins(setOf("https://app.example", "app.example")))
+            }.reason,
+        )
+        // The allowlist does not change when the registration throws: `math`
+        // still allows the test origin, so the request passes the origin check
+        // and gets -32601 for the method that is not registered.
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        page.sent.clear()
+        receive("""{"id":"js-2","method":"math.add"}""")
+        assertTrue(page.sent[0].contains("-32601"))
+    }
+
+    @Test
     fun dropsOversizedMessagesBeforeParsing() {
         val sent = connect()
         val padding = "x".repeat(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE)
@@ -457,11 +579,12 @@ class BridgeCoreTest {
     @Test
     fun keepsAnsweringWhenTheDiagnosticCallbackThrows() {
         val throwing = BridgeCore(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE, { throw IllegalStateException("app bug") }) { it.run() }
+        allowTestOrigin(throwing, "app")
         throwing.register("app.crash") { throw IllegalStateException("boom") }
         val page = Page()
-        throwing.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, null, page, page.reply)
-        throwing.receive("{", true, null, page, page.reply)
-        throwing.receive("""{"id":"js-2","method":"app.crash"}""", true, null, page, page.reply)
+        throwing.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, page, page.reply)
+        throwing.receive("{", true, TEST_ORIGIN, page, page.reply)
+        throwing.receive("""{"id":"js-2","method":"app.crash"}""", true, TEST_ORIGIN, page, page.reply)
         assertEquals(
             listOf(
                 """{"id":"js-1","result":{"version":1}}""",
@@ -476,15 +599,16 @@ class BridgeCoreTest {
     fun sendsNothingOnceADiagnosticCallbackDetaches() {
         lateinit var detaching: BridgeCore
         detaching = BridgeCore(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE, { detaching.detach() }) { it.run() }
+        allowTestOrigin(detaching, "app")
         detaching.register("app.crash") { throw IllegalStateException("boom") }
         val page = Page()
-        detaching.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, null, page, page.reply)
+        detaching.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, page, page.reply)
         page.sent.clear()
         // HANDLER_ERROR is reported before the -32603 response, and the callback detaches.
-        detaching.receive("""{"id":"js-2","method":"app.crash"}""", true, null, page, page.reply)
+        detaching.receive("""{"id":"js-2","method":"app.crash"}""", true, TEST_ORIGIN, page, page.reply)
         // A malformed first message of a new page: no ready event after the detach.
         val next = Page()
-        detaching.receive("{", true, null, next, next.reply)
+        detaching.receive("{", true, TEST_ORIGIN, next, next.reply)
         assertEquals(emptyList<String>(), page.sent)
         assertEquals(emptyList<String>(), next.sent)
     }
@@ -521,5 +645,8 @@ class BridgeCoreTest {
 
     private companion object {
         const val READY = """{"event":"slimbridge.ready"}"""
+
+        /** The origin of the test page; [allowTestModules] allows it for the test modules. */
+        const val TEST_ORIGIN = "https://app.example"
     }
 }

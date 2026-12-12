@@ -50,9 +50,14 @@ class WebViewBridgeTest {
         }
     }
 
-    /** Creates the web view and the bridge, attaches it, and loads [path] from [domain]. */
+    /**
+     * Creates the web view and the bridge, attaches it, and loads [path] from
+     * [domain]. [allowedModules] names the modules whose origin allowlist is
+     * set to the page's origin; a module left out is not callable from any
+     * origin, so its requests get -32000.
+     */
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
-    private fun load(path: String, domain: String = ALLOWED_DOMAIN) {
+    private fun load(path: String, domain: String = ALLOWED_DOMAIN, allowedModules: Set<String> = setOf("math", "app")) {
         instrumentation.runOnMainSync {
             webView = WebView(context)
             webView.settings.javaScriptEnabled = true
@@ -78,6 +83,12 @@ class WebViewBridgeTest {
                 throw BridgeError(1001, "Camera permission denied", JsonObject("permission" to JsonString("camera")))
             }
             bridge.register("app.crash") { throw IllegalStateException("secret detail") }
+            // A module without an allowlist is not callable from any origin, so
+            // the tests allow the page's origin for the modules they use.
+            val allowed = AllowedOrigins.Origins(setOf("https://$ALLOWED_DOMAIN"))
+            for (module in allowedModules) {
+                bridge.setAllowedOrigins(module, allowed)
+            }
             bridge.attach(webView, setOf("https://$ALLOWED_DOMAIN"))
             webView.loadUrl("https://$domain/assets/web/$path")
         }
@@ -122,6 +133,25 @@ class WebViewBridgeTest {
         val report = nextResult()
         assertEquals(JsonBool.FALSE, report["shim"])
         assertEquals(JsonString("undefined"), report["channel"])
+    }
+
+    @Test
+    fun modulesWithoutAnAllowlistRefuseThePage() {
+        // The page's origin matches the platform rules, so its messages reach
+        // the bridge, but the `app` module has no allowlist: its requests get
+        // -32000 while the allowed `math` module still works.
+        load("index.html", allowedModules = setOf("math"))
+        val report = nextResult()
+        assertEquals(JsonBool.TRUE, report["connected"])
+        assertEquals(JsonObject("result" to JsonNumber("3")), report["add"])
+        // The page's app.* calls all carry the -32000 error, whatever the
+        // platform reports the origin as: the check comes before the method
+        // lookup, so even the unregistered app.missing is refused.
+        for (name in listOf("echo", "fail", "crash", "missing")) {
+            val entry = report[name] as JsonObject
+            assertEquals("$name should be refused", JsonNumber.of(ErrorCode.ORIGIN_NOT_ALLOWED), entry["code"])
+        }
+        assertTrue(diagnostics.any { it.kind == Diagnostic.Kind.ORIGIN_NOT_ALLOWED })
     }
 
     @Test

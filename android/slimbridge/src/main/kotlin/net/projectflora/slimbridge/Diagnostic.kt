@@ -52,6 +52,12 @@ public class Diagnostic(
         /** A message came from a frame other than the main frame. */
         NOT_MAIN_FRAME,
 
+        /**
+         * A request came from an origin that the method's module does not allow
+         * (spec section 9.2). Answered with -32000.
+         */
+        ORIGIN_NOT_ALLOWED,
+
         /** A handler threw an error other than [BridgeError]. The page receives -32603 without details. */
         HANDLER_ERROR,
 

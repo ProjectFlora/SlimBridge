@@ -30,6 +30,7 @@ import androidx.webkit.WebViewFeature
  *     if (a == null || b == null) throw BridgeError(ErrorCode.INVALID_PARAMS, "Invalid params: a and b must be integers")
  *     JsonNumber.of(a + b)
  * }
+ * bridge.setAllowedOrigins("math", AllowedOrigins.Origins(setOf("https://app.example")))
  * bridge.attach(webView, setOf("https://app.example"))
  * webView.loadUrl("https://app.example/")
  * ```
@@ -41,6 +42,12 @@ import androidx.webkit.WebViewFeature
  * page, and answers the page's requests. Only pages whose origin matches the
  * rules given to [attach] get the shim and the channel, and only the main
  * frame is served: requests from subframes get -32000 (Origin not allowed).
+ *
+ * Access is denied by default: a module (the first segment of a method name)
+ * is callable only from the origins on its allowlist
+ * ([setAllowedOrigins]), and only from the main frame. Requests from other
+ * origins and from any subframe get -32000 (Origin not allowed) and never
+ * reach a handler.
  *
  * Every method must be called on the main thread.
  */
@@ -102,6 +109,38 @@ public class Bridge(options: Options = Options()) {
     public fun unregister(method: String): Boolean {
         checkMainThread()
         return core.unregister(method)
+    }
+
+    /**
+     * Sets the origins that may call the methods of [module], the first
+     * segment of their names (`math` for `math.add`). It replaces the
+     * module's previous allowlist and applies to the next request.
+     *
+     * A module without an allowlist is not callable from any origin. Only the
+     * main frame's origin is checked: requests from subframes are always
+     * refused. The `slimbridge` module (the handshake) is not subject to
+     * allowlists.
+     *
+     * @throws BridgeRegistrationException with
+     *   [BridgeRegistrationException.Reason.INVALID_MODULE] when [module] is
+     *   not one lowerCamelCase segment, with
+     *   [BridgeRegistrationException.Reason.RESERVED_NAME] for `slimbridge`,
+     *   or with [BridgeRegistrationException.Reason.INVALID_ORIGIN] when an
+     *   entry of [allowed] is not an origin of the form `scheme://host` or
+     *   `scheme://host:port`. The allowlist does not change then.
+     */
+    public fun setAllowedOrigins(module: String, allowed: AllowedOrigins) {
+        checkMainThread()
+        core.setAllowedOrigins(module, allowed)
+    }
+
+    /**
+     * Removes the origin allowlist of [module]: no origin may call it anymore.
+     * Returns whether the module had an allowlist.
+     */
+    public fun removeAllowedOrigins(module: String): Boolean {
+        checkMainThread()
+        return core.removeAllowedOrigins(module)
     }
 
     /**
