@@ -455,6 +455,24 @@ class BridgeCoreTest {
     }
 
     @Test
+    fun keepsAnsweringWhenTheDiagnosticCallbackThrows() {
+        val throwing = BridgeCore(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE, { throw IllegalStateException("app bug") }) { it.run() }
+        throwing.register("app.crash") { throw IllegalStateException("boom") }
+        val page = Page()
+        throwing.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, null, page, page.reply)
+        throwing.receive("{", true, null, page, page.reply)
+        throwing.receive("""{"id":"js-2","method":"app.crash"}""", true, null, page, page.reply)
+        assertEquals(
+            listOf(
+                """{"id":"js-1","result":{"version":1}}""",
+                READY,
+                """{"id":"js-2","error":{"code":-32603,"message":"Internal error"}}""",
+            ),
+            page.sent,
+        )
+    }
+
+    @Test
     fun sendsNothingOnceADiagnosticCallbackDetaches() {
         lateinit var detaching: BridgeCore
         detaching = BridgeCore(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE, { detaching.detach() }) { it.run() }

@@ -95,7 +95,8 @@ Every method must be called on the main thread; the others throw
     `slimbridge` npm package.
   - `onDiagnostic`: receives protocol problems (`Diagnostic`, with a `kind`,
     a `message`, and the underlying `cause`), on the main thread. Nothing
-    reported there reaches the page.
+    reported there reaches the page. A `RuntimeException` it throws is
+    ignored, so that message handling always continues.
 - `register(method) { params -> result }`: registers the handler for a
   method name (`module.member`, lowerCamelCase segments, at most 128
   characters). It throws `BridgeRegistrationException` (with a `reason` of

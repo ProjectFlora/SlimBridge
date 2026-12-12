@@ -54,7 +54,8 @@ public class Bridge(options: Options = Options()) {
      *   every page the rules match. Set it to `false` for pages that bundle
      *   the `slimbridge` npm package.
      * @property onDiagnostic receives protocol problems, on the main thread.
-     *   Nothing reported there reaches the page.
+     *   Nothing reported there reaches the page. A `RuntimeException` it
+     *   throws is ignored, so that message handling always continues.
      */
     public class Options(
         public val maxMessageSize: Int = DEFAULT_MAX_MESSAGE_SIZE,

@@ -400,6 +400,12 @@ internal class BridgeCore(
     }
 
     private fun report(kind: Diagnostic.Kind, message: String, cause: Throwable? = null) {
-        onDiagnostic?.invoke(Diagnostic(kind, message, cause))
+        try {
+            onDiagnostic?.invoke(Diagnostic(kind, message, cause))
+        } catch (_: RuntimeException) {
+            // A bad message must never stop the receiver (spec section 11):
+            // a callback that throws neither skips the response that follows
+            // the report nor escapes into the WebView's message callback.
+        }
     }
 }
