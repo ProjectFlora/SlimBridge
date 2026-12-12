@@ -15,10 +15,6 @@ The page calls methods that the app registers in Kotlin, following
 
 - Events and calls from the app to the page (`emit` and `call` in Kotlin,
   [#36](https://github.com/ProjectFlora/SlimBridge/issues/36))
-- The per-module origin allowlist
-  ([#37](https://github.com/ProjectFlora/SlimBridge/issues/37)). Until then,
-  the origin rules given to `attach` decide which pages may use the bridge
-  (see [Origins and frames](#origins-and-frames))
 - The conformance suite on Android
   ([#38](https://github.com/ProjectFlora/SlimBridge/issues/38)) and a
   published package ([#39](https://github.com/ProjectFlora/SlimBridge/issues/39))
@@ -62,6 +58,8 @@ class BrowserActivity : AppCompatActivity() {
             JsonNumber.of(a + b)
         }
         bridge.register("device.getInfo") { JsonObject("model" to JsonString(Build.MODEL)) }
+        bridge.setAllowedOrigins("math", AllowedOrigins.Origins(setOf("https://app.example")))
+        bridge.setAllowedOrigins("device", AllowedOrigins.Origins(setOf("https://app.example")))
         bridge.attach(webView, setOf("https://app.example"))   // before loading the page
         webView.loadUrl("https://app.example/")
     }
@@ -113,6 +111,16 @@ Every method must be called on the main thread; the others throw
     response is sent from the main thread when the handler returns, wherever
     it resumed.
 - `unregister(method)`: removes a handler. Later requests get -32601.
+- `setAllowedOrigins(module, allowed)`: sets which origins may call a module's
+  methods (see [Origins and frames](#origins-and-frames)).
+  `AllowedOrigins.Origins(setOf(...))` lists exact origins;
+  `AllowedOrigins.AnyOrigin` allows every origin. It replaces the module's
+  previous allowlist. It throws `BridgeRegistrationException` for a module
+  name that is not one lowerCamelCase segment (`INVALID_MODULE`), for
+  `slimbridge` (`RESERVED_NAME`), or for an entry that is not an origin
+  (`INVALID_ORIGIN`); the allowlist does not change then.
+- `removeAllowedOrigins(module)`: removes a module's allowlist, so that no
+  origin may call it. Returns whether the module had one.
 - `attach(webView, allowedOriginRules)`: adds the `slimbridge` web message
   listener (`window.slimbridge` in the page) and the shim, as a
   document-start script, for the pages whose origin matches the rules (see
@@ -146,28 +154,61 @@ text with the serialization library of your choice.
 
 ### Origins and frames
 
-The bridge serves a page only when all of the following hold:
+The bridge is closed by default. A request reaches a handler only when all of
+the following hold:
 
-- Its origin matches one of the `allowedOriginRules` given to `attach`.
-  The rules use the syntax of `WebViewCompat.addWebMessageListener`: a
-  scheme and a host, with an optional port (`https://app.example`,
-  `https://app.example:8443`), where a host may start with `*.` to match its
-  subdomains. Pages from other origins get neither the shim nor
-  `window.slimbridge`, so nothing they do reaches the native side. Avoid
-  `"*"`, which opens the bridge to any content the web view loads: native
-  functionality is then reachable from every page, including pages the user
-  navigates to.
-- The request comes from the **main frame**. The shim is injected into every
-  frame whose origin matches the rules (the platform API has no
+- It comes from the **main frame**. The shim is injected into every frame
+  whose origin matches the platform rules (the platform API has no
   main-frame-only option), but every request from a subframe, the handshake
   included, is answered with -32000
   (`Origin not allowed: only the main frame may use the bridge`) and reported
   to `onDiagnostic` (`NOT_MAIN_FRAME`). The handler never runs, and the
   subframe's bridge becomes `unavailable`.
+- Its origin passes two origin checks:
+  - The platform rules given to `attach`. They use the syntax of
+    `WebViewCompat.addWebMessageListener`: a scheme and a host, with an
+    optional port (`https://app.example`, `https://app.example:8443`), where
+    a host may start with `*.` to match its subdomains. Pages from other
+    origins get neither the shim nor `window.slimbridge`, so nothing they do
+    reaches the native side. Avoid `"*"`, which opens the bridge to any
+    content the web view loads: native functionality is then reachable from
+    every page, including pages the user navigates to.
+  - The per-module allowlist set with `setAllowedOrigins`. The main frame's
+    origin must be on the allowlist of the method's **module**, the first
+    segment of its name (`math` for `math.add`).
+    - A module without an allowlist, or with an empty one, is not callable
+      from any origin.
+    - Entries are exact origins, written `scheme://host` or
+      `scheme://host:port` (a trailing `/` is accepted). There are no
+      wildcards: `https://app.example` does not allow `http://app.example`,
+      `https://www.app.example`, or `https://app.example:8443`. Scheme and
+      host are compared in lowercase, and the scheme's default port (80 for
+      `http`, 443 for `https`) may be written or left out. Custom schemes
+      (such as `app://local`) work the same way: the platform reports their
+      hosts in lowercase too, so a page at `app://Local/` has the origin
+      `app://local`. A page whose URL has an explicit `:0` port is a
+      different origin, which no entry matches. Give internationalized host
+      names in their ASCII (`xn--`) form. IP addresses are compared in the
+      form the URL Standard serializes them, so `http://127.1` matches
+      `http://127.0.0.1` and `http://[0:0:0:0:0:0:0:1]` matches
+      `http://[::1]`.
+    - Opaque origins (a page loaded without a base URL, `about:blank`,
+      `data:`, `file:`) match no entry. They are reported as `null`.
+    - `AllowedOrigins.AnyOrigin` opts a module out of the check: any origin,
+      opaque ones included, may call it. Use it only for modules that are safe
+      to expose to any web content, never for modules that handle credentials
+      or tokens.
 
-The per-module origin allowlist
-([#37](https://github.com/ProjectFlora/SlimBridge/issues/37)) will add a
-check per module on top of these rules.
+A refused request is answered with -32000 (`Origin not allowed: <origin>`, or
+`Origin not allowed: only the main frame may use the bridge`) and reported to
+`onDiagnostic` (`ORIGIN_NOT_ALLOWED` or `NOT_MAIN_FRAME`). The handler never
+runs. The origin check comes before the method lookup, so a refused page gets
+-32000 for methods that do not exist too, and cannot learn which ones do.
+
+The handshake (`slimbridge.hello`) is not subject to allowlists: the main
+frame of any origin connects, and then gets -32000 for each module that does
+not allow it. A request before the handshake completes gets -32004, whatever
+its origin.
 
 ### Errors
 
@@ -183,6 +224,7 @@ When the page calls the app, the page receives:
 | The `method` is not a valid name, or the request has members of several kinds | -32600 `Invalid message` |
 | A request before the page's handshake completes | -32004 `Not connected` |
 | A request from a frame other than the main frame | -32000 `Origin not allowed: only the main frame may use the bridge` |
+| A request for a module whose allowlist does not include the main frame's origin, or that has no allowlist | -32000 `Origin not allowed: <origin>` (`null` for an opaque origin) |
 
 A handler that rejects its parameters throws
 `BridgeError(ErrorCode.INVALID_PARAMS, ...)` itself. `BridgeError.message`
