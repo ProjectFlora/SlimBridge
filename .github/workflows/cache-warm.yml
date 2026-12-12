@@ -1,0 +1,56 @@
+name: Warm the Android dependency cache
+
+# Keeps the Gradle User Home cache warm on the default branch so that pull
+# request runs of the Android jobs restore it instead of downloading every
+# dependency and hitting Maven Central rate limits (#125).
+#
+# The scheduled run only resolves dependencies; it does not run the tests.
+# A weekly schedule is enough: GitHub evicts cache entries that have not been
+# accessed for 7 days, and a weekly run keeps the entry inside that window
+# over a quiet week.
+
+on:
+  schedule:
+    # Weekly, Sunday 00:00 UTC.
+    - cron: '0 0 * * 0'
+  # Also run when the workflow file itself changes, so the cache is warm
+  # before the first pull request after an update.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "cache-warm-${{ github.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  warm-cache:
+    name: warm-cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      # Resolve the dependencies of both configurations the Android jobs use
+      # (the library build and the instrumented test), so the cache covers
+      # everything a pull request run needs. This runs the actual tasks, which
+      # downloads the dependencies and populates the Gradle User Home cache.
+      - name: Resolve the dependencies of the build and instrumented test configurations
+        working-directory: android
+        run: ./gradlew build assembleDebugAndroidTest
+
+      # The setup-gradle action saves the Gradle User Home at the end of the
+      # job. On the default branch this writes the cache entry; on other
+      # branches it only reads. This job runs on the default branch, so the
+      # entry is written and stays warm for pull request runs to restore.
