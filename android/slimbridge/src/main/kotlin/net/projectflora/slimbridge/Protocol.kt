@@ -96,6 +96,15 @@ public class BridgeRegistrationException internal constructor(
 
         /** A handler is already registered for this name. */
         ALREADY_REGISTERED,
+
+        /**
+         * The module name is not one lowerCamelCase segment, the first segment
+         * of a valid method or event name (spec section 8).
+         */
+        INVALID_MODULE,
+
+        /** An origin allowlist entry is not an origin of the form `scheme://host` or `scheme://host:port`. */
+        INVALID_ORIGIN,
     }
 }
 
@@ -137,6 +146,15 @@ internal object ProtocolRules {
         }
         return segments >= 2
     }
+
+    /**
+     * Whether [module] is a valid module name: the first segment of a valid
+     * method or event name (spec section 8), one lowerCamelCase segment.
+     */
+    fun isValidModuleName(module: String): Boolean = !module.contains('.') && isValidName("$module.a")
+
+    /** The module of a valid method or event name: its first segment (spec section 8). */
+    fun moduleOf(name: String): String = name.substringBefore('.')
 
     /** Whether [id] is a valid ID (spec section 7): 1 to 64 characters from U+0021 to U+007E. */
     fun isValidId(id: String): Boolean = id.length in 1..MAX_ID_LENGTH && id.all { it in '!'..'~' }

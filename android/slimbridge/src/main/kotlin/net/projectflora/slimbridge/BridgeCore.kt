@@ -44,6 +44,12 @@ internal class BridgeCore(
     private val handlers = HashMap<String, Handler>()
 
     /**
+     * The origin allowlist of each module. A module without one is not callable
+     * from any origin.
+     */
+    private val allowedOrigins = HashMap<String, OriginRule>()
+
+    /**
      * The pages seen, by their identity (on Android, the main frame's
      * `JavaScriptReplyProxy`, one per JavaScript context). Weak, so that the
      * state of a page that is gone is released with it.
@@ -85,6 +91,46 @@ internal class BridgeCore(
 
     fun unregister(method: String): Boolean = handlers.remove(method) != null
 
+    /**
+     * Replaces the origin allowlist of [module]: the origins whose main frames
+     * may call its methods. A module without an allowlist is not callable from
+     * any origin.
+     *
+     * @throws BridgeRegistrationException with [BridgeRegistrationException.Reason.INVALID_MODULE]
+     *   when [module] is not one lowerCamelCase segment, with
+     *   [BridgeRegistrationException.Reason.RESERVED_NAME] for `slimbridge`,
+     *   or with [BridgeRegistrationException.Reason.INVALID_ORIGIN] when an
+     *   entry of [allowed] is not an origin. Nothing changes then.
+     */
+    fun setAllowedOrigins(module: String, allowed: AllowedOrigins) {
+        if (!ProtocolRules.isValidModuleName(module)) {
+            throw BridgeRegistrationException(
+                BridgeRegistrationException.Reason.INVALID_MODULE,
+                module,
+                "Not a valid module name: $module",
+            )
+        }
+        if (module == "slimbridge") {
+            throw BridgeRegistrationException(
+                BridgeRegistrationException.Reason.RESERVED_NAME,
+                module,
+                "The slimbridge module is reserved: $module",
+            )
+        }
+        try {
+            allowedOrigins[module] = OriginRule.parse(allowed)
+        } catch (error: BridgeOriginException) {
+            throw BridgeRegistrationException(
+                BridgeRegistrationException.Reason.INVALID_ORIGIN,
+                error.entry,
+                error.message ?: "Not a valid origin: ${error.entry}",
+            )
+        }
+    }
+
+    /** Removes the origin allowlist of [module]: no origin may call it. Returns whether it had one. */
+    fun removeAllowedOrigins(module: String): Boolean = allowedOrigins.remove(module) != null
+
     /** Stops answering: later messages are ignored, and handlers still running get no reply. */
     fun detach() {
         detached = true
@@ -96,7 +142,8 @@ internal class BridgeCore(
      *
      * @param text the message, or `null` when it is not a string.
      * @param isMainFrame whether it came from the main frame.
-     * @param origin the sending frame's origin, for diagnostics.
+     * @param origin the sending frame's origin as the platform reports it, or
+     *   `null` for an opaque origin.
      * @param page the identity of the sending page (its reply proxy on
      *   Android). Only main-frame pages get handshake state.
      * @param reply sends a response or event back to that page.
@@ -113,7 +160,7 @@ internal class BridgeCore(
                 isNewPage = true
             }
         }
-        process(text, state, origin, reply)
+        process(text, state, parseOrigin(origin), reply)
         // The native side can reach a page only once it has posted to the
         // native side, so the ready signal (spec section 13.4) goes out right
         // after the page's first message. A page whose first message was its
@@ -122,7 +169,7 @@ internal class BridgeCore(
     }
 
     /** Applies the rows of spec section 11, in order, to one message. */
-    private fun process(text: String?, page: PageState?, origin: String?, reply: Reply) {
+    private fun process(text: String?, page: PageState?, origin: WebOrigin?, reply: Reply) {
         if (text == null) {
             report(Diagnostic.Kind.INVALID_MESSAGE, "Dropped a message that is not a string")
             return
@@ -168,7 +215,7 @@ internal class BridgeCore(
         }
     }
 
-    private fun processRequest(message: JsonObject, hasOtherKinds: Boolean, page: PageState?, origin: String?, reply: Reply) {
+    private fun processRequest(message: JsonObject, hasOtherKinds: Boolean, page: PageState?, origin: WebOrigin?, reply: Reply) {
         val id = (message["id"] as? JsonString)?.value
         if (id == null || !ProtocolRules.isValidId(id)) {
             report(Diagnostic.Kind.MISSING_ID, "Dropped a request without a valid id")
@@ -211,7 +258,22 @@ internal class BridgeCore(
             sendError(reply, id, BridgeError(ErrorCode.NOT_CONNECTED, "Not connected: the handshake is not complete"))
             return
         }
-        val handler = if (method.startsWith(ProtocolRules.RESERVED_PREFIX)) null else handlers[method]
+        // The origin check comes before the method lookup (spec section 9.2),
+        // so that a disallowed origin cannot learn which methods exist. The
+        // `slimbridge` module is not subject to the allowlist (spec section
+        // 13.3); the reserved names are answered with -32601 below.
+        val isReserved = method.startsWith(ProtocolRules.RESERVED_PREFIX)
+        val allowed = allowedOrigins[ProtocolRules.moduleOf(method)]?.allows(origin) == true
+        if (!isReserved && !allowed) {
+            val originText = origin?.describe() ?: "null"
+            report(
+                Diagnostic.Kind.ORIGIN_NOT_ALLOWED,
+                "Answered a request for $method from $originText with -32000: the origin is not allowed for the module ${ProtocolRules.moduleOf(method)}",
+            )
+            sendError(reply, id, BridgeError(ErrorCode.ORIGIN_NOT_ALLOWED, "Origin not allowed: $originText"))
+            return
+        }
+        val handler = if (isReserved) null else handlers[method]
         if (handler == null) {
             sendError(reply, id, BridgeError(ErrorCode.METHOD_NOT_FOUND, "Method not found: $method"))
             return
@@ -397,6 +459,21 @@ internal class BridgeCore(
         } catch (error: RuntimeException) {
             report(Diagnostic.Kind.DELIVERY_ERROR, "A message to the page could not be delivered", error)
         }
+    }
+
+    /**
+     * Parses the origin the platform reports for the sending frame, or returns
+     * `null` for an opaque origin (an empty scheme or host, such as a page
+     * loaded without a base URL). The platform reports the origin as
+     * `scheme://host` or `scheme://host:port`; it is parsed with the same
+     * rules as an entry of an allowlist, so the two compare exactly. An origin
+     * the platform reports in another form (an opaque origin, for example) is
+     * treated as opaque: it matches no entry, and only
+     * [AllowedOrigins.AnyOrigin] allows it.
+     */
+    private fun parseOrigin(text: String?): WebOrigin? {
+        if (text.isNullOrEmpty()) return null
+        return WebOrigin.parse(text)
     }
 
     private fun report(kind: Diagnostic.Kind, message: String, cause: Throwable? = null) {
