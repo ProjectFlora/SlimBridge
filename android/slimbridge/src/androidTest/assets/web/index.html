@@ -26,7 +26,7 @@
       }
     };
     await run('add', () => bridge.call('math.add', { a: 1, b: 2 }));
-    await run('echo', () => bridge.call('app.echo', { text: 'quote " backslash \ newline \n 日本語 😀' }));
+    await run('echo', () => bridge.call('app.echo', { text: 'quote " backslash \\ newline \n 日本語 😀' }));
     await run('fail', () => bridge.call('app.fail'));
     await run('crash', () => bridge.call('app.crash'));
     await run('missing', () => bridge.call('app.missing'));
