@@ -337,35 +337,44 @@ internal class BridgeCore(
     // Responses
 
     private fun sendResult(reply: Reply, id: String, value: JsonValue) {
-        val result = StringBuilder()
-        // The response object adds one level.
-        if (!JsonWriter.write(value, result, JsonParser.MAX_DEPTH - 1)) {
-            tooLarge(reply, id, "result", "nests deeper than ${JsonParser.MAX_DEPTH} levels")
-            return
+        val response = StringBuilder("{\"id\":").append(JsonWriter.quoted(id)).append(",\"result\":")
+        // The response object adds one level and its closing brace.
+        when (writeBounded(value, response, JsonParser.MAX_DEPTH - 1, closing = 1)) {
+            JsonWriter.Outcome.WRITTEN -> send(reply, response.append('}').toString())
+            JsonWriter.Outcome.TOO_DEEP -> tooLarge(reply, id, "result", "nests deeper than ${JsonParser.MAX_DEPTH} levels")
+            JsonWriter.Outcome.TOO_LARGE -> tooLarge(reply, id, "result", "exceeds $maxMessageSize bytes")
         }
-        val response = ProtocolRules.successResponse(id, result.toString())
-        val size = ProtocolRules.utf8Size(response)
-        if (size > maxMessageSize) {
-            tooLarge(reply, id, "result", "exceeds $maxMessageSize bytes")
-            return
-        }
-        send(reply, response)
     }
 
     private fun sendError(reply: Reply, id: String, error: BridgeError) {
+        val response = StringBuilder("{\"id\":").append(JsonWriter.quoted(id))
+            .append(",\"error\":{\"code\":").append(error.code).append(",\"message\":")
+        JsonWriter.writeString(error.message, response)
         val data = error.data
-        if (data != null && !JsonWriter.write(data, StringBuilder(), JsonParser.MAX_DEPTH - 2)) {
-            // The error object and the response add two levels.
-            tooLarge(reply, id, "error", "nests deeper than ${JsonParser.MAX_DEPTH} levels")
-            return
+        val outcome = if (data == null) {
+            if (ProtocolRules.utf8Size(response) + 2 > maxMessageSize) JsonWriter.Outcome.TOO_LARGE else JsonWriter.Outcome.WRITTEN
+        } else {
+            response.append(",\"data\":")
+            // The error object and the response add two levels and two closing braces.
+            writeBounded(data, response, JsonParser.MAX_DEPTH - 2, closing = 2)
         }
-        val response = ProtocolRules.errorResponse(id, error)
-        val size = ProtocolRules.utf8Size(response)
-        if (size > maxMessageSize) {
-            tooLarge(reply, id, "error", "exceeds $maxMessageSize bytes")
-            return
+        when (outcome) {
+            JsonWriter.Outcome.WRITTEN -> send(reply, response.append("}}").toString())
+            JsonWriter.Outcome.TOO_DEEP -> tooLarge(reply, id, "error", "nests deeper than ${JsonParser.MAX_DEPTH} levels")
+            JsonWriter.Outcome.TOO_LARGE -> tooLarge(reply, id, "error", "exceeds $maxMessageSize bytes")
         }
-        send(reply, response)
+    }
+
+    /**
+     * Writes [value] after the start of a response in [response], within the
+     * size limit for the whole response (spec section 10.1), counting the
+     * [closing] bytes still to come. Writing stops as soon as the limit is
+     * passed, so a value that is large only as text never fills the memory.
+     */
+    private fun writeBounded(value: JsonValue, response: StringBuilder, maxDepth: Int, closing: Int): JsonWriter.Outcome {
+        val budget = maxMessageSize - ProtocolRules.utf8Size(response) - closing
+        if (budget < 0) return JsonWriter.Outcome.TOO_LARGE
+        return JsonWriter.write(value, response, maxDepth, budget)
     }
 
     /** Answers with -32003 in place of a response over the size or depth limit (spec section 10.1). */
@@ -376,6 +385,9 @@ internal class BridgeCore(
     }
 
     private fun send(reply: Reply, text: String) {
+        // A diagnostic callback may have detached the bridge while this
+        // message was being processed: nothing goes out after a detach.
+        if (detached) return
         try {
             reply.send(text)
         } catch (error: RuntimeException) {

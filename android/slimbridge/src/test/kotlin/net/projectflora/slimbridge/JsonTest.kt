@@ -97,9 +97,24 @@ class JsonTest {
         var value: JsonValue = JsonArray()
         repeat(100_000) { value = JsonArray(value) }
         assertEquals(200_002, value.toJsonText().length)
+        assertEquals(JsonWriter.Outcome.TOO_DEEP, JsonWriter.write(value, StringBuilder(), 512, Long.MAX_VALUE))
+        assertEquals(
+            JsonWriter.Outcome.WRITTEN,
+            JsonWriter.write(JsonValue.parse(nested(512)), StringBuilder(), 512, Long.MAX_VALUE),
+        )
+    }
+
+    @Test
+    fun stopsWritingAtTheByteLimit() {
+        // Small in memory, about 10^30 bytes as text: one array shared at every level.
+        var value: JsonValue = JsonString("x".repeat(100))
+        repeat(30) { value = JsonArray(List(10) { _ -> value }) }
         val output = StringBuilder()
-        assertFalse(JsonWriter.write(value, output, maxDepth = 512))
-        assertTrue(JsonWriter.write(JsonValue.parse(nested(512)), StringBuilder(), maxDepth = 512))
+        assertEquals(JsonWriter.Outcome.TOO_LARGE, JsonWriter.write(value, output, 512, 1_048_576))
+        assertTrue(output.length < 1_048_576 + 200)
+        // Counted in UTF-8 bytes: "é" is 2.
+        assertEquals(JsonWriter.Outcome.WRITTEN, JsonWriter.write(JsonString("éé"), StringBuilder(), 512, 6))
+        assertEquals(JsonWriter.Outcome.TOO_LARGE, JsonWriter.write(JsonString("éé"), StringBuilder(), 512, 5))
     }
 
     @Test
@@ -134,5 +149,18 @@ class JsonTest {
         )
         assertFalse(JsonNumber("1") == JsonNumber("1.0"))
         assertEquals(JsonArray(JsonString("x")), JsonArray(listOf(JsonString("x"))))
+    }
+
+    @Test
+    fun followsTheListAndMapContracts() {
+        val array = JsonArray(JsonString("x"), JsonNull)
+        val list = listOf(JsonString("x"), JsonNull)
+        assertTrue(array == list && list == array)
+        assertEquals(list.hashCode(), array.hashCode())
+        val obj = JsonObject("a" to JsonNumber.of(1), "b" to JsonNull)
+        val map = mapOf("b" to JsonNull, "a" to JsonNumber.of(1))
+        assertTrue(obj == map && map == obj)
+        assertEquals(map.hashCode(), obj.hashCode())
+        assertEquals(1, setOf<Any>(array, list).size)
     }
 }

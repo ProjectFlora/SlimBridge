@@ -409,6 +409,50 @@ class BridgeCoreTest {
     }
 
     @Test
+    fun replacesResultsThatAreLargeOnlyAsText() {
+        core.register("app.shared") {
+            var value: JsonValue = JsonString("x".repeat(100))
+            repeat(30) { value = JsonArray(List(10) { _ -> value }) }
+            value
+        }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"app.shared"}""")
+        assertEquals(
+            listOf("""{"id":"js-2","error":{"code":-32003,"message":"Message too large: the result exceeds 1048576 bytes"}}"""),
+            sent,
+        )
+    }
+
+    @Test
+    fun acceptsResultsAtTheSizeLimit() {
+        val envelope = """{"id":"js-2","result":""}""".length
+        core.register("app.fit") { JsonString("x".repeat(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE - envelope)) }
+        core.register("app.over") { JsonString("x".repeat(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE - envelope + 1)) }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"app.fit"}""")
+        receive("""{"id":"js-2","method":"app.over"}""")
+        assertEquals(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE.toLong(), ProtocolRules.utf8Size(sent[0]))
+        assertTrue(sent[1].contains("-32003"))
+    }
+
+    @Test
+    fun sendsNothingOnceADiagnosticCallbackDetaches() {
+        lateinit var detaching: BridgeCore
+        detaching = BridgeCore(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE, { detaching.detach() }) { it.run() }
+        detaching.register("app.crash") { throw IllegalStateException("boom") }
+        val page = Page()
+        detaching.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, null, page, page.reply)
+        page.sent.clear()
+        // HANDLER_ERROR is reported before the -32603 response, and the callback detaches.
+        detaching.receive("""{"id":"js-2","method":"app.crash"}""", true, null, page, page.reply)
+        // A malformed first message of a new page: no ready event after the detach.
+        val next = Page()
+        detaching.receive("{", true, null, next, next.reply)
+        assertEquals(emptyList<String>(), page.sent)
+        assertEquals(emptyList<String>(), next.sent)
+    }
+
+    @Test
     fun reportsDeliveryErrors() {
         val failing = BridgeCore.Reply { throw IllegalStateException("frame gone") }
         core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, null, Any(), failing)

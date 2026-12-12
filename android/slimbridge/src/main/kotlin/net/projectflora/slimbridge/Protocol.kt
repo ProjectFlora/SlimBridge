@@ -155,15 +155,15 @@ internal object ProtocolRules {
      * The size of [text] in UTF-8 bytes (spec section 10). A lone surrogate
      * counts as U+FFFD (3 bytes), as `TextEncoder` encodes it.
      */
-    fun utf8Size(text: String): Long {
+    fun utf8Size(text: CharSequence, start: Int = 0, end: Int = text.length): Long {
         var size = 0L
-        var index = 0
-        while (index < text.length) {
+        var index = start
+        while (index < end) {
             val char = text[index]
             size += when {
                 char.code < 0x80 -> 1
                 char.code < 0x800 -> 2
-                char.isHighSurrogate() && index + 1 < text.length && text[index + 1].isLowSurrogate() -> {
+                char.isHighSurrogate() && index + 1 < end && text[index + 1].isLowSurrogate() -> {
                     index++
                     4
                 }

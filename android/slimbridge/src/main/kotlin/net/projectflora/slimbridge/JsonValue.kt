@@ -31,7 +31,7 @@ public sealed class JsonValue {
      */
     public fun toJsonText(): String {
         val output = StringBuilder()
-        JsonWriter.write(this, output, maxDepth = Int.MAX_VALUE)
+        JsonWriter.write(this, output, maxDepth = Int.MAX_VALUE, maxBytes = Long.MAX_VALUE)
         return output.toString()
     }
 
@@ -180,12 +180,15 @@ public class JsonString(public val value: String) : JsonValue() {
     override fun hashCode(): Int = value.hashCode()
 }
 
-/** An array. It is a read-only [List] of its elements. */
+/**
+ * An array. It is a read-only [List] of its elements, and equal to any
+ * [List] with equal elements in the same order, as the [List] contract says.
+ */
 public class JsonArray(elements: List<JsonValue>) : JsonValue(), List<JsonValue> by elements.toList() {
     public constructor(vararg elements: JsonValue) : this(elements.asList())
 
     override fun equals(other: Any?): Boolean =
-        other is JsonArray && size == other.size && indices.all { this[it] == other[it] }
+        other is List<*> && size == other.size && indices.all { this[it] == other[it] }
 
     override fun hashCode(): Int = fold(1) { hash, element -> 31 * hash + element.hashCode() }
 }
@@ -193,7 +196,9 @@ public class JsonArray(elements: List<JsonValue>) : JsonValue(), List<JsonValue>
 /**
  * An object. It is a read-only [Map] of its members, in insertion order.
  *
- * Two objects are equal when they have the same members, in any order.
+ * Two objects are equal when they have the same members, in any order. An
+ * object is equal to any [Map] with the same entries, as the [Map] contract
+ * says.
  */
 public class JsonObject(members: Map<String, JsonValue>) :
     JsonValue(),
@@ -201,7 +206,7 @@ public class JsonObject(members: Map<String, JsonValue>) :
     public constructor(vararg members: Pair<String, JsonValue>) : this(linkedMapOf(*members))
 
     override fun equals(other: Any?): Boolean =
-        other is JsonObject && size == other.size && entries.all { (name, value) -> other[name] == value }
+        other is Map<*, *> && size == other.size && entries.all { (name, value) -> other[name] == value }
 
     override fun hashCode(): Int = entries.sumOf { (name, value) -> name.hashCode() xor value.hashCode() }
 
@@ -213,15 +218,33 @@ public class JsonObject(members: Map<String, JsonValue>) :
 
 /** Writes JSON text. */
 internal object JsonWriter {
+    /** How [write] ended. */
+    enum class Outcome {
+        /** The whole value was written. */
+        WRITTEN,
+
+        /** The nesting exceeded the depth limit; the output is incomplete. */
+        TOO_DEEP,
+
+        /** The text exceeded the byte limit; the output is incomplete. */
+        TOO_LARGE,
+    }
+
     /**
      * Writes [value] to [output] without recursion, so that a value nested
-     * deeper than the thread's stack allows is still written. Returns `false`,
-     * leaving [output] incomplete, as soon as the nesting exceeds [maxDepth]
-     * (counting each array and object as one level, as spec section 10 does).
+     * deeper than the thread's stack allows is still written.
+     *
+     * It stops, leaving [output] incomplete, as soon as the nesting exceeds
+     * [maxDepth] (counting each array and object as one level, as spec
+     * section 10 does), or as soon as what it wrote exceeds [maxBytes] in
+     * UTF-8. The byte limit bounds the work for a value that is small in
+     * memory but large as text, such as one array shared many times.
      */
-    fun write(value: JsonValue, output: StringBuilder, maxDepth: Int): Boolean {
+    fun write(value: JsonValue, output: StringBuilder, maxDepth: Int, maxBytes: Long): Outcome {
         val stack = ArrayList<Frame>()
         var next: JsonValue? = value
+        var bytes = 0L
+        var counted = output.length
         while (true) {
             when (val current = next) {
                 null -> {}
@@ -230,18 +253,22 @@ internal object JsonWriter {
                 is JsonNumber -> output.append(current.text)
                 is JsonString -> writeString(current.value, output)
                 is JsonArray -> {
-                    if (stack.size >= maxDepth) return false
+                    if (stack.size >= maxDepth) return Outcome.TOO_DEEP
                     output.append('[')
                     stack.add(Frame(current.iterator(), isArray = true))
                 }
                 is JsonObject -> {
-                    if (stack.size >= maxDepth) return false
+                    if (stack.size >= maxDepth) return Outcome.TOO_DEEP
                     output.append('{')
                     stack.add(Frame(current.entries.iterator(), isArray = false))
                 }
             }
             next = null
-            val top = stack.lastOrNull() ?: return true
+            // Each step appends whole strings, so no surrogate pair is split here.
+            bytes += ProtocolRules.utf8Size(output, counted, output.length)
+            counted = output.length
+            if (bytes > maxBytes) return Outcome.TOO_LARGE
+            val top = stack.lastOrNull() ?: return Outcome.WRITTEN
             if (!top.items.hasNext()) {
                 stack.removeAt(stack.size - 1)
                 output.append(if (top.isArray) ']' else '}')
