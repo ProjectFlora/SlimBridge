@@ -152,6 +152,46 @@ class JsonTest {
     }
 
     @Test
+    fun readsIntegersExactly() {
+        val cases = mapOf(
+            "0" to 0L, "-0" to 0L, "0.000" to 0L, "0e99999999999" to 0L, "-0.0e-5" to 0L,
+            "12" to 12L, "-12" to -12L, "1.0" to 1L, "1e0" to 1L, "1E+2" to 100L, "1.5e1" to 15L,
+            "1500e-2" to 15L, "0.015e3" to 15L, "0.5e1" to 5L,
+            "9223372036854775807" to Long.MAX_VALUE, "-9223372036854775808" to Long.MIN_VALUE,
+            "9.223372036854775807e18" to Long.MAX_VALUE, "92233720368547758070e-1" to Long.MAX_VALUE,
+        )
+        cases.forEach { (text, value) -> assertEquals(text, value, JsonNumber(text).toLongOrNull()) }
+        listOf(
+            "1.5", "1e-1", "0.1e0", "9223372036854775808", "-9223372036854775809", "1e19", "1e99999999999",
+            "10000000000000000000", "123456789e-3",
+        ).forEach { assertNull(it, JsonNumber(it).toLongOrNull()) }
+        assertEquals(Int.MIN_VALUE, JsonNumber("-2147483648").toIntOrNull())
+        assertNull(JsonNumber("-2147483649").toIntOrNull())
+    }
+
+    @Test
+    fun readsLongNumbersInLinearTime() {
+        // 900,000 digits fit in a 1 MiB message; reading them must not stall.
+        val start = System.nanoTime()
+        assertNull(JsonNumber("1" + "0".repeat(900_000)).toIntOrNull())
+        assertEquals(1, JsonNumber("1." + "0".repeat(900_000)).toIntOrNull())
+        assertNull(JsonNumber("1." + "0".repeat(900_000) + "1").toIntOrNull())
+        assertTrue(System.nanoTime() - start < 2_000_000_000L)
+    }
+
+    @Test
+    fun stopsEscapingAStringAtTheBudget() {
+        val output = StringBuilder()
+        // 2,000,000 control characters would be 12,000,002 bytes escaped.
+        assertEquals(-1L, JsonWriter.writeString("\u0001".repeat(2_000_000), output, 1_048_576))
+        assertTrue(output.length <= 1_048_576)
+        assertEquals(8L, JsonWriter.writeString("\u0001", StringBuilder(), 8))
+        assertEquals(-1L, JsonWriter.writeString("\u0001", StringBuilder(), 7))
+        assertEquals(6L, JsonWriter.writeString("😀", StringBuilder(), 6))
+        assertEquals(-1L, JsonWriter.writeString("😀", StringBuilder(), 5))
+    }
+
+    @Test
     fun followsTheListAndMapContracts() {
         val array = JsonArray(JsonString("x"), JsonNull)
         val list = listOf(JsonString("x"), JsonNull)

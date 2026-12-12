@@ -424,6 +424,25 @@ class BridgeCoreTest {
     }
 
     @Test
+    fun replacesErrorsWithHugeMessages() {
+        core.register("app.loud") { throw BridgeError(1, "\u0001".repeat(2_000_000)) }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"app.loud"}""")
+        assertEquals(
+            listOf("""{"id":"js-2","error":{"code":-32003,"message":"Message too large: the error exceeds 1048576 bytes"}}"""),
+            sent,
+        )
+    }
+
+    @Test
+    fun rejectsHelloVersionsWithManyDigitsQuickly() {
+        val start = System.nanoTime()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1${"0".repeat(900_000)}]}}""")
+        assertTrue(page.sent[0].contains("-32602"))
+        assertTrue(System.nanoTime() - start < 2_000_000_000L)
+    }
+
+    @Test
     fun acceptsResultsAtTheSizeLimit() {
         val envelope = """{"id":"js-2","result":""}""".length
         core.register("app.fit") { JsonString("x".repeat(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE - envelope)) }

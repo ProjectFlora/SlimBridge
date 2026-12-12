@@ -87,27 +87,89 @@ public class JsonNumber(public val text: String) : JsonValue() {
         require(isValidNumberText(text)) { "Not a JSON number: $text" }
     }
 
-    /** The number as an [Int], or `null` when it is not an integer in the [Int] range. `1.0` and `1e0` are 1. */
-    public fun toIntOrNull(): Int? = exact { it.intValueExact() }
+    /**
+     * The number as an [Int], or `null` when it is not an integer in the [Int]
+     * range. `1.0` and `1e0` are 1. It reads the text in linear time, with no
+     * arbitrary-precision arithmetic, so a number with many digits from the
+     * page costs no more than reading it.
+     */
+    public fun toIntOrNull(): Int? = exactLong()?.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
 
-    /** The number as a [Long], or `null` when it is not an integer in the [Long] range. */
-    public fun toLongOrNull(): Long? = exact { it.longValueExact() }
+    /** The number as a [Long], or `null` when it is not an integer in the [Long] range. Linear time, like [toIntOrNull]. */
+    public fun toLongOrNull(): Long? = exactLong()
 
     /** The number as a [Double], rounded to the nearest one (infinite when out of range). */
     public fun toDouble(): Double = text.toDouble()
 
-    /** The number as a [BigDecimal], exactly. */
+    /**
+     * The number as a [BigDecimal], exactly. Its cost grows faster than the
+     * length of the text: bound the length before converting a number from
+     * untrusted content.
+     */
     public fun toBigDecimal(): BigDecimal = BigDecimal(text)
 
-    private inline fun <T> exact(convert: (BigDecimal) -> T): T? =
-        try {
-            convert(BigDecimal(text))
-        } catch (_: ArithmeticException) {
-            null
-        } catch (_: NumberFormatException) {
-            // An exponent outside the Int range.
-            null
+    /**
+     * The exact integer value of [text], or `null` when it has a nonzero
+     * fraction or does not fit in a [Long]. [text] is valid number text.
+     */
+    private fun exactLong(): Long? {
+        var index = 0
+        val negative = text[0] == '-'
+        if (negative) index++
+        val intStart = index
+        while (index < text.length && text[index] in '0'..'9') index++
+        val intEnd = index
+        var fracStart = index
+        var fracEnd = index
+        if (index < text.length && text[index] == '.') {
+            fracStart = ++index
+            while (index < text.length && text[index] in '0'..'9') index++
+            fracEnd = index
         }
+        // The exponent, saturated: any value beyond ±10^9 decides the result alone.
+        var exponent = 0L
+        if (index < text.length) {
+            index++ // e or E
+            val expNegative = text[index] == '-'
+            if (text[index] == '+' || text[index] == '-') index++
+            while (index < text.length) {
+                if (exponent < 1_000_000_000L) exponent = exponent * 10 + (text[index] - '0')
+                index++
+            }
+            if (expNegative) exponent = -exponent
+        }
+        // The significant digits are the integer and fraction digits without
+        // leading or trailing zeros; the value is digits * 10^scale.
+        val digits = StringBuilder()
+        for (i in intStart until intEnd) if (digits.isNotEmpty() || text[i] != '0') digits.append(text[i])
+        val leadingZerosInFraction = if (digits.isEmpty()) {
+            var zeros = 0
+            while (fracStart + zeros < fracEnd && text[fracStart + zeros] == '0') zeros++
+            zeros
+        } else {
+            0
+        }
+        for (i in fracStart + leadingZerosInFraction until fracEnd) digits.append(text[i])
+        var scale = exponent - (fracEnd - fracStart)
+        var end = digits.length
+        while (end > 0 && digits[end - 1] == '0') {
+            end--
+            scale++
+        }
+        if (end == 0) return 0L // zero, with any exponent
+        if (scale < 0) return null // a nonzero fraction
+        if (end + scale > 19) return null // at least 10^19, beyond the Long range
+        var value = 0L
+        for (i in 0 until end) value = value * 10 + (digits[i] - '0')
+        repeat(scale.toInt()) { value *= 10 }
+        // Accumulated as a positive number of at most 19 digits: it may have
+        // wrapped only when it is beyond Long.MAX_VALUE, except -2^63 itself.
+        return when {
+            value >= 0 -> if (negative) -value else value
+            negative && value == Long.MIN_VALUE -> Long.MIN_VALUE
+            else -> null
+        }
+    }
 
     override fun equals(other: Any?): Boolean = other is JsonNumber && other.text == text
 
@@ -244,42 +306,51 @@ internal object JsonWriter {
         val stack = ArrayList<Frame>()
         var next: JsonValue? = value
         var bytes = 0L
-        var counted = output.length
+        // Appends ASCII text, which is as many UTF-8 bytes as characters,
+        // only when it fits in the budget.
+        fun ascii(text: String): Boolean {
+            if (bytes + text.length > maxBytes) return false
+            output.append(text)
+            bytes += text.length
+            return true
+        }
+        fun string(text: String): Boolean {
+            val written = writeString(text, output, maxBytes - bytes)
+            if (written < 0) return false
+            bytes += written
+            return true
+        }
         while (true) {
-            when (val current = next) {
-                null -> {}
-                is JsonNull -> output.append("null")
-                is JsonBool -> output.append(if (current.value) "true" else "false")
-                is JsonNumber -> output.append(current.text)
-                is JsonString -> writeString(current.value, output)
+            val fits = when (val current = next) {
+                null -> true
+                is JsonNull -> ascii("null")
+                is JsonBool -> ascii(if (current.value) "true" else "false")
+                is JsonNumber -> ascii(current.text)
+                is JsonString -> string(current.value)
                 is JsonArray -> {
                     if (stack.size >= maxDepth) return Outcome.TOO_DEEP
-                    output.append('[')
                     stack.add(Frame(current.iterator(), isArray = true))
+                    ascii("[")
                 }
                 is JsonObject -> {
                     if (stack.size >= maxDepth) return Outcome.TOO_DEEP
-                    output.append('{')
                     stack.add(Frame(current.entries.iterator(), isArray = false))
+                    ascii("{")
                 }
             }
+            if (!fits) return Outcome.TOO_LARGE
             next = null
-            // Each step appends whole strings, so no surrogate pair is split here.
-            bytes += ProtocolRules.utf8Size(output, counted, output.length)
-            counted = output.length
-            if (bytes > maxBytes) return Outcome.TOO_LARGE
             val top = stack.lastOrNull() ?: return Outcome.WRITTEN
             if (!top.items.hasNext()) {
                 stack.removeAt(stack.size - 1)
-                output.append(if (top.isArray) ']' else '}')
+                if (!ascii(if (top.isArray) "]" else "}")) return Outcome.TOO_LARGE
                 continue
             }
-            if (top.started) output.append(',')
+            if (top.started && !ascii(",")) return Outcome.TOO_LARGE
             top.started = true
             when (val item = top.items.next()) {
                 is Map.Entry<*, *> -> {
-                    writeString(item.key as String, output)
-                    output.append(':')
+                    if (!string(item.key as String) || !ascii(":")) return Outcome.TOO_LARGE
                     next = item.value as JsonValue
                 }
                 else -> next = item as JsonValue
@@ -292,39 +363,69 @@ internal object JsonWriter {
         var started = false
     }
 
-    /** Writes [value] as a JSON string, escaping as `JSON.stringify` does. */
-    fun writeString(value: String, output: StringBuilder) {
+    /**
+     * Writes [value] as a JSON string, escaping as `JSON.stringify` does, and
+     * returns the number of UTF-8 bytes written. It stops as soon as the next
+     * character would pass [maxBytes], and returns -1 then, leaving [output]
+     * incomplete: the work is bounded by the budget, not by the string.
+     */
+    fun writeString(value: String, output: StringBuilder, maxBytes: Long = Long.MAX_VALUE): Long {
+        if (maxBytes < 2) return -1
         output.append('"')
+        var bytes = 1L
+        // Room for the closing quote is kept at every step.
+        val limit = maxBytes - 1
         var index = 0
         val length = value.length
         while (index < length) {
             val char = value[index]
-            when {
-                char == '"' -> output.append("\\\"")
-                char == '\\' -> output.append("\\\\")
-                char == '\b' -> output.append("\\b")
-                char == '\u000C' -> output.append("\\f")
-                char == '\n' -> output.append("\\n")
-                char == '\r' -> output.append("\\r")
-                char == '\t' -> output.append("\\t")
-                char < ' ' -> appendEscape(char, output)
+            val added = when {
+                char == '"' -> append("\\\"", output, bytes, limit)
+                char == '\\' -> append("\\\\", output, bytes, limit)
+                char == '\b' -> append("\\b", output, bytes, limit)
+                char == '\u000C' -> append("\\f", output, bytes, limit)
+                char == '\n' -> append("\\n", output, bytes, limit)
+                char == '\r' -> append("\\r", output, bytes, limit)
+                char == '\t' -> append("\\t", output, bytes, limit)
+                char < ' ' -> append(escape(char), output, bytes, limit)
                 char.isHighSurrogate() && index + 1 < length && value[index + 1].isLowSurrogate() -> {
-                    output.append(char).append(value[index + 1])
-                    index++
+                    if (bytes + 4 > limit) {
+                        -1
+                    } else {
+                        output.append(char).append(value[index + 1])
+                        index++
+                        4
+                    }
                 }
-                char.isSurrogate() -> appendEscape(char, output)
-                else -> output.append(char)
+                char.isSurrogate() -> append(escape(char), output, bytes, limit)
+                else -> {
+                    val size = if (char.code < 0x80) 1 else if (char.code < 0x800) 2 else 3
+                    if (bytes + size > limit) {
+                        -1
+                    } else {
+                        output.append(char)
+                        size
+                    }
+                }
             }
+            if (added < 0) return -1
+            bytes += added
             index++
         }
         output.append('"')
+        return bytes + 1
     }
 
-    private fun appendEscape(char: Char, output: StringBuilder) {
-        output.append("\\u")
+    /** Appends the ASCII [text] if it fits under [limit], and returns its size, or -1. */
+    private fun append(text: String, output: StringBuilder, bytes: Long, limit: Long): Int {
+        if (bytes + text.length > limit) return -1
+        output.append(text)
+        return text.length
+    }
+
+    private fun escape(char: Char): String {
         val hex = char.code.toString(16)
-        repeat(4 - hex.length) { output.append('0') }
-        output.append(hex)
+        return "\\u" + "0".repeat(4 - hex.length) + hex
     }
 
     /** The JSON text of [value] as a quoted string. */

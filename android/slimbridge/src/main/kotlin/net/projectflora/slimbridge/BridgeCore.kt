@@ -349,10 +349,14 @@ internal class BridgeCore(
     private fun sendError(reply: Reply, id: String, error: BridgeError) {
         val response = StringBuilder("{\"id\":").append(JsonWriter.quoted(id))
             .append(",\"error\":{\"code\":").append(error.code).append(",\"message\":")
-        JsonWriter.writeString(error.message, response)
         val data = error.data
-        val outcome = if (data == null) {
-            if (ProtocolRules.utf8Size(response) + 2 > maxMessageSize) JsonWriter.Outcome.TOO_LARGE else JsonWriter.Outcome.WRITTEN
+        // The message is written within the budget too, keeping room for the
+        // two closing braces, so a huge message costs no more than the limit.
+        val messageBudget = maxMessageSize - ProtocolRules.utf8Size(response) - 2
+        val outcome = if (JsonWriter.writeString(error.message, response, messageBudget) < 0) {
+            JsonWriter.Outcome.TOO_LARGE
+        } else if (data == null) {
+            JsonWriter.Outcome.WRITTEN
         } else {
             response.append(",\"data\":")
             // The error object and the response add two levels and two closing braces.
