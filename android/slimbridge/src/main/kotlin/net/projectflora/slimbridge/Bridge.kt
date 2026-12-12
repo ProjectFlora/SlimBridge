@@ -24,8 +24,10 @@ import androidx.webkit.WebViewFeature
  * ```kotlin
  * val bridge = Bridge()
  * bridge.register("math.add") { params ->
- *     val a = (params["a"] as JsonNumber).toIntOrNull() ?: throw BridgeError(ErrorCode.INVALID_PARAMS, "a must be an integer")
- *     val b = (params["b"] as JsonNumber).toIntOrNull() ?: throw BridgeError(ErrorCode.INVALID_PARAMS, "b must be an integer")
+ *     // Safe casts, so that a missing or mistyped parameter answers -32602, not -32603.
+ *     val a = (params["a"] as? JsonNumber)?.toIntOrNull()
+ *     val b = (params["b"] as? JsonNumber)?.toIntOrNull()
+ *     if (a == null || b == null) throw BridgeError(ErrorCode.INVALID_PARAMS, "Invalid params: a and b must be integers")
  *     JsonNumber.of(a + b)
  * }
  * bridge.attach(webView, setOf("https://app.example"))
