@@ -1,0 +1,232 @@
+//
+// The public API of the Android adapter: connects BridgeCore to a WebView.
+//
+
+package net.projectflora.slimbridge
+
+import android.annotation.SuppressLint
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.webkit.WebView
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+
+/**
+ * The native side of SlimBridge for an Android [WebView].
+ *
+ * Register handlers, then attach the bridge to the web view before loading
+ * the page, with the origins that may use it:
+ *
+ * ```kotlin
+ * val bridge = Bridge()
+ * bridge.register("math.add") { params ->
+ *     val a = (params["a"] as JsonNumber).toIntOrNull() ?: throw BridgeError(ErrorCode.INVALID_PARAMS, "a must be an integer")
+ *     val b = (params["b"] as JsonNumber).toIntOrNull() ?: throw BridgeError(ErrorCode.INVALID_PARAMS, "b must be an integer")
+ *     JsonNumber.of(a + b)
+ * }
+ * bridge.attach(webView, setOf("https://app.example"))
+ * webView.loadUrl("https://app.example/")
+ * ```
+ *
+ * The page calls `SlimBridge.bridge.call("math.add", { a: 1, b: 2 })`.
+ *
+ * One bridge serves one web view, and is attached once. It injects the JS
+ * shim (unless [Options.injectsShim] is `false`), runs the handshake in every
+ * page, and answers the page's requests. Only pages whose origin matches the
+ * rules given to [attach] get the shim and the channel, and only the main
+ * frame is served: requests from subframes get -32000 (Origin not allowed).
+ *
+ * Every method must be called on the main thread.
+ */
+public class Bridge(options: Options = Options()) {
+    /**
+     * Options for a [Bridge].
+     *
+     * @property maxMessageSize the size limit in UTF-8 bytes, at least 1 MiB
+     *   (the default, spec section 10). Use the same limit on the page's bridge.
+     * @property injectsShim `true` (the default) injects the JS shim into
+     *   every page the rules match. Set it to `false` for pages that bundle
+     *   the `slimbridge` npm package.
+     * @property onDiagnostic receives protocol problems, on the main thread.
+     *   Nothing reported there reaches the page.
+     */
+    public class Options(
+        public val maxMessageSize: Int = DEFAULT_MAX_MESSAGE_SIZE,
+        public val injectsShim: Boolean = true,
+        public val onDiagnostic: ((Diagnostic) -> Unit)? = null,
+    ) {
+        init {
+            require(maxMessageSize >= DEFAULT_MAX_MESSAGE_SIZE) {
+                "maxMessageSize must be at least $DEFAULT_MAX_MESSAGE_SIZE bytes (spec section 10)"
+            }
+        }
+    }
+
+    private enum class State { NEW, ATTACHED, DETACHED }
+
+    private val injectsShim = options.injectsShim
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val core = BridgeCore(options.maxMessageSize, options.onDiagnostic) { mainHandler.post(it) }
+    private var state = State.NEW
+    private var webView: WebView? = null
+    private var scriptHandler: ScriptHandler? = null
+
+    /**
+     * Registers the handler for a method name (`module.member`,
+     * lowerCamelCase segments, at most 128 characters).
+     *
+     * The handler receives the request's `params` (an empty object when the
+     * page sent none) and returns the result; return [JsonNull] for a method
+     * that returns nothing. It starts on the main thread; move blocking work
+     * off it (for example with `withContext(Dispatchers.IO)` in
+     * kotlinx.coroutines). Throw a [BridgeError] to answer with that error
+     * object; any other exception answers -32603 (Internal error) without
+     * details and is reported to [Options.onDiagnostic].
+     *
+     * @throws BridgeRegistrationException for an invalid name, a name in the
+     *   reserved `slimbridge` module, or a name that already has a handler.
+     */
+    public fun register(method: String, handler: suspend (params: JsonObject) -> JsonValue) {
+        checkMainThread()
+        core.register(method, handler)
+    }
+
+    /** Removes the handler for [method]. Later requests get -32601. Returns whether it had one. */
+    public fun unregister(method: String): Boolean {
+        checkMainThread()
+        return core.unregister(method)
+    }
+
+    /**
+     * Attaches the bridge to [webView]: adds the `slimbridge` web message
+     * listener and, unless [Options.injectsShim] is `false`, the JS shim as a
+     * document-start script.
+     *
+     * Pages that start loading after this call get the shim. A page that is
+     * already loaded does not: reload it, or attach before loading.
+     *
+     * @param allowedOriginRules the origins that may use the bridge, in the
+     *   syntax of `WebViewCompat.addWebMessageListener`, such as
+     *   `https://app.example` (a `*.` prefix on the host matches its
+     *   subdomains).
+     *   Pages from other origins get neither the shim nor the channel. Avoid
+     *   `"*"`: it opens the bridge to any content the web view loads.
+     * @throws WebViewNotSupportedException when the installed WebView lacks a
+     *   required feature (see [isSupported]). Nothing is attached then.
+     * @throws IllegalArgumentException when [allowedOriginRules] is empty or
+     *   has an invalid rule, or when the web view already has a listener named
+     *   `slimbridge` (another bridge). Nothing is attached then.
+     * @throws IllegalStateException when the bridge was already attached.
+     */
+    // The features are checked at run time, before either call.
+    @SuppressLint("RequiresFeature")
+    public fun attach(webView: WebView, allowedOriginRules: Set<String>) {
+        checkMainThread()
+        check(state == State.NEW) { "A bridge is attached once; create a new bridge for another attach" }
+        require(allowedOriginRules.isNotEmpty()) { "allowedOriginRules must name at least one origin" }
+        val missing = missingFeatures()
+        if (missing.isNotEmpty()) throw WebViewNotSupportedException(missing)
+        val shim = if (injectsShim) Shim.load(webView.context) else null
+
+        WebViewCompat.addWebMessageListener(webView, CHANNEL_NAME, allowedOriginRules, ::onMessage)
+        try {
+            scriptHandler = shim?.let { WebViewCompat.addDocumentStartJavaScript(webView, it, allowedOriginRules) }
+        } catch (error: RuntimeException) {
+            // Never half attached.
+            WebViewCompat.removeWebMessageListener(webView, CHANNEL_NAME)
+            throw error
+        }
+        this.webView = webView
+        state = State.ATTACHED
+    }
+
+    /**
+     * Detaches the bridge: removes its web message listener and its shim
+     * script from the web view. Pages that are already loaded keep their
+     * shim, but their messages no longer reach the native side. A request
+     * whose handler is still running gets no reply.
+     *
+     * A detached bridge cannot be attached again. Calling it twice, or before
+     * [attach], is a no-op (a bridge detached before attaching cannot be
+     * attached either).
+     */
+    @SuppressLint("RequiresFeature")
+    public fun detach() {
+        checkMainThread()
+        if (state == State.DETACHED) return
+        val webView = webView
+        if (state == State.ATTACHED && webView != null) {
+            WebViewCompat.removeWebMessageListener(webView, CHANNEL_NAME)
+            scriptHandler?.remove()
+        }
+        state = State.DETACHED
+        this.webView = null
+        scriptHandler = null
+        core.detach()
+    }
+
+    // Only called through the listener, which attach adds after checking the features.
+    @SuppressLint("RequiresFeature")
+    private fun onMessage(
+        @Suppress("UNUSED_PARAMETER") view: WebView,
+        message: WebMessageCompat,
+        sourceOrigin: Uri,
+        isMainFrame: Boolean,
+        replyProxy: JavaScriptReplyProxy,
+    ) {
+        // An ArrayBuffer message is not a string, and is dropped as invalid.
+        val text = if (message.type == WebMessageCompat.TYPE_STRING) message.data else null
+        core.receive(text, isMainFrame, sourceOrigin.toString(), replyProxy) { replyProxy.postMessage(it) }
+    }
+
+    private fun checkMainThread() {
+        check(Looper.myLooper() == Looper.getMainLooper()) { "Bridge methods must be called on the main thread" }
+    }
+
+    public companion object {
+        /** The size limit every implementation accepts, and the default: 1 MiB (spec section 10). */
+        public const val DEFAULT_MAX_MESSAGE_SIZE: Int = ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE
+
+        /** The name of the JS object the bridge injects (`window.slimbridge`), the channel the shim looks for. */
+        public const val CHANNEL_NAME: String = "slimbridge"
+
+        /** The WebView features the bridge needs (android/README.md, "Required WebView features"). */
+        private val REQUIRED_FEATURES = listOf(WebViewFeature.WEB_MESSAGE_LISTENER, WebViewFeature.DOCUMENT_START_SCRIPT)
+
+        /** The protocol versions this package supports (spec section 13.2). */
+        @JvmStatic
+        public val protocolVersions: List<Int> = ProtocolRules.SUPPORTED_VERSIONS
+
+        /**
+         * Whether the installed WebView has every feature the bridge needs
+         * (`WEB_MESSAGE_LISTENER` and `DOCUMENT_START_SCRIPT`). When it is
+         * `false`, [attach] throws [WebViewNotSupportedException]; choose a
+         * fallback, such as a page without native features or a prompt to
+         * update the Android System WebView.
+         */
+        @JvmStatic
+        public fun isSupported(): Boolean = missingFeatures().isEmpty()
+
+        private fun missingFeatures(): List<String> = REQUIRED_FEATURES.filterNot { WebViewFeature.isFeatureSupported(it) }
+    }
+}
+
+/**
+ * The installed WebView lacks a feature the bridge needs, so [Bridge.attach]
+ * attached nothing. Check [Bridge.isSupported] first to choose a fallback.
+ *
+ * The bridge never falls back to `addJavascriptInterface` or
+ * `evaluateJavascript`: they do not tell the native side which origin sent a
+ * message, so the origin rules could not be enforced.
+ *
+ * @property missingFeatures the missing `WebViewFeature` names.
+ */
+public class WebViewNotSupportedException internal constructor(
+    public val missingFeatures: List<String>,
+) : UnsupportedOperationException(
+    "The installed WebView lacks ${missingFeatures.joinToString()}; update the Android System WebView",
+)

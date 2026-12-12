@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SlimBridge instrumented test</title>
+<script>
+  // Runs after the injected shim (a document-start script). Reports to the
+  // test's own web message listener, window.testResults.
+  (async () => {
+    const report = (value) => window.testResults.postMessage(JSON.stringify(value));
+    if (typeof SlimBridge === 'undefined') {
+      report({ shim: false, channel: typeof window.slimbridge });
+      return;
+    }
+    const bridge = SlimBridge.bridge;
+    try {
+      await bridge.whenConnected();
+    } catch (error) {
+      report({ shim: true, connected: false, code: error.code, message: error.message });
+      return;
+    }
+    const results = { shim: true, connected: true };
+    const run = async (name, call) => {
+      try {
+        results[name] = { result: await call() };
+      } catch (error) {
+        results[name] = { code: error.code, message: error.message, data: error.data };
+      }
+    };
+    await run('add', () => bridge.call('math.add', { a: 1, b: 2 }));
+    await run('echo', () => bridge.call('app.echo', { text: 'quote " backslash \ newline \n 日本語 😀' }));
+    await run('fail', () => bridge.call('app.fail'));
+    await run('crash', () => bridge.call('app.crash'));
+    await run('missing', () => bridge.call('app.missing'));
+    report(results);
+  })();
+</script>

@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SlimBridge instrumented test: the subframe</title>
+<script>
+  // The shim runs in this subframe too, but the native side serves only the
+  // main frame: its hello is answered with -32000, and the bridge becomes
+  // unavailable.
+  (async () => {
+    const report = (value) => window.testResults.postMessage(JSON.stringify(value));
+    if (typeof SlimBridge === 'undefined') {
+      report({ frame: true, shim: false });
+      return;
+    }
+    const bridge = SlimBridge.bridge;
+    try {
+      await bridge.whenConnected();
+      report({ frame: true, shim: true, connected: true });
+    } catch (error) {
+      report({ frame: true, shim: true, connected: false, state: bridge.state, code: error.code });
+    }
+  })();
+</script>
