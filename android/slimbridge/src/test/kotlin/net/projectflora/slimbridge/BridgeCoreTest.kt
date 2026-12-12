@@ -1,0 +1,444 @@
+package net.projectflora.slimbridge
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
+
+class BridgeCoreTest {
+    /** Completions waiting for the "main thread", run by [runMain]. */
+    private val mainQueue = ArrayDeque<Runnable>()
+    private val diagnostics = mutableListOf<Diagnostic>()
+    private val core = BridgeCore(
+        maxMessageSize = ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE,
+        onDiagnostic = { diagnostics.add(it) },
+        mainExecutor = { mainQueue.addLast(it) },
+    )
+
+    /** One page: what the core sent to it. */
+    private class Page {
+        val sent = mutableListOf<String>()
+        val reply = BridgeCore.Reply { sent.add(it) }
+    }
+
+    private val page = Page()
+
+    private fun runMain() {
+        while (mainQueue.isNotEmpty()) mainQueue.removeFirst().run()
+    }
+
+    private fun receive(text: String?, page: Page = this.page, isMainFrame: Boolean = true) {
+        core.receive(text, isMainFrame, "https://app.example", page, page.reply)
+        runMain()
+    }
+
+    /** The messages sent to [page] after the hello result and the ready event. */
+    private fun connect(page: Page = this.page): MutableList<String> {
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", page)
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), page.sent)
+        page.sent.clear()
+        return page.sent
+    }
+
+    private fun kinds() = diagnostics.map { it.kind }
+
+    @Test
+    fun answersHelloWithTheHighestCommonVersionThenSendsReady() {
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[2,1]}}""")
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), page.sent)
+    }
+
+    @Test
+    fun sendsReadyOncePerPage() {
+        receive("""{"id":"js-1","method":"device.getInfo"}""")
+        receive("""{"id":"js-2","method":"device.getInfo"}""")
+        val notConnected = """{"id":"js-%s","error":{"code":-32004,"message":"Not connected: the handshake is not complete"}}"""
+        assertEquals(listOf(notConnected.format(1), READY, notConnected.format(2)), page.sent)
+        // A new page (a new reply proxy) starts over.
+        val next = Page()
+        connect(next)
+    }
+
+    @Test
+    fun answersVersionMismatch() {
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[2,3]}}""")
+        assertEquals(
+            """{"id":"js-1","error":{"code":-32005,"message":"Unsupported protocol version: no version in common","data":{"versions":[1]}}}""",
+            page.sent[0],
+        )
+        // A mismatch does not complete the handshake.
+        receive("""{"id":"js-2","method":"device.getInfo"}""")
+        assertTrue(page.sent.last().contains("-32004"))
+    }
+
+    @Test
+    fun keepsTheFixedVersionForLaterHellos() {
+        val sent = connect()
+        receive("""{"id":"b-1","method":"slimbridge.hello","params":{"versions":[1,2]}}""")
+        receive("""{"id":"b-2","method":"slimbridge.hello","params":{"versions":[2]}}""")
+        assertEquals(
+            listOf(
+                """{"id":"b-1","result":{"version":1}}""",
+                """{"id":"b-2","error":{"code":-32005,"message":"Unsupported protocol version: no version in common","data":{"versions":[1]}}}""",
+            ),
+            sent,
+        )
+    }
+
+    @Test
+    fun readsVersionsByValue() {
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1.0]}}""")
+        assertEquals("""{"id":"js-1","result":{"version":1}}""", page.sent[0])
+    }
+
+    @Test
+    fun rejectsInvalidHelloParams() {
+        listOf(
+            "", ""","params":{}""", ""","params":{"versions":[]}""", ""","params":{"versions":1}""",
+            ""","params":{"versions":[0]}""", ""","params":{"versions":[1,1]}""", ""","params":{"versions":["1"]}""",
+            ""","params":{"versions":[1.5]}""", ""","params":{"versions":[2147483648]}""",
+        ).forEach { params ->
+            val page = Page()
+            receive("""{"id":"js-1","method":"slimbridge.hello"$params}""", page)
+            assertEquals(
+                params,
+                """{"id":"js-1","error":{"code":-32602,"message":"Invalid params: versions must be a non-empty array of unique positive integers"}}""",
+                page.sent[0],
+            )
+        }
+    }
+
+    @Test
+    fun answersWithTheHandlerResult() {
+        core.register("math.add") { params ->
+            val a = (params["a"] as JsonNumber).toIntOrNull()!!
+            val b = (params["b"] as JsonNumber).toIntOrNull()!!
+            JsonNumber.of(a + b)
+        }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"math.add","params":{"a":1,"b":2}}""")
+        assertEquals(listOf("""{"id":"js-2","result":3}"""), sent)
+    }
+
+    @Test
+    fun passesAnEmptyObjectForAbsentParams() {
+        var received: JsonObject? = null
+        core.register("device.getInfo") { params ->
+            received = params
+            JsonNull
+        }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"device.getInfo"}""")
+        assertEquals(JsonObject.EMPTY, received)
+        assertEquals(listOf("""{"id":"js-2","result":null}"""), sent)
+    }
+
+    @Test
+    fun answersSuspendedHandlersWhenTheyFinish() {
+        val waiting = mutableListOf<Continuation<JsonValue>>()
+        core.register("app.wait") { suspendCoroutine { waiting.add(it) } }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"app.wait"}""")
+        receive("""{"id":"js-3","method":"app.wait"}""")
+        assertEquals(emptyList<String>(), sent)
+        // Out of order (spec section 4: the callee may answer in any order).
+        waiting[1].resume(JsonString("second"))
+        runMain()
+        waiting[0].resume(JsonString("first"))
+        runMain()
+        assertEquals(listOf("""{"id":"js-3","result":"second"}""", """{"id":"js-2","result":"first"}"""), sent)
+    }
+
+    @Test
+    fun answersWithTheHandlersBridgeError() {
+        core.register("camera.takePhoto") {
+            throw BridgeError(1001, "Camera permission denied", JsonObject("permission" to JsonString("camera")))
+        }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"camera.takePhoto"}""")
+        assertEquals(
+            listOf("""{"id":"js-2","error":{"code":1001,"message":"Camera permission denied","data":{"permission":"camera"}}}"""),
+            sent,
+        )
+        assertEquals(emptyList<Diagnostic.Kind>(), kinds())
+    }
+
+    @Test
+    fun hidesOtherHandlerErrors() {
+        core.register("app.crash") { throw IllegalStateException("secret detail") }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"app.crash"}""")
+        assertEquals(listOf("""{"id":"js-2","error":{"code":-32603,"message":"Internal error"}}"""), sent)
+        assertEquals(listOf(Diagnostic.Kind.HANDLER_ERROR), kinds())
+        assertEquals("secret detail", diagnostics[0].cause?.message)
+    }
+
+    @Test
+    fun answersMethodNotFound() {
+        val sent = connect()
+        receive("""{"id":"js-2","method":"camera.zoom"}""")
+        receive("""{"id":"js-3","method":"slimbridge.other"}""")
+        assertEquals(
+            listOf(
+                """{"id":"js-2","error":{"code":-32601,"message":"Method not found: camera.zoom"}}""",
+                """{"id":"js-3","error":{"code":-32601,"message":"Method not found: slimbridge.other"}}""",
+            ),
+            sent,
+        )
+    }
+
+    @Test
+    fun unregisteredMethodsAreNotFound() {
+        core.register("math.add") { JsonNull }
+        assertTrue(core.unregister("math.add"))
+        val sent = connect()
+        receive("""{"id":"js-2","method":"math.add"}""")
+        assertTrue(sent[0].contains("-32601"))
+    }
+
+    @Test
+    fun answersRequestsBeforeTheHandshakeWithNotConnected() {
+        core.register("math.add") { JsonNull }
+        receive("""{"id":"js-1","method":"math.add"}""")
+        assertEquals(
+            """{"id":"js-1","error":{"code":-32004,"message":"Not connected: the handshake is not complete"}}""",
+            page.sent[0],
+        )
+    }
+
+    @Test
+    fun answersInvalidRequests() {
+        val sent = connect()
+        receive("""{"id":"js-2","method":"getInfo"}""")
+        receive("""{"id":"js-3","method":"device.getInfo","params":[],"event":"device.changed"}""")
+        receive("""{"id":"js-4","method":"device.getInfo","params":[0.8]}""")
+        receive("""{"id":"js-5","method":"device.getInfo","params":null}""")
+        receive("""{"id":"js-6","method":1}""")
+        assertEquals(
+            listOf(
+                """{"id":"js-2","error":{"code":-32600,"message":"Invalid message: method is not a valid name"}}""",
+                """{"id":"js-3","error":{"code":-32600,"message":"Invalid message: members of several kinds"}}""",
+                """{"id":"js-4","error":{"code":-32602,"message":"Invalid params: params must be an object"}}""",
+                """{"id":"js-5","error":{"code":-32602,"message":"Invalid params: params must be an object"}}""",
+                """{"id":"js-6","error":{"code":-32600,"message":"Invalid message: method is not a valid name"}}""",
+            ),
+            sent,
+        )
+    }
+
+    @Test
+    fun dropsMalformedMessages() {
+        val sent = connect()
+        receive("{not json")
+        receive("""{"id":"js-2","method":"device.getInfo","id":"js-3"}""")
+        receive("[]")
+        receive("""{"method":"device.getInfo"}""")
+        receive("""{"id":1,"method":"device.getInfo"}""")
+        receive("""{"id":"js 2","method":"device.getInfo"}""")
+        receive("""{"foo":1}""")
+        receive(null)
+        assertEquals(emptyList<String>(), sent)
+        assertEquals(
+            listOf(
+                Diagnostic.Kind.PARSE_ERROR,
+                Diagnostic.Kind.DUPLICATE_MEMBER,
+                Diagnostic.Kind.NOT_AN_OBJECT,
+                Diagnostic.Kind.MISSING_ID,
+                Diagnostic.Kind.MISSING_ID,
+                Diagnostic.Kind.MISSING_ID,
+                Diagnostic.Kind.INVALID_MESSAGE,
+                Diagnostic.Kind.INVALID_MESSAGE,
+            ),
+            kinds(),
+        )
+    }
+
+    @Test
+    fun ignoresUnknownMembers() {
+        core.register("device.getInfo") { JsonString("ok") }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"device.getInfo","extra":{"a":1}}""")
+        assertEquals(listOf("""{"id":"js-2","result":"ok"}"""), sent)
+    }
+
+    @Test
+    fun handlesEvents() {
+        val early = Page()
+        receive("""{"event":"page.changed"}""", early)
+        assertEquals(listOf(Diagnostic.Kind.RECEIVED_BEFORE_HANDSHAKE), kinds())
+        assertEquals(listOf(READY), early.sent)
+        diagnostics.clear()
+        val sent = connect()
+        receive("""{"event":"page.changed","data":null}""")
+        receive("""{"event":"slimbridge.ready"}""")
+        assertEquals(emptyList<Diagnostic.Kind>(), kinds())
+        receive("""{"event":"page.changed","id":"x"}""")
+        receive("""{"event":"Page"}""")
+        receive("""{"event":"page.changed","result":1}""")
+        assertEquals(List(3) { Diagnostic.Kind.INVALID_MESSAGE }, kinds())
+        assertEquals(emptyList<String>(), sent)
+    }
+
+    @Test
+    fun dropsResponses() {
+        val sent = connect()
+        receive("""{"id":"native-1","result":1}""")
+        receive("""{"id":"native-1","error":{"code":-32601,"message":"x"}}""")
+        receive("""{"id":"native-1","result":1,"error":{"code":1,"message":"x"}}""")
+        receive("""{"id":null,"error":{"code":1,"message":"x"}}""")
+        receive("""{"id":"native-1","error":{"code":1.5,"message":"x"}}""")
+        assertEquals(emptyList<String>(), sent)
+        assertEquals(
+            listOf(
+                Diagnostic.Kind.UNKNOWN_RESPONSE,
+                Diagnostic.Kind.UNKNOWN_RESPONSE,
+                Diagnostic.Kind.INVALID_MESSAGE,
+                Diagnostic.Kind.INVALID_MESSAGE,
+                Diagnostic.Kind.INVALID_MESSAGE,
+            ),
+            kinds(),
+        )
+    }
+
+    @Test
+    fun refusesSubframes() {
+        core.register("math.add") { JsonNull }
+        val frame = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", frame, isMainFrame = false)
+        receive("""{"id":"js-2","method":"math.add"}""", frame, isMainFrame = false)
+        receive("""{"event":"page.changed"}""", frame, isMainFrame = false)
+        val refused = """{"id":"js-%s","error":{"code":-32000,"message":"Origin not allowed: only the main frame may use the bridge"}}"""
+        // No ready event: subframes have no handshake.
+        assertEquals(listOf(refused.format(1), refused.format(2)), frame.sent)
+        assertEquals(List(3) { Diagnostic.Kind.NOT_MAIN_FRAME }, kinds())
+        // A subframe does not affect the main frame's handshake.
+        connect()
+    }
+
+    @Test
+    fun dropsOversizedMessagesBeforeParsing() {
+        val sent = connect()
+        val padding = "x".repeat(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE)
+        receive("""{"id":"js-2","method":"device.getInfo","params":{"p":"$padding"}}""")
+        assertEquals(emptyList<String>(), sent)
+        assertEquals(listOf(Diagnostic.Kind.MESSAGE_TOO_LARGE), kinds())
+    }
+
+    @Test
+    fun acceptsMessagesAtTheLimit() {
+        core.register("app.echo") { JsonString("ok") }
+        val sent = connect()
+        val prefix = """{"id":"js-2","method":"app.echo","params":{"p":""""
+        val suffix = "\"}}"
+        // Multibyte characters count in UTF-8 bytes: "é" is 2.
+        val remaining = ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE - prefix.length - suffix.length
+        val text = prefix + "é".repeat(remaining / 2) + "a".repeat(remaining % 2) + suffix
+        assertEquals(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE.toLong(), ProtocolRules.utf8Size(text))
+        receive(text)
+        assertEquals(listOf("""{"id":"js-2","result":"ok"}"""), sent)
+    }
+
+    @Test
+    fun dropsMessagesNestedTooDeep() {
+        val sent = connect()
+        receive("""{"id":"js-2","method":"app.echo","params":{"p":${"[".repeat(511)}${"]".repeat(511)}}}""")
+        assertEquals(emptyList<String>(), sent) // 513 levels: dropped, not answered
+        receive("""{"id":"js-3","method":"app.echo","params":{"p":${"[".repeat(510)}${"]".repeat(510)}}}""")
+        assertEquals(listOf("""{"id":"js-3","error":{"code":-32601,"message":"Method not found: app.echo"}}"""), sent)
+        assertEquals(listOf(Diagnostic.Kind.TOO_DEEP), kinds().filter { it == Diagnostic.Kind.TOO_DEEP })
+    }
+
+    @Test
+    fun replacesOversizedResults() {
+        core.register("app.big") { JsonString("x".repeat(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE)) }
+        core.register("app.bigError") { throw BridgeError(1, "big", JsonString("x".repeat(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE))) }
+        core.register("app.deep") {
+            var value: JsonValue = JsonArray()
+            repeat(512) { value = JsonArray(value) }
+            value
+        }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"app.big"}""")
+        receive("""{"id":"js-3","method":"app.bigError"}""")
+        receive("""{"id":"js-4","method":"app.deep"}""")
+        assertEquals(
+            listOf(
+                """{"id":"js-2","error":{"code":-32003,"message":"Message too large: the result exceeds 1048576 bytes"}}""",
+                """{"id":"js-3","error":{"code":-32003,"message":"Message too large: the error exceeds 1048576 bytes"}}""",
+                """{"id":"js-4","error":{"code":-32003,"message":"Message too large: the result nests deeper than 512 levels"}}""",
+            ),
+            sent,
+        )
+        assertEquals(List(3) { Diagnostic.Kind.RESPONSE_TOO_LARGE }, kinds())
+    }
+
+    @Test
+    fun acceptsResultsAtTheDepthLimit() {
+        core.register("app.deep") {
+            var value: JsonValue = JsonArray()
+            repeat(510) { value = JsonArray(value) }
+            value // 511 levels, inside the response object: 512
+        }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"app.deep"}""")
+        assertEquals("""{"id":"js-2","result":${"[".repeat(511)}${"]".repeat(511)}}""", sent.single())
+    }
+
+    @Test
+    fun keepsPayloadsUnchanged() {
+        core.register("app.echo") { params -> params["text"]!! }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"app.echo","params":{"text":"quote \" backslash \\ newline \n emoji 😀 lone \udc00 日本語"}}""")
+        assertEquals("""{"id":"js-2","result":"quote \" backslash \\ newline \n emoji 😀 lone \udc00 日本語"}""", sent.single())
+    }
+
+    @Test
+    fun stopsAnsweringAfterDetach() {
+        val waiting = mutableListOf<Continuation<JsonValue>>()
+        core.register("app.wait") { suspendCoroutine { waiting.add(it) } }
+        val sent = connect()
+        receive("""{"id":"js-2","method":"app.wait"}""")
+        core.detach()
+        waiting[0].resume(JsonNull)
+        runMain()
+        receive("""{"id":"js-3","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        assertEquals(emptyList<String>(), sent)
+    }
+
+    @Test
+    fun reportsDeliveryErrors() {
+        val failing = BridgeCore.Reply { throw IllegalStateException("frame gone") }
+        core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, null, Any(), failing)
+        assertEquals(List(2) { Diagnostic.Kind.DELIVERY_ERROR }, kinds())
+    }
+
+    @Test
+    fun checksRegistrations() {
+        core.register("math.add") { JsonNull }
+        val reasons = listOf("math", "Math.add", "slimbridge.hello", "math.add").map { name ->
+            assertThrows(BridgeRegistrationException::class.java) { core.register(name) { JsonNull } }.reason
+        }
+        assertEquals(
+            listOf(
+                BridgeRegistrationException.Reason.INVALID_NAME,
+                BridgeRegistrationException.Reason.INVALID_NAME,
+                BridgeRegistrationException.Reason.RESERVED_NAME,
+                BridgeRegistrationException.Reason.ALREADY_REGISTERED,
+            ),
+            reasons,
+        )
+    }
+
+    @Test
+    fun refusesASizeLimitBelowOneMebibyte() {
+        assertThrows(IllegalArgumentException::class.java) { BridgeCore(1_048_575, null) { it.run() } }
+        BridgeCore(2_000_000, null) { it.run() }
+    }
+
+    private companion object {
+        const val READY = """{"event":"slimbridge.ready"}"""
+    }
+}
