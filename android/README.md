@@ -4,10 +4,219 @@ The Android adapter, built on the platform WebView through
 [`androidx.webkit`](https://developer.android.com/jetpack/androidx/releases/webkit)
 (Kotlin, Gradle build).
 
-The adapter itself lands in
-[#35](https://github.com/ProjectFlora/SlimBridge/issues/35). The minimums and
-the project layout below were decided in
-[#34](https://github.com/ProjectFlora/SlimBridge/issues/34).
+The minimums and the project layout below were decided in
+[#34](https://github.com/ProjectFlora/SlimBridge/issues/34); the adapter's
+core was added in [#35](https://github.com/ProjectFlora/SlimBridge/issues/35).
+
+## Status
+
+The page calls methods that the app registers in Kotlin, following
+[the protocol spec](../spec/protocol.md). Not yet available:
+
+- Events and calls from the app to the page (`emit` and `call` in Kotlin,
+  [#36](https://github.com/ProjectFlora/SlimBridge/issues/36))
+- The per-module origin allowlist
+  ([#37](https://github.com/ProjectFlora/SlimBridge/issues/37)). Until then,
+  the origin rules given to `attach` decide which pages may use the bridge
+  (see [Origins and frames](#origins-and-frames))
+- The conformance suite on Android
+  ([#38](https://github.com/ProjectFlora/SlimBridge/issues/38)) and a
+  published package ([#39](https://github.com/ProjectFlora/SlimBridge/issues/39))
+- A native-side listener API for events the page sends. Events that the page
+  sends to the native side are dropped, as events with no listener
+
+## Protocol versions
+
+This package supports SlimBridge protocol version **1**
+(`Bridge.protocolVersions` is `[1]`). See
+[Protocol versions and package versions](../spec/protocol.md#132-protocol-versions-and-package-versions).
+
+## Usage
+
+```kotlin
+import net.projectflora.slimbridge.Bridge
+import net.projectflora.slimbridge.BridgeError
+import net.projectflora.slimbridge.ErrorCode
+import net.projectflora.slimbridge.JsonNumber
+import net.projectflora.slimbridge.JsonObject
+import net.projectflora.slimbridge.JsonString
+
+class BrowserActivity : AppCompatActivity() {
+    // Keep the bridge next to the web view, for as long as the web view uses it.
+    private val bridge = Bridge(Bridge.Options(onDiagnostic = { Log.w("SlimBridge", it.toString()) }))
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val webView = WebView(this)
+        webView.settings.javaScriptEnabled = true
+        setContentView(webView)
+
+        if (!Bridge.isSupported()) {
+            // The installed WebView is too old: show a fallback instead.
+            return
+        }
+        bridge.register("math.add") { params ->
+            val a = (params["a"] as? JsonNumber)?.toIntOrNull()
+            val b = (params["b"] as? JsonNumber)?.toIntOrNull()
+            if (a == null || b == null) throw BridgeError(ErrorCode.INVALID_PARAMS, "Invalid params: a and b must be integers")
+            JsonNumber.of(a + b)
+        }
+        bridge.register("device.getInfo") { JsonObject("model" to JsonString(Build.MODEL)) }
+        bridge.attach(webView, setOf("https://app.example"))   // before loading the page
+        webView.loadUrl("https://app.example/")
+    }
+
+    override fun onDestroy() {
+        bridge.detach()
+        super.onDestroy()
+    }
+}
+```
+
+In the page:
+
+```js
+const sum = await SlimBridge.bridge.call('math.add', { a: 1, b: 2 }); // 3
+```
+
+The bridge injects the [JS shim](#js-shim), so the page needs no npm package.
+
+### API
+
+Every method must be called on the main thread; the others throw
+`IllegalStateException`.
+
+- `Bridge(options)`. One bridge serves one web view, and is attached once.
+  - `maxMessageSize`: the size limit in UTF-8 bytes, at least 1 MiB (the
+    default, `Bridge.DEFAULT_MAX_MESSAGE_SIZE`). Use the same limit on the
+    page's bridge.
+  - `injectsShim`: `true` (the default) injects the JS shim into every page
+    the origin rules match. Set it to `false` for pages that bundle the
+    `slimbridge` npm package.
+  - `onDiagnostic`: receives protocol problems (`Diagnostic`, with a `kind`,
+    a `message`, and the underlying `cause`), on the main thread. Nothing
+    reported there reaches the page.
+- `register(method) { params -> result }`: registers the handler for a
+  method name (`module.member`, lowerCamelCase segments, at most 128
+  characters). It throws `BridgeRegistrationException` (with a `reason` of
+  `INVALID_NAME`, `RESERVED_NAME`, or `ALREADY_REGISTERED`) for an invalid
+  name, a name in the reserved `slimbridge` module, or a name that already
+  has a handler.
+  - The handler is a `suspend (JsonObject) -> JsonValue`. It receives
+    `params`, an empty `JsonObject` when the page sent none, and returns the
+    result; return `JsonNull` for a method that returns nothing.
+  - It starts on the main thread. Move blocking work off it, for example
+    with `withContext(Dispatchers.IO)` if the app uses kotlinx.coroutines
+    (the library itself depends only on the Kotlin standard library, so it
+    starts handlers with `startCoroutine`, not in a `CoroutineScope`). The
+    response is sent from the main thread when the handler returns, wherever
+    it resumed.
+- `unregister(method)`: removes a handler. Later requests get -32601.
+- `attach(webView, allowedOriginRules)`: adds the `slimbridge` web message
+  listener (`window.slimbridge` in the page) and the shim, as a
+  document-start script, for the pages whose origin matches the rules (see
+  [Origins and frames](#origins-and-frames)). Pages that start loading after
+  the call get the shim; reload a page that is already loaded. It throws
+  `WebViewNotSupportedException` (with `missingFeatures`) when the installed
+  WebView lacks a [required feature](#required-webview-features),
+  `IllegalArgumentException` for an empty or invalid set of rules or when
+  the web view already has a `slimbridge` listener (another bridge), and
+  `IllegalStateException` when the bridge was attached before. Nothing is
+  attached when it throws.
+- `detach()`: removes the bridge's listener and its shim script from the web
+  view, so pages can no longer reach the native side. A page that is already
+  loaded keeps its shim, which no longer gets answers. A request whose
+  handler is still running gets no reply. A detached bridge cannot be
+  attached again; calling `detach()` twice is a no-op. Detach before
+  destroying the web view, or before attaching another bridge to it.
+- `Bridge.isSupported()`: whether the installed WebView has every required
+  feature. Check it before attaching to choose a fallback.
+- `Bridge.protocolVersions`: the protocol versions the package supports.
+
+`JsonValue` is the JSON type of `params`, results, and `BridgeError.data`:
+`JsonNull`, `JsonBool`, `JsonNumber`, `JsonString`, `JsonArray` (a `List`),
+and `JsonObject` (a `Map`, in insertion order). Numbers keep their JSON text
+(`JsonNumber.text`), so no precision is lost; read them with `toIntOrNull()`,
+`toLongOrNull()`, `toDouble()`, or `toBigDecimal()`, and make them with
+`JsonNumber.of(...)`. `JsonValue.parse(text)` and `toJsonText()` read and
+write JSON text with the bridge's own rules. To use typed classes, convert
+between `JsonValue` and your types in the handler, or go through the JSON
+text with the serialization library of your choice.
+
+### Origins and frames
+
+The bridge serves a page only when all of the following hold:
+
+- Its origin matches one of the `allowedOriginRules` given to `attach`.
+  The rules use the syntax of `WebViewCompat.addWebMessageListener`: a
+  scheme and a host, with an optional port (`https://app.example`,
+  `https://app.example:8443`), where a host may start with `*.` to match its
+  subdomains. Pages from other origins get neither the shim nor
+  `window.slimbridge`, so nothing they do reaches the native side. Avoid
+  `"*"`, which opens the bridge to any content the web view loads: native
+  functionality is then reachable from every page, including pages the user
+  navigates to.
+- The request comes from the **main frame**. The shim is injected into every
+  frame whose origin matches the rules (the platform API has no
+  main-frame-only option), but every request from a subframe, the handshake
+  included, is answered with -32000
+  (`Origin not allowed: only the main frame may use the bridge`) and reported
+  to `onDiagnostic` (`NOT_MAIN_FRAME`). The handler never runs, and the
+  subframe's bridge becomes `unavailable`.
+
+The per-module origin allowlist
+([#37](https://github.com/ProjectFlora/SlimBridge/issues/37)) will add a
+check per module on top of these rules.
+
+### Errors
+
+When the page calls the app, the page receives:
+
+| What happens | The page receives |
+|---|---|
+| The handler throws a `BridgeError` | That error object (`code`, `message`, `data`) as is |
+| The handler throws any other exception | -32603 `Internal error`, without details; the exception goes to `onDiagnostic` (`HANDLER_ERROR`) |
+| The response is larger than the size limit, or nested deeper than 512 levels | -32003 `Message too large` |
+| No handler for the method, or a `slimbridge.*` method | -32601 `Method not found` |
+| `params` is present but not an object | -32602 `Invalid params` |
+| The `method` is not a valid name, or the request has members of several kinds | -32600 `Invalid message` |
+| A request before the page's handshake completes | -32004 `Not connected` |
+| A request from a frame other than the main frame | -32000 `Origin not allowed: only the main frame may use the bridge` |
+
+A handler that rejects its parameters throws
+`BridgeError(ErrorCode.INVALID_PARAMS, ...)` itself. `BridgeError.message`
+and `data` reach the web content, so they must not contain secrets. Use
+codes outside -32768..-32000 for application errors (positive codes are
+recommended); `ErrorCode` lists the reserved ones.
+
+### How it works
+
+- JS → native: the shim's bridge posts each message with
+  `window.slimbridge.postMessage(text)`, which reaches the bridge's
+  `WebMessageListener` on the main thread with the sender's origin, whether
+  it is the main frame, and the frame's `JavaScriptReplyProxy`.
+- Native → JS: the response to a request goes back over the reply proxy of
+  the frame that sent it (`replyProxy.postMessage(text)`), which the page
+  receives as a `message` event of `window.slimbridge`. The message is
+  passed as data, never as script source.
+- Pages: each JavaScript context has its own reply proxy, and a navigation
+  or a reload makes a new one. The bridge keeps the handshake state (the
+  version fixed by the first hello result, spec §13.4) per main-frame proxy,
+  so a new page starts a new handshake.
+- `slimbridge.ready` (spec §13.4): the native side can reach a page only
+  through a reply proxy, which it gets with the page's first message. It
+  sends `slimbridge.ready` once per page, right after answering that first
+  message. A page whose first message was its hello is already connected
+  and ignores it.
+- Messages are parsed by a strict JSON parser that detects duplicate member
+  names at any depth (spec §2), comparing names by their exact UTF-16 code
+  units (lone surrogates included) as JavaScript does, and limits nesting to
+  512 levels (the minimum the protocol requires, spec §10). A message larger
+  than `maxMessageSize` is dropped before it is parsed.
+- Integer fields (hello `versions`) are read by value, as `Number.isInteger`
+  does: `1.0` and `1e0` are the integer 1.
+- The protocol logic (`BridgeCore`) has no Android types, so the JVM unit
+  tests cover it without a device.
 
 ## Minimums
 
@@ -91,8 +300,8 @@ The adapter fails closed:
   shim with `evaluateJavascript`. They do not tell the native side which origin
   sent a message, so the origin allowlist could not be enforced
 
-The exact names of the exception and the check are part of the adapter's API
-(#35).
+The exception is `WebViewNotSupportedException`, and the check is
+`Bridge.isSupported()` (see [API](#api)).
 
 ## Project layout
 
@@ -117,10 +326,11 @@ android/
 - `android/` is a Gradle build root of its own, so the Android build stays out
   of the other platforms' way (the repository root already holds the SwiftPM
   manifest). Build from `android/`: `./gradlew build`
-- One library module, `slimbridge`. The Gradle files and the Kotlin code are
-  added with the adapter (#35); this directory has only the shim until then
-- The Maven coordinates and the Kotlin package are decided with the adapter
-  and its publishing
+- One library module, `slimbridge`
+- The Kotlin package and the Android namespace are `net.projectflora.slimbridge`
+  (#35), following the convention of other Project Flora libraries
+  (`net.project-flora` has a `-`, which a package name cannot contain). The
+  Maven coordinates are decided with publishing
   ([#39](https://github.com/ProjectFlora/SlimBridge/issues/39))
 
 ### Toolchain
@@ -131,7 +341,8 @@ android/
 | Kotlin | AGP 9's built-in Kotlin support, so the compiler is the Kotlin Gradle Plugin version AGP depends on |
 | Kotlin language and API version | 2.2 |
 | JDK | 17 (Gradle toolchain) |
-| `compileSdk` | The highest stable API level that the AGP release supports |
+| `compileSdk` | The highest stable API level that the AGP release supports (37 for AGP 9.5) |
+| Gradle | 9.9.4 (the wrapper in `android/`) |
 
 - AGP 9 builds Kotlin itself, so the module does not apply the separate
   `org.jetbrains.kotlin.android` plugin
@@ -139,6 +350,22 @@ android/
   Plugin that AGP 9 supports, so that apps on Kotlin 2.2 or later can use the
   library
 - `libs.versions.toml` holds every version, so that updates touch one file
+
+## Development
+
+```sh
+cd android
+./gradlew build                      # compile, lint, JVM unit tests, AAR
+./gradlew connectedDebugAndroidTest  # instrumented WebView test (emulator or device)
+```
+
+The instrumented test (`src/androidTest/`) loads pages from the test APK's
+assets through `WebViewAssetLoader`, at `https://appassets.androidplatform.net`,
+so it needs no network. It needs a device whose Android System WebView can
+run the shim; the factory WebView of the API 29 image cannot yet (see
+[#121](https://github.com/ProjectFlora/SlimBridge/issues/121)). The
+`ci-android` workflow runs `./gradlew build` and the instrumented test on an
+API 35 emulator.
 
 ## JS shim
 
