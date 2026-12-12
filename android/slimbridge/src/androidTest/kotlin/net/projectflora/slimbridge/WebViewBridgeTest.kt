@@ -1,0 +1,176 @@
+package net.projectflora.slimbridge
+
+import android.annotation.SuppressLint
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/**
+ * The bridge in a real WebView: the injected shim connects, and the page's
+ * calls reach the handlers. Pages are served from the test APK's assets
+ * through `WebViewAssetLoader`, so the test needs no network.
+ */
+@RunWith(AndroidJUnit4::class)
+class WebViewBridgeTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val results = LinkedBlockingQueue<String>()
+    private val diagnostics = LinkedBlockingQueue<Diagnostic>()
+    private lateinit var webView: WebView
+    private lateinit var bridge: Bridge
+
+    @Before
+    fun setUp() {
+        assumeTrue("The installed WebView lacks a required feature", Bridge.isSupported())
+    }
+
+    @After
+    fun tearDown() {
+        if (!::webView.isInitialized) return
+        instrumentation.runOnMainSync {
+            bridge.detach()
+            webView.destroy()
+        }
+    }
+
+    /** Creates the web view and the bridge, attaches it, and loads [path] from [domain]. */
+    @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
+    private fun load(path: String, domain: String = ALLOWED_DOMAIN) {
+        instrumentation.runOnMainSync {
+            webView = WebView(context)
+            webView.settings.javaScriptEnabled = true
+            val loader = WebViewAssetLoader.Builder()
+                .setDomain(domain)
+                .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+                .build()
+            webView.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                    loader.shouldInterceptRequest(request.url)
+            }
+            WebViewCompat.addWebMessageListener(webView, "testResults", setOf("*")) { _, message, _, _, _ ->
+                results.add(message.data ?: "")
+            }
+            bridge = Bridge(Bridge.Options(onDiagnostic = { diagnostics.add(it) }))
+            bridge.register("math.add") { params ->
+                val a = (params["a"] as JsonNumber).toIntOrNull()!!
+                val b = (params["b"] as JsonNumber).toIntOrNull()!!
+                JsonNumber.of(a + b)
+            }
+            bridge.register("app.echo") { params -> params["text"] ?: JsonNull }
+            bridge.register("app.fail") {
+                throw BridgeError(1001, "Camera permission denied", JsonObject("permission" to JsonString("camera")))
+            }
+            bridge.register("app.crash") { throw IllegalStateException("secret detail") }
+            bridge.attach(webView, setOf("https://$ALLOWED_DOMAIN"))
+            webView.loadUrl("https://$domain/assets/web/$path")
+        }
+    }
+
+    private fun nextResult(): JsonObject {
+        val text = results.poll(30, TimeUnit.SECONDS)
+        assertNotNull("The page did not report", text)
+        return JsonValue.parse(text!!) as JsonObject
+    }
+
+    @Test
+    fun pageCallsReachTheHandlers() {
+        load("index.html")
+        val report = nextResult()
+        assertEquals(JsonBool.TRUE, report["connected"])
+        assertEquals(JsonObject("result" to JsonNumber("3")), report["add"])
+        assertEquals(
+            JsonObject("result" to JsonString("quote \" backslash \\ newline \n 日本語 😀")),
+            report["echo"],
+        )
+        assertEquals(
+            JsonObject(
+                "code" to JsonNumber("1001"),
+                "message" to JsonString("Camera permission denied"),
+                "data" to JsonObject("permission" to JsonString("camera")),
+            ),
+            report["fail"],
+        )
+        val crash = report["crash"] as JsonObject
+        assertEquals(JsonNumber.of(ErrorCode.INTERNAL_ERROR), crash["code"])
+        assertEquals(JsonString("Internal error"), crash["message"])
+        val missing = report["missing"] as JsonObject
+        assertEquals(JsonNumber.of(ErrorCode.METHOD_NOT_FOUND), missing["code"])
+        assertEquals(JsonString("Method not found: app.missing"), missing["message"])
+        assertTrue(diagnostics.any { it.kind == Diagnostic.Kind.HANDLER_ERROR })
+    }
+
+    @Test
+    fun pagesFromOtherOriginsGetNoShimAndNoChannel() {
+        load("index.html", domain = "other.example")
+        val report = nextResult()
+        assertEquals(JsonBool.FALSE, report["shim"])
+        assertEquals(JsonString("undefined"), report["channel"])
+    }
+
+    @Test
+    fun subframesAreRefused() {
+        load("frame-host.html")
+        val report = nextResult()
+        assertEquals(JsonBool.TRUE, report["frame"])
+        assertEquals(JsonBool.TRUE, report["shim"])
+        assertEquals(JsonBool.FALSE, report["connected"])
+        assertEquals(JsonString("unavailable"), report["state"])
+        assertTrue(diagnostics.any { it.kind == Diagnostic.Kind.NOT_MAIN_FRAME })
+    }
+
+    @Test
+    fun aBridgeIsAttachedOnce() {
+        instrumentation.runOnMainSync {
+            webView = WebView(context)
+            bridge = Bridge()
+            assertThrows(IllegalArgumentException::class.java) { bridge.attach(webView, emptySet()) }
+            bridge.attach(webView, setOf("https://$ALLOWED_DOMAIN"))
+            assertThrows(IllegalStateException::class.java) { bridge.attach(webView, setOf("https://$ALLOWED_DOMAIN")) }
+            // A second bridge cannot take the same channel name.
+            val second = Bridge()
+            assertThrows(IllegalArgumentException::class.java) { second.attach(webView, setOf("https://$ALLOWED_DOMAIN")) }
+            bridge.detach()
+            assertThrows(IllegalStateException::class.java) { bridge.attach(webView, setOf("https://$ALLOWED_DOMAIN")) }
+            // Once detached, the channel name is free again.
+            val third = Bridge()
+            third.attach(webView, setOf("https://$ALLOWED_DOMAIN"))
+            third.detach()
+        }
+    }
+
+    @Test
+    fun methodsRequireTheMainThread() {
+        val bridge = instrumentation.runOnMainSyncReturning { Bridge() }
+        assertThrows(IllegalStateException::class.java) { bridge.register("math.add") { JsonNull } }
+        assertFalse(Thread.currentThread() == context.mainLooper.thread)
+    }
+
+    private fun <T> android.app.Instrumentation.runOnMainSyncReturning(block: () -> T): T {
+        var value: T? = null
+        runOnMainSync { value = block() }
+        @Suppress("UNCHECKED_CAST")
+        return value as T
+    }
+
+    private companion object {
+        /** The default domain of `WebViewAssetLoader`. */
+        const val ALLOWED_DOMAIN = "appassets.androidplatform.net"
+    }
+}
