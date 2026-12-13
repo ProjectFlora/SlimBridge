@@ -132,10 +132,12 @@ jobs:
   # with the Android adapter as the native side
   # (android/slimbridge/src/androidTest ConformanceTests). The emulator has its
   # own file system and the app is uninstalled after a test run, so the script
-  # installs the test APK, runs the instrumentation, and pulls the report while
-  # the app is still installed. The report decides pass/fail (the steps below
-  # validate it and fail on any failed case), not the instrumentation's exit
-  # code. Each run uploads its report, also when a case fails.
+  # (scripts/run-android-conformance.sh, one file because the action runs a
+  # multi-line script one line per shell) installs the test APK, runs the
+  # instrumentation, and pulls the report while the app is still installed. The
+  # report decides pass/fail (the steps below validate it and fail on any
+  # failed case), not the instrumentation's exit code. Each run uploads its
+  # report, also when a case fails.
   android:
     name: android
     runs-on: ubuntu-latest
@@ -174,22 +176,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           working-directory: android
-          script: |
-            adb uninstall "$TEST_PACKAGE" >/dev/null 2>&1 || true
-            adb install -r -t slimbridge/build/outputs/apk/androidTest/debug/slimbridge-debug-androidTest.apk
-            instrument_output=$(adb shell am instrument -w -e class net.projectflora.slimbridge.ConformanceTests "$TEST_PACKAGE/androidx.test.runner.AndroidJUnitRunner" 2>&1)
-            echo "$instrument_output"
-            adb exec-out run-as "$TEST_PACKAGE" cat files/conformance-report.json > "$REPORT" || true
-            adb uninstall "$TEST_PACKAGE" >/dev/null 2>&1 || true
-            # am instrument exits 0 even when a test fails, so the run's output
-            # is the gate: it reports "OK (1 test)" only when the test passed.
-            # A failed case, a missing case (the test's one-result-per-case
-            # check), or a crash all leave it out and fail the job here. The
-            # report pulled above is validated and uploaded by the steps below.
-            echo "$instrument_output" | grep -q "OK (" || {
-              echo "::error::The conformance instrumentation did not report success (see the output above)"
-              exit 1
-            }
+          script: bash ../scripts/run-android-conformance.sh
 
       - name: Set up Python
         if: always()
