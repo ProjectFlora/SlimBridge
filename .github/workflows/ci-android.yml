@@ -34,7 +34,7 @@ jobs:
 
   # The instrumented WebView test (android/slimbridge/src/androidTest/) on an
   # emulator. The image is a recent API level, not the minimum (API 29): the
-  # factory WebView of old images cannot run the shim yet (#121).
+  # factory WebView of old images fails the adapter's feature check (#121).
   android-instrumented:
     name: android-instrumented
     runs-on: ubuntu-latest
