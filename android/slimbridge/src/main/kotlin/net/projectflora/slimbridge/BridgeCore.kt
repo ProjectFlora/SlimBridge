@@ -92,8 +92,8 @@ internal class BridgeCore(
     /**
      * One call's record, both while it waits in the queue and while it is
      * outstanding: its request text and what settles it. A call settles once,
-     * with its result, the page's error, its timeout (-32001), a cancellation
-     * (-32002), or Not connected (-32004) when the page goes away.
+     * with its result, the page's error, its timeout (-32001), or Not connected
+     * (-32004) when the page goes away or the bridge detaches.
      */
     private class PendingCall(
         val id: String,
