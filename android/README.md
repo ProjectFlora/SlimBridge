@@ -442,6 +442,7 @@ android/
 | JDK | 17 (Gradle toolchain) |
 | `compileSdk` | The highest stable API level that the AGP release supports (37 for AGP 9.5) |
 | Gradle | 9.9.4 (the wrapper in `android/`) |
+| Javadoc jar | AGP's built-in Dokka, via `withJavadocJar()` ([Publishing](#publishing)) |
 
 - AGP 9 builds Kotlin itself, so the module does not apply the separate
   `org.jetbrains.kotlin.android` plugin
