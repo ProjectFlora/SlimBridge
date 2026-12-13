@@ -16,7 +16,10 @@ events and calls to the page (`Bridge.emit` and `Bridge.call`), following
 runs against this adapter in a real WebView on an emulator
 ([Conformance](#conformance)). Not yet available:
 
-- A published package ([#39](https://github.com/ProjectFlora/SlimBridge/issues/39))
+- A version on Maven Central: publishing is set up
+  ([Publishing](#publishing),
+  [#39](https://github.com/ProjectFlora/SlimBridge/issues/39)), but no
+  release has shipped the package yet
 - A native-side listener API for events the page sends. Events that the page
   sends to the native side are dropped, as events with no listener
 
@@ -425,8 +428,9 @@ android/
 - The Kotlin package and the Android namespace are `net.projectflora.slimbridge`
   (#35), following the convention of other Project Flora libraries
   (`net.project-flora` has a `-`, which a package name cannot contain). The
-  Maven coordinates are decided with publishing
-  ([#39](https://github.com/ProjectFlora/SlimBridge/issues/39))
+  Maven coordinates are `net.projectflora:slimbridge`, decided with publishing
+  ([#39](https://github.com/ProjectFlora/SlimBridge/issues/39), see
+  [Publishing](#publishing))
 
 ### Toolchain
 
@@ -500,6 +504,68 @@ writes its report to `files/conformance-report.json` on the device; because the
 emulator has its own file system and the app is uninstalled after a run, CI
 pulls the report while the app is still installed, validates it, uploads it as
 `conformance-report-android.json`, and fails on any failed case.
+
+## Publishing
+
+The library publishes to Maven Central as `net.projectflora:slimbridge`
+([#39](https://github.com/ProjectFlora/SlimBridge/issues/39)). The group
+follows the Kotlin package and Android namespace `net.projectflora.slimbridge`
+(see [Project layout](#project-layout)); the artifact name matches the other
+packages (`slimbridge` on npm, `SlimBridge` in SwiftPM). No version is on Maven
+Central yet: the package joins at the version of the release that first ships
+it (milestone M4, 0.4.0), per
+[Versioning and releases](../CONTRIBUTING.md#versioning-and-releases). For
+this package:
+
+1. The release's version bump sets `slimbridge.version` in
+   [`gradle.properties`](gradle.properties), together with the other
+   packages' versions.
+2. The merge commit gets the tag `maven-v{version}`, for example
+   `maven-v0.4.0`, next to the tags of the other packages. The `maven-` prefix
+   separates this package's tags from theirs.
+3. The
+   [`release-android.yml`](../.github/workflows/release-android.yml) workflow
+   verifies that the tag matches the recorded version, builds and tests the
+   library, signs the release variant — the AAR, its POM, the Gradle module
+   metadata, the sources jar, and a javadoc jar generated from the KDoc — and
+   uploads them to Maven Central through the
+   [Central Portal Publisher API](https://central.sonatype.org/publish/publish-portal-api/),
+   then creates the GitHub Release `slimbridge {version} (Android)`.
+4. The [`ci-android.yml`](../.github/workflows/ci-android.yml) workflow
+   dry-runs the publish on every change: it stages the artifacts with a
+   throwaway signing key and verifies every file the release would upload. No
+   credentials are involved.
+
+### Before the first publish
+
+The first `maven-v*` tag needs, once:
+
+- A [Central Portal](https://central.sonatype.com) account with the
+  `net.projectflora` namespace verified; the `projectflora.net` domain can
+  host the verification page
+- These repository secrets:
+  - `SLIMBRIDGE_SIGNING_KEY`: the ASCII-armored PGP private key the artifacts
+    are signed with (Maven Central requires every artifact to be signed)
+  - `SLIMBRIDGE_SIGNING_KEY_ID` (optional): the key's id
+  - `SLIMBRIDGE_SIGNING_PASSWORD`: the key's passphrase, empty if it has none
+  - `CENTRAL_PORTAL_TOKEN_USER` and `CENTRAL_PORTAL_TOKEN_PASSWORD`: a
+    [user token](https://central.sonatype.org/publish/generate-portal-token/)
+    from the Portal account
+
+### Staging the artifacts locally
+
+The signing environment variables configure the build's signing
+([`slimbridge/build.gradle.kts`](slimbridge/build.gradle.kts)):
+
+```sh
+cd android
+SLIMBRIDGE_SIGNING_KEY="$(cat signing-key.asc)" \
+  ./gradlew :slimbridge:publishAllPublicationsToStagingRepository
+```
+
+The artifacts land in `slimbridge/build/staging-repo/`, in the Maven repository
+layout the Central Portal upload expects. Without the signing variables the
+build still produces them, unsigned.
 
 ## JS shim
 

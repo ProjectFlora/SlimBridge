@@ -71,9 +71,9 @@ number above both.
   | --- | --- | --- |
   | `SlimBridge` (Swift) | `v{version}` | [apple/README.md](apple/README.md#releasing) |
   | `slimbridge` (npm) | `js-v{version}` | [js/README.md](js/README.md#publishing) |
+  | `slimbridge` (Maven) | `maven-v{version}` | [android/README.md](android/README.md#publishing) |
 
-  Later packages add their own prefix on that same commit (Maven,
-  [#39](https://github.com/ProjectFlora/SlimBridge/issues/39); NuGet,
+  Later packages add their own prefix on that same commit (NuGet,
   [#46](https://github.com/ProjectFlora/SlimBridge/issues/46)), and a row
   here.
 - **Milestones carry the version they release**, for example
@@ -82,9 +82,10 @@ number above both.
 To release a version:
 
 1. Merge one pull request that bumps the version in every package source
-   that records it (today only the JS package: see
-   [js/README.md](js/README.md#publishing); the Swift package has no version
-   in its sources).
+   that records it (today the JS and Android packages: see
+   [js/README.md](js/README.md#publishing) and
+   [android/README.md](android/README.md#publishing); the Swift package has no
+   version in its sources).
 2. Tag that merge commit on `main` once per package, with the same version
    (for example `v0.3.0` and `js-v0.3.0`), and push each tag separately
    (`git push origin v0.3.0`, then `git push origin js-v0.3.0`). GitHub
