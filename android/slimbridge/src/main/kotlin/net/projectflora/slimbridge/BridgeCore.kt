@@ -775,6 +775,12 @@ internal class BridgeCore(
             }
         }
         gone.queue.clear()
+        // The state of a gone page keeps no reference to its reply proxy any
+        // more: the proxy is the pages map's key, and a map value that still
+        // referenced the key would keep the entry, and the whole page state
+        // with it, alive in the weak map forever. Delivery ends with the page.
+        gone.identity = null
+        gone.reply = null
     }
 
     /** Sends a call's request to [page], settling it with -32004 if it cannot be delivered. */

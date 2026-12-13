@@ -156,9 +156,11 @@ class WebViewBridgeTest {
         val tick = nextResult()
         assertEquals(JsonString(text), (tick["tick"] as JsonObject)["text"])
         // A call from the app runs the page's handler and returns its result.
+        // The payload carries the same tricky text as the event, so an escaping
+        // regression in the request or its echoed response fails this test.
         val settled = LinkedBlockingQueue<Result<JsonValue>>()
         instrumentation.runOnMainSync {
-            suspend { bridge.call("page.echo", JsonObject("text" to JsonString("hello"))) }
+            suspend { bridge.call("page.echo", JsonObject("text" to JsonString(text))) }
                 .startCoroutine(object : Continuation<JsonValue> {
                     override val context = EmptyCoroutineContext
                     override fun resumeWith(result: Result<JsonValue>) {
@@ -168,7 +170,7 @@ class WebViewBridgeTest {
         }
         val outcome = settled.poll(30, TimeUnit.SECONDS)
         assertNotNull("The call did not settle", outcome)
-        assertEquals(JsonObject("echoed" to JsonString("hello")), outcome!!.getOrThrow())
+        assertEquals(JsonObject("echoed" to JsonString(text)), outcome!!.getOrThrow())
     }
 
     @Test
