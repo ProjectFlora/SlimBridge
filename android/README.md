@@ -10,11 +10,10 @@ core was added in [#35](https://github.com/ProjectFlora/SlimBridge/issues/35).
 
 ## Status
 
-The page calls methods that the app registers in Kotlin, following
+The page calls methods that the app registers in Kotlin, and the app sends
+events and calls to the page (`Bridge.emit` and `Bridge.call`), following
 [the protocol spec](../spec/protocol.md). Not yet available:
 
-- Events and calls from the app to the page (`emit` and `call` in Kotlin,
-  [#36](https://github.com/ProjectFlora/SlimBridge/issues/36))
 - The conformance suite on Android
   ([#38](https://github.com/ProjectFlora/SlimBridge/issues/38)) and a
   published package ([#39](https://github.com/ProjectFlora/SlimBridge/issues/39))
@@ -77,6 +76,22 @@ In the page:
 const sum = await SlimBridge.bridge.call('math.add', { a: 1, b: 2 }); // 3
 ```
 
+The app can also send events to the page and run methods the page registers,
+once the page has connected. `emit` is fire and forget; `call` is `suspend`
+and main-thread only, so it runs in a coroutine:
+
+```kotlin
+bridge.emit("network.statusChanged", JsonObject("online" to JsonBool.TRUE))
+lifecycleScope.launch { // on the main thread
+    val position = bridge.call("page.getScrollPosition") // -32001 after 30 s
+}
+```
+
+```js
+SlimBridge.bridge.handle('page.getScrollPosition', () => ({ y: window.scrollY }));
+SlimBridge.bridge.on('network.statusChanged', (data) => console.log(data.online));
+```
+
 The bridge injects the [JS shim](#js-shim), so the page needs no npm package.
 
 ### API
@@ -111,6 +126,26 @@ Every method must be called on the main thread; the others throw
     response is sent from the main thread when the handler returns, wherever
     it resumed.
 - `unregister(method)`: removes a handler. Later requests get -32601.
+- `emit(event, data)`: sends an event to the page (spec §6). Fire and forget:
+  it returns when the event is queued or handed to the page, not when the page
+  received it. An event made before the page's handshake completes waits in the
+  queue and is sent, in order, right after the hello result (spec §13.6). Omit
+  `data` for no `data` member, or pass `JsonNull` for an explicit `null`. It
+  throws `IllegalArgumentException` for an invalid or reserved event name, and
+  `BridgeError` -32003 when the event is over the size or depth limit (it is
+  then not sent, and reported to `onDiagnostic` as `EVENT_TOO_LARGE`).
+- `call(method, params, timeout)`: runs a method the page registered (with
+  `SlimBridge.bridge.handle`) and returns its result (spec §9.3). It is
+  `suspend`. The request is sent when the page's handshake is complete; a call
+  made before that waits in the queue and is sent, in order, right after the
+  hello result. The timeout runs from when the call was made, even while it is
+  queued: `null` is the 30 second default, `Duration.ZERO` disables it. It is
+  settled by the page's response, by the timeout (-32001), or with -32004 when
+  the page goes away or the bridge detaches. It throws `IllegalArgumentException`
+  for an invalid or reserved method name, a `params` that is not an object, or a
+  negative `timeout`, and `BridgeError` for -32003, the page's error object,
+  -32001, or -32004. Cancelling the calling coroutine does not settle the call;
+  bound the wait with `timeout` instead.
 - `setAllowedOrigins(module, allowed)`: sets which origins may call a module's
   methods (see [Origins and frames](#origins-and-frames)).
   `AllowedOrigins.Origins(setOf(...))` lists exact origins;
@@ -241,11 +276,23 @@ recommended); `ErrorCode` lists the reserved ones.
 - Native → JS: the response to a request goes back over the reply proxy of
   the frame that sent it (`replyProxy.postMessage(text)`), which the page
   receives as a `message` event of `window.slimbridge`. The message is
-  passed as data, never as script source.
+  passed as data, never as script source. Events and calls the app starts
+  (`Bridge.emit`, `Bridge.call`) reach the page the same way: the bridge
+  keeps the current main-frame page's reply proxy and posts to it. A message
+  made before the page's handshake completes waits in a queue and is sent,
+  in order, right after the hello result (spec §13.6).
+- Calls the app makes (`Bridge.call`) are settled by the page's response, by
+  their timeout (30 seconds by default, spec §9.3), or with -32004 (Not
+  connected) when the page goes away or the bridge detaches. Cancelling the
+  calling coroutine does not settle the call: the platform coroutine API
+  offers no cancellable suspension, so bound the wait with the call's
+  `timeout` instead.
 - Pages: each JavaScript context has its own reply proxy, and a navigation
   or a reload makes a new one. The bridge keeps the handshake state (the
   version fixed by the first hello result, spec §13.4) per main-frame proxy,
-  so a new page starts a new handshake.
+  so a new page starts a new handshake. When a page goes away, its outstanding
+  and queued calls are rejected with -32004 and its queued events are dropped
+  and reported (spec §13.6).
 - `slimbridge.ready` (spec §13.4): the native side can reach a page only
   through a reply proxy, which it gets with the page's first message. It
   sends `slimbridge.ready` once per page, right after answering that first
