@@ -67,6 +67,20 @@ public class Diagnostic(
          */
         RESPONSE_TOO_LARGE,
 
+        /**
+         * An event was larger than the size limit, or nested deeper than the
+         * depth limit, and was not sent. [Bridge.emit] also throws -32003 for
+         * it.
+         */
+        EVENT_TOO_LARGE,
+
+        /**
+         * An event that was queued for the page was dropped because the page
+         * went away (spec section 13.6). Events never carry a reply, so the
+         * drop is only visible here.
+         */
+        EVENT_DROPPED,
+
         /** A message to the page could not be delivered. */
         DELIVERY_ERROR,
     }

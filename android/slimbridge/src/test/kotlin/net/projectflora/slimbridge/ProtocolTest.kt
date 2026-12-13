@@ -2,6 +2,7 @@ package net.projectflora.slimbridge
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -48,6 +49,67 @@ class ProtocolTest {
             ProtocolRules.errorResponse("js-1", BridgeError(ErrorCode.INTERNAL_ERROR, "Internal error")),
         )
         assertEquals("""{"event":"slimbridge.ready"}""", ProtocolRules.event("slimbridge.ready"))
+    }
+
+    @Test
+    fun writesEventsAndRequests() {
+        val limit = 4096L
+        assertEquals("""{"event":"app.tick"}""", ProtocolRules.event("app.tick", null, limit))
+        assertEquals("""{"event":"app.tick","data":null}""", ProtocolRules.event("app.tick", JsonNull, limit))
+        assertEquals(
+            """{"event":"app.tick","data":{"n":1,"ok":true}}""",
+            ProtocolRules.event("app.tick", JsonObject("n" to JsonNumber.of(1), "ok" to JsonBool.TRUE), limit),
+        )
+        assertEquals("""{"id":"native-1","method":"page.getInfo"}""", ProtocolRules.request("native-1", "page.getInfo", null, limit))
+        assertEquals(
+            """{"id":"native-1","method":"page.getInfo","params":{}}""",
+            ProtocolRules.request("native-1", "page.getInfo", JsonObject.EMPTY, limit),
+        )
+    }
+
+    @Test
+    fun keepsEventAndRequestPayloadsUnchanged() {
+        // Quotes, newlines, non-ASCII text, and emoji pass through the text
+        // unchanged, as JSON text with their escapes (the plan's acceptance
+        // criteria for #36).
+        val data = JsonObject(
+            "quote" to JsonString("\" \\ \n"),
+            "text" to JsonString("日本語 😀"),
+            "lone" to JsonString("\uD800"),
+        )
+        val event = ProtocolRules.event("app.tick", data, 4096)!!
+        val request = ProtocolRules.request("native-1", "page.echo", data, 4096)!!
+        assertEquals(data, JsonParser.parse(event.substringAfter("\"data\":").dropLast(1)))
+        assertEquals(data, JsonParser.parse(request.substringAfter("\"params\":").dropLast(1)))
+    }
+
+    @Test
+    fun refusesEventsAndRequestsOverTheLimit() {
+        val data = JsonString("a".repeat(64))
+        val exact = ProtocolRules.event("app.tick", data, Long.MAX_VALUE)!!
+        assertEquals(exact, ProtocolRules.event("app.tick", data, ProtocolRules.utf8Size(exact)))
+        assertNull(ProtocolRules.event("app.tick", data, ProtocolRules.utf8Size(exact) - 1))
+        val request = ProtocolRules.request("native-1", "page.echo", data, Long.MAX_VALUE)!!
+        assertEquals(request, ProtocolRules.request("native-1", "page.echo", data, ProtocolRules.utf8Size(request)))
+        assertNull(ProtocolRules.request("native-1", "page.echo", data, ProtocolRules.utf8Size(request) - 1))
+    }
+
+    @Test
+    fun refusesEventsAndRequestsNestedTooDeep() {
+        fun nested(levels: Int): JsonValue {
+            var value: JsonValue = JsonNumber.of(1)
+            repeat(levels) { value = JsonArray(listOf(value)) }
+            return value
+        }
+        // The message's top-level object is one level, so the payload may
+        // nest MAX_DEPTH - 1 levels (the same rule as a response, spec
+        // section 10).
+        assertEquals(
+            true,
+            ProtocolRules.event("app.tick", nested(JsonParser.MAX_DEPTH - 1), Long.MAX_VALUE)!!.contains("\"data\""),
+        )
+        assertNull(ProtocolRules.event("app.tick", nested(JsonParser.MAX_DEPTH), Long.MAX_VALUE))
+        assertNull(ProtocolRules.request("native-1", "page.echo", nested(JsonParser.MAX_DEPTH), Long.MAX_VALUE))
     }
 
     @Test

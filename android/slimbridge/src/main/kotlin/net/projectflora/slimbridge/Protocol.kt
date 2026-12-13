@@ -119,6 +119,12 @@ internal object ProtocolRules {
     /** The reserved module prefix (spec section 8). */
     const val RESERVED_PREFIX = "slimbridge."
 
+    /** The prefix of the request IDs the native side generates (spec section 7). */
+    const val REQUEST_ID_PREFIX = "native-"
+
+    /** The default call timeout, in milliseconds (spec section 9.3). */
+    const val DEFAULT_CALL_TIMEOUT_MILLIS: Long = 30_000
+
     /** The longest method or event name (spec section 8). */
     private const val MAX_NAME_LENGTH = 128
 
@@ -168,6 +174,53 @@ internal object ProtocolRules {
 
     /** The JSON text of an event without data (spec section 6). */
     fun event(name: String): String = "{\"event\":${JsonWriter.quoted(name)}}"
+
+    /**
+     * The JSON text of an event with its optional `data` member (spec
+     * section 6): `null` data omits the member, and [JsonNull] sends an
+     * explicit `null`. Returns `null` when the text is over [maxBytes] UTF-8
+     * bytes or the data nests deeper than the depth limit (spec section 10).
+     */
+    fun event(name: String, data: JsonValue?, maxBytes: Long): String? {
+        val text = StringBuilder("{\"event\":").append(JsonWriter.quoted(name))
+        if (data != null) {
+            text.append(",\"data\":")
+            // The event object adds one level and its closing brace.
+            if (!writeBounded(data, text, maxBytes, closing = 1)) return null
+        }
+        return text.append('}').let { if (ProtocolRules.utf8Size(it) <= maxBytes) it.toString() else null }
+    }
+
+    /**
+     * The JSON text of a request from the native side (spec section 4): [id]
+     * and [method], and `params` when it is not `null`. [params] must be a
+     * [JsonObject] or `null`. Returns `null` when the text is over [maxBytes]
+     * UTF-8 bytes or the params nest deeper than the depth limit (spec
+     * section 10).
+     */
+    fun request(id: String, method: String, params: JsonValue?, maxBytes: Long): String? {
+        val text = StringBuilder("{\"id\":")
+            .append(JsonWriter.quoted(id))
+            .append(",\"method\":")
+            .append(JsonWriter.quoted(method))
+        if (params != null) {
+            text.append(",\"params\":")
+            // The request object adds one level and its closing brace.
+            if (!writeBounded(params, text, maxBytes, closing = 1)) return null
+        }
+        return text.append('}').let { if (ProtocolRules.utf8Size(it) <= maxBytes) it.toString() else null }
+    }
+
+    /**
+     * Writes [value] after the start of a message in [text], within [maxBytes]
+     * for the whole message, counting the [closing] bytes still to come.
+     * Returns whether the whole value was written.
+     */
+    private fun writeBounded(value: JsonValue, text: StringBuilder, maxBytes: Long, closing: Int): Boolean {
+        val budget = maxBytes - ProtocolRules.utf8Size(text) - closing
+        if (budget < 0) return false
+        return JsonWriter.write(value, text, JsonParser.MAX_DEPTH - 1, budget) == JsonWriter.Outcome.WRITTEN
+    }
 
     /**
      * The size of [text] in UTF-8 bytes (spec section 10). A lone surrogate
