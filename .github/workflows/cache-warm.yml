@@ -5,18 +5,17 @@ name: Warm the Android dependency cache
 # dependency and hitting Maven Central rate limits (#125).
 #
 # The scheduled run only resolves dependencies; it does not run the tests.
-# A twice-weekly schedule off the hour is enough: GitHub evicts cache entries
-# that have not been accessed for 7 days, and running more than once a week
-# leaves a margin against the eviction policy even if a run is missed or
-# delayed.
+# A thrice-weekly schedule off the hour is enough: GitHub evicts cache entries
+# that have not been accessed for 7 days, and running three times a week leaves
+# a margin against the eviction policy even if a run is missed or delayed.
 
 on:
   schedule:
-    # Twice a week, off the hour: Monday and Thursday 03:30 UTC. Running more
-    # than once a week and off the hour leaves a margin against the 7-day idle
-    # eviction policy: a missed or delayed run still leaves time for the next
-    # refresh before the cache expires.
-    - cron: '30 3 * * 1,4'
+    # Three times a week, off the hour: Monday, Wednesday, and Friday 03:30 UTC.
+    # Running more than once a week and off the hour leaves a margin against the
+    # 7-day idle eviction policy: a missed or delayed run still leaves time for
+    # the next refresh before the cache expires.
+    - cron: '30 3 * * 1,3,5'
   # Also run when the workflow file itself changes, so the cache is warm
   # before the first pull request after an update.
   push:
