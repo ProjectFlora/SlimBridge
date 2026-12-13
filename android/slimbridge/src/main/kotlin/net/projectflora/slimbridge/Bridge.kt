@@ -14,6 +14,7 @@ import androidx.webkit.ScriptHandler
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.time.Duration
 
 /**
  * The native side of SlimBridge for an Android [WebView].
@@ -80,7 +81,15 @@ public class Bridge(options: Options = Options()) {
 
     private val injectsShim = options.injectsShim
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val core = BridgeCore(options.maxMessageSize, options.onDiagnostic) { mainHandler.post(it) }
+
+    // The call timeout runs on the main looper, like every other bridge
+    // action, so a timeout settles the call on the thread that owns the core.
+    private val callTimer = CallTimer { delayMillis, onTimeout ->
+        val task = Runnable { onTimeout() }
+        mainHandler.postDelayed(task, delayMillis)
+        ScheduledCall { mainHandler.removeCallbacks(task) }
+    }
+    private val core = BridgeCore(options.maxMessageSize, options.onDiagnostic, { mainHandler.post(it) }, callTimer)
     private var state = State.NEW
     private var webView: WebView? = null
     private var scriptHandler: ScriptHandler? = null
@@ -109,6 +118,66 @@ public class Bridge(options: Options = Options()) {
     public fun unregister(method: String): Boolean {
         checkMainThread()
         return core.unregister(method)
+    }
+
+    /**
+     * Sends an event to the page (spec section 6).
+     *
+     * Fire and forget: this returns when the event is queued or handed to the
+     * page's reply proxy, not when the page received it. An event made before
+     * the page's handshake completes waits in the queue and is sent, in order,
+     * right after the hello result (spec section 13.6). An event emitted after
+     * [detach] is dropped silently: an intentional detach is not a protocol
+     * problem.
+     *
+     * @param event a valid, non-reserved event name (spec section 8), such as
+     *   `network.statusChanged`.
+     * @param data the payload. `null` omits the `data` member; [JsonNull] sends
+     *   an explicit `null` (spec section 6).
+     * @throws IllegalArgumentException when [event] is not a valid name, or is
+     *   in the reserved `slimbridge` module.
+     * @throws BridgeError with -32003 (Message too large) when the event is
+     *   over the size limit or nests deeper than the depth limit (spec section
+     *   10.1); the event is not sent, and the problem is reported to
+     *   [Options.onDiagnostic] as [Diagnostic.Kind.EVENT_TOO_LARGE].
+     */
+    public fun emit(event: String, data: JsonValue? = null) {
+        checkMainThread()
+        core.emit(event, data)
+    }
+
+    /**
+     * Runs a method the page registered (with `SlimBridge.bridge.handle`), and
+     * returns its result (spec sections 4, 9.3, and 12).
+     *
+     * The request is sent when the page's handshake is complete; a call made
+     * before that waits in the queue and is sent, in order, right after the
+     * hello result (spec section 13.6). Its timeout runs from when the call was
+     * made, even while the request is still queued (spec section 9.3).
+     *
+     * @param method a valid, non-reserved method name (spec section 8).
+     * @param params the `params` object, or `null` for none (spec section 4).
+     * @param timeout how long to wait for the response. `null` uses the 30
+     *   second default; [java.time.Duration.ZERO] disables the timeout.
+     * @return the page's `result`, which may be [JsonNull].
+     * @throws IllegalArgumentException when [method] is not a valid name, is in
+     *   the reserved `slimbridge` module, [params] is not an object, or
+     *   [timeout] is negative.
+     * @throws BridgeError with -32003 (Message too large) when the request is
+     *   over the size limit or nests too deep, with -32001 (Timeout) when the
+     *   timeout ends, with the page's error object when it answers with one,
+     *   and with -32004 (Not connected) when the page goes away, the request
+     *   was not delivered, or the bridge is detached.
+     *
+     * Cancelling the calling coroutine does not settle the call: the platform
+     * coroutine API available here offers no cancellable suspension, so the
+     * call is settled by its [timeout], the page going away, or [detach]
+     * instead. Bound the wait with [timeout] rather than with coroutine
+     * cancellation.
+     */
+    public suspend fun call(method: String, params: JsonValue? = null, timeout: Duration? = null): JsonValue {
+        checkMainThread()
+        return core.call(method, params, timeout)
     }
 
     /**

@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SlimBridge native-to-JS test</title>
+<script>
+  // Runs after the injected shim (a document-start script). Reports to the
+  // test's own web message listener, window.testResults. Registers a method
+  // the native side can call and listens for an event the native side sends.
+  (async () => {
+    const report = (value) => window.testResults.postMessage(JSON.stringify(value));
+    if (typeof SlimBridge === 'undefined') {
+      report({ shim: false, channel: typeof window.slimbridge });
+      return;
+    }
+    const bridge = SlimBridge.bridge;
+    try {
+      await bridge.whenConnected();
+    } catch (error) {
+      report({ shim: true, connected: false, code: error.code, message: error.message });
+      return;
+    }
+    // Echoes back the text of a call from the native side.
+    bridge.handle('page.echo', (params) => ({ echoed: params['text'] }));
+    // Reports the payload of an event from the native side.
+    bridge.on('app.tick', (data) => {
+      report({ tick: data });
+    });
+    report({ shim: true, connected: true });
+  })();
+</script>
