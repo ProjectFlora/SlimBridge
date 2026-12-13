@@ -12,11 +12,11 @@ core was added in [#35](https://github.com/ProjectFlora/SlimBridge/issues/35).
 
 The page calls methods that the app registers in Kotlin, and the app sends
 events and calls to the page (`Bridge.emit` and `Bridge.call`), following
-[the protocol spec](../spec/protocol.md). Not yet available:
+[the protocol spec](../spec/protocol.md). The [conformance suite](../conformance/README.md)
+runs against this adapter in a real WebView on an emulator
+([Conformance](#conformance)). Not yet available:
 
-- The conformance suite on Android
-  ([#38](https://github.com/ProjectFlora/SlimBridge/issues/38)) and a
-  published package ([#39](https://github.com/ProjectFlora/SlimBridge/issues/39))
+- A published package ([#39](https://github.com/ProjectFlora/SlimBridge/issues/39))
 - A native-side listener API for events the page sends. Events that the page
   sends to the native side are dropped, as events with no listener
 
@@ -456,6 +456,44 @@ run the shim; the factory WebView of the API 29 image cannot yet (see
 [#121](https://github.com/ProjectFlora/SlimBridge/issues/121)). The
 `ci-android` workflow runs `./gradlew build` and the instrumented test on an
 API 35 emulator.
+
+## Conformance
+
+[`ConformanceTests`](slimbridge/src/androidTest/kotlin/net/projectflora/slimbridge/ConformanceTests.kt)
+runs the shared [conformance suite](../conformance/README.md) against this
+adapter: the runner page (`conformance/runner/`) in a real WebView, with the
+adapter and the [native test API](../conformance/README.md#native-test-api)
+(`ConformanceNative`) as the native side. It needs a device or emulator whose
+Android System WebView can run the shim (API 35 in CI).
+
+```sh
+cd android
+# Every instrumented test, the conformance suite included:
+./gradlew connectedDebugAndroidTest
+# Just the conformance suite:
+./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=net.projectflora.slimbridge.ConformanceTests
+```
+
+The harness (`ConformanceHarness`) bundles the runner and the case files into
+the test APK's assets and serves them through `WebViewAssetLoader`, at
+`https://appassets.androidplatform.net`. On Android the platform channel only
+exists for a page loaded after the web message listener is registered, so for
+an `afterLoad` case it registers the listener — with the native side's
+`slimbridge.ready` held back (`Bridge.attachForConformance` and
+`sendReadyForConformance`, test-only hooks) — before the load, waits for the
+case transport to find the channel, and then releases the ready signal. That
+is the Android analogue of the Apple adapter's ready hold.
+
+The suite offers neither the `nativeEvents` nor the `nativeVersions`
+[capability](../conformance/README.md#capabilities): the adapter has no native
+event listener and a fixed `[1]` version list, so the cases that require them
+are reported `skipped`.
+
+The `ci-conformance` workflow runs the suite on an API 35 emulator. The test
+writes its report to `files/conformance-report.json` on the device; because the
+emulator has its own file system and the app is uninstalled after a run, CI
+pulls the report while the app is still installed, validates it, uploads it as
+`conformance-report-android.json`, and fails on any failed case.
 
 ## JS shim
 
