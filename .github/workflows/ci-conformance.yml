@@ -10,6 +10,7 @@ on:
       - 'apple/**'
       - 'android/**'
       - 'Package.swift'
+      - 'scripts/run-android-conformance.sh'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-conformance.yml'
   push:
@@ -21,6 +22,7 @@ on:
       - 'apple/**'
       - 'android/**'
       - 'Package.swift'
+      - 'scripts/run-android-conformance.sh'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-conformance.yml'
 
