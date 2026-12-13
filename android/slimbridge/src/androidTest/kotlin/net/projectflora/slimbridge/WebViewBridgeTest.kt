@@ -21,6 +21,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.startCoroutine
 
 /**
  * The bridge in a real WebView: the injected shim connects, and the page's
@@ -137,6 +140,35 @@ class WebViewBridgeTest {
         assertEquals(JsonNumber.of(ErrorCode.METHOD_NOT_FOUND), missing["code"])
         assertEquals(JsonString("Method not found: app.missing"), missing["message"])
         assertTrue(diagnostics.any { it.kind == Diagnostic.Kind.HANDLER_ERROR })
+    }
+
+    @Test
+    fun nativeEventsAndCallsReachThePage() {
+        load("native.html")
+        // The page connected, registered its handler, and listens for events.
+        val ready = nextResult()
+        assertEquals(JsonBool.TRUE, ready["connected"])
+        // An event from the app reaches the page's listener, payload unchanged.
+        val text = "quote \" backslash \\ newline \n 日本語 😀"
+        instrumentation.runOnMainSync {
+            bridge.emit("app.tick", JsonObject("text" to JsonString(text)))
+        }
+        val tick = nextResult()
+        assertEquals(JsonString(text), (tick["tick"] as JsonObject)["text"])
+        // A call from the app runs the page's handler and returns its result.
+        val settled = LinkedBlockingQueue<Result<JsonValue>>()
+        instrumentation.runOnMainSync {
+            suspend { bridge.call("page.echo", JsonObject("text" to JsonString("hello"))) }
+                .startCoroutine(object : Continuation<JsonValue> {
+                    override val context = EmptyCoroutineContext
+                    override fun resumeWith(result: Result<JsonValue>) {
+                        settled.add(result)
+                    }
+                })
+        }
+        val outcome = settled.poll(30, TimeUnit.SECONDS)
+        assertNotNull("The call did not settle", outcome)
+        assertEquals(JsonObject("echoed" to JsonString("hello")), outcome!!.getOrThrow())
     }
 
     @Test
