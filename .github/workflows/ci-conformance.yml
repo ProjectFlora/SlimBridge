@@ -8,6 +8,7 @@ on:
       - 'spec/**'
       - 'js/**'
       - 'apple/**'
+      - 'android/**'
       - 'Package.swift'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-conformance.yml'
@@ -18,6 +19,7 @@ on:
       - 'spec/**'
       - 'js/**'
       - 'apple/**'
+      - 'android/**'
       - 'Package.swift'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-conformance.yml'
@@ -123,5 +125,111 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: conformance-report-apple-ios-simulator
+          path: ${{ env.REPORT }}
+          if-no-files-found: warn
+
+  # The Android runner (#38): the runner page in a real WebView on an emulator
+  # with the Android adapter as the native side
+  # (android/slimbridge/src/androidTest ConformanceTests). The emulator has its
+  # own file system and the app is uninstalled after a test run, so the script
+  # installs the test APK, runs the instrumentation, and pulls the report while
+  # the app is still installed. The report decides pass/fail (the steps below
+  # validate it and fail on any failed case), not the instrumentation's exit
+  # code. Each run uploads its report, also when a case fails.
+  android:
+    name: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      REPORT: ${{ github.workspace }}/conformance-report-android.json
+      TEST_PACKAGE: net.projectflora.slimbridge.test
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Build the instrumented test APK
+        working-directory: android
+        run: ./gradlew assembleDebugAndroidTest
+
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run the conformance suite on an Android emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          working-directory: android
+          script: |
+            adb uninstall "$TEST_PACKAGE" >/dev/null 2>&1 || true
+            adb install -r -t slimbridge/build/outputs/apk/androidTest/debug/slimbridge-debug-androidTest.apk
+            instrument_output=$(adb shell am instrument -w -e class net.projectflora.slimbridge.ConformanceTests "$TEST_PACKAGE/androidx.test.runner.AndroidJUnitRunner" 2>&1)
+            echo "$instrument_output"
+            adb exec-out run-as "$TEST_PACKAGE" cat files/conformance-report.json > "$REPORT" || true
+            adb uninstall "$TEST_PACKAGE" >/dev/null 2>&1 || true
+            # am instrument exits 0 even when a test fails, so the run's output
+            # is the gate: it reports "OK (1 test)" only when the test passed.
+            # A failed case, a missing case (the test's one-result-per-case
+            # check), or a crash all leave it out and fail the job here. The
+            # report pulled above is validated and uploaded by the steps below.
+            echo "$instrument_output" | grep -q "OK (" || {
+              echo "::error::The conformance instrumentation did not report success (see the output above)"
+              exit 1
+            }
+
+      - name: Set up Python
+        if: always()
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: conformance/tools/requirements.txt
+
+      - name: Validate the report against the result schema
+        if: always()
+        run: |
+          python -m pip install -r conformance/tools/requirements.txt
+          python conformance/tools/validate_report.py "$REPORT"
+
+      - name: Fail if any case failed
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          path = os.environ["REPORT"]
+          try:
+              with open(path) as handle:
+                  report = json.load(handle)
+          except Exception as error:
+              print(f"Could not read the report at {path}: {error}", file=sys.stderr)
+              sys.exit(1)
+          failed = [r["id"] for r in report.get("results", []) if r.get("status") == "fail"]
+          if failed:
+              print("Failed conformance cases:", file=sys.stderr)
+              for case_id in failed:
+                  print(f"  - {case_id}", file=sys.stderr)
+              sys.exit(1)
+          print(f"All {len(report.get('results', []))} cases passed or skipped.")
+          PY
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conformance-report-android
           path: ${{ env.REPORT }}
           if-no-files-found: warn
