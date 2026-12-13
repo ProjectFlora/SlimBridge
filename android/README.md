@@ -535,7 +535,11 @@ this package:
 4. The [`ci-android.yml`](../.github/workflows/ci-android.yml) workflow
    dry-runs the publish on every change: it stages the artifacts with a
    throwaway signing key and verifies every file the release would upload. No
-   credentials are involved.
+   credentials are involved. The upload and polling script itself
+   ([`scripts/publish-maven-central.sh`](../scripts/publish-maven-central.sh))
+   is exercised against a local API stub on every change
+   ([`scripts/test_publish_maven_central.py`](../scripts/test_publish_maven_central.py),
+   in the "Shell scripts and CI paths" check).
 
 ### Before the first publish
 
@@ -567,6 +571,41 @@ SLIMBRIDGE_SIGNING_KEY="$(cat signing-key.asc)" \
 The artifacts land in `slimbridge/build/staging-repo/`, in the Maven repository
 layout the Central Portal upload expects. Without the signing variables the
 build still produces them, unsigned.
+
+### If a publish fails
+
+The publish job fails when the deployment fails validation or the wait times
+out. Those are different situations: with `publishingType=AUTOMATIC`, a
+deployment Central has already accepted can finish publishing after the job
+stopped, and rerunning the workflow would upload the same immutable coordinates
+again, which then fails validation
+([immutability policy](https://central.sonatype.org/publish/requirements/immutability/)).
+So check the deployment before rerunning anything:
+
+1. Find the deployment id in the failed job's log: the script prints it as
+   `Deployment id: ...`.
+2. Check its state on the [Central Portal](https://central.sonatype.com)
+   Deployments page, or with the status endpoint (POST, as the script uses):
+
+   ```sh
+   curl --silent --show-error --request POST \
+     --header "Authorization: Bearer $(printf '%s:%s' "$TOKEN_USER" "$TOKEN_PASSWORD" | base64 | tr -d '\n')" \
+     "https://central.sonatype.com/api/v1/publisher/status?id=$DEPLOYMENT_ID"
+   ```
+
+3. If it reports `PUBLISHED`, the library is on Maven Central: do not rerun
+   the workflow. Create the GitHub Release by hand, with the title and notes
+   the workflow would have used (for a version with a pre-release part, pass
+   `--prerelease --latest=false` instead of `--latest`, as the workflow does):
+
+   ```sh
+   gh release create "maven-v{version}" --verify-tag \
+     --title "slimbridge {version} (Android)" --generate-notes --latest \
+     --notes "Maven Central: https://central.sonatype.com/artifact/net.projectflora/slimbridge/{version}"
+   ```
+
+4. If it reports `FAILED`, fix the cause (the job log and the Portal show
+   why), discard the failed deployment on the Portal, and rerun the workflow.
 
 ## JS shim
 

@@ -117,52 +117,21 @@ jobs:
           path: staging-repo
 
       # The bundle is the staging directory in the Maven repository layout,
-      # uploaded as one deployment. publishingType=AUTOMATIC publishes it once
-      # Sonatype's validation passes; the status endpoint reports the outcome.
-      - name: Upload the deployment bundle
+      # uploaded as one deployment. The script prints the deployment id, waits
+      # for the deployment to publish, and exits non-zero unless it does; on a
+      # timeout the AUTOMATIC deployment can still finish on Central's side,
+      # which its error and android/README.md#publishing ("If a publish fails")
+      # cover. scripts/test_publish_maven_central.py exercises it against a
+      # local stub on every change.
+      - name: Upload the deployment and wait for it
         env:
-          TOKEN_USER: ${{ secrets.CENTRAL_PORTAL_TOKEN_USER }}
-          TOKEN_PASSWORD: ${{ secrets.CENTRAL_PORTAL_TOKEN_PASSWORD }}
+          CENTRAL_PORTAL_TOKEN_USER: ${{ secrets.CENTRAL_PORTAL_TOKEN_USER }}
+          CENTRAL_PORTAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_PORTAL_TOKEN_PASSWORD }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           (cd staging-repo && zip -qr ../maven-bundle.zip .)
-          token="$(printf '%s:%s' "$TOKEN_USER" "$TOKEN_PASSWORD" | base64 | tr -d '\n')"
-          deployment_id="$(curl --fail-with-body --silent --show-error \
-            --request POST \
-            --header "Authorization: Bearer $token" \
-            --form 'bundle=@maven-bundle.zip;type=application/octet-stream' \
-            "https://central.sonatype.com/api/v1/publisher/upload?name=$TAG&publishingType=AUTOMATIC")"
-          echo "Deployment id: $deployment_id"
-          echo "DEPLOYMENT_ID=$deployment_id" >> "$GITHUB_ENV"
-
-      - name: Wait for the deployment
-        env:
-          TOKEN_USER: ${{ secrets.CENTRAL_PORTAL_TOKEN_USER }}
-          TOKEN_PASSWORD: ${{ secrets.CENTRAL_PORTAL_TOKEN_PASSWORD }}
-        run: |
-          set -euo pipefail
-          token="$(printf '%s:%s' "$TOKEN_USER" "$TOKEN_PASSWORD" | base64 | tr -d '\n')"
-          # Validation usually takes a few minutes; give it 20.
-          for _ in $(seq 1 80); do
-            status="$(curl --fail-with-body --silent --show-error \
-              --header "Authorization: Bearer $token" \
-              "https://central.sonatype.com/api/v1/publisher/status?id=$DEPLOYMENT_ID")"
-            state="$(printf '%s' "$status" | jq -r '.deploymentState')"
-            case "$state" in
-              PUBLISHED)
-                echo "Published to Maven Central"
-                exit 0
-                ;;
-              FAILED)
-                echo "::error::The deployment failed: $status" >&2
-                exit 1
-                ;;
-            esac
-            sleep 15
-          done
-          echo "::error::The deployment did not finish within 20 minutes: $status" >&2
-          exit 1
+          scripts/publish-maven-central.sh maven-bundle.zip "$TAG"
 
   github-release:
     name: Create the GitHub Release
