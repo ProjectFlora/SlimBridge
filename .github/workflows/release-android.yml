@@ -110,6 +110,17 @@ jobs:
             exit 1
           fi
 
+      # The upload script lives in the repository and this job starts on a
+      # fresh runner, so it checks the tagged commit out — before the
+      # download below, because a checkout cleans the workspace first. The
+      # job runs no package code; persist-credentials keeps the token out of
+      # the git config, and the Central secrets stay scoped to the upload
+      # step.
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Download the staged artifacts
         uses: actions/download-artifact@v4
         with:

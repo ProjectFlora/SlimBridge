@@ -1,9 +1,14 @@
-"""Tests for scripts/publish-maven-central.sh.
+"""Tests for scripts/publish-maven-central.sh and its workflow entry point.
 
 A local stub of the Central Portal Publisher API keeps every request on the
 runner: it answers POST /upload with a deployment id and POST /status with a
 deploymentState, and it rejects every other method the way the real status
 endpoint does (GET gets 405), so a script that polls with GET fails here.
+
+The publish job of .github/workflows/release-android.yml is exercised too:
+its own commands run from a clean workspace prepared the way the job's runner
+sees it, so a workflow that calls a script the repository does not have fails
+here instead of at release time.
 
 Run with: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
@@ -22,6 +27,71 @@ import urllib.request
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 PUBLISH = os.path.join(SCRIPTS_DIR, "publish-maven-central.sh")
+REPO_ROOT = os.path.dirname(SCRIPTS_DIR)
+WORKFLOW = os.path.join(REPO_ROOT, ".github", "workflows", "release-android.yml")
+
+
+def _workflow_lines():
+    with open(WORKFLOW, encoding="utf-8") as f:
+        return f.read().splitlines()
+
+
+def _job_block(lines, job_name):
+    """The lines of one job, from its ``name:`` line up to the next job."""
+    start = None
+    for i, line in enumerate(lines):
+        if line == "  %s:" % job_name:
+            start = i
+            break
+    if start is None:
+        raise AssertionError("no job %r in %s" % (job_name, WORKFLOW))
+    block = []
+    for line in lines[start + 1:]:
+        # The next job is the first non-empty line indented less than a
+        # job's content (jobs sit at two spaces, their content at four).
+        if line.strip() and not line.startswith("    "):
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
+def _step_run_block(lines, step_name):
+    """The dedented body of the ``run:`` block of a named step.
+
+    A line-based reader: enough for the workflow files of this repository,
+    so the test can run the workflow's own commands without a YAML
+    dependency.
+    """
+    start = None
+    for i, line in enumerate(lines):
+        if line.strip() == "- name: %s" % step_name:
+            start = i
+            break
+    if start is None:
+        raise AssertionError("no step %r in %s" % (step_name, WORKFLOW))
+    in_run = False
+    body_indent = None
+    block = []
+    for line in lines[start + 1:]:
+        stripped = line.strip()
+        if not in_run:
+            if stripped.startswith("- name:"):
+                break
+            if stripped.startswith("run:"):
+                in_run = True
+            continue
+        if not stripped:
+            block.append("")
+            continue
+        indent = len(line) - len(line.lstrip())
+        if body_indent is None:
+            body_indent = indent
+        if indent < body_indent:
+            break
+        block.append(line[body_indent:])
+    if not in_run:
+        raise AssertionError("step %r has no run block" % step_name)
+    return "\n".join(block).strip("\n") + "\n"
 
 
 class _StubHandler(http.server.BaseHTTPRequestHandler):
@@ -152,6 +222,58 @@ class PublishMavenCentralTest(unittest.TestCase):
             self.assertEqual(err.code, 405)
         else:
             self.fail("the stub answered a GET to the status endpoint")
+
+    @unittest.skipUnless(shutil.which("zip"),
+                         "the publish job zips the staging directory with zip")
+    def test_the_publish_job_checks_out_the_repository(self):
+        # The publish job starts on a fresh runner and calls
+        # scripts/publish-maven-central.sh from the repository, so it must
+        # check the tag out — with credentials persistence disabled, because
+        # the job holds the Central Portal secrets. The checkout comes first:
+        # a checkout cleans the workspace, so it must not run after the
+        # download that brings the staging artifacts.
+        job = _job_block(_workflow_lines(), "publish")
+        self.assertIn("actions/checkout", job)
+        self.assertIn("persist-credentials: false", job)
+        self.assertLess(job.index("actions/checkout"),
+                        job.index("download-artifact"))
+
+    @unittest.skipUnless(shutil.which("zip"),
+                         "the publish job zips the staging directory with zip")
+    def test_the_publish_entry_point_runs_from_a_clean_workspace(self):
+        # The publish job's own upload commands (release-android.yml), run
+        # from a workspace prepared the way its runner sees one: the tagged
+        # commit checked out, and the staging artifacts downloaded. The
+        # scripts/ directory is taken from this repository, so a workflow
+        # that calls a script the repository does not have fails here
+        # instead of at release time.
+        script = _step_run_block(_workflow_lines(),
+                                 "Upload the deployment and wait for it")
+        workspace = tempfile.mkdtemp(prefix="publish-workspace-")
+        self.addCleanup(shutil.rmtree, workspace)
+        stage = os.path.join(workspace, "staging-repo", "net", "projectflora",
+                             "slimbridge", "0.0.0-test")
+        os.makedirs(stage)
+        with open(os.path.join(stage, "slimbridge-0.0.0-test.aar"), "wb") as f:
+            f.write(b"stub aar")
+        shutil.copytree(os.path.join(REPO_ROOT, "scripts"),
+                        os.path.join(workspace, "scripts"))
+        env = os.environ.copy()
+        env.update({
+            "CENTRAL_PORTAL_TOKEN_USER": "stub-user",
+            "CENTRAL_PORTAL_TOKEN_PASSWORD": "stub-password",
+            "CENTRAL_PORTAL_API": "http://127.0.0.1:%d/api/v1/publisher" % self.port,
+            "CENTRAL_POLL_ATTEMPTS": "5",
+            "CENTRAL_POLL_INTERVAL": "0",
+            "TAG": "maven-v0.0.0-test",
+        })
+        result = subprocess.run(["bash", "-c", script], cwd=workspace,
+                                capture_output=True, text=True, env=env,
+                                timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Deployment id: stub-deployment-id", result.stdout)
+        self.assertIn("Published to Maven Central", result.stdout)
+        self.assertEqual(len(_StubHandler.uploads), 1)
 
 
 if __name__ == "__main__":
