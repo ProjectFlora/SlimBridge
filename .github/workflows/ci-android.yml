@@ -75,3 +75,81 @@ jobs:
           name: android-instrumented-reports
           path: android/slimbridge/build/reports/androidTests/
           if-no-files-found: ignore
+
+  # Dry run of the Maven Central publish that release-android.yml performs
+  # (android/README.md#publishing): stage the artifacts with a throwaway
+  # signing key and verify every file the release would upload — the AAR, POM,
+  # Gradle module metadata, sources jar, and javadoc jar, each signed. No
+  # credentials are used, and nothing leaves the runner.
+  android-publish-dry-run:
+    name: android-publish-dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      # The build signs with SLIMBRIDGE_SIGNING_KEY when set
+      # (android/slimbridge/build.gradle.kts). A throwaway key exercises that
+      # path; it signs nothing real and is discarded with the runner.
+      - name: Create a throwaway signing key
+        run: |
+          set -euo pipefail
+          gnupghome="$(mktemp -d)"
+          chmod 700 "$gnupghome"
+          GNUPGHOME="$gnupghome" gpg --batch --passphrase '' \
+            --quick-gen-key 'SlimBridge CI <ci@example.invalid>' rsa2048 sign never
+          echo "GNUPGHOME=$gnupghome" >> "$GITHUB_ENV"
+          {
+            echo 'SLIMBRIDGE_SIGNING_KEY<<SLIMBRIDGE_SIGNING_KEY_EOF'
+            GNUPGHOME="$gnupghome" gpg --batch --armor \
+              --export-secret-keys --passphrase ''
+            echo 'SLIMBRIDGE_SIGNING_KEY_EOF'
+          } >> "$GITHUB_ENV"
+
+      - name: Stage the signed publish
+        working-directory: android
+        run: ./gradlew :slimbridge:publishAllPublicationsToStagingRepository
+
+      - name: Verify the staged artifacts
+        run: |
+          set -euo pipefail
+          version="$(grep '^slimbridge\.version=' android/gradle.properties | cut -d= -f2 | tr -d '[:space:]')"
+          dir="android/slimbridge/build/staging-repo/net/projectflora/slimbridge/$version"
+          base="slimbridge-$version"
+          # Every artifact Maven Central requires, and its signature.
+          for artifact in "$base.aar" "$base.pom" "$base.module" \
+                          "$base-sources.jar" "$base-javadoc.jar"; do
+            if [ ! -f "$dir/$artifact" ]; then
+              echo "Missing $dir/$artifact" >&2
+              exit 1
+            fi
+            if [ ! -f "$dir/$artifact.asc" ]; then
+              echo "Missing the signature of $artifact" >&2
+              exit 1
+            fi
+          done
+          # Every signature verifies.
+          for sig in "$dir"/*.asc; do
+            if ! gpg --verify "$sig" "${sig%.asc}" >/dev/null 2>&1; then
+              echo "Bad signature: $sig" >&2
+              exit 1
+            fi
+          done
+          # The POM carries the metadata Maven Central requires.
+          for element in name description url license developer scm; do
+            if ! grep -q "<$element" "$dir/$base.pom"; then
+              echo "The POM has no <$element> element" >&2
+              exit 1
+            fi
+          done
+          echo "The staged publish is complete: $dir"
