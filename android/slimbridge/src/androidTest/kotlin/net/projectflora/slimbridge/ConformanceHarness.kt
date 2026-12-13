@@ -325,18 +325,36 @@ class ConformanceHarness(private val instrumentation: Instrumentation) {
             }
             // The platform's JSON parser, not the protocol's: a case file is test
             // data, and the nesting case nests 514 levels, past the protocol
-            // parser's 512-level limit. org.json has no such limit.
+            // parser's 512-level limit. org.json has no such limit, but it
+            // parses recursively, so the parse runs on a thread with a large
+            // stack (see [parseCaseFile]).
             val parsed = try {
-                org.json.JSONObject(text)
+                parseCaseFile(text)
             } catch (error: Exception) {
                 continue
-            }
+            } ?: continue
             val id = parsed.optString("id", "")
             if (id.isEmpty()) continue
             val timeoutMs = parsed.optInt("timeoutMs", DEFAULT_CASE_TIMEOUT_MS)
             cases.add(CaseInfo(id, timeoutMs))
         }
         return cases.sortedBy { it.id }
+    }
+
+    /**
+     * Parses one case file with the platform's JSON parser on a thread with a
+     * large stack, or returns `null` when the parse fails (including when it
+     * overflows even that stack). org.json parses nested values recursively,
+     * and [PARSE_STACK_BYTES] is far past the depth size/nesting-at-limit.json
+     * nests (514 levels); the instrumentation thread's own stack overflows on
+     * it, which once failed the suite under connectedDebugAndroidTest.
+     */
+    private fun parseCaseFile(text: String): org.json.JSONObject? {
+        var parsed: org.json.JSONObject? = null
+        val parser = Thread(null, { parsed = org.json.JSONObject(text) }, "slimbridge-case-parse", PARSE_STACK_BYTES.toLong())
+        parser.start()
+        parser.join()
+        return parsed
     }
 
     /** Collects every `.json` asset under [dir], recursing into subdirectories. */
@@ -413,6 +431,9 @@ class ConformanceHarness(private val instrumentation: Instrumentation) {
         /** How long a page may take to load (conformance/README.md, "Page load"). */
         private const val LOAD_TIMEOUT_MS = 60_000L
         private const val EVALUATE_TIMEOUT_MS = 10_000L
+
+        /** The stack for [parseCaseFile]'s thread: far past the 514-level nesting case. */
+        private const val PARSE_STACK_BYTES = 16 * 1024 * 1024
 
         /**
          * Reads the runner page's state as an object (or `null`); WebView
