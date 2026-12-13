@@ -315,6 +315,7 @@ recommended); `ErrorCode` lists the reserved ones.
 | Android | 10 (API level 29, `minSdk = 29`) |
 | `androidx.webkit` | 1.18.0 |
 | WebView features | `WEB_MESSAGE_LISTENER` and `DOCUMENT_START_SCRIPT` |
+| Android System WebView | Chromium 101 or later — the oldest release that passes the feature check ([#121](https://github.com/ProjectFlora/SlimBridge/issues/121)) |
 
 ### Android 10 (API level 29)
 
@@ -369,13 +370,17 @@ The WebView updates independently of the OS, so the adapter checks the
 features at run time, with `WebViewFeature.isFeatureSupported`, instead of
 relying on the API level.
 
-The feature check alone may not be enough for the shim: the shim is built for
-ES2022 and calls `Object.hasOwn` (Chromium 93) during initialization, while
-the factory WebView of Android 10 runs Chromium 74. Before the adapter ships,
-[#121](https://github.com/ProjectFlora/SlimBridge/issues/121) finds the oldest
-WebView that passes the feature check, and either makes the shim run on it or
-adds a WebView version floor to the support check below, so that every WebView
-the adapter accepts can run the shim.
+The check also fixes the shim's engine floor
+([#121](https://github.com/ProjectFlora/SlimBridge/issues/121)): the oldest
+WebView that passes it is Chromium 101. `androidx.webkit` checks
+the feature strings `WEB_MESSAGE_LISTENER` and `DOCUMENT_START_SCRIPT:1`, and
+no WebView before 101 reports `DOCUMENT_START_SCRIPT:1` — it is absent,
+carries a `:dev` suffix, or goes by another name. The shim's newest
+requirements are `Object.hasOwn` (Chromium 93) and the `??=` syntax (Chromium
+85), so every WebView the adapter accepts can run the shim, and no separate
+WebView version floor is needed. The factory WebView of Android 10
+(Chromium 74) fails the check and is refused before the shim runs. Recheck
+this floor when Chromium or `androidx.webkit` changes those feature strings.
 
 ### When a feature is missing
 
@@ -451,8 +456,9 @@ cd android
 
 The instrumented test (`src/androidTest/`) loads pages from the test APK's
 assets through `WebViewAssetLoader`, at `https://appassets.androidplatform.net`,
-so it needs no network. It needs a device whose Android System WebView can
-run the shim; the factory WebView of the API 29 image cannot yet (see
+so it needs no network. It needs a device whose Android System WebView passes
+the adapter's feature check (Chromium 101 or later); the factory WebView of
+the API 29 image (Chromium 74) fails it (see
 [#121](https://github.com/ProjectFlora/SlimBridge/issues/121)). The
 `ci-android` workflow runs `./gradlew build` and the instrumented test on an
 API 35 emulator.

@@ -473,14 +473,22 @@ against the decided minimums. Apple's WKWebView is the Safari 18 WebKit, which
 supports all of ES2022, and the shim's source uses nothing beyond ES2022. The
 Android minimum fixes no WebView version: the adapter checks the WebView's
 features at run time instead (see
-[Minimums](../android/README.md#minimums)). Checking the shim against the
-oldest WebView that passes that check is tracked in
-[#121](https://github.com/ProjectFlora/SlimBridge/issues/121) — the factory
-WebView of Android 10 runs Chromium 74, which predates the `Object.hasOwn` the
-shim calls during initialization. The minimums for Windows and Linux are not
-decided yet. When a minimum is decided, verify both the generated syntax and
-the built-ins used by the shim. Lower the build target for unsupported syntax.
-For a missing built-in, replace or polyfill it, or raise the WebView minimum.
+[Minimums](../android/README.md#minimums)). That check sets the shim's engine
+floor: the oldest Android System WebView that passes it is Chromium 101
+([#121](https://github.com/ProjectFlora/SlimBridge/issues/121)).
+`androidx.webkit` checks the feature strings `WEB_MESSAGE_LISTENER` and
+`DOCUMENT_START_SCRIPT:1`, and no WebView before 101 reports
+`DOCUMENT_START_SCRIPT:1`. The shim runs on Chromium 93 and later — its newest
+built-in is `Object.hasOwn` (93, called during initialization), its newest
+syntax is the logical nullish assignment `??=` (85) — so every WebView that
+passes the feature check can run the shim, and the adapter needs no separate
+WebView version floor. The factory WebView of Android 10 (Chromium 74) fails
+the feature check and is refused before the shim runs. The floor follows the
+feature check: recheck it when Chromium or `androidx.webkit` changes those
+feature strings. The minimums for Windows and Linux are not decided yet. When
+a minimum is decided, verify both the generated syntax and the built-ins used
+by the shim. Lower the build target for unsupported syntax. For a missing
+built-in, replace or polyfill it, or raise the WebView minimum.
 
 A build check for out-of-target built-ins is not needed. The
 [`tsconfig.json`](tsconfig.json) sets `"lib": ["ES2022"]`, so `npm run
