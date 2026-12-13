@@ -116,6 +116,48 @@ class BridgeCoreTest {
     }
 
     @Test
+    fun conformanceHoldDefersTheHandshakeUntilSendReady() {
+        core.holdReady()
+        // The page's hello is recorded but not answered, and no ready goes out.
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        assertTrue(page.sent.isEmpty())
+        // A second hello (the page retrying) is also not answered while held.
+        receive("""{"id":"js-2","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        assertTrue(page.sent.isEmpty())
+        // Releasing the hold sends the ready signal over the held channel.
+        core.sendReady()
+        runMain()
+        assertEquals(listOf(READY), page.sent)
+        // The next hello completes the handshake and is answered; no second ready.
+        receive("""{"id":"js-3","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        assertEquals(listOf(READY, """{"id":"js-3","result":{"version":1}}"""), page.sent)
+    }
+
+    @Test
+    fun conformanceSendReadyBeforeThePagePostsTakesEffectOnItsFirstMessage() {
+        core.holdReady()
+        // No page has posted: the request is remembered, the hold stays armed.
+        core.sendReady()
+        assertTrue(page.sent.isEmpty())
+        // The page's first message gives us a channel: ready goes out, and the
+        // hello itself is still not answered.
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        assertEquals(listOf(READY), page.sent)
+        // The next hello is answered; no second ready.
+        receive("""{"id":"js-2","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        assertEquals(listOf(READY, """{"id":"js-2","result":{"version":1}}"""), page.sent)
+    }
+
+    @Test
+    fun conformanceSendReadyWithoutAHoldDoesNothing() {
+        core.sendReady()
+        assertTrue(page.sent.isEmpty())
+        // The normal flow is untouched: hello answered, then ready.
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), page.sent)
+    }
+
+    @Test
     fun answersVersionMismatch() {
         receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[2,3]}}""")
         assertEquals(
