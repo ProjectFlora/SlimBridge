@@ -5,29 +5,49 @@
 
 package net.projectflora.slimbridge
 
+import java.time.Duration
 import java.util.WeakHashMap
 import java.util.concurrent.Executor
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
+import kotlin.coroutines.suspendCoroutine
 
 /** A method handler: receives `params` (an empty object when absent) and returns the result. */
 internal typealias Handler = suspend (params: JsonObject) -> JsonValue
 
 /**
+ * Schedules the timeout of a native call (spec section 9.3), so that the core
+ * holds no Android types. [Bridge] implements it with the main looper.
+ */
+internal fun interface CallTimer {
+    /** Runs [onTimeout] after about [delayMillis] milliseconds; the result cancels it. */
+    fun schedule(delayMillis: Long, onTimeout: () -> Unit): ScheduledCall
+}
+
+/** A [CallTimer] task that has not run yet, for cancelling it. */
+internal fun interface ScheduledCall {
+    fun cancel()
+}
+
+/**
  * The native side of the protocol for one web view: answers the page's
- * requests and runs the handshake of each page (spec sections 11 and 13).
+ * requests, runs the handshake of each page (spec sections 11 and 13), and
+ * delivers events and calls to the page over the page's reply proxy (spec
+ * sections 6, 9.3, and 12).
  *
  * Every method runs on one thread, the main thread on Android. Handlers start
  * there; their results are handed back through [mainExecutor] before the
  * response is sent, wherever the handler resumed.
  *
  * @param mainExecutor runs completions on the thread that calls [receive].
+ * @param callTimer schedules the timeout of a native call.
  */
 internal class BridgeCore(
     private val maxMessageSize: Int,
     private val onDiagnostic: ((Diagnostic) -> Unit)?,
     private val mainExecutor: Executor,
+    private val callTimer: CallTimer,
 ) {
     /** Where a response or event for one page goes. */
     fun interface Reply {
@@ -39,6 +59,50 @@ internal class BridgeCore(
     private class PageState {
         /** The version fixed by the first hello result, or `null` while the handshake is not complete. */
         var version: Int? = null
+
+        /** The identity of the page (its reply proxy), or `null` before any page was seen. */
+        var identity: Any? = null
+
+        /**
+         * Where this page's messages go: the reply proxy of its latest
+         * main-frame message, or `null` before the page sent its first
+         * message.
+         */
+        var reply: Reply? = null
+
+        /** The events and calls waiting for the handshake (spec section 13.6). */
+        val queue = ArrayDeque<QueuedMessage>()
+
+        /** The calls waiting for the page's response, by id (spec section 9.3). */
+        val outstanding = HashMap<String, PendingCall>()
+
+        /** The request id counter: starts over with each new page (spec section 7). */
+        var nextRequestId = 0L
+
+        /** Whether [flushQueue] is draining the queue, so messages made during it queue instead. */
+        var flushing = false
+    }
+
+    /** One message waiting in a page's queue (spec section 13.6). */
+    private sealed class QueuedMessage {
+        class Event(val name: String, val text: String) : QueuedMessage()
+        class Call(val pending: PendingCall) : QueuedMessage()
+    }
+
+    /**
+     * One call's record, both while it waits in the queue and while it is
+     * outstanding: its request text and what settles it. A call settles once,
+     * with its result, the page's error, its timeout (-32001), a cancellation
+     * (-32002), or Not connected (-32004) when the page goes away.
+     */
+    private class PendingCall(
+        val id: String,
+        val text: String,
+        val continuation: Continuation<JsonValue>,
+    ) {
+        var page: PageState? = null
+        var timer: ScheduledCall? = null
+        var settled = false
     }
 
     private val handlers = HashMap<String, Handler>()
@@ -55,6 +119,14 @@ internal class BridgeCore(
      * state of a page that is gone is released with it.
      */
     private val pages = WeakHashMap<Any, PageState>()
+
+    /**
+     * The page native-to-JS messages go to: the one whose latest main-frame
+     * message arrived last. Before any page was seen, a state that waits for
+     * the first page: events and calls made then queue in it and are sent, in
+     * order, right after that page's hello result (spec section 13.6).
+     */
+    private var currentPage = PageState()
 
     private var detached = false
 
@@ -131,10 +203,20 @@ internal class BridgeCore(
     /** Removes the origin allowlist of [module]: no origin may call it. Returns whether it had one. */
     fun removeAllowedOrigins(module: String): Boolean = allowedOrigins.remove(module) != null
 
-    /** Stops answering: later messages are ignored, and handlers still running get no reply. */
+    /**
+     * Stops answering: later messages are ignored, and handlers still running
+     * get no reply. The current page's queued and outstanding calls are
+     * rejected with Not connected (-32004), as when the page goes away, since
+     * their responses can no longer arrive; its queued events are dropped and
+     * reported. Later calls fail with -32004 and later events are dropped
+     * silently: an intentional detach is not a protocol problem.
+     */
     fun detach() {
         detached = true
         pages.clear()
+        val gone = currentPage
+        currentPage = PageState()
+        leavePage(gone, "the bridge was detached")
     }
 
     /**
@@ -155,11 +237,26 @@ internal class BridgeCore(
         if (isMainFrame) {
             state = pages[page]
             if (state == null) {
-                state = PageState()
+                // A new identity is a new page. The state it takes over is the
+                // one that waited for the first page; any other current page
+                // has gone away (a navigation or a reload made a new context).
+                state = if (currentPage.identity == null) currentPage else PageState()
+                state.identity = page
                 pages[page] = state
+                val left = currentPage
+                // The new page is in place before the old one is settled: a
+                // call or event made from a diagnostic callback during the
+                // settling belongs to the new page, where it waits for the
+                // handshake, instead of being discarded with the old state
+                // (or, for a call, never settling).
+                currentPage = state
                 isNewPage = true
+                if (left !== state) leavePage(left, "the page went away")
             }
+            currentPage = state
         }
+        // The latest reply proxy is the page's delivery channel from now on.
+        state?.reply = reply
         process(text, state, parseOrigin(origin), reply)
         // The native side can reach a page only once it has posted to the
         // native side, so the ready signal (spec section 13.4) goes out right
@@ -210,7 +307,7 @@ internal class BridgeCore(
             "method" in value -> processRequest(value, hasOtherKinds = hasEvent || hasResponse, page, origin, reply)
             page == null -> report(Diagnostic.Kind.NOT_MAIN_FRAME, "Dropped a message from a frame other than the main frame")
             hasEvent -> processEvent(value, hasOtherKinds = hasResponse, page)
-            hasResponse -> processResponse(value)
+            hasResponse -> processResponse(value, page)
             else -> report(Diagnostic.Kind.INVALID_MESSAGE, "Dropped a message that matches no kind")
         }
     }
@@ -311,6 +408,10 @@ internal class BridgeCore(
         }
         page.version = version
         send(reply, ProtocolRules.successResponse(id, "{\"version\":$version}"))
+        // The handshake is complete: the whole queue goes out, in order, right
+        // after the hello result and before any later message, including the
+        // ready signal (spec section 13.6).
+        flushQueue(page)
     }
 
     /** The versions in a hello, or `null` unless they are a non-empty array of unique integers from 1 to 2147483647. */
@@ -347,7 +448,7 @@ internal class BridgeCore(
         // reach the application: dropped silently (spec section 6).
     }
 
-    private fun processResponse(message: JsonObject) {
+    private fun processResponse(message: JsonObject, page: PageState?) {
         val id = (message["id"] as? JsonString)?.value
         if (id == null || !ProtocolRules.isValidId(id)) {
             report(Diagnostic.Kind.INVALID_MESSAGE, "Dropped a response without a valid id")
@@ -367,8 +468,27 @@ internal class BridgeCore(
                 return
             }
         }
-        // The native side sends no requests yet, so no response can match one.
-        report(Diagnostic.Kind.UNKNOWN_RESPONSE, "Dropped a response that matches no outstanding request: $id")
+        // A response settles the native call it matches, and only a call of the
+        // page that sent it (spec section 12: each side matches responses only
+        // against its own outstanding requests).
+        val pending = page?.outstanding?.get(id)
+        if (pending == null) {
+            report(Diagnostic.Kind.UNKNOWN_RESPONSE, "Dropped a response that matches no outstanding request: $id")
+            return
+        }
+        if (error != null) {
+            val err = error as JsonObject
+            settle(
+                pending,
+                BridgeError(
+                    code = (err["code"] as JsonNumber).toIntOrNull()!!,
+                    message = (err["message"] as JsonString).value,
+                    data = err["data"],
+                ),
+            )
+        } else {
+            settle(pending, message["result"] ?: JsonNull)
+        }
     }
 
     /** Runs [handler] and answers with its result or error once it finishes. */
@@ -484,5 +604,209 @@ internal class BridgeCore(
             // a callback that throws neither skips the response that follows
             // the report nor escapes into the WebView's message callback.
         }
+    }
+
+    // Sending (native → JS), spec sections 6, 9.3, and 12
+
+    /**
+     * Sends an event to the page (spec section 6). It is fire and forget: it
+     * returns when the event is queued or handed to the page's reply proxy,
+     * not when the page received it. An event made before the page's handshake
+     * completes waits in the queue and is sent, in order, right after the
+     * hello result (spec section 13.6). After a detach, the event is dropped
+     * silently: an intentional detach is not a protocol problem.
+     *
+     * @param event a valid, non-reserved event name (spec section 8).
+     * @param data the payload; `null` omits the `data` member, and [JsonNull]
+     *   sends an explicit `null` (spec section 6).
+     * @throws IllegalArgumentException when [event] is not a valid name, or is
+     *   in the reserved `slimbridge` module.
+     * @throws BridgeError with -32003 (Message too large) when the event is
+     *   over the size limit or nests deeper than the depth limit (spec
+     *   section 10.1), reported as [Diagnostic.Kind.EVENT_TOO_LARGE].
+     */
+    fun emit(event: String, data: JsonValue? = null) {
+        requireName(event, "event")
+        if (detached) return
+        val text = ProtocolRules.event(event, data, maxMessageSize.toLong())
+        if (text == null) {
+            report(
+                Diagnostic.Kind.EVENT_TOO_LARGE,
+                "Did not send the event $event: it is over $maxMessageSize bytes or nests deeper than ${JsonParser.MAX_DEPTH} levels",
+            )
+            throw BridgeError(ErrorCode.MESSAGE_TOO_LARGE, "Message too large: the event exceeds $maxMessageSize bytes")
+        }
+        val page = currentPage
+        if (page.version != null && !page.flushing) {
+            page.reply?.let { send(it, text) }
+        } else {
+            page.queue.addLast(QueuedMessage.Event(event, text))
+        }
+    }
+
+    /**
+     * Runs a method the page registered (with `SlimBridge.bridge.handle`), and
+     * returns its result (spec sections 4, 9.3, and 12). The request is sent
+     * when the page's handshake is complete; a call made before that waits in
+     * the queue and is sent, in order, right after the hello result (spec
+     * section 13.6). Its timeout runs from when the call was made, even while
+     * it is still queued.
+     *
+     * @param method a valid, non-reserved method name (spec section 8).
+     * @param params the `params` object, or `null` for none (spec section 4).
+     * @param timeout how long to wait for the response. `null` uses the 30
+     *   second default; [Duration.ZERO] disables the timeout.
+     * @return the page's `result`, which may be [JsonNull].
+     * @throws IllegalArgumentException when [method] is not a valid name, is in
+     *   the reserved `slimbridge` module, [params] is not an object, or
+     *   [timeout] is negative.
+     * @throws BridgeError with -32003 (Message too large) when the request is
+     *   over the size limit or nests too deep, with -32001 (Timeout) when the
+     *   timeout ends, with the page's error object when it answers with one,
+     *   and with -32004 (Not connected) when the page goes away or the request
+     *   was not delivered.
+     *
+     * Cancelling the calling coroutine does not settle the call: the platform
+     * coroutine API available here offers no cancellable suspension, so the
+     * call is settled by its timeout, the page going away, or a detach instead.
+     * Bound the wait with [timeout] rather than with coroutine cancellation.
+     */
+    suspend fun call(method: String, params: JsonValue?, timeout: Duration?): JsonValue {
+        requireName(method, "method")
+        require(params == null || params is JsonObject) { "Invalid params: params must be an object or null" }
+        val timeoutMillis = resolveTimeoutMillis(timeout)
+        // A detached bridge sends nothing, so a request could never be
+        // answered: fail it now instead of queuing it for a handshake that
+        // cannot come.
+        if (detached) throw BridgeError(ErrorCode.NOT_CONNECTED, "Not connected: the bridge was detached")
+        return suspendCoroutine { continuation ->
+            val page = currentPage
+            val id = ProtocolRules.REQUEST_ID_PREFIX + ++page.nextRequestId
+            val text = ProtocolRules.request(id, method, params, maxMessageSize.toLong())
+            if (text == null) {
+                continuation.resumeWith(
+                    Result.failure(
+                        BridgeError(ErrorCode.MESSAGE_TOO_LARGE, "Message too large: the request exceeds $maxMessageSize bytes"),
+                    ),
+                )
+                return@suspendCoroutine
+            }
+            val pending = PendingCall(id, text, continuation)
+            pending.page = page
+            if (timeoutMillis > 0) {
+                pending.timer = callTimer.schedule(timeoutMillis) {
+                    settle(pending, BridgeError(ErrorCode.TIMEOUT, "Timeout: no response within ${timeoutMillis}ms"))
+                }
+            }
+            if (page.version != null && !page.flushing) {
+                page.outstanding[id] = pending
+                sendCall(page, pending)
+            } else {
+                page.queue.addLast(QueuedMessage.Call(pending))
+            }
+        }
+    }
+
+    /** Settles [pending] with the page's [value] (a successful response). */
+    private fun settle(pending: PendingCall, value: JsonValue) {
+        settle(pending, Result.success(value))
+    }
+
+    /** Settles [pending] with [error] (the page's error, a timeout, or a gone page). */
+    private fun settle(pending: PendingCall, error: Throwable) {
+        settle(pending, Result.failure(error))
+    }
+
+    /**
+     * Settles [pending] once, with [result], and stops tracking it. Later
+     * settlements (a late response, a timeout that races the answer) are
+     * ignored, so a call settles exactly once.
+     */
+    private fun settle(pending: PendingCall, result: Result<JsonValue>) {
+        if (pending.settled) return
+        pending.settled = true
+        pending.timer?.cancel()
+        pending.timer = null
+        untrack(pending)
+        pending.continuation.resumeWith(result)
+    }
+
+    /** Removes [pending] from its page's outstanding calls and queue. */
+    private fun untrack(pending: PendingCall) {
+        val page = pending.page ?: return
+        if (page.outstanding[pending.id] === pending) page.outstanding.remove(pending.id)
+        val index = page.queue.indexOfFirst { it is QueuedMessage.Call && it.pending === pending }
+        if (index >= 0) page.queue.removeAt(index)
+    }
+
+    /** Sends the whole queue of [page], in order, once its handshake is complete (spec section 13.6). */
+    private fun flushQueue(page: PageState) {
+        page.flushing = true
+        try {
+            while (page.queue.isNotEmpty()) {
+                when (val message = page.queue.removeFirst()) {
+                    is QueuedMessage.Event -> page.reply?.let { send(it, message.text) }
+                    is QueuedMessage.Call -> {
+                        page.outstanding[message.pending.id] = message.pending
+                        sendCall(page, message.pending)
+                    }
+                }
+            }
+        } finally {
+            page.flushing = false
+        }
+    }
+
+    /**
+     * Settles what [gone] left behind (spec section 13.6): its outstanding and
+     * queued calls are rejected with -32004, since the page can no longer
+     * answer them, and its queued events are dropped and reported.
+     */
+    private fun leavePage(gone: PageState, reason: String) {
+        val notConnected = BridgeError(ErrorCode.NOT_CONNECTED, "Not connected: $reason")
+        for (pending in gone.outstanding.values.toList()) {
+            settle(pending, notConnected)
+        }
+        gone.outstanding.clear()
+        for (message in gone.queue.toList()) {
+            when (message) {
+                is QueuedMessage.Call -> settle(message.pending, notConnected)
+                is QueuedMessage.Event -> report(Diagnostic.Kind.EVENT_DROPPED, "Dropped the event ${message.name}: $reason")
+            }
+        }
+        gone.queue.clear()
+    }
+
+    /** Sends a call's request to [page], settling it with -32004 if it cannot be delivered. */
+    private fun sendCall(page: PageState, pending: PendingCall) {
+        val reply = page.reply
+        if (reply == null || detached) {
+            settle(pending, BridgeError(ErrorCode.NOT_CONNECTED, "Not connected: the message was not delivered to the page"))
+            return
+        }
+        try {
+            reply.send(pending.text)
+        } catch (error: RuntimeException) {
+            report(Diagnostic.Kind.DELIVERY_ERROR, "A message to the page could not be delivered", error)
+            settle(pending, BridgeError(ErrorCode.NOT_CONNECTED, "Not connected: the message was not delivered to the page"))
+        }
+    }
+
+    /** Requires [name] to be a valid, non-reserved method or event name (spec section 8). */
+    private fun requireName(name: String, what: String) {
+        require(ProtocolRules.isValidName(name)) { "Not a valid $what name: $name" }
+        require(!name.startsWith(ProtocolRules.RESERVED_PREFIX)) { "The slimbridge module is reserved: $name" }
+    }
+
+    /**
+     * The call timeout in milliseconds: `null` is the 30 second default,
+     * [Duration.ZERO] disables it (returns 0), and a positive timeout is at
+     * least 1ms. A negative timeout is refused.
+     */
+    private fun resolveTimeoutMillis(timeout: Duration?): Long {
+        if (timeout == null) return ProtocolRules.DEFAULT_CALL_TIMEOUT_MILLIS
+        require(!timeout.isNegative) { "Timeout must not be negative" }
+        if (timeout.isZero) return 0L
+        return maxOf(1L, timeout.toMillis())
     }
 }

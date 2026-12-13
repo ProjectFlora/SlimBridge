@@ -1,22 +1,57 @@
 package net.projectflora.slimbridge
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.time.Duration
 import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
+import kotlin.coroutines.startCoroutine
 import kotlin.coroutines.suspendCoroutine
 
 class BridgeCoreTest {
     /** Completions waiting for the "main thread", run by [runMain]. */
     private val mainQueue = ArrayDeque<Runnable>()
     private val diagnostics = mutableListOf<Diagnostic>()
+
+    /** A [CallTimer] whose tasks the test fires by hand, for the timeout tests. */
+    private class FakeTimer : CallTimer {
+        private class Task(val onTimeout: () -> Unit) : ScheduledCall {
+            var cancelled = false
+            override fun cancel() {
+                cancelled = true
+            }
+        }
+
+        val tasks = mutableListOf<Task>()
+
+        override fun schedule(delayMillis: Long, onTimeout: () -> Unit): ScheduledCall =
+            Task(onTimeout).also { tasks.add(it) }
+
+        /** Runs every task that has not been cancelled, in scheduling order. */
+        fun fireAll() {
+            val due = tasks.filter { !it.cancelled }
+            tasks.clear()
+            due.forEach { it.onTimeout() }
+        }
+
+        fun cleared() = tasks.isNotEmpty() && tasks.all { it.cancelled }
+    }
+
+    private val timer = FakeTimer()
+
+    /** A timer whose tasks never fire, for cores that do not test timeouts. */
+    private val noTimer = CallTimer { _, _ -> ScheduledCall { } }
+
     private val core = BridgeCore(
         maxMessageSize = ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE,
         onDiagnostic = { diagnostics.add(it) },
         mainExecutor = { mainQueue.addLast(it) },
+        callTimer = timer,
     )
 
     /**
@@ -585,7 +620,7 @@ class BridgeCoreTest {
 
     @Test
     fun keepsAnsweringWhenTheDiagnosticCallbackThrows() {
-        val throwing = BridgeCore(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE, { throw IllegalStateException("app bug") }) { it.run() }
+        val throwing = BridgeCore(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE, { throw IllegalStateException("app bug") }, { it.run() }, noTimer)
         allowTestOrigin(throwing, "app")
         throwing.register("app.crash") { throw IllegalStateException("boom") }
         val page = Page()
@@ -605,7 +640,7 @@ class BridgeCoreTest {
     @Test
     fun sendsNothingOnceADiagnosticCallbackDetaches() {
         lateinit var detaching: BridgeCore
-        detaching = BridgeCore(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE, { detaching.detach() }) { it.run() }
+        detaching = BridgeCore(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE, { detaching.detach() }, { it.run() }, noTimer)
         allowTestOrigin(detaching, "app")
         detaching.register("app.crash") { throw IllegalStateException("boom") }
         val page = Page()
@@ -646,8 +681,215 @@ class BridgeCoreTest {
 
     @Test
     fun refusesASizeLimitBelowOneMebibyte() {
-        assertThrows(IllegalArgumentException::class.java) { BridgeCore(1_048_575, null) { it.run() } }
-        BridgeCore(2_000_000, null) { it.run() }
+        assertThrows(IllegalArgumentException::class.java) { BridgeCore(1_048_575, null, { it.run() }, noTimer) }
+        BridgeCore(2_000_000, null, { it.run() }, noTimer)
+    }
+
+    // --- native → JS: emit and call (spec sections 6, 9.3, 12, 13.6) ---
+
+    /** The outcome of a [BridgeCore.call] started by [startCall], set when it settles. */
+    private class CallOutcome {
+        var result: Result<JsonValue>? = null
+    }
+
+    /**
+     * Starts [BridgeCore.call] on the test thread and returns its outcome, which
+     * the test settles by sending the page's response, firing the timer, or
+     * moving the page on. The call runs with an empty coroutine context, so a
+     * settlement resumes it synchronously.
+     */
+    private fun startCall(method: String, params: JsonValue? = null, timeout: Duration? = null): CallOutcome {
+        val outcome = CallOutcome()
+        suspend { core.call(method, params, timeout) }.startCoroutine(object : Continuation<JsonValue> {
+            override val context = EmptyCoroutineContext
+            override fun resumeWith(res: Result<JsonValue>) {
+                outcome.result = res
+            }
+        })
+        runMain()
+        return outcome
+    }
+
+    @Test
+    fun emitsAnEventAfterTheHandshake() {
+        val sent = connect()
+        core.emit("app.tick", JsonString("tick"))
+        assertEquals(listOf("""{"event":"app.tick","data":"tick"}"""), sent)
+    }
+
+    @Test
+    fun distinguishesAbsentDataFromNullData() {
+        val sent = connect()
+        core.emit("app.a") // no data member
+        core.emit("app.b", JsonNull) // an explicit null
+        assertEquals(listOf("""{"event":"app.a"}""", """{"event":"app.b","data":null}"""), sent)
+    }
+
+    @Test
+    fun keepsEventPayloadsUnchanged() {
+        val sent = connect()
+        val data = JsonObject("quote" to JsonString("\"\\\n"), "text" to JsonString("日本語 😀"))
+        core.emit("app.data", data)
+        // The data member reads back as the value that went in.
+        val dataText = sent.single().substringAfter("\"data\":").dropLast(1)
+        assertEquals(data.toJsonText(), JsonParser.parse(dataText).toJsonText())
+    }
+
+    @Test
+    fun queuesEventsUntilTheHandshakeCompletes() {
+        core.emit("app.tick", JsonNumber.of(1)) // before any page: queued
+        val sent = mutableListOf<String>()
+        val reply = BridgeCore.Reply { sent.add(it) }
+        core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, Any(), reply)
+        runMain()
+        // Right after the hello result, in order, and before the ready signal.
+        assertEquals(
+            listOf(
+                """{"id":"js-1","result":{"version":1}}""",
+                """{"event":"app.tick","data":1}""",
+                READY,
+            ),
+            sent,
+        )
+    }
+
+    @Test
+    fun rejectsInvalidAndReservedEventNames() {
+        assertThrows(IllegalArgumentException::class.java) { core.emit("invalid") }
+        assertThrows(IllegalArgumentException::class.java) { core.emit("slimbridge.ready") }
+    }
+
+    @Test
+    fun refusesOversizedEvents() {
+        connect()
+        val big = JsonString("x".repeat(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE))
+        assertThrows(BridgeError::class.java) { core.emit("app.big", big) }
+        assertEquals(listOf(Diagnostic.Kind.EVENT_TOO_LARGE), kinds())
+    }
+
+    @Test
+    fun returnsTheCallResult() {
+        val sent = connect()
+        val call = startCall("page.echo", JsonObject("text" to JsonString("hi")))
+        assertEquals("""{"id":"native-1","method":"page.echo","params":{"text":"hi"}}""", sent.single())
+        assertNull(call.result) // waiting for the page
+        receive("""{"id":"native-1","result":"hi"}""")
+        assertEquals(JsonString("hi"), call.result!!.getOrThrow())
+    }
+
+    @Test
+    fun settlesWithThePagesErrorObject() {
+        connect()
+        val call = startCall("page.fail")
+        receive("""{"id":"native-1","error":{"code":1001,"message":"Denied","data":{"why":"camera"}}}""")
+        val error = call.result!!.exceptionOrNull() as BridgeError
+        assertEquals(1001, error.code)
+        assertEquals("Denied", error.message)
+        assertEquals("""{"why":"camera"}""", error.data?.toJsonText())
+    }
+
+    @Test
+    fun matchesResponsesOnlyToOutstandingCalls() {
+        connect()
+        val call = startCall("page.echo")
+        // A response that matches no outstanding call is dropped and reported.
+        receive("""{"id":"native-99","result":1}""")
+        assertEquals(listOf(Diagnostic.Kind.UNKNOWN_RESPONSE), kinds())
+        assertNull(call.result)
+        receive("""{"id":"native-1","result":"ok"}""")
+        assertEquals(JsonString("ok"), call.result!!.getOrThrow())
+    }
+
+    @Test
+    fun timesOutTheCall() {
+        connect()
+        val call = startCall("page.slow")
+        assertNull(call.result)
+        timer.fireAll() // the timeout ends
+        val error = call.result!!.exceptionOrNull() as BridgeError
+        assertEquals(ErrorCode.TIMEOUT, error.code)
+    }
+
+    @Test
+    fun zeroTimeoutDisablesIt() {
+        connect()
+        val call = startCall("page.slow", timeout = Duration.ZERO)
+        timer.fireAll() // nothing was scheduled
+        assertEquals(0, timer.tasks.size)
+        assertNull(call.result) // still waiting
+        receive("""{"id":"native-1","result":"ok"}""")
+        assertEquals(JsonString("ok"), call.result!!.getOrThrow())
+    }
+
+    @Test
+    fun queuesCallsUntilTheHandshakeCompletes() {
+        val call = startCall("page.echo") // before any page: queued
+        assertNull(call.result)
+        val page = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", page)
+        // Right after the hello result, in order, and before the ready signal.
+        assertEquals(
+            listOf(
+                """{"id":"js-1","result":{"version":1}}""",
+                """{"id":"native-1","method":"page.echo"}""",
+                READY,
+            ),
+            page.sent,
+        )
+        receive("""{"id":"native-1","result":"ok"}""", page)
+        assertEquals(JsonString("ok"), call.result!!.getOrThrow())
+    }
+
+    @Test
+    fun numbersCallRequestIdsPerPage() {
+        val sentA = connect()
+        startCall("page.a1")
+        startCall("page.a2")
+        assertEquals(
+            listOf("""{"id":"native-1","method":"page.a1"}""", """{"id":"native-2","method":"page.a2"}"""),
+            sentA,
+        )
+        // A new page starts the counter over (spec section 7).
+        val sentB = connect(Page())
+        startCall("page.b1")
+        assertEquals(listOf("""{"id":"native-1","method":"page.b1"}"""), sentB)
+    }
+
+    @Test
+    fun settlesOutstandingCallsWhenThePageGoesAway() {
+        connect()
+        val call = startCall("page.slow")
+        assertNull(call.result)
+        // A new main-frame page means the previous one is gone.
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", Page())
+        val error = call.result!!.exceptionOrNull() as BridgeError
+        assertEquals(ErrorCode.NOT_CONNECTED, error.code)
+    }
+
+    @Test
+    fun dropsQueuedEventsWhenThePageGoesAway() {
+        core.emit("app.tick", JsonNumber.of(1)) // queued: no page yet
+        receive("""{"event":"page.changed"}""", Page()) // a page starts, no handshake; the event stays queued
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", Page()) // that page is gone
+        assertTrue(kinds().contains(Diagnostic.Kind.EVENT_DROPPED))
+    }
+
+    @Test
+    fun stopsServingAfterDetach() {
+        connect()
+        core.detach()
+        core.emit("app.tick") // dropped silently, no exception
+        val call = startCall("page.echo")
+        val error = call.result!!.exceptionOrNull() as BridgeError
+        assertEquals(ErrorCode.NOT_CONNECTED, error.code)
+    }
+
+    @Test
+    fun rejectsInvalidCallArguments() {
+        assertTrue(startCall("invalid").result!!.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(startCall("slimbridge.hello").result!!.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(startCall("page.echo", JsonArray()).result!!.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(startCall("page.echo", null, Duration.ofSeconds(-1)).result!!.exceptionOrNull() is IllegalArgumentException)
     }
 
     private companion object {
