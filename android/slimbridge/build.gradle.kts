@@ -29,6 +29,11 @@ android {
             // directory (rather than copying it in a task) lets the androidTest
             // asset merge pick it up with no extra wiring.
             assets.srcDir("../../conformance/runner")
+            // The case files themselves, so the harness can read every case's
+            // id and timeout (the shared-page deadline and the one-result-per-case
+            // check) without the device reading the repository's file system.
+            // They land under their area directories (event/, handshake/, …).
+            assets.srcDir("../../conformance/cases")
         }
     }
 }
