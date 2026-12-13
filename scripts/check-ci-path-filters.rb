@@ -14,7 +14,7 @@ FIXTURES = {
   'docs/README.md' => [],
   'apple/Sources/SlimBridge/SlimBridge.swift' => %w[apple conformance],
   'apple/Sources/SlimBridge/Resources/slimbridge.js' => %w[apple conformance js],
-  'android/slimbridge/src/main/assets/slimbridge/slimbridge.js' => %w[android js],
+  'android/slimbridge/src/main/assets/slimbridge/slimbridge.js' => %w[android conformance js],
   'windows/shim/slimbridge.js' => %w[js windows],
   'linux/shim/slimbridge.js' => %w[js linux],
   'Package.swift' => %w[apple conformance],
@@ -60,6 +60,8 @@ CALLERS.each do |workflow|
   required = ["#{platform}/**", 'spec/**', 'js/**', SHARED_WORKFLOW, workflow]
   # The Apple conformance runner (#33) runs in ci-conformance.yml.
   required += ['apple/**', 'Package.swift'] if platform == 'conformance'
+  # The Android conformance runner (#38) runs there too.
+  required += ['android/**'] if platform == 'conformance'
   required << 'Package.swift' if platform == 'apple'
   required.each do |pattern|
     failures << "#{workflow}: missing #{pattern}" unless push_paths.include?(pattern)
