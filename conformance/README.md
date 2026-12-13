@@ -13,9 +13,10 @@ This document is the format every runner follows: how a case is written
 Status: the format and the v1 case set are defined, with the runner page
 running them against a reference native side in Node in CI
 ([Running the suite](#running-the-suite)) and a [Coverage](#coverage) table
-mapping each rule of the spec to its cases. The first platform runner,
-Apple (`apple-macos` and `apple-ios-simulator`), runs the page in a real
-WKWebView ([Platform runners](#platform-runners)).
+mapping each rule of the spec to its cases. The platform runners —
+Apple (`apple-macos` and `apple-ios-simulator`) in a real WKWebView and
+Android (`android`) in a real WebView on an emulator — run the page against
+their adapters ([Platform runners](#platform-runners)).
 
 | Path | Contents |
 | --- | --- |
@@ -617,6 +618,7 @@ They run in the js CI job (`npm test`) and in the conformance job.
 |---|---|---|
 | `node-reference` | [`reference/harness.ts`](reference/harness.ts) (above) | `nativeEvents`, `nativeVersions` |
 | `apple-macos`, `apple-ios-simulator` | [`ConformanceTests`](../apple/Tests/SlimBridgeTests/ConformanceTests.swift) (see [apple/README.md](../apple/README.md#conformance-suite)) | none |
+| `android` | [`ConformanceTests`](../android/slimbridge/src/androidTest/kotlin/net/projectflora/slimbridge/ConformanceTests.kt) (see [android/README.md](../android/README.md#conformance)) | none |
 
 The Apple harness serves this directory's `runner/` to a WKWebView through a
 `slimbridge-test://conformance` scheme handler, so the page has a tuple
@@ -624,6 +626,18 @@ origin to allow and keeps its query string. The `ci-conformance` workflow
 runs it on macOS and on an iOS simulator, validates each report with
 [`tools/validate_report.py`](tools/validate_report.py), uploads it as
 `conformance-report-{platform}.json`, and fails on any failed case.
+
+The Android harness serves this directory's `runner/` from the instrumented
+test APK's assets through `WebViewAssetLoader`, at
+`https://appassets.androidplatform.net`, so the page has an https origin to
+allow. On Android the platform channel only exists for a page loaded after the
+web message listener is registered, so an `afterLoad` case registers the
+listener (with the native side's ready signal held back) before the load and
+releases it once the case transport has found the channel — the Android
+analogue of the Apple adapter's `sendReady()` hold. The `ci-conformance`
+workflow runs it on an API 35 emulator, pulls the report the test writes to
+the device, validates it, uploads it as
+`conformance-report-android.json`, and fails on any failed case.
 
 ## Checking the cases
 

@@ -130,6 +130,16 @@ internal class BridgeCore(
 
     private var detached = false
 
+    /**
+     * Conformance hold state, set by [holdReady] and released by [sendReady];
+     * see those for what the hold does (conformance/README.md, "Late
+     * attachment"). [readyRequested] remembers a [sendReady] that arrived
+     * before the page had posted, so the ready signal is still sent once the
+     * page's first message gives us a channel to deliver it over.
+     */
+    private var holdsReady = false
+    private var readyRequested = false
+
     init {
         require(maxMessageSize >= ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE) {
             "maxMessageSize must be at least ${ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE} bytes (spec section 10)"
@@ -255,6 +265,16 @@ internal class BridgeCore(
             }
             currentPage = state
         }
+        // The conformance hold (test only, see [holdReady]): while it is held,
+        // record the page and its delivery channel, but answer nothing and send
+        // no reactive ready, so the page's first hello goes unanswered. If the
+        // harness already asked for ready ([sendReady]), this message gives us a
+        // channel: release the hold and send ready now.
+        if (holdsReady && state != null) {
+            state.reply = reply
+            deliverReadyIfPossible()
+            return
+        }
         // The latest reply proxy is the page's delivery channel from now on.
         state?.reply = reply
         process(text, state, parseOrigin(origin), reply)
@@ -263,6 +283,41 @@ internal class BridgeCore(
         // after the page's first message. A page whose first message was its
         // hello is already connected and ignores it.
         if (isNewPage) send(reply, ProtocolRules.event("slimbridge.ready"))
+    }
+
+    /**
+     * Conformance testing only (conformance/README.md, "Late attachment"):
+     * arms the hold. While it is held, main-frame messages are recorded (the
+     * page and its delivery channel are remembered) but not processed, and no
+     * ready signal goes out, so the page's first hello goes unanswered. Arm it
+     * before the page's first message; [sendReady] releases the hold.
+     */
+    fun holdReady() {
+        holdsReady = true
+        readyRequested = false
+    }
+
+    /**
+     * Conformance testing only: asks for the ready signal the hold deferred.
+     * When the page has already posted, `slimbridge.ready` goes out over its
+     * delivery channel now and the hold is released; when no page has posted
+     * yet, the request is remembered and the ready signal goes out over the
+     * page's first message instead. Calling it again after the hold is released
+     * does nothing.
+     */
+    fun sendReady() {
+        if (!holdsReady) return
+        readyRequested = true
+        deliverReadyIfPossible()
+    }
+
+    /** Sends the deferred ready signal once the hold is armed, asked for, and a channel exists. */
+    private fun deliverReadyIfPossible() {
+        if (!holdsReady || !readyRequested) return
+        val reply = currentPage.reply ?: return
+        holdsReady = false
+        readyRequested = false
+        send(reply, ProtocolRules.event("slimbridge.ready"))
     }
 
     /** Applies the rows of spec section 11, in order, to one message. */

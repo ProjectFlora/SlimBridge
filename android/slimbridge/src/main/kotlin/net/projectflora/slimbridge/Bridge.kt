@@ -280,6 +280,30 @@ public class Bridge(options: Options = Options()) {
         core.detach()
     }
 
+    /**
+     * Conformance testing only (conformance/README.md, "Late attachment"):
+     * attaches like [attach], then holds the ready signal, so the native side
+     * answers nothing and sends no `slimbridge.ready` until
+     * [sendReadyForConformance]. The channel only exists for pages that load
+     * after this call, so the harness must call it before loading the runner
+     * page. Not part of the public API.
+     */
+    internal fun attachForConformance(webView: WebView, allowedOriginRules: Set<String>) {
+        attach(webView, allowedOriginRules)
+        core.holdReady()
+    }
+
+    /**
+     * Conformance testing only: releases the hold set by [attachForConformance]
+     * and sends `slimbridge.ready` to the page once it has posted (an earlier
+     * call before the page posts is remembered and takes effect on its first
+     * message). Not part of the public API.
+     */
+    internal fun sendReadyForConformance() {
+        checkMainThread()
+        core.sendReady()
+    }
+
     // Only called through the listener, which attach adds after checking the features.
     @SuppressLint("RequiresFeature")
     private fun onMessage(
