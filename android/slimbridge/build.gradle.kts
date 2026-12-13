@@ -81,7 +81,7 @@ dependencies {
 //   SLIMBRIDGE_SIGNING_KEY         the ASCII-armored private key
 //   SLIMBRIDGE_SIGNING_KEY_ID      its key id (optional; the first key if unset)
 //   SLIMBRIDGE_SIGNING_PASSWORD    its passphrase (empty if none)
-val slimbridgeSigningKey = System.getenv("SLIMBRIDGE_SIGNING_KEY")
+val slimbridgeSigningKey = System.getenv("SLIMBRIDGE_SIGNING_KEY")?.takeIf { it.isNotEmpty() }
 
 afterEvaluate {
     publishing {
@@ -134,7 +134,7 @@ afterEvaluate {
     if (slimbridgeSigningKey != null) {
         signing {
             useInMemoryPgpKeys(
-                System.getenv("SLIMBRIDGE_SIGNING_KEY_ID"),
+                System.getenv("SLIMBRIDGE_SIGNING_KEY_ID")?.takeIf { it.isNotEmpty() },
                 slimbridgeSigningKey,
                 System.getenv("SLIMBRIDGE_SIGNING_PASSWORD") ?: ""
             )
