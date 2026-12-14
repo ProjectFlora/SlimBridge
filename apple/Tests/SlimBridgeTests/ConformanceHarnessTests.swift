@@ -140,13 +140,20 @@ final class ConformanceHarnessVisibilityTests: XCTestCase {
         XCTAssertNotNil(page.webView.window, "The page's web view is in no window")
         page.webView.loadHTMLString("<!doctype html><title>visibility</title>", baseURL: nil)
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(30))
-        guard await page.waitForLoad(until: deadline) == nil else {
-            XCTFail("The page did not load within 30 seconds")
+        // A hosted CI iOS simulator has been seen to take over 30 s to launch
+        // WebKit's processes (#133), so the page gets the harness's own
+        // page-load bound (ConformanceHarness.loadTimeoutMs, conformance/README.md,
+        // "Page load") instead of a shorter one.
+        let loadDeadline = clock.now.advanced(by: .seconds(60))
+        guard await page.waitForLoad(until: loadDeadline) == nil else {
+            XCTFail("The page did not load within 60 seconds")
             throw TestBoundExceeded()
         }
+        // The evaluation gets its own bound from a loaded page, as every
+        // other deadline of the harness does (conformance/README.md, "Page load").
         let state = try await ConformanceHarness.evaluate(
-            "return document.visibilityState", in: page.webView, until: deadline)
+            "return document.visibilityState", in: page.webView,
+            until: clock.now.advanced(by: .seconds(30)))
         XCTAssertEqual(state, "visible")
     }
 }

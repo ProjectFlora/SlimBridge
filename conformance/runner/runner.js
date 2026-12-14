@@ -291,6 +291,7 @@
     var disposed = false;
     var timer;
     var helloIds = Object.create(null);
+    var sentIds = Object.create(null);
     var log = { toNative: [], toJs: [] };
     var all = { toNative: [], toJs: [] };
 
@@ -307,16 +308,30 @@
       all[direction].push(entry);
       var value = entry.value;
       var handshake = false;
+      var foreign = false;
       if (entry.json && isObject(value)) {
-        if (direction === 'toNative' && value.method === 'slimbridge.hello') {
+        if (direction === 'toNative') {
+          if (typeof value.id === 'string') sentIds[value.id] = true;
+          if (value.method === 'slimbridge.hello') {
+            handshake = true;
+            if (typeof value.id === 'string') helloIds[value.id] = true;
+          }
+        } else if (value.event === 'slimbridge.ready' && !hasOwn(value, 'id')) {
           handshake = true;
-          if (typeof value.id === 'string') helloIds[value.id] = true;
-        } else if (direction === 'toJs' && value.event === 'slimbridge.ready' && !hasOwn(value, 'id')) {
-          handshake = true;
-        } else if (direction === 'toJs' && isResponse(value) && typeof value.id === 'string' && helloIds[value.id]) {
-          handshake = true;
+        } else if (isResponse(value) && typeof value.id === 'string') {
+          if (helloIds[value.id]) {
+            handshake = true;
+          } else if (!sentIds[value.id]) {
+            // A response to an ID this transport never sent answers a request
+            // of another bridge on the same channel, such as the shim's own
+            // hello. No case causes it, so it stays out of the case log
+            // whatever its timing (#133); it remains in `all`, like every
+            // message the wire carried.
+            foreign = true;
+          }
         }
       }
+      if (foreign) return;
       if (!handshake || includeHandshake) log[direction].push(entry);
     }
 
@@ -747,7 +762,10 @@
   /**
    * Closes the shim's own bridge, and lets a late answer to its hello pass
    * before the first case listens: until the platform channel has been quiet
-   * for a moment (only when the native side is already there).
+   * for a moment (only when the native side is already there). Best effort:
+   * the case wire logs do not depend on this. A case transport keeps a
+   * response that answers no message it sent itself out of its log, whatever
+   * its timing (`record`, #133).
    */
   function closeShimBridge() {
     if (root.SlimBridge.bridge) root.SlimBridge.bridge.close();

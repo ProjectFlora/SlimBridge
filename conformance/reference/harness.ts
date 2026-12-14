@@ -85,6 +85,8 @@ export interface SuiteOptions {
   faults?: readonly Fault[];
   /** See `ReferenceNativeOptions.malformedReplyDelayMs`. */
   malformedReplyDelayMs?: number;
+  /** See `ReferenceNativeOptions.helloResponseDelayMs`. For tests of the runner. */
+  helloResponseDelayMs?: number;
   /** How long a page may take to load. Default: 60000 ms (conformance/README.md, "Page load"). For tests. */
   loadTimeoutMs?: number;
   /** A script the page runs before the shim, for tests of the harness (for example, one that never returns). */
@@ -135,6 +137,7 @@ async function runPage(options: PageOptions): Promise<PageOutcome> {
     versions: native.versions ?? [...PROTOCOL_VERSIONS],
     ...(options.suite.faults ? { faults: options.suite.faults } : {}),
     ...(options.suite.malformedReplyDelayMs !== undefined ? { malformedReplyDelayMs: options.suite.malformedReplyDelayMs } : {}),
+    ...(options.suite.helloResponseDelayMs !== undefined ? { helloResponseDelayMs: options.suite.helloResponseDelayMs } : {}),
     send(text) {
       setImmediate(() => {
         if (pageGone) return;
