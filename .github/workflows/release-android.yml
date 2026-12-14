@@ -1,0 +1,189 @@
+name: Release - android
+
+# Builds and tests the Android library at a release tag, publishes it to Maven
+# Central, then creates its GitHub Release. The `maven-` prefix separates this
+# package's tags from the tags of the other packages in this repository (`v*`
+# for SwiftPM, `js-v*` for npm); every tag of a release goes on the same
+# commit (CONTRIBUTING.md, "Versioning and releases").
+#
+# Publishing goes through the Central Portal Publisher API: the build job runs
+# Gradle and signs the artifacts with the repository's PGP key, staging them
+# in a local repository; the publish job only zips that directory and uploads
+# it, so the job that holds the Central token runs no package code — the same
+# split and reason as release-js.yml.
+#
+# Required repository secrets (android/README.md#publishing):
+#   SLIMBRIDGE_SIGNING_KEY        the ASCII-armored PGP private key
+#   SLIMBRIDGE_SIGNING_KEY_ID     its key id (optional)
+#   SLIMBRIDGE_SIGNING_PASSWORD   its passphrase (empty if none)
+#   CENTRAL_PORTAL_TOKEN_USER     the Central Portal user token username
+#   CENTRAL_PORTAL_TOKEN_PASSWORD the Central Portal user token password
+
+on:
+  push:
+    tags:
+      - 'maven-v*'
+
+concurrency:
+  group: "release-android-${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and stage the package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      # The tag must name the version in android/gradle.properties, so a wrong
+      # tag fails before anything is published.
+      - name: Verify the tag matches the package version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            maven-v*) version="${TAG#maven-v}" ;;
+            *) echo "::error::Tag $TAG does not start with maven-v" >&2; exit 1 ;;
+          esac
+          package_version="$(grep '^slimbridge\.version=' android/gradle.properties | cut -d= -f2 | tr -d '[:space:]')"
+          if [ "$version" != "$package_version" ]; then
+            echo "::error::Tag $TAG does not match the package version $package_version" >&2
+            exit 1
+          fi
+          echo "Publishing $package_version"
+
+      # Fail here with a clear message, rather than letting Gradle publish
+      # unsigned artifacts or fail on an empty key.
+      - name: Check the signing secrets
+        env:
+          SIGNING_KEY: ${{ secrets.SLIMBRIDGE_SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::The SLIMBRIDGE_SIGNING_KEY secret is not set (android/README.md#publishing)" >&2
+            exit 1
+          fi
+
+      - name: Build, test, and stage the signed artifacts
+        working-directory: android
+        env:
+          SLIMBRIDGE_SIGNING_KEY: ${{ secrets.SLIMBRIDGE_SIGNING_KEY }}
+          SLIMBRIDGE_SIGNING_KEY_ID: ${{ secrets.SLIMBRIDGE_SIGNING_KEY_ID }}
+          SLIMBRIDGE_SIGNING_PASSWORD: ${{ secrets.SLIMBRIDGE_SIGNING_PASSWORD }}
+        run: ./gradlew build :slimbridge:publishAllPublicationsToStagingRepository
+
+      - name: Upload the staged artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: maven-staging-repo
+          path: android/slimbridge/build/staging-repo
+
+  publish:
+    name: Publish to Maven Central
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Check the Central Portal secrets
+        env:
+          TOKEN_USER: ${{ secrets.CENTRAL_PORTAL_TOKEN_USER }}
+          TOKEN_PASSWORD: ${{ secrets.CENTRAL_PORTAL_TOKEN_PASSWORD }}
+        run: |
+          if [ -z "$TOKEN_USER" ] || [ -z "$TOKEN_PASSWORD" ]; then
+            echo "::error::The CENTRAL_PORTAL_TOKEN_USER and CENTRAL_PORTAL_TOKEN_PASSWORD secrets are not set (android/README.md#publishing)" >&2
+            exit 1
+          fi
+
+      # The upload script lives in the repository and this job starts on a
+      # fresh runner, so it checks the tagged commit out — before the
+      # download below, because a checkout cleans the workspace first. The
+      # job runs no package code; persist-credentials keeps the token out of
+      # the git config, and the Central secrets stay scoped to the upload
+      # step.
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the staged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: maven-staging-repo
+          path: staging-repo
+
+      # The bundle is the staging directory in the Maven repository layout,
+      # uploaded as one deployment. The script prints the deployment id, waits
+      # for the deployment to publish, and exits non-zero unless it does; on a
+      # timeout the AUTOMATIC deployment can still finish on Central's side,
+      # which its error and android/README.md#publishing ("If a publish fails")
+      # cover. scripts/test_publish_maven_central.py exercises it against a
+      # local stub on every change.
+      - name: Upload the deployment and wait for it
+        env:
+          CENTRAL_PORTAL_TOKEN_USER: ${{ secrets.CENTRAL_PORTAL_TOKEN_USER }}
+          CENTRAL_PORTAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_PORTAL_TOKEN_PASSWORD }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          (cd staging-repo && zip -qr ../maven-bundle.zip .)
+          scripts/publish-maven-central.sh maven-bundle.zip "$TAG"
+
+  github-release:
+    name: Create the GitHub Release
+    needs: publish
+    runs-on: ubuntu-latest
+    # Only this job can write to the repository, and it runs no package code.
+    permissions:
+      contents: write
+    steps:
+      # Notes are generated from the pull requests merged since the previous
+      # maven-v* tag, not since the previous release of any package in this
+      # repository. A version with a pre-release part (such as 0.4.0-beta.1)
+      # becomes a pre-release, and never the latest release.
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#maven-v}"
+          # Re-running the workflow, for example after a failed publish, must
+          # not fail here because an earlier attempt created the release.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "The release $TAG already exists"
+            exit 0
+          fi
+
+          previous="$(gh api "repos/$GH_REPO/git/matching-refs/tags/maven-v" --jq '.[].ref | sub("^refs/tags/"; "")' \
+            | sort -V | awk -v tag="$TAG" '$0 == tag { print last; exit } { last = $0 }')"
+
+          args=(--verify-tag --title "slimbridge $version (Android)" --generate-notes)
+          if [ -n "$previous" ]; then
+            args+=(--notes-start-tag "$previous")
+          fi
+          # Strip build metadata before checking for prerelease identifier.
+          base_version="${version%%+*}"
+          case "$base_version" in
+            *-*) args+=(--prerelease --latest=false) ;;
+            *) args+=(--latest) ;;
+          esac
+
+          notes="Maven Central: https://central.sonatype.com/artifact/net.projectflora/slimbridge/$version"
+          gh release create "$TAG" "${args[@]}" --notes "$notes"

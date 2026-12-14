@@ -3,11 +3,23 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
 plugins {
     alias(libs.plugins.android.library)
+    id("maven-publish")
+    id("signing")
 }
 
 android {
     namespace = "net.projectflora.slimbridge"
     compileSdk = 37
+
+    // Publish only the release variant, with its sources and a javadoc jar
+    // (AGP generates it from the KDoc with its built-in Dokka), as Maven
+    // Central requires (android/README.md#publishing).
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+            withJavadocJar()
+        }
+    }
 
     defaultConfig {
         minSdk = 29
@@ -58,4 +70,76 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.webkit)
+}
+
+// Publishing to Maven Central (#39). The release variant is published as a
+// signed AAR with its POM, Gradle module metadata, sources jar, and javadoc
+// jar (android/README.md#publishing). Signing uses an in-memory PGP key when
+// the environment provides one, so a local build without a key still produces
+// the artifacts (unsigned); the release workflow always sets the key.
+//
+//   SLIMBRIDGE_SIGNING_KEY         the ASCII-armored private key
+//   SLIMBRIDGE_SIGNING_KEY_ID      its key id (optional; the first key if unset)
+//   SLIMBRIDGE_SIGNING_PASSWORD    its passphrase (empty if none)
+val slimbridgeSigningKey = System.getenv("SLIMBRIDGE_SIGNING_KEY")?.takeIf { it.isNotEmpty() }
+
+afterEvaluate {
+    publishing {
+        publications {
+            create<MavenPublication>("release") {
+                from(components["release"])
+                groupId = "net.projectflora"
+                artifactId = "slimbridge"
+                version = providers.gradleProperty("slimbridge.version").get()
+
+                pom {
+                    name.set("SlimBridge Android")
+                    description.set(
+                        "The SlimBridge Android adapter: a dependency-free bridge " +
+                            "between WebView content and native code."
+                    )
+                    url.set("https://github.com/ProjectFlora/SlimBridge")
+                    licenses {
+                        license {
+                            name.set("The Apache Software License, Version 2.0")
+                            url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
+                        }
+                    }
+                    developers {
+                        developer {
+                            id.set("projectflora")
+                            name.set("Project Flora")
+                        }
+                    }
+                    scm {
+                        connection.set("scm:git:https://github.com/ProjectFlora/SlimBridge.git")
+                        developerConnection.set("scm:git:git@github.com:ProjectFlora/SlimBridge.git")
+                        url.set("https://github.com/ProjectFlora/SlimBridge")
+                    }
+                }
+            }
+        }
+
+        repositories {
+            // A local staging directory the release workflow zips and uploads to
+            // Maven Central. It is never a remote repository here, so a plain
+            // `./gradlew build` publishes nowhere.
+            maven {
+                name = "staging"
+                url = uri(layout.buildDirectory.dir("staging-repo"))
+            }
+        }
+    }
+
+    if (slimbridgeSigningKey != null) {
+        signing {
+            useInMemoryPgpKeys(
+                System.getenv("SLIMBRIDGE_SIGNING_KEY_ID")?.takeIf { it.isNotEmpty() },
+                slimbridgeSigningKey,
+                System.getenv("SLIMBRIDGE_SIGNING_PASSWORD") ?: ""
+            )
+            sign(publishing.publications.getByName("release"))
+            isRequired = true
+        }
+    }
 }
