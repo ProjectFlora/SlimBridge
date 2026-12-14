@@ -1,6 +1,7 @@
 package net.projectflora.slimbridge
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -19,6 +20,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.Duration
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.Continuation
@@ -62,6 +64,9 @@ class WebViewBridgeTest {
      * get -32000, although the page is admitted by the platform rules.
      * [injectsShim] mirrors `Bridge.Options.injectsShim`: `false` leaves the
      * page without the shim, so it can talk the protocol itself.
+     * [notifyPageStart] mirrors the host integration the README documents: the
+     * test host calls [Bridge.pageStarted] from `WebViewClient.onPageStarted`
+     * for every main-frame document.
      */
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
     private fun load(
@@ -70,6 +75,7 @@ class WebViewBridgeTest {
         allowedModules: Set<String> = setOf("math", "app"),
         deniedModules: Set<String> = emptySet(),
         injectsShim: Boolean = true,
+        notifyPageStart: Boolean = false,
     ) {
         instrumentation.runOnMainSync {
             webView = WebView(context)
@@ -90,6 +96,13 @@ class WebViewBridgeTest {
             webView.webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                     loader.shouldInterceptRequest(request.url) ?: otherLoader.shouldInterceptRequest(request.url)
+
+                // onPageStarted is called once for each main frame load, so
+                // no frame check is needed (its own Javadoc).
+                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    if (notifyPageStart) bridge.pageStarted()
+                }
             }
             WebViewCompat.addWebMessageListener(webView, "testResults", setOf("*")) { _, message, _, _, _ ->
                 results.add(message.data ?: "")
@@ -240,6 +253,36 @@ class WebViewBridgeTest {
         val second = nextResult()
         assertEquals(JsonBool.FALSE, second["shim"])
         assertEquals(JsonString("undefined"), second["channel"])
+    }
+
+    @Test
+    fun aCallSettlesWhenThePageNavigatesAwayWithoutASuccessorOnTheChannel() {
+        // The handshake-gate fixture completes its handshake and never answers
+        // a call from the native side, and the page it navigates to has no
+        // bridge channel: nothing else can settle the call. With the hook
+        // wired in the test host, the navigation makes the bridge treat the
+        // first page as gone, so the outstanding call settles with -32004
+        // (spec §13.6) instead of waiting for a timeout that Duration.ZERO
+        // does not have.
+        load("handshake-gate.html", injectsShim = false, notifyPageStart = true)
+        assertEquals(JsonObject("version" to JsonNumber("1")), nextResult()["hello"])
+        val settled = LinkedBlockingQueue<Result<JsonValue>>()
+        instrumentation.runOnMainSync {
+            suspend { bridge.call("page.echo", timeout = Duration.ZERO) }
+                .startCoroutine(object : Continuation<JsonValue> {
+                    override val context = EmptyCoroutineContext
+                    override fun resumeWith(result: Result<JsonValue>) {
+                        settled.add(result)
+                    }
+                })
+        }
+        instrumentation.runOnMainSync {
+            webView.loadUrl("https://$OTHER_DOMAIN/assets/web/index.html")
+        }
+        val outcome = settled.poll(30, TimeUnit.SECONDS)
+        assertNotNull("The call did not settle", outcome)
+        val error = outcome!!.exceptionOrNull() as BridgeError
+        assertEquals(ErrorCode.NOT_CONNECTED, error.code)
     }
 
     @Test
