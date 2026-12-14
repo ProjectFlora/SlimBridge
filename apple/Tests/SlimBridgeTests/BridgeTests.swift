@@ -126,6 +126,21 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testATypedHandlerDecodesParamsNestedAtTheLimit() async throws {
+        // A typed handler checks its params for member-name collisions
+        // (`firstNameCollisionPath`) off the main actor, on a thread with a
+        // small stack, so the check may not take one call per level: params
+        // nested at the limit (spec §10) must be answered, not crash the host.
+        let bridge = try await connectedBridge()
+        try bridge.register("math.add") { (p: AddParams) async throws -> Int in p.a + p.b }
+        let depth = JSONParser.maxDepth - 2
+        let nested = String(repeating: "[", count: depth) + "1" + String(repeating: "]", count: depth)
+        let text = #"{"id":"js-1","method":"math.add","params":{"a":1,"b":2,"x":"# + nested + "}}"
+        let reply = await bridge.core.receive(text, isMainFrame: true, origin: Self.origin)
+        XCTAssertEqual(reply, #"{"id":"js-1","result":3}"#)
+    }
+
+    @MainActor
     func testMemberNamesWithLoneSurrogatesStayDistinct() async throws {
         // `JSON.stringify` writes these two distinct JavaScript names as
         // `"\ud800"` and `"\ufffd"`: the handler gets both members, and the

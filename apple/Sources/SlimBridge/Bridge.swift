@@ -811,34 +811,62 @@ private final class PageStartHandler: NSObject, WKScriptMessageHandler {
 }
 
 extension JSONValue {
+    /// One step of ``firstNameCollisionPath()``, as the write walk's steps.
+    private enum CollisionStep {
+        /// Visit a value: check it, then queue its children.
+        case visit(JSONValue)
+        /// Enter a member or element: its key goes on the path, its value is
+        /// visited, and then the key comes off again.
+        case child(any CodingKey, JSONValue)
+        /// Remove the key that a ``child`` step put on the path.
+        case popKey
+    }
+
     /// The coding path of the first member whose name, as a Swift `String`,
     /// equals the name of another member of the same object, or `nil` if
     /// there is none. Members are checked in ``Key`` order, so the result
     /// is stable.
+    ///
+    /// Like ``jsonText``, it walks the value with an explicit stack: typed
+    /// handler params are checked off the main actor, on threads whose
+    /// stacks are too small for one call per level of a value nested 512
+    /// levels deep (spec §10). The stack holds no path of its own: one
+    /// mutable path grows and shrinks with the walk, so a value that is
+    /// both deep and wide costs no more memory than the walk itself.
     func firstNameCollisionPath() -> [any CodingKey]? {
-        switch self {
-        case .null, .bool, .number, .string:
-            return nil
-        case .array(let elements):
-            for (index, element) in elements.enumerated() {
-                if let path = element.firstNameCollisionPath() {
-                    return [PathKey(index: index)] + path
+        var path: [any CodingKey] = []
+        var pending: [CollisionStep] = [.visit(self)]
+        while let step = pending.popLast() {
+            switch step {
+            case .popKey:
+                path.removeLast()
+            case .child(let key, let value):
+                path.append(key)
+                pending.append(.popKey)
+                pending.append(.visit(value))
+            case .visit(let value):
+                switch value {
+                case .null, .bool, .number, .string:
+                    continue
+                case .array(let elements):
+                    // Pushed in reverse, so that they are popped in order.
+                    for (index, element) in elements.enumerated().reversed() {
+                        pending.append(.child(PathKey(index: index), element))
+                    }
+                case .object(let members):
+                    let keys = members.keys.sorted()
+                    var names = Set<String>()
+                    // An object's own duplicate names come before its members.
+                    if let key = keys.first(where: { !names.insert($0.name).inserted }) {
+                        return path + [PathKey(name: key.name)]
+                    }
+                    for key in keys.reversed() {
+                        pending.append(.child(PathKey(name: key.name), members[key]!))
+                    }
                 }
             }
-            return nil
-        case .object(let members):
-            let keys = members.keys.sorted()
-            var names = Set<String>()
-            for key in keys where !names.insert(key.name).inserted {
-                return [PathKey(name: key.name)]
-            }
-            for key in keys {
-                if let path = members[key]!.firstNameCollisionPath() {
-                    return [PathKey(name: key.name)] + path
-                }
-            }
-            return nil
         }
+        return nil
     }
 }
 
