@@ -75,9 +75,18 @@ class WebViewBridgeTest {
                 .setDomain(domain)
                 .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
                 .build()
+            // A second loader serves [OTHER_DOMAIN]'s pages from the same
+            // assets, so a test can navigate this web view from an allowed page
+            // to a page whose origin is outside the rules. The main loader goes
+            // first, so a page loaded from the disallowed domain itself is
+            // served exactly as before.
+            val otherLoader = WebViewAssetLoader.Builder()
+                .setDomain(OTHER_DOMAIN)
+                .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+                .build()
             webView.webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                    loader.shouldInterceptRequest(request.url)
+                    loader.shouldInterceptRequest(request.url) ?: otherLoader.shouldInterceptRequest(request.url)
             }
             WebViewCompat.addWebMessageListener(webView, "testResults", setOf("*")) { _, message, _, _, _ ->
                 results.add(message.data ?: "")
@@ -97,7 +106,7 @@ class WebViewBridgeTest {
             // the tests allow the page's origin for the modules they use. A
             // denied module's allowlist names an origin the page does not have.
             val allowed = AllowedOrigins.Origins(setOf("https://$ALLOWED_DOMAIN"))
-            val denied = AllowedOrigins.Origins(setOf("https://other.example"))
+            val denied = AllowedOrigins.Origins(setOf("https://$OTHER_DOMAIN"))
             for (module in allowedModules) {
                 bridge.setAllowedOrigins(module, allowed)
             }
@@ -175,10 +184,59 @@ class WebViewBridgeTest {
 
     @Test
     fun pagesFromOtherOriginsGetNoShimAndNoChannel() {
-        load("index.html", domain = "other.example")
+        load("index.html", domain = OTHER_DOMAIN)
         val report = nextResult()
         assertEquals(JsonBool.FALSE, report["shim"])
         assertEquals(JsonString("undefined"), report["channel"])
+    }
+
+    @Test
+    fun aReloadGivesTheNewPageItsOwnHandshake() {
+        // The reloaded page is a new JavaScript context: it must run its own
+        // handshake, and its calls must reach the handlers like the first
+        // page's did.
+        load("index.html")
+        val first = nextResult()
+        assertEquals(JsonBool.TRUE, first["connected"])
+        instrumentation.runOnMainSync { webView.reload() }
+        val second = nextResult()
+        assertEquals(JsonBool.TRUE, second["connected"])
+        assertEquals(JsonObject("result" to JsonNumber("3")), second["add"])
+        assertEquals(
+            JsonObject("result" to JsonString("quote \" backslash \\ newline \n 日本語 😀")),
+            second["echo"],
+        )
+    }
+
+    @Test
+    fun navigationBetweenAllowedPagesKeepsTheBridgeWorking() {
+        // Navigating to another page of an allowed origin makes a new context
+        // too: the second page completes its own handshake, and its own call
+        // values prove the report is the new page's, not the first's.
+        load("index.html")
+        assertEquals(JsonBool.TRUE, nextResult()["connected"])
+        instrumentation.runOnMainSync {
+            webView.loadUrl("https://$ALLOWED_DOMAIN/assets/web/nav-target.html")
+        }
+        val second = nextResult()
+        assertEquals(JsonBool.TRUE, second["connected"])
+        assertEquals(JsonObject("result" to JsonNumber("6")), second["add"])
+        assertEquals(JsonObject("result" to JsonString("second page")), second["echo"])
+    }
+
+    @Test
+    fun navigationToADisallowedOriginGetsNoShimAndNoChannel() {
+        // From an allowed page, navigate the same web view to an origin outside
+        // the rules: that page gets neither the shim nor the channel, whatever
+        // the first page had.
+        load("index.html")
+        assertEquals(JsonBool.TRUE, nextResult()["connected"])
+        instrumentation.runOnMainSync {
+            webView.loadUrl("https://$OTHER_DOMAIN/assets/web/index.html")
+        }
+        val second = nextResult()
+        assertEquals(JsonBool.FALSE, second["shim"])
+        assertEquals(JsonString("undefined"), second["channel"])
     }
 
     @Test
@@ -264,5 +322,8 @@ class WebViewBridgeTest {
     private companion object {
         /** The default domain of `WebViewAssetLoader`. */
         const val ALLOWED_DOMAIN = "appassets.androidplatform.net"
+
+        /** An origin outside the rules, served from the same assets by the second loader. */
+        const val OTHER_DOMAIN = "other.example"
     }
 }
