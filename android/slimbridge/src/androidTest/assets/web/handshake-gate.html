@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SlimBridge handshake-gate fixture</title>
+<script>
+  // A raw-protocol fixture for the reload test: it controls when hello goes
+  // out, so the test can check that this document starts with an incomplete
+  // handshake. The bridge is attached with injectsShim=false for this page,
+  // so no shim connects on its own. The protocol is talked directly over
+  // window.slimbridge (the web message listener channel), the same way the
+  // shim's transport does: send with postMessage, receive the message events.
+  const report = (value) => window.testResults.postMessage(JSON.stringify(value));
+  const send = (message) => window.slimbridge.postMessage(JSON.stringify(message));
+  const call = (id) => send({ id, method: 'math.add', params: { a: 1, b: 2 } });
+  const outcome = {};
+  window.slimbridge.addEventListener('message', (event) => {
+    const message = JSON.parse(event.data);
+    if (message.id === 'js-before-hello') {
+      // The first call goes out before any hello: it must be refused.
+      outcome.beforeHello = message.error ?? { result: message.result };
+      send({ id: 'js-hello', method: 'slimbridge.hello', params: { versions: [1] } });
+    } else if (message.id === 'js-hello') {
+      outcome.hello = message.result ?? message.error;
+      // The same call again, now that the handshake is complete.
+      call('js-after-hello');
+    } else if (message.id === 'js-after-hello') {
+      outcome.afterHello = message.result ?? message.error;
+      report(outcome);
+    }
+  });
+  call('js-before-hello');
+</script>
