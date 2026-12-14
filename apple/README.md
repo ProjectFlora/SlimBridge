@@ -306,6 +306,17 @@ complete the handshake and use the modules whose allowlists allow it, while
 the app's own events and calls stay out of its reach. Responses to the page's
 requests are not gated either.
 
+One limitation: the check uses the origin the bridge recorded for the page,
+and the bridge learns of a navigation from the page's page-start message,
+which arrives after the navigation has committed. An app that sends in the
+moment between a navigation committing and that message being processed is
+still checked against the page it left, and WebKit has no API that pins a
+delivery to a document, so the message can reach the new page's receive
+function there. The new page's bridge drops application events it receives
+before its handshake completes, and answers such calls with -32004, so the
+app's listeners and handlers never run for them; in that moment only the
+message's text can reach the page, not its application code.
+
 ### Errors
 
 When the **page** calls the app, the page receives:
