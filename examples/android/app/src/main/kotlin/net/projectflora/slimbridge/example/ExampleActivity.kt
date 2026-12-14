@@ -107,7 +107,9 @@ class ExampleActivity : Activity() {
             if (a == null || b == null) {
                 throw BridgeError(ErrorCode.INVALID_PARAMS, "Invalid params: a and b must be integers")
             }
-            JsonNumber.of(a + b)
+            // Widen before adding: two validated Ints can still overflow Int,
+            // and every such sum fits the JavaScript safe-integer range.
+            JsonNumber.of(a.toLong() + b.toLong())
         }
         bridge.register("demo.status") {
             JsonObject("model" to JsonString(Build.MODEL))
