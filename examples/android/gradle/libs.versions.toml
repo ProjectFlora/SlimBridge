@@ -1,0 +1,12 @@
+# Versions of the example build. Keep agp and androidx-webkit in sync with
+# android/gradle/libs.versions.toml (the adapter's own build), so the example
+# builds the library with the same toolchain it documents.
+[versions]
+agp = "9.5.3"
+androidx-webkit = "1.18.0"
+
+[libraries]
+androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "androidx-webkit" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
