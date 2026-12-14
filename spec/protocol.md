@@ -511,6 +511,19 @@ These messages are not application-level, and are not subject to the rule:
 - A response to a request from the page, which goes back to the frame that
   sent it.
 
+An implementation enforces the rule against the origin it has recorded for
+the page it delivers to, and a delivery runs in the main frame's current
+document. A transport that cannot bind a delivery to a specific document
+leaves one window: between a navigation committing and the implementation
+learning of the new page, a message the application makes in that window is
+still checked against the page it left, and can reach the successor page. An
+implementation whose transport has this limitation MAY deliver in that
+window. A page protects the application from what such a delivery can reach:
+per [Receiving before the handshake completes](#137-receiving-before-the-handshake-completes),
+the side of a page whose handshake is not complete drops the application
+events it receives and answers the calls with -32004, so its application code
+does not run for them.
+
 ## 13. Handshake and versioning
 
 At the start of each page, the two sides run a handshake: the JS side learns
