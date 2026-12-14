@@ -230,6 +230,30 @@ internal class BridgeCore(
     }
 
     /**
+     * Tells the core that a new main-frame page began ([Bridge.pageStarted]):
+     * the previous page is gone as far as the protocol is concerned, so its
+     * outstanding and queued calls are rejected with -32004 and its queued
+     * events are dropped and reported, exactly as when the page goes away on
+     * the successor message's detection (spec section 13.6).
+     *
+     * A no-op when no page was seen yet: the queue of the state that waits
+     * for the first page belongs to the page about to arrive. A no-op after a
+     * detach, like every other entry point.
+     */
+    fun pageStarted() {
+        if (detached) return
+        val gone = currentPage
+        if (gone.identity == null) return
+        // The new placeholder is in place before the old page is settled, as
+        // in [receive] and [detach]: a call or event made from a diagnostic
+        // callback during the settling belongs to the new placeholder, where
+        // it waits for the first page, instead of being discarded with the
+        // old state (or, for a call, never settling).
+        currentPage = PageState()
+        leavePage(gone, "the page went away")
+    }
+
+    /**
      * Handles one message from the page.
      *
      * @param text the message, or `null` when it is not a string.
