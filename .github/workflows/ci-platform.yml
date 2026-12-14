@@ -134,3 +134,12 @@ jobs:
         if: inputs.platform == 'android'
         working-directory: android
         run: ./gradlew build assembleDebugAndroidTest
+
+      # The example app under examples/android/ includes the build above
+      # through a composite build, so it assembles the library from this
+      # checkout too (examples/android/README.md). CI assembles the APK only,
+      # like the Apple example above.
+      - name: Build the example app
+        if: inputs.platform == 'android'
+        working-directory: examples/android
+        run: ./gradlew :app:assembleDebug
