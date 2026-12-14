@@ -174,6 +174,24 @@ final class JSONParserTests: XCTestCase {
         XCTAssertNil(path)
     }
 
+    @MainActor
+    func testChecksAValueThatIsDeepAndWideOffTheMainThread() async throws {
+        // A container that is both deep and wide must not make the walk hold
+        // a path per pending child: 128 object levels, each with 63 wide
+        // members beside the one that continues the chain, checked off the
+        // main actor, with no collision to find.
+        var value: JSONValue = .number("1")
+        for level in 0..<128 {
+            var members: [JSONValue.Key: JSONValue] = ["next": value]
+            for member in 1..<64 {
+                members[JSONValue.Key("m\(level)_\(member)")] = .number("1")
+            }
+            value = .object(members)
+        }
+        let path = await Task.detached { value.firstNameCollisionPath() }.value
+        XCTAssertNil(path)
+    }
+
     func testCodableRoundTrip() throws {
         let value: JSONValue = ["n": 3, "f": .number("0.5"), "s": "x", "a": [true, .null], "o": ["k": "v"]]
         let data = try JSONEncoder().encode(value)
