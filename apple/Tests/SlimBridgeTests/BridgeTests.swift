@@ -609,6 +609,43 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testATypedCallRefusesParamsThatNestDeeperThanTheLimit() async throws {
+        // Spec §10.1: a request that nests deeper than the depth limit is
+        // refused locally and never sent. Through the typed overloads the
+        // refusal can come from two places, depending on the Foundation
+        // version: `JSONParser.parse`'s tooDeep, which maps to -32003 like
+        // the core's request guard, when the encoder writes the deep value;
+        // or the encoder's own nesting limit (a params encoding failure)
+        // when it refuses the value first — current Foundation enforces a
+        // limit of its own that can sit below the parser's 512. Either way
+        // the call must fail locally and the page must receive nothing.
+        var params: Chain = .leaf
+        for _ in 0...JSONParser.maxDepth { params = .link(params) }
+        let (bridge, page) = try await connectedBridgeWithPage()
+        // The call is made in a task that is cancelled on cleanup and awaited
+        // with the shared `awaitSettled`: a regression that lets the call
+        // reach the queue (no page method answers it, no timeout) must fail
+        // the test within the test deadline instead of stalling CI.
+        let call = Task { @MainActor in
+            try await bridge.call("math.add", params: params, timeout: .zero)
+        }
+        defer { call.cancel() }
+        do {
+            try await awaitSettled(call, "the deep typed call")
+            XCTFail("The call should have been refused")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.messageTooLarge)
+        } catch let error as BridgeValidationError {
+            // The encoder's own nesting limit refused the value first.
+            guard case .paramsEncodingFailed = error else {
+                return XCTFail("Expected a params encoding failure, got \(error)")
+            }
+        }
+        // Only the hello result was ever delivered.
+        XCTAssertEqual(page.delivered.count, 1)
+    }
+
+    @MainActor
     func testACallRefusesANegativeTimeout() async throws {
         let bridge = Bridge()
         // Each call is made in a task that is cancelled on cleanup and awaited
@@ -733,6 +770,13 @@ final class BridgeTests: XCTestCase {
     struct Echoed: Codable, Equatable, Sendable {
         var text: String
         var count: Int
+    }
+
+    /// A params value that nests as deep as its chain is long, for the depth
+    /// limit of the typed `call` overloads (spec §10.1).
+    indirect enum Chain: Encodable, Sendable {
+        case link(Chain)
+        case leaf
     }
 
     struct Profile: Decodable, Equatable, Sendable {

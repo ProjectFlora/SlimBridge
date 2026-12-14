@@ -702,6 +702,13 @@ enum CallCoding {
                 throw BridgeValidationError.paramsNotAnObject
             }
             return value
+        } catch JSONParseError.tooDeep {
+            // The params nest deeper than the depth limit: the page would drop
+            // the request, so the call is refused locally with -32003, like
+            // the core's request guard does for a `JSONValue` (spec §10.1).
+            throw BridgeError(
+                code: ErrorCode.messageTooLarge,
+                message: "Message too large: the request nests deeper than \(JSONParser.maxDepth) levels")
         } catch let error as BridgeValidationError {
             throw error
         } catch {
