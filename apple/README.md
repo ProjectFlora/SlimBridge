@@ -315,8 +315,12 @@ being processed is still checked against the page it left, and WebKit has no
 API that pins a delivery to a document, so the message can reach the new
 page's receive function there. The new page's bridge drops application events
 it receives before its handshake completes, and answers such calls with
--32004, so the app's listeners and handlers never run for them; in that
-moment only the message's text can reach the page, not its application code.
+-32004, so a page whose handshake is not complete never runs its listeners
+and handlers for them; in that moment only the message's text can reach such
+a page. A page restored from the back/forward cache keeps its connected
+shim, so a restored page can dispatch such a message to its own code; the
+spec permits that exposure for transports that cannot bind a delivery to a
+document (§12.1).
 
 ### Errors
 
