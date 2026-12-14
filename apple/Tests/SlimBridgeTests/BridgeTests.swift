@@ -636,13 +636,41 @@ final class BridgeTests: XCTestCase {
         } catch let error as BridgeError {
             XCTAssertEqual(error.code, ErrorCode.messageTooLarge)
         } catch let error as BridgeValidationError {
-            // The encoder's own nesting limit refused the value first.
-            guard case .paramsEncodingFailed = error else {
+            // The encoder's own nesting limit refused the value first. The
+            // failure must come from the encoder rejecting the deep value,
+            // not from any other params encoding failure.
+            guard case .paramsEncodingFailed(let detail) = error else {
                 return XCTFail("Expected a params encoding failure, got \(error)")
             }
+            XCTAssertTrue(
+                detail.contains("EncodingError.invalidValue")
+                    && detail.lowercased().contains("nested"),
+                "The encoding failure should come from the encoder refusing the deep value, got: \(detail.prefix(200))")
         }
         // Only the hello result was ever delivered.
         XCTAssertEqual(page.delivered.count, 1)
+    }
+
+    func testTheParamsDepthLimitIsEnforcedOnTheEncodedText() throws {
+        // Focused coverage of the depth-limit mapping in `CallCoding`:
+        // current Foundation's `JSONEncoder` refuses values nested beyond
+        // its own, lower limit before `JSONParser.parse` sees them, so the
+        // -32003 mapping can only be exercised on the encoded text
+        // directly. A request nested deeper than the limit is refused
+        // locally instead of being sent for the page to drop (spec §10.1).
+        let overTheLimit = String(repeating: "{\"a\":", count: JSONParser.maxDepth + 1) + "1"
+            + String(repeating: "}", count: JSONParser.maxDepth + 1)
+        XCTAssertThrowsError(try CallCoding.parseEncodedParams(overTheLimit)) { error in
+            let bridgeError = error as? BridgeError
+            XCTAssertEqual(bridgeError?.code, ErrorCode.messageTooLarge)
+        }
+        // The same object at the limit parses as is.
+        let atTheLimit = String(repeating: "{\"a\":", count: JSONParser.maxDepth) + "1"
+            + String(repeating: "}", count: JSONParser.maxDepth)
+        let value = try CallCoding.parseEncodedParams(atTheLimit)
+        guard case .object = value else {
+            return XCTFail("The params at the limit should parse as an object")
+        }
     }
 
     @MainActor
