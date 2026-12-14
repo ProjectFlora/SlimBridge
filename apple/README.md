@@ -166,7 +166,10 @@ WebKit.
   page's handshake completes wait in the queue and go out, in order, right
   after the hello result (see [How it works](#how-it-works)); a queued event
   whose page goes away is dropped and reported to `onDiagnostic`
-  (`eventDropped`).
+  (`eventDropped`). The event is delivered only while the page's origin is on
+  the delivery allowlist (see
+  [Origins and frames](#origins-and-frames)): a refused event is dropped and
+  reported (`deliveryOriginNotAllowed`).
 - `call(_:params:timeout:)`: runs a method the page registered (with
   `SlimBridge.bridge.handle` in the page) and returns its result, which may be
   `null`. `params` is a `JSONValue?` (`nil` omits the `params` member); the
@@ -191,8 +194,9 @@ WebKit.
     answers with one (for a method the page did not register, -32601
     `Method not found: <method>`), with -32001 (`Timeout`) when the timeout
     ends, with -32002 (`Cancelled`) when the calling task is cancelled, and
-    with -32004 (`Not connected`) when the page goes away or the request was
-    not delivered to it.
+    with -32004 (`Not connected`) when the page goes away, the request was
+    not delivered to it, or the page's origin is not on the delivery
+    allowlist (see [Origins and frames](#origins-and-frames)).
 - `unregister(_:)`: removes a handler. Later requests get -32601.
 - `setAllowedOrigins(_:forModule:)`: sets which origins may call a module's
   methods (see [Origins and frames](#origins-and-frames)). `.origins([...])`
@@ -203,6 +207,14 @@ WebKit.
   (`invalidOrigin`); the allowlist does not change then.
 - `removeAllowedOrigins(forModule:)`: removes a module's allowlist, so that
   no origin may call it.
+- `setDeliveryAllowedOrigins(_:)`: sets the origins that `emit` and `call`
+  deliver to (see [Origins and frames](#origins-and-frames)). It is closed by
+  default: until an allowlist is set, no event or call reaches the page. The
+  handshake is not subject to it. It throws `BridgeRegistrationError` for an
+  entry that is not an origin (`invalidOrigin`); the allowlist does not change
+  then.
+- `removeDeliveryAllowedOrigins()`: removes the delivery allowlist, so that no
+  event or call is delivered until one is set again.
 - `attach(to:)`: a `WKWebViewConfiguration` or a `WKWebView`. Keep a strong
   reference to the bridge while the web view uses it: WebKit holds it only
   weakly.
@@ -266,6 +278,50 @@ frame of any origin connects, and then gets -32000 for each module that does
 not allow it. A request before the handshake completes gets -32004, whatever
 its origin.
 
+### Delivery to the page
+
+Delivery is closed by default too: `emit` and `call` deliver to the page only
+while the page's main frame's origin is on the **delivery allowlist**
+(`setDeliveryAllowedOrigins(_:)`, the same `.origins([...])` / `.anyOrigin`
+values and entry rules as a module's allowlist). A web view can navigate to
+any origin, and a page it lands on can listen and handle like any other page,
+so without this the app's events and calls would reach a page the app does
+not control:
+
+- A refused `call` throws -32004 (`Not connected`): the request is never sent
+  to the page.
+- A refused `emit` is dropped: the event never reaches the page.
+- Both are reported to `onDiagnostic` (`deliveryOriginNotAllowed`).
+
+The check applies where a message is sent: a message queued before the page's
+handshake completes is checked when the queue flushes, so an allowlist set
+later still covers it, and changing the allowlist applies to the next message
+sent. A navigation gives the page a new origin: the messages queued for the
+old page settle or drop as it goes away, and delivery to the new page follows
+its own origin.
+
+The handshake is not gated: the `slimbridge.hello` result and
+`slimbridge.ready` are delivered for any origin, so a page of any origin can
+complete the handshake and use the modules whose allowlists allow it, while
+the app's own events and calls stay out of its reach. Responses to the page's
+requests are not gated either.
+
+One limitation, which the spec permits where a transport cannot bind a
+delivery to a document (spec §12.1): the check uses the origin the bridge
+recorded for the page, and the bridge learns of a navigation from the page's
+page-start message, which arrives after the navigation has committed. An app
+that sends in the moment between a navigation committing and that message
+being processed is still checked against the page it left, and WebKit has no
+API that pins a delivery to a document, so the message can reach the new
+page's receive function there. The new page's bridge drops application events
+it receives before its handshake completes, and answers such calls with
+-32004, so a page whose handshake is not complete never runs its listeners
+and handlers for them; in that moment only the message's text can reach such
+a page. A page restored from the back/forward cache keeps its connected
+shim, so a restored page can dispatch such a message to its own code; the
+spec permits that exposure for transports that cannot bind a delivery to a
+document (§12.1).
+
 ### Errors
 
 When the **page** calls the app, the page receives:
@@ -289,6 +345,7 @@ When the **app** calls the page, the `call` throws:
 | The `timeout` ends without a response | -32001 `Timeout` |
 | The calling task is cancelled | -32002 `Cancelled` |
 | The page goes away, or the request was not delivered to it | -32004 `Not connected` |
+| The page's origin is not on the delivery allowlist | -32004 `Not connected` (reported to `onDiagnostic` as `deliveryOriginNotAllowed`; the request is never sent) |
 | The request exceeds `maxMessageSize` | -32003 `Message too large` |
 | The name is invalid or reserved, `params` are not a JSON object or cannot be encoded, or the `timeout` is negative | A `BridgeValidationError`, before anything is sent |
 | The page's result does not decode into `R` | A `BridgeValidationError` with the coding path, like the handler's -32602 `data.path` |

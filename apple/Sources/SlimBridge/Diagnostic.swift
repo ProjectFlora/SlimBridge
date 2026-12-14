@@ -52,6 +52,11 @@ public struct Diagnostic: Sendable {
         /// went away (spec §13.6). Events never carry a reply, so the drop is
         /// only visible here.
         case eventDropped
+        /// An application-level message was not delivered to the page because
+        /// the page's origin is not on the delivery allowlist
+        /// (``Bridge/setDeliveryAllowedOrigins(_:)``, spec §12.1). A refused
+        /// call is settled with -32004; a refused event is dropped.
+        case deliveryOriginNotAllowed
         /// A message to the page could not be delivered.
         case deliveryError
     }

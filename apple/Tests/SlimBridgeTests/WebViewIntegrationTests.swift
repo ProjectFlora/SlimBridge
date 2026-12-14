@@ -55,6 +55,10 @@ final class WebViewIntegrationTests: XCTestCase {
         for module in ["app", "camera", "math"] {
             try bridge.setAllowedOrigins(.origins([Self.baseURL.absoluteString]), forModule: module)
         }
+        // Delivery is closed by default (spec §12.1). These tests are about
+        // the rest of the bridge: allow delivery to any page. The delivery
+        // gate's own test sets an allowlist of its own.
+        try bridge.setDeliveryAllowedOrigins(.anyOrigin)
         return bridge
     }
 
@@ -1058,6 +1062,130 @@ final class WebViewIntegrationTests: XCTestCase {
         let second = WKWebView(frame: .zero, configuration: configuration)
         try await assertRefused(second, log: log)
         withExtendedLifetime(bridge) {}
+    }
+
+    // MARK: - Delivery origin gate (issue #134)
+
+    /// The page of the delivery tests: it connects, then listens for
+    /// `session.changed` and handles `draft.read`, recording the events it
+    /// receives in `window.<slot>` and setting `window.<slot>Ready` when it
+    /// is set up.
+    private static func deliveryPage(slot: String) -> String {
+        """
+        <!doctype html><html><head><title>SlimBridge</title></head><body><script>
+        (async () => {
+            await SlimBridge.bridge.whenConnected();
+            window.\(slot) = [];
+            SlimBridge.bridge.on('session.changed', (data) => {
+                window.\(slot).push(data);
+            });
+            SlimBridge.bridge.handle('draft.read', () => '\(slot)-answer');
+            window.\(slot)Ready = true;
+        })();
+        </script></body></html>
+        """
+    }
+
+    /// Waits until the page in `slot` is set up (connected, listening, and
+    /// handling), and returns whether it became so.
+    @MainActor
+    private func waitUntilDeliveryPageReady(_ webView: WKWebView, slot: String) async throws -> Bool {
+        let ready = try await evaluate("""
+            for (let i = 0; i < 200 && window.\(slot)Ready !== true; i++) {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+            }
+            return String(window.\(slot)Ready === true);
+            """, in: webView)
+        return ready == "true"
+    }
+
+    /// Returns the events the page in `slot` received as JSON text, waiting up
+    /// to 5 seconds for `count` of them (`"null"` when it received none).
+    @MainActor
+    private func deliveredEvents(_ webView: WKWebView, slot: String, count: Int = 1) async throws -> String? {
+        try await evaluate("""
+            for (let i = 0; i < 200 && (window.\(slot)?.length ?? 0) < \(count); i++) {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+            }
+            return JSON.stringify(window.\(slot) ?? null);
+            """, in: webView)
+    }
+
+    @MainActor
+    func testNativeToJsDeliveryIsRefusedAfterNavigationToADisallowedOrigin() async throws {
+        // Issue #134: after a navigation to a page from an origin that is not
+        // on the delivery allowlist, the app's event does not reach the page
+        // and its call fails with -32004, while the page still connects (the
+        // handshake is not gated), and the refusals are reported.
+        let log = DiagnosticLog()
+        let bridge = Bridge(options: .init(onDiagnostic: { [log] diagnostic in
+            log.entries.append(diagnostic)
+        }))
+        try bridge.setAllowedOrigins(.origins(["slimbridge-test://app"]), forModule: "app")
+        try bridge.setDeliveryAllowedOrigins(.origins(["slimbridge-test://app"]))
+        let handler = PageSchemeHandler(pages: [
+            "slimbridge-test://app/": Self.deliveryPage(slot: "appEvents"),
+            "slimbridge-test://evil/": Self.deliveryPage(slot: "evilEvents"),
+        ])
+        let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(handler, forURLScheme: PageSchemeHandler.scheme)
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+
+        // The allowed page connects: it receives the event and answers the call.
+        try await navigate(webView) { $0.load(URLRequest(url: URL(string: "slimbridge-test://app/")!)) }
+        guard try await waitUntilDeliveryPageReady(webView, slot: "appEvents") else {
+            return XCTFail("The allowed page did not become ready")
+        }
+        try bridge.emit("session.changed", data: ["token": "app"])
+        let appEvents = try await deliveredEvents(webView, slot: "appEvents")
+        XCTAssertEqual(appEvents, #"[{"token":"app"}]"#)
+        let answered: JSONValue = try await bridge.call("draft.read", timeout: .seconds(10))
+        XCTAssertEqual(answered, "appEvents-answer")
+
+        // A navigation to a page from another origin: it connects like any
+        // other page, but the app's messages do not reach it.
+        try await navigate(webView) { $0.load(URLRequest(url: URL(string: "slimbridge-test://evil/")!)) }
+        guard try await waitUntilDeliveryPageReady(webView, slot: "evilEvents") else {
+            return XCTFail("The page from the other origin did not become ready")
+        }
+        try bridge.emit("session.changed", data: ["token": "evil"])
+        // The event is dropped, not delivered: the refusal happens when the
+        // event is made, so a short wait is enough for a delivery that must
+        // not happen to show up. The wait is on the Swift side: a polling
+        // loop in the page would run on timers WebKit throttles in a web view
+        // that is not on screen.
+        try await Task.sleep(for: .milliseconds(500))
+        let evilEvents = try await evaluate("return JSON.stringify(window.evilEvents ?? null);", in: webView)
+        XCTAssertEqual(evilEvents, "[]")
+        // The call fails with -32004 instead of reaching the page. The call is
+        // made in a task that is cancelled on cleanup and awaited with the
+        // shared `awaitSettled`, like every await of a call the test expects
+        // to settle.
+        let call = Task { @MainActor () async throws -> JSONValue in
+            try await bridge.call("draft.read", timeout: .seconds(10))
+        }
+        defer { call.cancel() }
+        do {
+            let result = try await awaitSettled(call, "the call on the page from the other origin")
+            XCTFail("The call should have been refused, but it returned \(result)")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.notConnected)
+        }
+        // Both refusals are reported to the diagnostics hook.
+        XCTAssertEqual(log.entries.filter { $0.kind == .deliveryOriginNotAllowed }.count, 2)
+
+        // A page from the allowed origin, loaded again, receives again.
+        try await navigate(webView) { $0.load(URLRequest(url: URL(string: "slimbridge-test://app/")!)) }
+        guard try await waitUntilDeliveryPageReady(webView, slot: "appEvents") else {
+            return XCTFail("The allowed page did not become ready after the navigation back")
+        }
+        try bridge.emit("session.changed", data: ["token": "back"])
+        let backEvents = try await deliveredEvents(webView, slot: "appEvents")
+        XCTAssertEqual(backEvents, #"[{"token":"back"}]"#)
+        let answeredAgain: JSONValue = try await bridge.call("draft.read", timeout: .seconds(10))
+        XCTAssertEqual(answeredAgain, "appEvents-answer")
+        withExtendedLifetime(handler) {}
     }
 }
 #endif

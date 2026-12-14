@@ -172,6 +172,10 @@ An event is a one-way message. It has no `id`, and it is never answered.
 - Events are delivered in the order they were sent, as far as the transport
   preserves order. All transports in scope preserve the order of messages
   sent in one direction.
+- An event from the native side is delivered only to a page whose origin the
+  implementation's delivery configuration allows
+  ([Origin rules for delivery](#121-origin-rules-for-delivery)); a refused
+  event is dropped.
 
 An event from the native side to the JS side:
 
@@ -481,6 +485,48 @@ An event from the JS side to the native side:
 ```json
 { "event": "page.visibilityChanged", "data": { "visible": true } }
 ```
+
+### 12.1 Origin rules for delivery
+
+A web view can navigate to any origin: after a navigation, the page in the
+main frame may be one the application does not control, and its JS side can
+register handlers and listeners like any other page. An implementation MUST
+NOT deliver an **application-level** message — an event the application
+sends, or a call it makes — to a page whose main frame's origin is not allowed
+by the implementation's **delivery configuration**. The configuration is the
+implementation's own (an allowlist the application sets, or origins fixed
+when the implementation attaches), but it MUST refuse by default: with no
+origin allowed, no application-level message is delivered.
+
+- A refused call is settled locally with -32004 (Not connected): the request
+  is never sent to the page.
+- A refused event is dropped. An implementation whose API has a diagnostics
+  hook reports the drop there.
+
+These messages are not application-level, and are not subject to the rule:
+
+- The result of `slimbridge.hello` and `slimbridge.ready`, which complete the
+  handshake ([Handshake and versioning](#13-handshake-and-versioning)). The
+  handshake itself is not restricted by the delivery configuration.
+- A response to a request from the page, which goes back to the frame that
+  sent it.
+
+An implementation enforces the rule against the origin it has recorded for
+the page it delivers to, and a delivery runs in the main frame's current
+document. A transport that cannot bind a delivery to a specific document
+leaves one window: between a navigation committing and the implementation
+learning of the new page, a message the application makes in that window is
+still checked against the page it left, and can reach the successor page. An
+implementation whose transport has this limitation MAY deliver in that
+window. What such a delivery can reach depends on the successor page. A page
+whose handshake is not complete is protected: per
+[Receiving before the handshake completes](#137-receiving-before-the-handshake-completes),
+its receiving side drops the application events it receives and answers the
+calls with -32004, so its application code does not run for them. A page
+restored from the back/forward cache is not protected that way: it keeps its
+JavaScript context, including a shim whose handshake is complete, and can
+dispatch a message of the window to the application code of the page it
+restored.
 
 ## 13. Handshake and versioning
 

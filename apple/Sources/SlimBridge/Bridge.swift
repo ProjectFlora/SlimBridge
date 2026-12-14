@@ -47,6 +47,12 @@ import WebKit
 /// (``setAllowedOrigins(_:forModule:)``), and only from the main frame.
 /// Requests from other origins and from any subframe get -32000 (Origin not
 /// allowed) and never reach a handler.
+///
+/// Delivery to the page is denied by default too: ``emit(_:data:)`` and
+/// ``call(_:params:timeout:)`` deliver only while the page's main-frame
+/// origin is on the delivery allowlist (``setDeliveryAllowedOrigins(_:)``).
+/// A refused call fails with -32004 (Not connected), and a refused event
+/// is dropped and reported to ``Options/onDiagnostic``.
 @MainActor
 public final class Bridge {
     /// Options for a ``Bridge``.
@@ -202,6 +208,47 @@ public final class Bridge {
         core.removeAllowedOrigins(forModule: module)
     }
 
+    // MARK: - Delivery
+
+    /// Sets the origins that native → JS messages are delivered to.
+    ///
+    /// ``emit(_:data:)`` and ``call(_:params:timeout:)`` deliver to the page
+    /// only while the page's main-frame origin is on this allowlist. It is
+    /// closed by default: until an allowlist is set, no application-level
+    /// message is delivered — a refused call fails with -32004 (Not
+    /// connected), and a refused event is dropped and reported to
+    /// ``Options/onDiagnostic`` (spec §12.1).
+    ///
+    /// The check applies where a message is sent: a message queued before the
+    /// page's handshake completes is checked when the queue flushes, so an
+    /// allowlist set later still covers it, and changing the allowlist
+    /// applies to the next message sent. A navigation gives the page a new
+    /// origin: messages made for the old page settle or drop as it goes
+    /// away, and delivery to the new page follows its own origin.
+    ///
+    /// The handshake is not subject to it: the result of `slimbridge.hello`
+    /// and `slimbridge.ready` are delivered for any origin, so a page of any
+    /// origin can complete the handshake and use the modules whose
+    /// allowlists allow it. Responses to the page's requests are not gated
+    /// either.
+    ///
+    /// - Throws: ``BridgeRegistrationError/invalidOrigin(_:)`` when an origin
+    ///   is not `scheme://host` or `scheme://host:port`. The allowlist does
+    ///   not change then.
+    public func setDeliveryAllowedOrigins(_ allowed: AllowedOrigins) throws {
+        try core.setDeliveryAllowedOrigins(allowed)
+    }
+
+    /// Removes the delivery allowlist: no application-level message is
+    /// delivered to the page any more, until ``setDeliveryAllowedOrigins(_:)``
+    /// sets one.
+    ///
+    /// - Returns: whether the bridge had a delivery allowlist.
+    @discardableResult
+    public func removeDeliveryAllowedOrigins() -> Bool {
+        core.removeDeliveryAllowedOrigins()
+    }
+
     // MARK: - Sending (native → JS)
 
     /// Sends an event to the page (spec §6).
@@ -210,6 +257,11 @@ public final class Bridge {
     /// handed to the transport, not when the page received it. Events made
     /// before the page's handshake completes wait in the queue and are sent,
     /// in order, right after the hello result (spec §13.6, §13.7).
+    ///
+    /// The event is delivered only while the page's main-frame origin is on
+    /// the delivery allowlist (``setDeliveryAllowedOrigins(_:)``, spec
+    /// §12.1), which is closed by default: a refused event is dropped and
+    /// reported to ``Options/onDiagnostic`` (`deliveryOriginNotAllowed`).
     ///
     /// - Parameters:
     ///   - event: a valid, non-reserved event name (spec §8).
@@ -253,8 +305,10 @@ public final class Bridge {
     ///   negative. A ``BridgeError`` with the page's error object, with
     ///   -32001 (Timeout) when the timeout ends, -32002 (Cancelled) when the
     ///   calling task is cancelled, and -32004 (Not connected) when the page
-    ///   goes away, the request was not delivered (spec §9.3, §13.6), or the
-    ///   bridge is detached (``detach()``).
+    ///   goes away, the request was not delivered (spec §9.3, §13.6), the
+    ///   page's origin is not on the delivery allowlist
+    ///   (``setDeliveryAllowedOrigins(_:)``, spec §12.1), or the bridge is
+    ///   detached (``detach()``).
     public func call(
         _ method: String, params: JSONValue? = nil, timeout: Duration? = nil
     ) async throws -> JSONValue {
@@ -519,6 +573,19 @@ public final class Bridge {
         return view === webView
     }
 
+    /// The security origin of `frame`, as the allowlists compare it.
+    ///
+    /// `WKSecurityOrigin` reports 0 both for an omitted port and for an
+    /// explicit `:0`, which WebKit treats as another origin. The frame's
+    /// URL tells them apart; an explicit `:0` matches no allowlist entry.
+    private func origin(of frame: WKFrameInfo) -> WebOrigin? {
+        let security = frame.securityOrigin
+        let explicitZeroPort = security.port == 0 && WebOrigin.hasExplicitZeroPort(frame.request.url)
+        return WebOrigin(
+            scheme: security.`protocol`, host: security.host, port: security.port,
+            explicitZeroPort: explicitZeroPort)
+    }
+
     /// Handles a message the page posted to the `slimbridge` handler, and
     /// returns the reply for it, if any.
     fileprivate func receive(_ message: WKScriptMessage) async -> String? {
@@ -532,17 +599,10 @@ public final class Bridge {
             return nil
         }
         let frame = message.frameInfo
-        let origin = frame.securityOrigin
-        // `WKSecurityOrigin` reports 0 both for an omitted port and for an
-        // explicit `:0`, which WebKit treats as another origin. The frame's
-        // URL tells them apart; an explicit `:0` matches no allowlist entry.
-        let explicitZeroPort = origin.port == 0 && WebOrigin.hasExplicitZeroPort(frame.request.url)
         let reply = await core.receive(
             message.body,
             isMainFrame: frame.isMainFrame,
-            origin: WebOrigin(
-                scheme: origin.`protocol`, host: origin.host, port: origin.port,
-                explicitZeroPort: explicitZeroPort))
+            origin: origin(of: frame))
         // A handler can finish after a detach, for a request WebKit accepted
         // before it. Its reply would still reach the page through WebKit's
         // reply callback, so drop it: nothing reaches the page after a
@@ -568,31 +628,34 @@ public final class Bridge {
             core.report(.unexpectedWebView, "Ignored a page-start message from a web view other than the one the bridge serves")
             return
         }
+        // The page's origin, recorded with its state: native → JS delivery is
+        // checked against it (spec §12.1).
+        let pageOrigin = origin(of: message.frameInfo)
         guard let body = message.body as? [String: Any],
               let kind = (body["kind"] as? String).flatMap(Shim.PageMessageKind.init(rawValue:)),
               let token = body["page"] as? String, !token.isEmpty else {
             // Not a message of the page script: start a new page without a
             // token, as for any page start.
             core.report(.invalidMessage, "A page-start message has no valid kind and page token")
-            core.startPage(token: nil)
+            core.startPage(token: nil, origin: pageOrigin)
             sendReady()
             return
         }
         switch kind {
         case .start:
             // Resets the page's handshake and sends `slimbridge.ready` (spec §13.4).
-            core.startPage(token: token)
+            core.startPage(token: token, origin: pageOrigin)
             sendReady()
         case .restore:
             // The restored page is connected again with its own state. The
             // ready signal is ignored while it is connected (spec §13.5), and
             // makes it send a new hello if it left before connecting.
-            if !core.restorePage(token: token) {
+            if !core.restorePage(token: token, origin: pageOrigin) {
                 core.report(.invalidMessage, "A page was restored whose handshake state is not known; it starts a new one")
             }
             sendReady()
         case .attach:
-            core.adoptPage(token: token)
+            core.adoptPage(token: token, origin: pageOrigin)
         }
     }
 

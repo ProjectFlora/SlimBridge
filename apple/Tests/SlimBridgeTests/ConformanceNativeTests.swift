@@ -12,6 +12,9 @@ final class ConformanceNativeTests: XCTestCase {
     private func makeBridge() async throws -> Bridge {
         let bridge = Bridge()
         try ConformanceNative.register(on: bridge, allowedOrigin: Self.originText)
+        // No web view runs here, so no page origin is recorded: allow
+        // delivery from any origin to exercise the test API itself.
+        try bridge.setDeliveryAllowedOrigins(.anyOrigin)
         let hello = try await send(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, to: bridge)
         XCTAssertEqual(hello, ["id": "js-0", "result": ["version": 1]])
         return bridge

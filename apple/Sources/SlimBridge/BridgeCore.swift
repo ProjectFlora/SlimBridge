@@ -55,6 +55,11 @@ final class BridgeCore {
         /// The version fixed by the first hello result; `nil` until the
         /// handshake is complete.
         var version: Int?
+        /// The origin of the page's main frame, recorded from the page's
+        /// page-start message, or `nil` when it is not known (an opaque
+        /// origin, or no page-start message yet). Native → JS delivery is
+        /// checked against it (spec §12.1).
+        var origin: WebOrigin?
         /// The next native request ID (spec §7): a per-page counter that is
         /// never reused within a page and starts over with each new page.
         var nextRequestNumber = 0
@@ -190,6 +195,10 @@ final class BridgeCore {
     /// The origin allowlist of each module. A module without one is not
     /// callable from any origin.
     private var allowedOrigins: [String: OriginRule] = [:]
+    /// The origin allowlist for native → JS delivery (spec §12.1). `nil` (the
+    /// default) is closed: no application-level message is delivered to the
+    /// page.
+    private var deliveryOrigins: OriginRule?
     private var page = PageState()
     /// The generation of the current page: zero at start, and one more after
     /// every page change, `startPage(token:)` or `restorePage(token:)` (spec §13.4).
@@ -274,6 +283,41 @@ final class BridgeCore {
         allowedOrigins.removeValue(forKey: module) != nil
     }
 
+    // MARK: - Delivery origins
+
+    /// Replaces the origin allowlist for native → JS delivery (spec §12.1).
+    ///
+    /// The check applies where a message is sent: a message queued before the
+    /// page's handshake completes is checked when the queue flushes, so an
+    /// allowlist set later still covers it.
+    ///
+    /// - Throws: ``BridgeRegistrationError/invalidOrigin(_:)`` when an origin
+    ///   is not valid. The allowlist does not change then.
+    func setDeliveryAllowedOrigins(_ allowed: AllowedOrigins) throws {
+        deliveryOrigins = try OriginRule(allowed)
+    }
+
+    /// Removes the delivery allowlist: no application-level message is
+    /// delivered to the page any more.
+    @discardableResult
+    func removeDeliveryAllowedOrigins() -> Bool {
+        guard deliveryOrigins != nil else { return false }
+        deliveryOrigins = nil
+        return true
+    }
+
+    /// Whether an application-level message may be delivered to a page at
+    /// `origin`: its origin must be on the delivery allowlist, which is
+    /// closed until one is set (spec §12.1).
+    private func deliveryAllows(_ origin: WebOrigin?) -> Bool {
+        deliveryOrigins?.allows(origin) ?? false
+    }
+
+    /// The current page's origin as text for diagnostics and error messages.
+    private var pageOriginText: String {
+        page.origin?.description ?? "unknown"
+    }
+
     // MARK: - Pages
 
     /// Starts a new page: its handshake is not complete (spec §13.4).
@@ -285,8 +329,11 @@ final class BridgeCore {
     /// (spec §13.6). The new page's request ID counter starts over (spec §7).
     ///
     /// - Parameter token: the token the new page's page-start script made.
-    func startPage(token: String?) {
-        leavePage(next: PageState(token: token), reason: "the page went away")
+    /// - Parameter origin: the origin of the new page's main frame, recorded
+    ///   from its page-start message (`nil` when it is not known). Native →
+    ///   JS delivery is checked against it (spec §12.1).
+    func startPage(token: String?, origin: WebOrigin? = nil) {
+        leavePage(next: PageState(token: token, origin: origin), reason: "the page went away")
     }
 
     /// Makes a page that WebKit restored from the back/forward cache the
@@ -302,25 +349,32 @@ final class BridgeCore {
     ///   seen, or it is the current page's): the restored page then starts a
     ///   new page state, as ``startPage(token:)``, unless it is already the
     ///   current page.
+    ///
+    /// - Parameter origin: the origin of the restored page's main frame,
+    ///   recorded from its page-start message; it replaces any origin the
+    ///   page had when it was left.
     @discardableResult
-    func restorePage(token: String) -> Bool {
+    func restorePage(token: String, origin: WebOrigin? = nil) -> Bool {
         if page.token == token { return true }
         guard let saved = savedPages.removeValue(forKey: token) else {
-            startPage(token: token)
+            startPage(token: token, origin: origin)
             return false
         }
         savedPageOrder.removeAll { $0 == token }
         leavePage(
-            next: PageState(token: token, version: saved.version, nextRequestNumber: saved.nextRequestNumber),
+            next: PageState(
+                token: token, version: saved.version, origin: origin,
+                nextRequestNumber: saved.nextRequestNumber),
             reason: "the page went away")
         return true
     }
 
     /// Gives the current page its token without changing its state: the page
     /// that was already loaded when the bridge attached to its web view.
-    func adoptPage(token: String) {
+    func adoptPage(token: String, origin: WebOrigin? = nil) {
         guard page.token == nil else { return }
         page.token = token
+        page.origin = origin
     }
 
     /// Detaches the core (`Bridge.detach()`): nothing is sent to the page any
@@ -464,6 +518,17 @@ final class BridgeCore {
     /// suspending: no response or other message can arrive in between, so
     /// nothing is lost.
     private func adopt(id: String, text: String, timeout: Duration?, continuation: CheckedContinuation<JSONValue, any Error>, signal: CancelSignal) {
+        // The immediate-send path refuses a delivery the page's origin does
+        // not allow (spec §12.1), before the call is registered: no timeout
+        // task starts for a request that is never sent. A call queued before
+        // the handshake completes is checked when the queue flushes instead.
+        if isHandshakeComplete && !page.flushing, !deliveryAllows(page.origin) {
+            report(.deliveryOriginNotAllowed, "Did not deliver the request \(id) to the page: its origin (\(pageOriginText)) is not allowed for delivery")
+            continuation.resume(throwing: BridgeError(
+                code: ErrorCode.notConnected,
+                message: "Not connected: the page's origin is not allowed for delivery"))
+            return
+        }
         let effective = timeout ?? ProtocolRules.defaultCallTimeout
         // The timeout runs from when the call was made, so the deadline is
         // fixed here, and the pending call and the timeout task share it.
@@ -507,6 +572,13 @@ final class BridgeCore {
                 message: "Message too large: the event exceeds \(maxMessageSize) bytes")
         }
         if isHandshakeComplete && !page.flushing {
+            // The delivery gate of spec §12.1: a refused event is dropped and
+            // reported, never sent to a page whose origin is not allowed. A
+            // queued event is checked when the queue flushes instead.
+            guard deliveryAllows(page.origin) else {
+                report(.deliveryOriginNotAllowed, "Did not deliver the event \(event) to the page: its origin (\(pageOriginText)) is not allowed for delivery")
+                return
+            }
             send(text, callId: nil, failOnMissingReceiver: true)
         } else {
             page.queue.append(.event(name: event, text: text))
@@ -593,6 +665,10 @@ final class BridgeCore {
     /// main actor. Such a call is settled here instead, so the page does not
     /// run a request that is cancelled, or expired, with side effects it must
     /// not have.
+    ///
+    /// Each queued message is checked against the delivery allowlist when it
+    /// leaves the queue (spec §12.1): a refused call is settled with Not
+    /// connected (-32004), a refused event is dropped, and both are reported.
     private func flushQueue() {
         while !page.queue.isEmpty {
             let batch = page.queue
@@ -610,9 +686,20 @@ final class BridgeCore {
                             message: "Timeout: no response within \(pending.timeout)")))
                         continue
                     }
+                    guard deliveryAllows(page.origin) else {
+                        report(.deliveryOriginNotAllowed, "Did not deliver the request \(id) to the page: its origin (\(pageOriginText)) is not allowed for delivery")
+                        settle(pending, with: .failure(BridgeError(
+                            code: ErrorCode.notConnected,
+                            message: "Not connected: the page's origin is not allowed for delivery")))
+                        continue
+                    }
                     page.outstanding[id] = pending
                     send(pending.text, callId: id, failOnMissingReceiver: true)
-                case .event(_, let text):
+                case .event(let name, let text):
+                    guard deliveryAllows(page.origin) else {
+                        report(.deliveryOriginNotAllowed, "Did not deliver the event \(name) to the page: its origin (\(pageOriginText)) is not allowed for delivery")
+                        continue
+                    }
                     send(text, callId: nil, failOnMissingReceiver: true)
                 }
             }

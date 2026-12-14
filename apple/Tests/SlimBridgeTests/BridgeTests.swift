@@ -35,6 +35,9 @@ final class BridgeTests: XCTestCase {
     private func connectedBridge() async throws -> Bridge {
         let bridge = Bridge()
         try allowTestModules(bridge)
+        // Delivery is closed by default (spec §12.1), and these tests drive
+        // it without a web view, so no page origin is recorded: allow any.
+        try bridge.setDeliveryAllowedOrigins(.anyOrigin)
         let reply = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
         XCTAssertEqual(reply, #"{"id":"js-0","result":{"version":1}}"#)
         return bridge
@@ -502,6 +505,9 @@ final class BridgeTests: XCTestCase {
     private func connectedBridgeWithPage() async throws -> (Bridge, PageStub) {
         let bridge = Bridge()
         try allowTestModules(bridge)
+        // As in `connectedBridge()`: delivery is allowed for the page the
+        // stub stands in for, which has no recorded origin.
+        try bridge.setDeliveryAllowedOrigins(.anyOrigin)
         let page = PageStub(bridge: bridge)
         let reply = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
         // The page received the hello result over the delivery channel, so

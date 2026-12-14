@@ -81,6 +81,9 @@ try bridge.register("demo.add") { (params: AddParams) async throws -> Int in
     return sum
 }
 try bridge.setAllowedOrigins(.origins(["example://local"]), forModule: "demo")
+// Delivery is closed by default: the app's events and calls reach the
+// page only while its origin is on the delivery allowlist.
+try bridge.setDeliveryAllowedOrigins(.origins(["example://local"]))
 
 let configuration = WKWebViewConfiguration()
 configuration.setURLSchemeHandler(contentServer, forURLScheme: "example")
@@ -117,6 +120,14 @@ module without one is closed:
   toggle calls `setAllowedOrigins(_:forModule:)` to allow the page, and
   `removeAllowedOrigins(forModule:)` to close the module again. The change
   applies to the next request; the page does not reload.
+
+Delivery is closed by default too: the app's `emit` and `call` reach the page
+only while the page's origin is on the **delivery allowlist**
+(`setDeliveryAllowedOrigins(_:)`, the same entry rules). The example allows
+`example://local`, so **Emit demo.tick** and **Call page.getState** deliver.
+Without it, a refused event is dropped and a refused call fails with -32004
+(`Not connected`), both reported to the diagnostics log. See
+[Delivery to the page](../../apple/README.md#delivery-to-the-page).
 
 ### The page (`web/index.html`)
 
