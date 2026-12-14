@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SlimBridge navigation test page</title>
+<script>
+  // The second allowed page of the navigation test: reports to the test's own
+  // web message listener, window.testResults, like index.html. Its call values
+  // differ from index.html's, so its report cannot be confused with the first
+  // page's.
+  (async () => {
+    const report = (value) => window.testResults.postMessage(JSON.stringify(value));
+    if (typeof SlimBridge === 'undefined') {
+      report({ shim: false, channel: typeof window.slimbridge });
+      return;
+    }
+    const bridge = SlimBridge.bridge;
+    try {
+      await bridge.whenConnected();
+    } catch (error) {
+      report({ shim: true, connected: false, code: error.code, message: error.message });
+      return;
+    }
+    const results = { shim: true, connected: true };
+    const run = async (name, call) => {
+      try {
+        results[name] = { result: await call() };
+      } catch (error) {
+        results[name] = { code: error.code, message: error.message, data: error.data };
+      }
+    };
+    await run('add', () => bridge.call('math.add', { a: 2, b: 4 }));
+    await run('echo', () => bridge.call('app.echo', { text: 'second page' }));
+    report(results);
+  })();
+</script>
