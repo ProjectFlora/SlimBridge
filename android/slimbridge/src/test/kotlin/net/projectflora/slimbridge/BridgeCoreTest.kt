@@ -965,6 +965,35 @@ class BridgeCoreTest {
         )
     }
 
+    @Test
+    fun pageStartedIgnoresLateMessagesFromTheOldPage() {
+        connect()
+        core.pageStarted()
+        // A call made after the hook waits in the placeholder for the next
+        // page.
+        val call = startCall("page.echo") // queued
+        assertNull(call.result)
+        // A message already in flight from the old page's channel arrives
+        // late: it is ignored, so it answers nothing and does not bring the
+        // retired state back as the current page.
+        receive("""{"id":"js-9","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        assertTrue(page.sent.isEmpty())
+        // The next page runs its own handshake, and the queued call goes out
+        // right after its hello result (spec section 13.6).
+        val next = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", next)
+        assertEquals(
+            listOf(
+                """{"id":"js-1","result":{"version":1}}""",
+                """{"id":"native-1","method":"page.echo"}""",
+                READY,
+            ),
+            next.sent,
+        )
+        // The page answers the call it received.
+        receive("""{"id":"native-1","result":"ok"}""", next)
+        assertEquals(JsonString("ok"), call.result!!.getOrThrow())
+    }
 
     @Test
     fun stopsServingAfterDetach() {

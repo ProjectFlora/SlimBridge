@@ -289,7 +289,9 @@ public class Bridge(options: Options = Options()) {
      * (spec section 13.6): its outstanding and queued calls are rejected with
      * -32004 (Not connected), and its queued events are dropped and reported
      * to [Options.onDiagnostic] as [Diagnostic.Kind.EVENT_DROPPED]. The page
-     * that follows runs its own handshake.
+     * that follows runs its own handshake. Messages the previous page sent
+     * just before it went away are ignored, so they cannot disturb the page
+     * that follows.
      *
      * The bridge otherwise learns of a new page only when it posts a message
      * on the channel: a navigation or reload to a page without one (an origin
