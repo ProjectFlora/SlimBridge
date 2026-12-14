@@ -281,6 +281,34 @@ public class Bridge(options: Options = Options()) {
     }
 
     /**
+     * Tells the bridge that a new main-frame page began: call it from your
+     * `WebViewClient.onPageStarted`, which the platform calls once for each
+     * main frame load.
+     *
+     * The previous page is then gone as far as the protocol is concerned
+     * (spec section 13.6): its outstanding and queued calls are rejected with
+     * -32004 (Not connected), and its queued events are dropped and reported
+     * to [Options.onDiagnostic] as [Diagnostic.Kind.EVENT_DROPPED]. The page
+     * that follows runs its own handshake. Messages the previous page sent
+     * just before it went away are ignored, so they cannot disturb the page
+     * that follows.
+     *
+     * The bridge otherwise learns of a new page only when it posts a message
+     * on the channel: a navigation or reload to a page without one (an origin
+     * outside the [attach] rules, a page that does not use the shim, an error
+     * page) would leave the previous page's calls waiting for their timeout.
+     * Hosts that do not call this method keep that behavior; the call's
+     * `timeout` remains the backstop.
+     *
+     * Calling it before any page has posted, or after [detach], does nothing:
+     * messages queued for the first page still wait for it.
+     */
+    public fun pageStarted() {
+        checkMainThread()
+        core.pageStarted()
+    }
+
+    /**
      * Conformance testing only (conformance/README.md, "Late attachment"):
      * attaches like [attach], then holds the ready signal, so the native side
      * answers nothing and sends no `slimbridge.ready` until

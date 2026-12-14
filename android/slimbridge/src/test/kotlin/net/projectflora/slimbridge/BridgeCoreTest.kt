@@ -917,6 +917,85 @@ class BridgeCoreTest {
     }
 
     @Test
+    fun pageStartedSettlesOutstandingCallsAndDropsQueuedEvents() {
+        // A page seen (its first main-frame message), the handshake not
+        // complete: the call and the event wait in its queue.
+        receive("""{"id":"js-1","method":"device.getInfo"}""")
+        core.emit("app.tick", JsonNumber.of(1)) // queued
+        val call = startCall("page.echo") // queued
+        assertNull(call.result)
+        // The host reports the new page's start: the old page is gone.
+        core.pageStarted()
+        val error = call.result!!.exceptionOrNull() as BridgeError
+        assertEquals(ErrorCode.NOT_CONNECTED, error.code)
+        assertTrue(kinds().contains(Diagnostic.Kind.EVENT_DROPPED))
+    }
+
+    @Test
+    fun pageStartedGivesTheNextPageAFreshHandshake() {
+        connect()
+        val call = startCall("page.slow") // outstanding on the connected page
+        core.pageStarted()
+        val error = call.result!!.exceptionOrNull() as BridgeError
+        assertEquals(ErrorCode.NOT_CONNECTED, error.code)
+        // A page that starts after the hook runs its own handshake, and the
+        // request counter starts over for it (spec section 7).
+        val sentB = connect(Page())
+        startCall("page.b1")
+        assertEquals(listOf("""{"id":"native-1","method":"page.b1"}"""), sentB)
+    }
+
+    @Test
+    fun pageStartedBeforeAnyPageKeepsTheWaitingQueue() {
+        core.emit("app.tick", JsonNumber.of(1)) // queued: no page yet
+        // The hook fires for the first page too: nothing is seen yet, so it
+        // settles nothing and the queue still waits for the first page.
+        core.pageStarted()
+        val sent = mutableListOf<String>()
+        val reply = BridgeCore.Reply { sent.add(it) }
+        core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, Any(), reply)
+        runMain()
+        assertEquals(
+            listOf(
+                """{"id":"js-1","result":{"version":1}}""",
+                """{"event":"app.tick","data":1}""",
+                READY,
+            ),
+            sent,
+        )
+    }
+
+    @Test
+    fun pageStartedIgnoresLateMessagesFromTheOldPage() {
+        connect()
+        core.pageStarted()
+        // A call made after the hook waits in the placeholder for the next
+        // page.
+        val call = startCall("page.echo") // queued
+        assertNull(call.result)
+        // A message already in flight from the old page's channel arrives
+        // late: it is ignored, so it answers nothing and does not bring the
+        // retired state back as the current page.
+        receive("""{"id":"js-9","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        assertTrue(page.sent.isEmpty())
+        // The next page runs its own handshake, and the queued call goes out
+        // right after its hello result (spec section 13.6).
+        val next = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", next)
+        assertEquals(
+            listOf(
+                """{"id":"js-1","result":{"version":1}}""",
+                """{"id":"native-1","method":"page.echo"}""",
+                READY,
+            ),
+            next.sent,
+        )
+        // The page answers the call it received.
+        receive("""{"id":"native-1","result":"ok"}""", next)
+        assertEquals(JsonString("ok"), call.result!!.getOrThrow())
+    }
+
+    @Test
     fun stopsServingAfterDetach() {
         connect()
         core.detach()

@@ -184,6 +184,18 @@ Every method must be called on the main thread; the others throw
   handler is still running gets no reply. A detached bridge cannot be
   attached again; calling `detach()` twice is a no-op. Detach before
   destroying the web view, or before attaching another bridge to it.
+- `pageStarted()`: tells the bridge that a new main-frame page began. Call it
+  from your `WebViewClient.onPageStarted`, which the platform calls once for
+  each main frame load. The previous page is then gone as far as the protocol
+  is concerned
+  (spec §13.6): its outstanding and queued calls are rejected with -32004
+  (Not connected), and its queued events are dropped and reported as
+  `EVENT_DROPPED`. The bridge otherwise learns of a new page only when it
+  posts a message on the channel, so a navigation or reload to a page without
+  one (an origin outside the `attach` rules, a page that does not use the
+  shim, an error page) would leave the previous page's calls waiting for
+  their timeout; without this call, the call's `timeout` remains the backstop.
+  Calling it before any page has posted, or after `detach()`, does nothing.
 - `Bridge.isSupported()`: whether the installed WebView has every required
   feature. Check it before attaching to choose a fallback.
 - `Bridge.protocolVersions`: the protocol versions the package supports.
@@ -303,7 +315,10 @@ recommended); `ErrorCode` lists the reserved ones.
   version fixed by the first hello result, spec §13.4) per main-frame proxy,
   so a new page starts a new handshake. When a page goes away, its outstanding
   and queued calls are rejected with -32004 and its queued events are dropped
-  and reported (spec §13.6).
+  and reported (spec §13.6). A page whose successor posts on the channel is
+  seen to go away by that first message; a page whose successor has no channel
+  is seen only by the host, which reports the new page's start with
+  `pageStarted()` (see [API](#api)).
 - `slimbridge.ready` (spec §13.4): the native side can reach a page only
   through a reply proxy, which it gets with the page's first message. It
   sends `slimbridge.ready` once per page, right after answering that first
