@@ -55,6 +55,10 @@ final class WebViewIntegrationTests: XCTestCase {
         for module in ["app", "camera", "math"] {
             try bridge.setAllowedOrigins(.origins([Self.baseURL.absoluteString]), forModule: module)
         }
+        // Delivery is closed by default (spec §12.1). These tests are about
+        // the rest of the bridge: allow delivery to any page. The delivery
+        // gate's own test sets an allowlist of its own.
+        try bridge.setDeliveryAllowedOrigins(.anyOrigin)
         return bridge
     }
 

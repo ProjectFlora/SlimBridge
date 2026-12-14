@@ -24,6 +24,10 @@ enum ConformanceNative {
     @MainActor
     static func register(on bridge: Bridge, allowedOrigin: String) throws {
         try bridge.setAllowedOrigins(.origins([allowedOrigin]), forModule: module)
+        // `conformance.emit` and `conformance.callJs` deliver native → JS
+        // messages to the runner page, which is delivered to only when its
+        // origin is on the delivery allowlist (spec §12.1).
+        try bridge.setDeliveryAllowedOrigins(.origins([allowedOrigin]))
 
         try bridge.register("conformance.echo") { (params: JSONValue) async throws -> JSONValue in
             // An absent `params` already arrives as `{}` (spec §4).

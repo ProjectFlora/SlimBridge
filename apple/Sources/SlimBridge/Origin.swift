@@ -4,10 +4,13 @@
 
 import Foundation
 
-/// The origins that may call the methods of one module. Set it with
-/// ``Bridge/setAllowedOrigins(_:forModule:)``.
+/// The origins that may use the bridge, for one module's methods or for
+/// delivery. Set a module's allowlist with
+/// ``Bridge/setAllowedOrigins(_:forModule:)``, and the delivery allowlist
+/// with ``Bridge/setDeliveryAllowedOrigins(_:)``.
 ///
-/// A module without an allowlist is not callable from any origin.
+/// A module without an allowlist is not callable from any origin. Delivery
+/// is closed until a delivery allowlist is set.
 public enum AllowedOrigins: Sendable, Equatable {
     /// Only these exact origins, each written `scheme://host` or
     /// `scheme://host:port`, such as `https://app.example`. There are no
@@ -17,7 +20,8 @@ public enum AllowedOrigins: Sendable, Equatable {
     case origins(Set<String>)
     /// Any origin, opaque origins (`about:blank`, `data:`, `file:`, a page
     /// loaded without a base URL) included. Use it only for modules that are
-    /// safe to expose to any web content.
+    /// safe to expose to any web content, and for delivery whose events and
+    /// calls carry nothing to a page that must not see them.
     case anyOrigin
 }
 

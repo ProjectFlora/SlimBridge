@@ -211,7 +211,7 @@ final class BridgeCoreSendTests: XCTestCase {
         /// method makes the page answer -32601, like the JS bridge.
         var pageMethods: [String: @MainActor (JSONValue?) -> PageResponse] = [:]
 
-        init(maxMessageSize: Int = 1_048_576) {
+        init(maxMessageSize: Int = 1_048_576, delivery: AllowedOrigins? = .anyOrigin) {
             let log = DiagnosticLog()
             self.log = log
             testClock = TestClock()
@@ -224,6 +224,14 @@ final class BridgeCoreSendTests: XCTestCase {
                 clock: testClock)
             transport = Transport()
             transport.install(into: core)
+            if let delivery {
+                // Delivery is closed by default (spec §12.1). The suite's
+                // tests drive delivery without a web view, so no page origin
+                // is recorded: `.anyOrigin` (the default here) allows it,
+                // opaque origins included. The gate's own tests pass another
+                // value and record a page origin with `startPage`.
+                try! core.setDeliveryAllowedOrigins(delivery)
+            }
             transport.onMessage = { [core, self] text in
                 Self.pageResponds(to: text, pageMethods: self.pageMethods, core: core)
             }
@@ -1170,5 +1178,152 @@ final class BridgeCoreSendTests: XCTestCase {
         // The await is bounded.
         let result = try await awaitSettled(call, "the call settled by the valid response")
         XCTAssertEqual(result, 1)
+    }
+
+    // MARK: - Delivery origin gate (spec §12.1)
+
+    private static let appOrigin = WebOrigin(parsing: "https://app.example")!
+    private static let evilOrigin = WebOrigin(parsing: "https://evil.example")!
+
+    @MainActor
+    func testDeliveryIsRefusedWhenNoAllowlistIsSet() async throws {
+        let harness = Harness(delivery: nil)
+        harness.pageMethods["math.add"] = { _ in .result(3) }
+        // The page's origin is known and still refused: the default is closed.
+        harness.core.startPage(token: "p", origin: Self.appOrigin)
+        try await harness.connect()
+        // The hello result is not an application-level message: delivered.
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+        // The event is dropped, never delivered, and reported.
+        try harness.core.emit("page.changed", data: nil)
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+        XCTAssertEqual(harness.kinds, [.deliveryOriginNotAllowed])
+        // The call fails with -32004, and the request is never delivered.
+        do {
+            _ = try await callMathAdd(harness)
+            XCTFail("The call should have been refused")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.notConnected)
+        }
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+        XCTAssertEqual(harness.kinds, [.deliveryOriginNotAllowed, .deliveryOriginNotAllowed])
+    }
+
+    @MainActor
+    func testAnAllowedOriginReceivesDelivery() async throws {
+        let harness = Harness(delivery: .origins(["https://app.example"]))
+        harness.pageMethods["math.add"] = { _ in .result(3) }
+        harness.core.startPage(token: "p", origin: Self.appOrigin)
+        try await harness.connect()
+        try harness.core.emit("page.changed", data: nil)
+        XCTAssertEqual(delivered(harness, 1), ["event": "page.changed"])
+        let result = try await callMathAdd(harness)
+        XCTAssertEqual(result, 3)
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
+    func testAnyOriginIncludesOpaqueOrigins() async throws {
+        // No page start: the page's origin is not known (opaque).
+        let harness = Harness(delivery: .anyOrigin)
+        try await harness.connect()
+        try harness.core.emit("page.changed", data: nil)
+        XCTAssertEqual(delivered(harness, 1), ["event": "page.changed"])
+        XCTAssertEqual(harness.kinds, [])
+        // An opaque origin matches no entry of `.origins`.
+        let strict = Harness(delivery: .origins(["https://app.example"]))
+        try await strict.connect()
+        try strict.core.emit("page.changed", data: nil)
+        XCTAssertEqual(strict.transport.delivered.count, 1)
+        XCTAssertEqual(strict.kinds, [.deliveryOriginNotAllowed])
+    }
+
+    @MainActor
+    func testQueuedMessagesAreCheckedWhenTheQueueFlushes() async throws {
+        let harness = Harness(delivery: .origins(["https://app.example"]))
+        harness.pageMethods["math.add"] = { _ in .result(3) }
+        // A page whose origin is not allowed: the messages made before its
+        // handshake wait in the queue.
+        harness.core.startPage(token: "p", origin: Self.evilOrigin)
+        try harness.core.emit("page.changed", data: nil)
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .zero)
+        }
+        defer { call.cancel() }
+        await waitForQueued(harness, 2)
+        try await harness.connect()
+        // The hello result went out; the queued event and call did not.
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+        do {
+            _ = try await awaitSettled(call, "the queued call")
+            XCTFail("The queued call should have been refused")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.notConnected)
+        }
+        // In the queue's order: the event first, then the call.
+        XCTAssertEqual(harness.kinds, [.deliveryOriginNotAllowed, .deliveryOriginNotAllowed])
+    }
+
+    @MainActor
+    func testTheHandshakeIsNotGated() async throws {
+        let harness = Harness(delivery: nil)
+        // The hello result is delivered with no allowlist set: the handshake
+        // is not subject to the delivery allowlist (spec §12.1).
+        let reply = try await harness.connect()
+        XCTAssertNil(reply)
+        XCTAssertEqual(delivered(harness, 0), ["id": "js-1", "result": ["version": 1]])
+        harness.core.sendReady()
+        XCTAssertEqual(harness.transport.delivered.count, 2)
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
+    func testTheDeliveryAllowlistAppliesToTheNextMessageSent() async throws {
+        let harness = Harness(delivery: nil)
+        harness.pageMethods["math.add"] = { _ in .result(3) }
+        harness.core.startPage(token: "p", origin: Self.appOrigin)
+        try await harness.connect()
+        // Closed: refused.
+        try harness.core.emit("page.changed", data: nil)
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+        // An invalid entry throws and changes nothing.
+        XCTAssertThrowsError(try harness.core.setDeliveryAllowedOrigins(.origins(["not an origin"])))
+        try harness.core.emit("page.changed", data: nil)
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+        // Setting an allowlist that holds the page's origin delivers.
+        try harness.core.setDeliveryAllowedOrigins(.origins(["https://app.example"]))
+        try harness.core.emit("page.changed", data: nil)
+        XCTAssertEqual(delivered(harness, 1), ["event": "page.changed"])
+        // Removing it closes delivery again; only the first removal reports
+        // that there was an allowlist.
+        XCTAssertTrue(harness.core.removeDeliveryAllowedOrigins())
+        XCTAssertFalse(harness.core.removeDeliveryAllowedOrigins())
+        try harness.core.emit("page.changed", data: nil)
+        XCTAssertEqual(harness.transport.delivered.count, 2)
+    }
+
+    @MainActor
+    func testAPageIsCheckedAgainstTheOriginRecordedForIt() async throws {
+        let harness = Harness(delivery: .origins(["https://app.example"]))
+        harness.pageMethods["math.add"] = { _ in .result(3) }
+        // Page A, from the allowed origin: it receives.
+        harness.core.startPage(token: "a", origin: Self.appOrigin)
+        try await harness.connect()
+        try harness.core.emit("page.a", data: nil)
+        XCTAssertEqual(delivered(harness, 1), ["event": "page.a"])
+        // Page B starts from another origin, then A is restored from the
+        // back/forward cache: delivery follows the current page's own origin.
+        harness.core.startPage(token: "b", origin: Self.evilOrigin)
+        XCTAssertTrue(harness.core.restorePage(token: "a", origin: Self.appOrigin))
+        try harness.core.emit("page.back", data: nil)
+        XCTAssertEqual(delivered(harness, 2), ["event": "page.back"])
+        // A page adopted when the bridge attached is checked against its own
+        // origin, too.
+        let adopted = Harness(delivery: .origins(["https://app.example"]))
+        adopted.core.adoptPage(token: "loaded", origin: Self.appOrigin)
+        try await adopted.connect()
+        try adopted.core.emit("page.changed", data: nil)
+        XCTAssertEqual(delivered(adopted, 1), ["event": "page.changed"])
+        XCTAssertEqual(adopted.kinds, [])
     }
 }
