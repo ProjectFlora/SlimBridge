@@ -55,13 +55,19 @@ final class BridgeController {
             //    `secret` module has no allowlist yet, so no page may call
             //    it: the page gets -32000 (Origin not allowed).
             try bridge.setAllowedOrigins(.origins([LocalContentServer.origin]), forModule: "demo")
+
+            // 4. Delivery is closed by default: the app's events and calls
+            //    reach the page only while its origin is on the delivery
+            //    allowlist. Allow the page's origin, so the Emit and Call
+            //    buttons below deliver.
+            try bridge.setDeliveryAllowedOrigins(.origins([LocalContentServer.origin]))
         } catch {
             // The names and origins above are constants, so this only fails
             // if they are edited into invalid ones.
             fatalError("SlimBridge setup failed: \(error)")
         }
 
-        // 4. Attach the bridge before creating the web view, then load the
+        // 5. Attach the bridge before creating the web view, then load the
         //    page from the custom scheme, so that it has a real origin.
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(contentServer, forURLScheme: LocalContentServer.scheme)
