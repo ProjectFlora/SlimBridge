@@ -60,6 +60,8 @@ class WebViewBridgeTest {
      * origin, so its requests get -32000. [deniedModules] names modules whose
      * allowlist is set to an origin the page does not have: their requests also
      * get -32000, although the page is admitted by the platform rules.
+     * [injectsShim] mirrors `Bridge.Options.injectsShim`: `false` leaves the
+     * page without the shim, so it can talk the protocol itself.
      */
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
     private fun load(
@@ -67,6 +69,7 @@ class WebViewBridgeTest {
         domain: String = ALLOWED_DOMAIN,
         allowedModules: Set<String> = setOf("math", "app"),
         deniedModules: Set<String> = emptySet(),
+        injectsShim: Boolean = true,
     ) {
         instrumentation.runOnMainSync {
             webView = WebView(context)
@@ -91,7 +94,7 @@ class WebViewBridgeTest {
             WebViewCompat.addWebMessageListener(webView, "testResults", setOf("*")) { _, message, _, _, _ ->
                 results.add(message.data ?: "")
             }
-            bridge = Bridge(Bridge.Options(onDiagnostic = { diagnostics.add(it) }))
+            bridge = Bridge(Bridge.Options(injectsShim = injectsShim, onDiagnostic = { diagnostics.add(it) }))
             bridge.register("math.add") { params ->
                 val a = (params["a"] as JsonNumber).toIntOrNull()!!
                 val b = (params["b"] as JsonNumber).toIntOrNull()!!
@@ -237,6 +240,26 @@ class WebViewBridgeTest {
         val second = nextResult()
         assertEquals(JsonBool.FALSE, second["shim"])
         assertEquals(JsonString("undefined"), second["channel"])
+    }
+
+    @Test
+    fun aReloadedDocumentStartsWithAnIncompleteHandshake() {
+        // The handshake-gate fixture carries no shim and controls when hello
+        // goes out: its first call must be refused with -32004, and the same
+        // call must succeed right after hello. After a reload the new document
+        // must start the same way: if the adapter reused the first document's
+        // negotiated state, the reloaded document's first call would succeed
+        // instead of being refused, which the tests above cannot tell apart.
+        load("handshake-gate.html", injectsShim = false)
+        val first = nextResult()
+        assertEquals(JsonNumber.of(ErrorCode.NOT_CONNECTED), (first["beforeHello"] as JsonObject)["code"])
+        assertEquals(JsonObject("version" to JsonNumber("1")), first["hello"])
+        assertEquals(JsonNumber("3"), first["afterHello"])
+        instrumentation.runOnMainSync { webView.reload() }
+        val second = nextResult()
+        assertEquals(JsonNumber.of(ErrorCode.NOT_CONNECTED), (second["beforeHello"] as JsonObject)["code"])
+        assertEquals(JsonObject("version" to JsonNumber("1")), second["hello"])
+        assertEquals(JsonNumber("3"), second["afterHello"])
     }
 
     @Test
