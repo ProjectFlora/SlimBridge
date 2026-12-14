@@ -23,6 +23,14 @@ runs against this adapter in a real WebView on an emulator
 - A native-side listener API for events the page sends. Events that the page
   sends to the native side are dropped, as events with no listener
 
+## Example app
+
+[`examples/android/`](../examples/android/) is a small app that shows the
+adapter at work: a call from the page, an event to the page, and a call the
+app makes to a method the page registered, in one activity with a WebView.
+Its Gradle build includes this build through a composite build, so it always
+compiles against these sources, and CI assembles it on every change.
+
 ## Protocol versions
 
 This package supports SlimBridge protocol version **1**

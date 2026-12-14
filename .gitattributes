@@ -17,6 +17,7 @@ linux/shim/slimbridge.js text eol=lf
 # build on every OS (conformance/reference/build-cases.ts --check)
 conformance/runner/cases.js text eol=lf
 
-# The Gradle wrapper: the Unix script always LF, the jar binary
+# The Gradle wrappers: the Unix scripts always LF, the jars binary
 android/gradlew text eol=lf
+examples/android/gradlew text eol=lf
 *.jar binary
