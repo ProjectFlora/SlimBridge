@@ -815,30 +815,37 @@ extension JSONValue {
     /// equals the name of another member of the same object, or `nil` if
     /// there is none. Members are checked in ``Key`` order, so the result
     /// is stable.
+    ///
+    /// Like ``jsonText``, it walks the value with an explicit stack: typed
+    /// handler params are checked off the main actor, on threads whose
+    /// stacks are too small for one call per level of a value nested 512
+    /// levels deep (spec §10).
     func firstNameCollisionPath() -> [any CodingKey]? {
-        switch self {
-        case .null, .bool, .number, .string:
-            return nil
-        case .array(let elements):
-            for (index, element) in elements.enumerated() {
-                if let path = element.firstNameCollisionPath() {
-                    return [PathKey(index: index)] + path
+        var pending: [(value: JSONValue, path: [any CodingKey])] = [(self, [])]
+        while let (value, path) = pending.popLast() {
+            switch value {
+            case .null, .bool, .number, .string:
+                continue
+            case .array(let elements):
+                // Pushed in reverse, so that they are popped in order, and
+                // each carries its own path: the first collision found is
+                // the same one the recursive walk finds first.
+                for (index, element) in elements.enumerated().reversed() {
+                    pending.append((value: element, path: path + [PathKey(index: index)]))
+                }
+            case .object(let members):
+                let keys = members.keys.sorted()
+                var names = Set<String>()
+                // An object's own duplicate names come before its members.
+                if let key = keys.first(where: { !names.insert($0.name).inserted }) {
+                    return path + [PathKey(name: key.name)]
+                }
+                for key in keys.reversed() {
+                    pending.append((value: members[key]!, path: path + [PathKey(name: key.name)]))
                 }
             }
-            return nil
-        case .object(let members):
-            let keys = members.keys.sorted()
-            var names = Set<String>()
-            for key in keys where !names.insert(key.name).inserted {
-                return [PathKey(name: key.name)]
-            }
-            for key in keys {
-                if let path = members[key]!.firstNameCollisionPath() {
-                    return [PathKey(name: key.name)] + path
-                }
-            }
-            return nil
         }
+        return nil
     }
 }
 
