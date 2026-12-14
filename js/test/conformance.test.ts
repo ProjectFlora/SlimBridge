@@ -276,6 +276,18 @@ describe('the runner page', () => {
     assert.equal(results.get('runner/b-next')?.status, 'pass', JSON.stringify(results.get('runner/b-next')));
   });
 
+  test('a late answer to the shim hello does not reach the first case', async () => {
+    // The shim's own bridge answers the page's hello, and its answer can be
+    // delayed past the runner's quiet window (#133). It answers a request the
+    // case never sent, so no case may see it in its wire log: the cases pass
+    // although the answer arrives while the first case is running.
+    const report = await runSuite({
+      helloResponseDelayMs: 500,
+      cases: [echoCase('runner/late-hello-a'), echoCase('runner/late-hello-b')],
+    });
+    for (const result of report.results) assert.equal(result.status, 'pass', JSON.stringify(result));
+  });
+
   test('when the drain does not finish, the remaining shared cases run in fresh pages, in order', async () => {
     const report = await runSuite({
       cases: [slowReplyCase('runner/a-stuck', 3000), echoCase('runner/b-moved'), echoCase('runner/c-moved')],

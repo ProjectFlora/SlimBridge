@@ -56,10 +56,12 @@ sequenceDiagram
   adapter (or, for a page loaded without the adapter, by the harness; see
   [Late attachment](#late-attachment)). At start,
   it closes the shim's own `SlimBridge.bridge`, so that no other bridge
-  answers the native side's messages. When the platform channel is already
-  there, the page then lets the channel go quiet (no message for 200 ms, at
-  most 2 s) before the first case, so that a late answer to the shim's own
-  hello does not reach that case's wire log. For each case it creates a bridge with
+  answers the native side's messages. A late answer to the shim's own hello
+  cannot reach a case's wire log whatever its timing: the case transport
+  leaves out of its log any response that answers no message the case itself
+  sent ([The wire log](#the-wire-log)). When the platform channel is already
+  there, the page also lets the channel go quiet (no message for 200 ms, at
+  most 2 s) before the first case. For each case it creates a bridge with
   `SlimBridge.createBridge` on a [case transport](#the-case-transport): a
   wrapper around the platform transport that records every message on the
   wire in both directions, and that also works while the page has no platform
@@ -173,6 +175,12 @@ parsed value.
   whose `id` equals the page's hello `id` (for example, the page's reply to
   a native request) is an ordinary message and stays in the log. A case's
   new bridge sends a hello of its own, so most cases leave them out.
+- **A response to no request of the case** is left out of the queues as well:
+  a `toJs` response whose `id` matches no message the case sent on `toNative`
+  answers a request of another bridge on the same channel — the shim's own
+  hello, for example — so no case causes it, whatever its timing. It still
+  counts in the runner's record of everything the wire carried, which the
+  [outstanding](#native-work-left-at-the-end-of-a-case) and drain rules read.
 - **Strict wire**: with `setup.wire.strict` (the default), the case fails if
   either queue still has unconsumed entries after its last step, so a
   message nobody expected (such as a second response) is caught. Cases list

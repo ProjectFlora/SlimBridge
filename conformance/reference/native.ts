@@ -65,6 +65,12 @@ export interface ReferenceNativeOptions {
    * Default 0.
    */
   malformedReplyDelayMs?: number;
+  /**
+   * Answers every hello this many milliseconds later, so that runner tests
+   * can make the answer to the shim's own hello arrive after the first case
+   * has started (#133). Default 0.
+   */
+  helloResponseDelayMs?: number;
 }
 
 interface ErrorObject {
@@ -130,6 +136,7 @@ export class ReferenceNative {
   readonly #versions: readonly number[];
   readonly #faults: ReadonlySet<Fault>;
   readonly #malformedReplyDelayMs: number;
+  readonly #helloResponseDelayMs: number;
   /** The version fixed by the first hello result in this page (spec §13.4). */
   #fixedVersion: number | undefined;
   /** Requests and events waiting for the handshake (spec §13.6). */
@@ -148,6 +155,7 @@ export class ReferenceNative {
     this.#versions = options.versions ?? [1];
     this.#faults = new Set(options.faults ?? []);
     this.#malformedReplyDelayMs = options.malformedReplyDelayMs ?? 0;
+    this.#helloResponseDelayMs = options.helloResponseDelayMs ?? 0;
   }
 
   /** Whether the native side's handshake is complete in this page. */
@@ -281,6 +289,12 @@ export class ReferenceNative {
   }
 
   #hello(id: string, params: JsonObject): void {
+    const answer = (): void => this.#answerHello(id, params);
+    if (this.#helloResponseDelayMs > 0) this.#later(this.#helloResponseDelayMs, answer);
+    else answer();
+  }
+
+  #answerHello(id: string, params: JsonObject): void {
     const versions = params['versions'];
     const valid =
       Array.isArray(versions) &&
