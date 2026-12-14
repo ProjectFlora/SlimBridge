@@ -43,9 +43,11 @@ public struct Diagnostic: Sendable {
         /// number text, or its result could not be encoded. The page receives
         /// -32603 without details.
         case handlerError
-        /// A response was larger than the size limit and was replaced with -32003.
+        /// A response was over the size limit or nested deeper than the depth
+        /// limit, and was replaced with -32003.
         case responseTooLarge
-        /// An event was larger than the size limit and was not sent.
+        /// An event was over the size limit or nested deeper than the depth
+        /// limit, and was not sent.
         /// ``Bridge/emit`` also returns -32003 for it.
         case eventTooLarge
         /// An event that was queued for the page was dropped because the page

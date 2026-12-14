@@ -219,7 +219,8 @@ public final class Bridge {
     /// - Throws: a ``BridgeValidationError`` when the name is invalid or
     ///   reserved, or when `data` holds a number that is not valid JSON number
     ///   text. A ``BridgeError`` with -32003 (Message too large) when the
-    ///   event exceeds the size limit (spec §10.1).
+    ///   event is over the size limit or nests deeper than the depth limit
+    ///   (spec §10.1).
     public func emit(_ event: String, data: JSONValue? = nil) throws {
         try Self.validateName(event)
         if let data {
@@ -251,7 +252,9 @@ public final class Bridge {
     /// - Throws: a ``BridgeValidationError`` when the name is invalid or
     ///   reserved, when `params` is not a JSON object, or when `timeout` is
     ///   negative. A ``BridgeError`` with the page's error object, with
-    ///   -32001 (Timeout) when the timeout ends, -32002 (Cancelled) when the
+    ///   -32003 (Message too large) when the request is over the size limit or
+    ///   nests deeper than the depth limit (spec §10.1), -32001 (Timeout) when
+    ///   the timeout ends, -32002 (Cancelled) when the
     ///   calling task is cancelled, and -32004 (Not connected) when the page
     ///   goes away, the request was not delivered (spec §9.3, §13.6), or the
     ///   bridge is detached (``detach()``).

@@ -137,6 +137,26 @@ final class JSONParserTests: XCTestCase {
         }
     }
 
+    func testCountsTheDepthOfTextWithoutParsing() {
+        // The sending-side check of spec §10.1 counts levels the way `parse`
+        // does: each `{` and `[` outside a string is one level.
+        XCTAssertFalse(JSONParser.exceedsNestingDepth("1"))
+        XCTAssertFalse(JSONParser.exceedsNestingDepth(#"{"a":[1,null,"x"],"b":{}}"#))
+        let atLimit = String(repeating: "[", count: JSONParser.maxDepth) + String(repeating: "]", count: JSONParser.maxDepth)
+        XCTAssertFalse(JSONParser.exceedsNestingDepth(atLimit))
+        XCTAssertTrue(JSONParser.exceedsNestingDepth("[" + atLimit + "]"))
+        let objectsAtLimit = String(repeating: #"{"a":"#, count: JSONParser.maxDepth) + "1" + String(repeating: "}", count: JSONParser.maxDepth)
+        XCTAssertFalse(JSONParser.exceedsNestingDepth(objectsAtLimit))
+        XCTAssertTrue(JSONParser.exceedsNestingDepth("{" + objectsAtLimit + "}"))
+        // Brackets inside a string are not levels.
+        let inString = "[\"" + String(repeating: "[", count: JSONParser.maxDepth + 1) + "\"]"
+        XCTAssertFalse(JSONParser.exceedsNestingDepth(inString))
+        // An escaped quote does not end the string, so the brackets after it
+        // stay inside it. The JSON text starts: ["\" then the brackets.
+        let afterEscapedQuote = "[\"" + "\\\"" + String(repeating: "[", count: JSONParser.maxDepth + 1)
+        XCTAssertFalse(JSONParser.exceedsNestingDepth(afterEscapedQuote))
+    }
+
     func testWritesJSONText() throws {
         let value: JSONValue = ["b": [1, "x\"\n\u{01}"], "a": .null, "c": true]
         XCTAssertEqual(value.jsonText, #"{"a":null,"b":[1,"x\"\n\u0001"],"c":true}"#)
