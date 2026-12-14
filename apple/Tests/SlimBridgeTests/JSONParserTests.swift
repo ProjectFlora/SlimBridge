@@ -164,6 +164,16 @@ final class JSONParserTests: XCTestCase {
         XCTAssertTrue(valid)
     }
 
+    @MainActor
+    func testChecksAValueNestedAtTheLimitForNameCollisionsOffTheMainThread() async throws {
+        // Typed handler params get the same check off the main actor: the
+        // collision walk may not take one call per level either.
+        let text = String(repeating: "[", count: JSONParser.maxDepth) + "1" + String(repeating: "]", count: JSONParser.maxDepth)
+        let value = try JSONParser.parse(text)
+        let path = await Task.detached { value.firstNameCollisionPath() }.value
+        XCTAssertNil(path)
+    }
+
     func testCodableRoundTrip() throws {
         let value: JSONValue = ["n": 3, "f": .number("0.5"), "s": "x", "a": [true, .null], "o": ["k": "v"]]
         let data = try JSONEncoder().encode(value)
