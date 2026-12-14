@@ -250,15 +250,23 @@ export class ReferenceNative {
     else answer();
   }
 
-  /** Sends a response, replacing one over the size limit with -32003 (spec §10.1). */
+  /**
+   * Sends a response, replacing one over the size limit or nested deeper than
+   * the depth limit with -32003 (spec §10.1).
+   */
   #respond(id: string, outcome: { result: unknown } | { error: ErrorObject }): void {
     const text = JSON.stringify({ id, ...outcome });
-    if (!exceedsUtf8Limit(text, MAX_MESSAGE_SIZE)) return this.#write(text);
     const what = 'result' in outcome ? 'the result' : 'the error';
+    if (!exceedsUtf8Limit(text, MAX_MESSAGE_SIZE) && !exceedsNestingDepth(text, MAX_NESTING_DEPTH)) {
+      return this.#write(text);
+    }
+    const why = exceedsNestingDepth(text, MAX_NESTING_DEPTH)
+      ? `nests deeper than ${MAX_NESTING_DEPTH} levels`
+      : `exceeds ${MAX_MESSAGE_SIZE} bytes`;
     this.#write(
       JSON.stringify({
         id,
-        error: { code: ErrorCode.MessageTooLarge, message: `Message too large: ${what} exceeds ${MAX_MESSAGE_SIZE} bytes` },
+        error: { code: ErrorCode.MessageTooLarge, message: `Message too large: ${what} ${why}` },
       }),
     );
   }
@@ -266,6 +274,7 @@ export class ReferenceNative {
   /** Sends a request or an event, or queues it until the handshake completes (spec §13.6). */
   #sendOrQueue(text: string): boolean {
     if (exceedsUtf8Limit(text, MAX_MESSAGE_SIZE)) return false;
+    if (exceedsNestingDepth(text, MAX_NESTING_DEPTH)) return false;
     if (this.handshakeComplete) this.#write(text);
     else this.#queue.push(text);
     return true;
