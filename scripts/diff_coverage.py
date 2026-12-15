@@ -84,8 +84,16 @@ def changed_lines(base: str, head: str) -> dict[str, set[int]]:
     ).stdout
     result: dict[str, set[int]] = {}
     path = None
+    in_hunk = False
     for line in diff.splitlines():
-        if line.startswith("+++ "):
+        if line.startswith("diff --git "):
+            # A new file section: the next +++ line is a header again.
+            in_hunk = False
+            continue
+        # Only a line before any hunk of the file is a header: an added
+        # source line like `++ counter;` produces the patch line
+        # `+++ counter;`, which must stay content, not replace the path.
+        if line.startswith("+++ ") and not in_hunk:
             target = decode_git_path(line[4:].split("\t", 1)[0])
             # /dev/null means the file was added or deleted; b/... paths are
             # repo-relative. A deleted file has no new side, so it is skipped.
@@ -93,6 +101,7 @@ def changed_lines(base: str, head: str) -> dict[str, set[int]]:
             if path:
                 result.setdefault(path, set())
         elif line.startswith("@@") and path is not None:
+            in_hunk = True
             match = HUNK_RE.match(line)
             if match:
                 start = int(match.group(1))
@@ -197,21 +206,25 @@ _REGEX_KEYWORDS = frozenset(
 _CONTROL_KEYWORDS = frozenset({"if", "while", "for", "switch", "catch", "with"})
 
 
-def _regex_allowed(prev: str, prev_word: str, cond_paren: bool) -> bool:
+def _regex_allowed(prev: str, prev_word: str, member: bool, cond_paren: bool) -> bool:
     """Whether a `/` after the previous token opens a regex.
 
     The division/regex decision needs no full parser. A `/` follows an
     expression — and is division — after a value (identifier, number, `)`,
     `]`, `}`, or a closing quote, backtick, or slash), unless the value is
     a keyword that introduces a regex (`return /[/*]/;` keeps the `/*`
-    inside its character class from reading as a block opener). A `)` is
-    a regex opener only when it closes a control condition (`if (x) /re/`,
+    inside its character class from reading as a block opener). A word
+    after a dot is a member name, never a keyword: `obj.return / 2` is
+    division even though the name is `return`. A `)` is a regex opener
+    only when it closes a control condition (`if (x) /re/.test(s);`,
     tracked by the paren stack); after an ordinary call it is division.
     After operators and punctuation it opens a regex. prev and prev_word
     carry across lines and through comments, so a line starting with
     `/ divisor` after a dividend — even with a comment between — reads as
     division instead of swallowing the real `/*` as a regex terminator.
     """
+    if member:
+        return False
     if prev == ")":
         return cond_paren
     if prev_word:
@@ -322,7 +335,7 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
             prev_word = word
             i = j
             continue
-        if ch == "/" and _regex_allowed(prev, prev_word, cond_paren):
+        if ch == "/" and _regex_allowed(prev, prev_word, member, cond_paren):
             end = _skip_regex(text, i)
             if end != -1:
                 i = end

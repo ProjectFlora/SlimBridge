@@ -592,6 +592,79 @@ class MainTest(RepoTestCase):
         self.assertIn("No changed file in this diff has instrumented lines.", out)
         self.assertIn("`js/src/l.ts`", out)
 
+    def test_division_after_a_property_named_like_a_keyword_stays_unscored(self):
+        # `obj.return` is a property, not the keyword: its `/` is division,
+        # the real block opens, and a change confined to the comment body
+        # contributes no scored line.
+        self.write(
+            "js/src/m.ts",
+            "export const obj = { return: 10 };\n"
+            "export const half = obj.return / 2 /* note\n"
+            " * the halving is cached\n"
+            " */\n"
+            "export const after = 1;\n",
+        )
+        self.commit("base")
+        base = self.head_sha()
+        self.write(
+            "js/src/m.ts",
+            "export const obj = { return: 10 };\n"
+            "export const half = obj.return / 2 /* note\n"
+            " * the halving is cached now\n"
+            " */\n"
+            "export const after = 1;\n",
+        )
+        self.commit("change")
+
+        lcov = os.path.join(self.repo, "lcov.info")
+        with open(lcov, "w", encoding="utf-8") as handle:
+            # c8-style: every line covered, including the comment lines.
+            handle.write("SF:src/m.ts\nDA:1,1\nDA:2,5\nDA:3,5\nDA:4,5\nDA:5,5\nend_of_record\n")
+
+        out = self.run_main(lcov, base)
+        self.assertIn("No changed file in this diff has instrumented lines.", out)
+        self.assertIn("`js/src/m.ts`", out)
+
+    def test_added_increment_lines_do_not_replace_the_file(self):
+        # The added statement `++ counter;` produces the patch line
+        # `+++ counter;`; read as a file header it moves the second hunk to
+        # a bogus path and the uncovered change leaves the total — 100%
+        # instead of 50% on this two-hunk change.
+        self.write(
+            "js/src/n.ts",
+            "let counter = 0;\n"
+            "export const first = counter;\n"
+            "export const second = counter;\n"
+            "export const third = counter;\n"
+            "export const fourth = counter;\n",
+        )
+        self.commit("base")
+        base = self.head_sha()
+        self.write(
+            "js/src/n.ts",
+            "let counter = 0;\n"
+            "++ counter;\n"
+            "export const second = counter;\n"
+            "export const third = counter;\n"
+            "export const fourth = counter;\n"
+            "export const fifth = counter;\n",
+        )
+        self.commit("change")
+
+        lcov = os.path.join(self.repo, "lcov.info")
+        with open(lcov, "w", encoding="utf-8") as handle:
+            # c8-style: line 2 covered, the added line 6 not.
+            handle.write(
+                "SF:src/n.ts\n"
+                "DA:1,1\nDA:2,1\nDA:3,1\nDA:4,1\nDA:5,1\nDA:6,0\n"
+                "end_of_record\n"
+            )
+
+        out = self.run_main(lcov, base)
+        # Changed lines 2 and 6: both executable, one covered.
+        self.assertIn("| `js/src/n.ts` | 2 | 2 | 1 | 50.0% |", out)
+        self.assertIn("| **TOTAL** | 2 | 2 | 1 | 50.0% |", out)
+
     def test_diff_without_instrumented_files_says_so(self):
         self.write("README.md", "# Title\n")
         self.commit("base")
