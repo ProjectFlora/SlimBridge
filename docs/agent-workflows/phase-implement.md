@@ -20,6 +20,7 @@ Implement the latest plan comment on the issue, review your own work, and open a
 - Follow the plan's steps. Keep changes within the plan and the issue (report other problems you notice; do not fix them)
 - Add or update tests as the plan says, and as needed
 - Commit and push to the issue branch after each completed plan step. Pushed commits are the record that a later run resumes from
+- Every commit carries the issue trailer required by "Commit trailers" in [common-rules.md](common-rules.md)
 - In scheduled mode, keep your claim alive as "Claiming an issue" in [issue-to-pr.md](issue-to-pr.md) says
 - If the plan cannot be followed (it is wrong, incomplete, or conflicts with the code), do not change the approach on your own. Stop and describe what does not work
   - Manual mode: report in this session
