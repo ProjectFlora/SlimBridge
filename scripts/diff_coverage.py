@@ -206,32 +206,45 @@ _REGEX_KEYWORDS = frozenset(
 _CONTROL_KEYWORDS = frozenset({"if", "while", "for", "switch", "catch", "with"})
 
 
-def _regex_allowed(prev: str, prev_word: str, member: bool, cond_paren: bool) -> bool:
+# Keywords whose block brace opens a statement block: a `/` after the
+# closing brace can open a regex (`else {} /re/`), while after an
+# expression brace it is division.
+_BLOCK_KEYWORDS = frozenset({"else", "do", "try", "finally"})
+
+
+def _regex_allowed(
+    prev: str, prev_word: str, member: bool, cond_paren: bool, block_brace: bool
+) -> bool:
     """Whether a `/` after the previous token opens a regex.
 
     The division/regex decision needs no full parser. A `/` follows an
     expression — and is division — after a value (identifier, number, `)`,
-    `]`, `}`, or a closing quote, backtick, or slash), unless the value is
+    `]`, or a closing quote, backtick, or slash), unless the value is
     a keyword that introduces a regex (`return /[/*]/;` keeps the `/*`
     inside its character class from reading as a block opener). A word
     after a dot is a member name, never a keyword: `obj.return / 2` is
     division even though the name is `return`. A `)` is a regex opener
     only when it closes a control condition (`if (x) /re/.test(s);`,
-    tracked by the paren stack); after an ordinary call it is division.
-    After operators and punctuation it opens a regex. prev and prev_word
-    carry across lines and through comments, so a line starting with
-    `/ divisor` after a dividend — even with a comment between — reads as
-    division instead of swallowing the real `/*` as a regex terminator.
+    tracked by the paren stack), and a `}` only when it closes a
+    statement block (`if (x) {} /re/.test(s);`, tracked by the brace
+    stack); after an ordinary call's paren or an expression brace they
+    are division. After operators and punctuation it opens a regex.
+    prev and prev_word carry across lines and through comments, so a line
+    starting with `/ divisor` after a dividend — even with a comment
+    between — reads as division instead of swallowing the real `/*` as a
+    regex terminator.
     """
     if member:
         return False
     if prev == ")":
         return cond_paren
+    if prev == "}":
+        return block_brace
     if prev_word:
         return prev_word in _REGEX_KEYWORDS
     if not prev:
         return True
-    return prev not in ")]}'\"`/"
+    return prev not in ")]'\"`/"
 
 
 def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
@@ -239,28 +252,33 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
 
     Returns (holds code outside any comment or literal, the scanner state
     for the next line). The state is (stack, prev, prev_word, member,
-    parens, cond_paren): stack is a list of open contexts, innermost last
-    — ("block",) inside a /* ... */ comment, ("tpl",) inside template
-    text, ("code", depth) code inside a ${} expression, with depth counting
-    the expression's braces; prev and prev_word are the last significant
-    character and word of the scan, carried across lines and through
-    comments so a `/` later still knows what it follows; member says
-    whether prev_word is a member name (`obj.if` — a keyword used as a
-    property, never a control keyword there); parens records the open
-    parentheses as "cond" (a control condition) or "expr", and cond_paren
-    says whether the last `)` closed a control condition. Comment syntax
-    inside a string, template, or regex literal is literal text and does
-    not change the state: in `const url = "https://example.org"; /* note`
-    the // stays inside the string and the block really opens, while
-    `const marker = "/*";` opens nothing. Code after a closing delimiter —
-    `/* note */ const x = 1;` or a multiline comment ending before code —
-    still counts as code, and a block that opens after code
-    (`const value = 1; /* explanation`) keeps the line code while leaving
-    the scanner inside the block.
+    parens, cond_paren, braces, block_brace): stack is a list of open
+    contexts, innermost last — ("block",) inside a /* ... */ comment,
+    ("tpl",) inside template text, ("code", depth) code inside a ${}
+    expression, with depth counting the expression's braces; prev and
+    prev_word are the last significant character and word of the scan,
+    carried across lines and through comments so a `/` later still knows
+    what it follows; member says whether prev_word is a member name
+    (`obj.if` — a keyword used as a property, never a control keyword
+    there); parens records the open parentheses as "cond" (a control
+    condition) or "expr", and cond_paren says whether the last `)` closed
+    a control condition; braces records the open braces the same way —
+    "block" for a statement block (after a control condition's `)`, after
+    `else`/`do`/`try`/`finally`, or at statement position), "expr" for an
+    expression brace — and block_brace says whether the last `}` closed a
+    statement block. Comment syntax inside a string, template, or regex
+    literal is literal text and does not change the state: in
+    `const url = "https://example.org"; /* note` the // stays inside the
+    string and the block really opens, while `const marker = "/*";` opens
+    nothing. Code after a closing delimiter — `/* note */ const x = 1;` or
+    a multiline comment ending before code — still counts as code, and a
+    block that opens after code (`const value = 1; /* explanation`) keeps
+    the line code while leaving the scanner inside the block.
     """
-    stack, prev, prev_word, member, parens, cond_paren = state
+    stack, prev, prev_word, member, parens, cond_paren, braces, block_brace = state
     stack = list(stack)
     parens = list(parens)
+    braces = list(braces)
     code = False
     i = 0
     n = len(text)
@@ -269,7 +287,7 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
         if kind == "block":
             end = text.find("*/", i)
             if end == -1:
-                return code, (stack, prev, prev_word, member, parens, cond_paren)
+                return code, (stack, prev, prev_word, member, parens, cond_paren, braces, block_brace)
             stack = stack[:-1]
             i = end + 2
             continue
@@ -297,7 +315,7 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
                     break
                 i += 1
             else:
-                return code, (stack, prev, prev_word, member, parens, cond_paren)
+                return code, (stack, prev, prev_word, member, parens, cond_paren, braces, block_brace)
             continue
         # Code context.
         ch = text[i]
@@ -317,7 +335,7 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
             member = False
             continue
         if text.startswith("//", i):
-            return code, (stack, prev, prev_word, member, parens, cond_paren)
+            return code, (stack, prev, prev_word, member, parens, cond_paren, braces, block_brace)
         if text.startswith("/*", i):
             stack.append(("block",))
             i += 2
@@ -335,7 +353,9 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
             prev_word = word
             i = j
             continue
-        if ch == "/" and _regex_allowed(prev, prev_word, member, cond_paren):
+        if ch == "/" and _regex_allowed(
+            prev, prev_word, member, cond_paren, block_brace
+        ):
             end = _skip_regex(text, i)
             if end != -1:
                 i = end
@@ -351,6 +371,22 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
             )
         elif ch == ")":
             cond_paren = (parens.pop() if parens else "expr") == "cond"
+        elif ch == "{":
+            # A statement block opens after a control condition's `)`, after
+            # else/do/try/finally, or at statement position (nothing
+            # significant yet, or after `;` / another closing brace);
+            # everywhere else the brace belongs to an expression (object
+            # literal, argument, destructuring pattern).
+            braces.append(
+                "block"
+                if (prev == ")" and cond_paren)
+                or prev_word in _BLOCK_KEYWORDS
+                or prev in "{;}"
+                or not prev
+                else "expr"
+            )
+        elif ch == "}":
+            block_brace = (braces.pop() if braces else "expr") == "block"
         if not ch.isspace():
             code = True
             prev = ch
@@ -365,7 +401,7 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
         elif ch == "{" and top is not None and top[0] == "code":
             stack[-1] = ("code", top[1] + 1)
         i += 1
-    return code, (stack, prev, prev_word, member, parens, cond_paren)
+    return code, (stack, prev, prev_word, member, parens, cond_paren, braces, block_brace)
 
 
 def executable_lines(path: str, rev: str) -> set[int] | None:
@@ -393,7 +429,7 @@ def executable_lines(path: str, rev: str) -> set[int] | None:
     except (subprocess.CalledProcessError, OSError):
         return None
     lines = set()
-    state: tuple = ([], "", "", False, [], False)
+    state: tuple = ([], "", "", False, [], False, [], False)
     for number, line in enumerate(content.splitlines(), 1):
         text = line.strip()
         if not text:

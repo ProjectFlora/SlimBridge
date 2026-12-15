@@ -665,6 +665,50 @@ class MainTest(RepoTestCase):
         self.assertIn("| `js/src/n.ts` | 2 | 2 | 1 | 50.0% |", out)
         self.assertIn("| **TOTAL** | 2 | 2 | 1 | 50.0% |", out)
 
+    def test_regex_after_a_statement_block_keeps_uncovered_lines_scored(self):
+        # `if (true) {} /[/*]/.test("x");` — a regex statement after a
+        # control block: the block's closing brace is statement position,
+        # so the regex opens and its class's /* hides nothing; the uncovered
+        # line after it stays in the denominator.
+        self.write(
+            "js/src/o.ts",
+            "export function check(flag: boolean): number {\n"
+            "  if (flag) {\n"
+            "    return 0;\n"
+            "  }\n"
+            "  if (true) {} /[/*]/.test(\"x\");\n"
+            "  const uncovered = 1;\n"
+            "  return uncovered;\n"
+            "}\n",
+        )
+        self.commit("base")
+        base = self.head_sha()
+        self.write(
+            "js/src/o.ts",
+            "export function check(flag: boolean): number {\n"
+            "  if (flag) {\n"
+            "    return 0;\n"
+            "  }\n"
+            "  if (true) {} /[/*]/.test(\"x\");\n"
+            "  const uncovered = 1;\n"
+            "  return uncovered + 1;\n"
+            "}\n",
+        )
+        self.commit("change")
+
+        lcov = os.path.join(self.repo, "lcov.info")
+        with open(lcov, "w", encoding="utf-8") as handle:
+            # c8-style: every line covered except the changed line 7.
+            handle.write(
+                "SF:src/o.ts\n"
+                "DA:1,1\nDA:2,1\nDA:3,1\nDA:4,1\nDA:5,1\nDA:6,1\nDA:7,0\nDA:8,1\n"
+                "end_of_record\n"
+            )
+
+        out = self.run_main(lcov, base)
+        self.assertIn("| `js/src/o.ts` | 1 | 1 | 0 | 0.0% |", out)
+        self.assertIn("| **TOTAL** | 1 | 1 | 0 | 0.0% |", out)
+
     def test_diff_without_instrumented_files_says_so(self):
         self.write("README.md", "# Title\n")
         self.commit("base")
