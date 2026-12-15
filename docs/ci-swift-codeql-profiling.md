@@ -142,6 +142,9 @@ cancellations. The table lists the successful runs. All runs are on
 | [49640514102](https://github.com/ProjectFlora/SlimBridge/actions/runs/49640514102) | codeql | 1382 | 274 | 833 | 38 | 670 | 78 | 78 | 6 | 2055 |
 | [49640514102](https://github.com/ProjectFlora/SlimBridge/actions/runs/49640514102) | codeql-pre-resolve | 1848 | 142 | 605 | 38 | 413 | 49 | 57 | 7 | 1412 |
 | [49640514102](https://github.com/ProjectFlora/SlimBridge/actions/runs/49640514102) | plain | 1937 | 2 | 6 | 5 | 24 | – | – | – | 46 |
+| [49665506815](https://github.com/ProjectFlora/SlimBridge/actions/runs/49665506815) | codeql-arm64 | 131 | 145 | 524 | 24 | 313 | 37 | 47 | 6 | 1152 |
+| [49665506815](https://github.com/ProjectFlora/SlimBridge/actions/runs/49665506815) | codeql-pre-resolve | 132 | 172 | 514 | 34 | 393 | 34 | 46 | 6 | 1286 |
+| [49665506815](https://github.com/ProjectFlora/SlimBridge/actions/runs/49665506815) | plain | 125 | 2 | 18 | 13 | 67 | – | – | – | 115 |
 
 ### With and without CodeQL
 
@@ -163,11 +166,21 @@ invocation. Package resolution produces nothing to extract, yet it costs
 
 ### codeql-arm64 (single architecture)
 
-Compiling arm64 only removes half of the compilation work: the first run
-compiled in 230s against 363–399s for the universal build (median of the
-`codeql` runs), with startup and resolution unchanged. The extracted
-sources are the same files either way, so coverage cannot change; the
-verification below confirms it.
+Compiling arm64 only removes half of the compilation work: the two runs
+compiled in 230s and 313s against 363–399s for the universal builds (the
+230s run and one universal run shared a wave and time window, so that pair
+— 230s against 363s — is directly comparable), with startup and resolution
+unchanged.
+
+The single-architecture database extracts consistently fewer AST nodes:
+704,586 and 707,650 against 763,019–779,329 for the universal runs (about
+9% less, stable across runs, unresolved nodes 0 in every run). Every source
+file is compiled and extracted in both variants, and the code has no
+architecture-conditional paths (no `#if arch` in `apple/Sources/`, and the
+example app's `#if os(...)`/`#if DEBUG` evaluate the same for both
+architectures), so the difference is the universal build tracing each file
+twice, not coverage the single build misses. The verification below checks
+the file-level evidence.
 
 ### codeql-pre-resolve (resolve before the traced build)
 
