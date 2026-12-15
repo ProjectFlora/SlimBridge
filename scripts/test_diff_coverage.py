@@ -151,13 +151,21 @@ class ExecutableLinesTest(RepoTestCase):
             "const marker = \"/*\";\n"  # 21: /* inside the string opens nothing
             "export const after = 2;\n"  # 22: code after the marker line stays code
             "const t = `a // b ${ value } c`;\n"  # 23: template text and expression
-            "const re = /\\/\\*/;\n",  # 24: /* inside a regex opens nothing
+            "const re = /\\/\\*/;\n"  # 24: /* inside a regex opens nothing
+            "export function pick(): RegExp {\n"  # 25: code
+            "  return /[/*]/;\n"  # 26: regex after a keyword: the class's /* opens nothing
+            "}\n"  # 27: still code, no block hid it
+            "export const half = value\n"  # 28: dividend; the next line starts with /
+            "  / 2 /* explanation\n"  # 29: division (prev line ended a value), then a real block opens
+            " * continuation\n"  # 30: inside that block, no code
+            " */\n"  # 31: the block ends, no code follows
+            "export const after = 1;\n",  # 32: code after the block is scored
         )
         self.commit("base")
         rev = self.head_sha()
         self.assertEqual(
             diff_coverage.executable_lines("f.ts", rev),
-            {6, 9, 10, 12, 15, 17, 18, 21, 22, 23, 24},
+            {6, 9, 10, 12, 15, 17, 18, 21, 22, 23, 24, 25, 26, 27, 28, 29, 32},
         )
 
     def test_missing_file_returns_none(self):
@@ -393,6 +401,79 @@ class MainTest(RepoTestCase):
         self.assertIn("No changed file in this diff has instrumented lines.", out)
         self.assertIn("Changed files without coverage data (not scored): `docs/src/a.ts`", out)
         self.assertNotIn("| `docs/src/a.ts` |", out)
+
+    def test_regex_after_a_return_keyword_keeps_later_lines_scored(self):
+        # `return /[/*]/;` is a regex whose character class holds /*; a
+        # scanner that reads the slash as division sees a phantom block and
+        # hides every later line, dropping them from the denominator.
+        self.write(
+            "js/src/h.ts",
+            "export function pick(kind: string): RegExp {\n"
+            "  if (kind === \"special\") {\n"
+            "    return /[/*]/;\n"
+            "  }\n"
+            "  return /plain/;\n"
+            "}\n"
+            "export const after = pick(\"x\");\n",
+        )
+        self.commit("base")
+        base = self.head_sha()
+        self.write(
+            "js/src/h.ts",
+            "export function pick(kind: string): RegExp {\n"
+            "  if (kind === \"special\") {\n"
+            "    return /[/*]/;\n"
+            "  }\n"
+            "  return /plain/;\n"
+            "}\n"
+            "export const after = pick(\"y\");\n",
+        )
+        self.commit("change")
+
+        lcov = os.path.join(self.repo, "lcov.info")
+        with open(lcov, "w", encoding="utf-8") as handle:
+            handle.write(
+                "SF:src/h.ts\n"
+                "DA:1,1\nDA:2,1\nDA:3,1\nDA:4,1\nDA:5,1\nDA:6,1\nDA:7,0\n"
+                "end_of_record\n"
+            )
+
+        out = self.run_main(lcov, base)
+        self.assertIn("| `js/src/h.ts` | 1 | 1 | 0 | 0.0% |", out)
+        self.assertIn("| **TOTAL** | 1 | 1 | 0 | 0.0% |", out)
+
+    def test_block_comment_after_a_division_continuation_is_not_scored(self):
+        # The line starts with `/ 2` because the dividend is on the line
+        # before; the leading slash is division (the carried state knows),
+        # so the real /* block opens and its continuation stays unscored.
+        self.write(
+            "js/src/i.ts",
+            "export const half = value\n"
+            "  / 2 /* explanation\n"
+            " * the halving is cached\n"
+            " */\n"
+            "export const after = 1;\n",
+        )
+        self.commit("base")
+        base = self.head_sha()
+        self.write(
+            "js/src/i.ts",
+            "export const half = value\n"
+            "  / 2 /* explanation\n"
+            " * the halving is cached now\n"
+            " */\n"
+            "export const after = 1;\n",
+        )
+        self.commit("change")
+
+        lcov = os.path.join(self.repo, "lcov.info")
+        with open(lcov, "w", encoding="utf-8") as handle:
+            # c8-style: every line covered, including the comment lines.
+            handle.write("SF:src/i.ts\nDA:1,1\nDA:2,5\nDA:3,5\nDA:4,5\nDA:5,5\nend_of_record\n")
+
+        out = self.run_main(lcov, base)
+        self.assertIn("No changed file in this diff has instrumented lines.", out)
+        self.assertIn("`js/src/i.ts`", out)
 
     def test_diff_without_instrumented_files_says_so(self):
         self.write("README.md", "# Title\n")

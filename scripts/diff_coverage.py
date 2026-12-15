@@ -28,6 +28,7 @@ import posixpath
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -171,33 +172,58 @@ def _skip_regex(text: str, start: int) -> int:
     return -1
 
 
-def _regex_allowed(prev: str) -> bool:
-    """Whether a `/` after the significant character PREV opens a regex.
+_REGEX_KEYWORDS = frozenset(
+    {
+        "return",
+        "typeof",
+        "instanceof",
+        "in",
+        "of",
+        "new",
+        "delete",
+        "void",
+        "throw",
+        "case",
+        "do",
+        "else",
+        "yield",
+        "await",
+    }
+)
 
-    The division/regex decision needs no full parser: a `/` follows an
-    expression — and is division — after an identifier, number, `)`, `]`,
-    `}`, or a closing quote, backtick, or slash; after anything else it
-    opens a regex. A keyword ends in an identifier character, so a regex
-    right after `return` reads as division; the misread only matters when
-    the literal itself holds comment syntax, and an unterminated candidate
-    stays division anyway.
+
+def _regex_allowed(prev: str, prev_word: str) -> bool:
+    """Whether a `/` after the previous significant token opens a regex.
+
+    The division/regex decision needs no full parser. A `/` follows an
+    expression — and is division — after a value (identifier, number, `)`,
+    `]`, `}`, or a closing quote, backtick, or slash), unless the value is
+    a keyword that introduces a regex (`return /[/*]/;` keeps the `/*`
+    inside its character class from reading as a block opener). After
+    operators and punctuation it opens a regex. prev and prev_word carry
+    across lines, so a line starting with `/ divisor` after a dividend
+    reads as division instead of swallowing the real `/*` as a regex
+    terminator.
     """
+    if prev_word:
+        return prev_word in _REGEX_KEYWORDS
     if not prev:
         return True
-    if prev.isalnum() or prev in "_$":
-        return False
     return prev not in ")]}'\"`/"
 
 
-def _scan_line(text: str, stack: list) -> tuple[bool, list]:
+def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
     """Scan one stripped line through JS/TS token syntax.
 
     Returns (holds code outside any comment or literal, the scanner state
-    for the next line). The state is a stack of open contexts, innermost
-    last: ("block",) inside a /* ... */ comment, ("tpl",) inside template
-    text, ("code", depth) code inside a ${} expression, with depth counting
-    the expression's braces. Comment syntax inside a string, template, or
-    regex literal is literal text and does not change the state: in
+    for the next line). The state is (stack, prev, prev_word): stack is a
+    list of open contexts, innermost last — ("block",) inside a /* ... */
+    comment, ("tpl",) inside template text, ("code", depth) code inside a
+    ${} expression, with depth counting the expression's braces; prev and
+    prev_word are the last significant character and word of the scan,
+    carried across lines so a `/` at the start of a line still knows what
+    it follows. Comment syntax inside a string, template, or regex literal
+    is literal text and does not change the state: in
     `const url = "https://example.org"; /* note` the // stays inside the
     string and the block really opens, while `const marker = "/*";` opens
     nothing. Code after a closing delimiter — `/* note */ const x = 1;` or
@@ -205,19 +231,21 @@ def _scan_line(text: str, stack: list) -> tuple[bool, list]:
     block that opens after code (`const value = 1; /* explanation`) keeps
     the line code while leaving the scanner inside the block.
     """
+    stack, prev, prev_word = state
     stack = list(stack)
     code = False
     i = 0
     n = len(text)
-    prev = ""
     while i < n:
         kind = stack[-1][0] if stack else "code"
         if kind == "block":
             end = text.find("*/", i)
             if end == -1:
-                return code, stack
+                return code, (stack, prev, prev_word)
             stack = stack[:-1]
             i = end + 2
+            prev = ""
+            prev_word = ""
             continue
         if kind == "tpl":
             # Template text: escapes, the closing backtick, and ${ which
@@ -230,14 +258,18 @@ def _scan_line(text: str, stack: list) -> tuple[bool, list]:
                 if ch == "`":
                     stack = stack[:-1]
                     i += 1
+                    prev = ch
+                    prev_word = ""
                     break
                 if text.startswith("${", i):
                     stack.append(("code", 0))
                     i += 2
+                    prev = ""
+                    prev_word = ""
                     break
                 i += 1
             else:
-                return code, stack
+                return code, (stack, prev, prev_word)
             continue
         # Code context.
         ch = text[i]
@@ -245,31 +277,46 @@ def _scan_line(text: str, stack: list) -> tuple[bool, list]:
             i = _skip_string(text, i)
             code = True
             prev = ch
+            prev_word = ""
             continue
         if ch == "`":
             stack.append(("tpl",))
             i += 1
             code = True
             prev = ch
+            prev_word = ""
             continue
         if text.startswith("//", i):
-            return code, stack
+            return code, (stack, prev, prev_word)
         if text.startswith("/*", i):
             stack.append(("block",))
             i += 2
             prev = ""
+            prev_word = ""
             continue
-        if ch == "/" and _regex_allowed(prev):
+        if ch.isalnum() or ch in "_$":
+            j = i
+            while j < n and (text[j].isalnum() or text[j] in "_$"):
+                j += 1
+            word = text[i:j]
+            code = True
+            prev = word[-1]
+            prev_word = word
+            i = j
+            continue
+        if ch == "/" and _regex_allowed(prev, prev_word):
             end = _skip_regex(text, i)
             if end != -1:
                 i = end
                 code = True
                 prev = ch
+                prev_word = ""
                 continue
             # No closing slash on this line: read the slash as division.
         if not ch.isspace():
             code = True
             prev = ch
+            prev_word = ""
         top = stack[-1] if stack else None
         if ch == "}" and top is not None and top[0] == "code":
             if top[1] == 0:
@@ -279,7 +326,7 @@ def _scan_line(text: str, stack: list) -> tuple[bool, list]:
         elif ch == "{" and top is not None and top[0] == "code":
             stack[-1] = ("code", top[1] + 1)
         i += 1
-    return code, stack
+    return code, (stack, prev, prev_word)
 
 
 def executable_lines(path: str, rev: str) -> set[int] | None:
@@ -307,12 +354,12 @@ def executable_lines(path: str, rev: str) -> set[int] | None:
     except (subprocess.CalledProcessError, OSError):
         return None
     lines = set()
-    stack: list = []
+    state: tuple = ([], "", "")
     for number, line in enumerate(content.splitlines(), 1):
         text = line.strip()
         if not text:
             continue
-        code, stack = _scan_line(text, stack)
+        code, state = _scan_line(text, state)
         if code:
             lines.add(number)
     return lines
@@ -323,14 +370,16 @@ def _normalize_lcov_path(key: str) -> str:
 
     c8 runs in js/ and keys its records relative to it (`src/protocol.ts`),
     or absolutely when it writes absolute paths; the diff reports
-    repo-relative paths (`js/src/protocol.ts`). The script runs from the
-    repository root, so a relative key is prefixed with js/ and an absolute
-    key is made relative to the working directory. Matching is then exact:
-    a same-suffix file outside js/ (docs/src/protocol.ts) must not score
-    against the js record.
+    repo-relative paths (`js/src/protocol.ts`) with Git's `/` separators.
+    The script runs from the repository root, so a relative key is prefixed
+    with js/ and an absolute key is made relative to the working directory,
+    with native separators (Windows `\\`) converted to `/`. Matching is
+    then exact: a same-suffix file outside js/ (docs/src/protocol.ts) must
+    not score against the js record.
     """
     if os.path.isabs(key):
-        return posixpath.normpath(os.path.relpath(key, os.getcwd()))
+        relative = Path(os.path.relpath(key, os.getcwd())).as_posix()
+        return posixpath.normpath(relative)
     return posixpath.normpath("js/" + key)
 
 
