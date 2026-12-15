@@ -165,7 +165,11 @@ class ExecutableLinesTest(RepoTestCase):
             "  / 2 /* explanation\n"  # 35: still division (10 preceded the comment), then a real block opens
             " * continuation\n"  # 36: inside that block, no code
             " */\n"  # 37: the block ends
-            "export const tail = 2;\n",  # 38: code after the block is scored
+            "export const obj = { if(): number { return 10; } };\n"  # 38: a method named like a control keyword
+            "export const half2 = obj.if() / 2 /* explanation\n"  # 39: the member call's parens are not a condition; division, then a real block opens
+            " * continuation\n"  # 40: inside that block, no code
+            " */\n"  # 41: the block ends
+            "export const tail2 = 2;\n",  # 42: code after the block is scored
         )
         self.commit("base")
         rev = self.head_sha()
@@ -173,7 +177,7 @@ class ExecutableLinesTest(RepoTestCase):
             diff_coverage.executable_lines("f.ts", rev),
             {
                 6, 9, 10, 12, 15, 17, 18, 21, 22, 23, 24, 25, 26, 27,
-                28, 29, 32, 33, 34, 35, 38,
+                28, 29, 32, 33, 34, 35, 38, 39, 42,
             },
         )
 
@@ -553,6 +557,40 @@ class MainTest(RepoTestCase):
         out = self.run_main(lcov, base)
         self.assertIn("No changed file in this diff has instrumented lines.", out)
         self.assertIn("`js/src/k.ts`", out)
+
+    def test_division_after_a_member_named_like_a_control_keyword_stays_unscored(self):
+        # `obj.if()` is a call on a member named `if`, not a control
+        # condition: its parens stay expressions, so the `/ 2` is division,
+        # the real /* block opens, and a change confined to the comment body
+        # contributes no scored line.
+        self.write(
+            "js/src/l.ts",
+            "export const obj = { if(): number { return 10; } };\n"
+            "export const half = obj.if() / 2 /* explanation\n"
+            " * the halving is cached\n"
+            " */\n"
+            "export const after = 1;\n",
+        )
+        self.commit("base")
+        base = self.head_sha()
+        self.write(
+            "js/src/l.ts",
+            "export const obj = { if(): number { return 10; } };\n"
+            "export const half = obj.if() / 2 /* explanation\n"
+            " * the halving is cached now\n"
+            " */\n"
+            "export const after = 1;\n",
+        )
+        self.commit("change")
+
+        lcov = os.path.join(self.repo, "lcov.info")
+        with open(lcov, "w", encoding="utf-8") as handle:
+            # c8-style: every line covered, including the comment lines.
+            handle.write("SF:src/l.ts\nDA:1,1\nDA:2,5\nDA:3,5\nDA:4,5\nDA:5,5\nend_of_record\n")
+
+        out = self.run_main(lcov, base)
+        self.assertIn("No changed file in this diff has instrumented lines.", out)
+        self.assertIn("`js/src/l.ts`", out)
 
     def test_diff_without_instrumented_files_says_so(self):
         self.write("README.md", "# Title\n")

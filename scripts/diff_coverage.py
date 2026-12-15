@@ -225,25 +225,27 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
     """Scan one stripped line through JS/TS token syntax.
 
     Returns (holds code outside any comment or literal, the scanner state
-    for the next line). The state is (stack, prev, prev_word, parens,
-    cond_paren): stack is a list of open contexts, innermost last —
-    ("block",) inside a /* ... */ comment, ("tpl",) inside template text,
-    ("code", depth) code inside a ${} expression, with depth counting the
-    expression's braces; prev and prev_word are the last significant
+    for the next line). The state is (stack, prev, prev_word, member,
+    parens, cond_paren): stack is a list of open contexts, innermost last
+    — ("block",) inside a /* ... */ comment, ("tpl",) inside template
+    text, ("code", depth) code inside a ${} expression, with depth counting
+    the expression's braces; prev and prev_word are the last significant
     character and word of the scan, carried across lines and through
-    comments so a `/` later still knows what it follows; parens records
-    the open parentheses as "cond" (a control condition) or "expr", and
-    cond_paren says whether the last `)` closed a control condition.
-    Comment syntax inside a string, template, or regex literal is literal
-    text and does not change the state: in
-    `const url = "https://example.org"; /* note` the // stays inside the
-    string and the block really opens, while `const marker = "/*";` opens
-    nothing. Code after a closing delimiter — `/* note */ const x = 1;` or
-    a multiline comment ending before code — still counts as code, and a
-    block that opens after code (`const value = 1; /* explanation`) keeps
-    the line code while leaving the scanner inside the block.
+    comments so a `/` later still knows what it follows; member says
+    whether prev_word is a member name (`obj.if` — a keyword used as a
+    property, never a control keyword there); parens records the open
+    parentheses as "cond" (a control condition) or "expr", and cond_paren
+    says whether the last `)` closed a control condition. Comment syntax
+    inside a string, template, or regex literal is literal text and does
+    not change the state: in `const url = "https://example.org"; /* note`
+    the // stays inside the string and the block really opens, while
+    `const marker = "/*";` opens nothing. Code after a closing delimiter —
+    `/* note */ const x = 1;` or a multiline comment ending before code —
+    still counts as code, and a block that opens after code
+    (`const value = 1; /* explanation`) keeps the line code while leaving
+    the scanner inside the block.
     """
-    stack, prev, prev_word, parens, cond_paren = state
+    stack, prev, prev_word, member, parens, cond_paren = state
     stack = list(stack)
     parens = list(parens)
     code = False
@@ -254,7 +256,7 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
         if kind == "block":
             end = text.find("*/", i)
             if end == -1:
-                return code, (stack, prev, prev_word, parens, cond_paren)
+                return code, (stack, prev, prev_word, member, parens, cond_paren)
             stack = stack[:-1]
             i = end + 2
             continue
@@ -271,16 +273,18 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
                     i += 1
                     prev = ch
                     prev_word = ""
+                    member = False
                     break
                 if text.startswith("${", i):
                     stack.append(("code", 0))
                     i += 2
                     prev = ""
                     prev_word = ""
+                    member = False
                     break
                 i += 1
             else:
-                return code, (stack, prev, prev_word, parens, cond_paren)
+                return code, (stack, prev, prev_word, member, parens, cond_paren)
             continue
         # Code context.
         ch = text[i]
@@ -289,6 +293,7 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
             code = True
             prev = ch
             prev_word = ""
+            member = False
             continue
         if ch == "`":
             stack.append(("tpl",))
@@ -296,9 +301,10 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
             code = True
             prev = ch
             prev_word = ""
+            member = False
             continue
         if text.startswith("//", i):
-            return code, (stack, prev, prev_word, parens, cond_paren)
+            return code, (stack, prev, prev_word, member, parens, cond_paren)
         if text.startswith("/*", i):
             stack.append(("block",))
             i += 2
@@ -309,6 +315,9 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
                 j += 1
             word = text[i:j]
             code = True
+            # A word right after a dot (also the dot of `?.`) is a member
+            # name: `obj.if` is a property call, never a control keyword.
+            member = prev == "."
             prev = word[-1]
             prev_word = word
             i = j
@@ -320,16 +329,20 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
                 code = True
                 prev = ch
                 prev_word = ""
+                member = False
                 continue
             # No closing slash on this line: read the slash as division.
         if ch == "(":
-            parens.append("cond" if prev_word in _CONTROL_KEYWORDS else "expr")
+            parens.append(
+                "cond" if prev_word in _CONTROL_KEYWORDS and not member else "expr"
+            )
         elif ch == ")":
             cond_paren = (parens.pop() if parens else "expr") == "cond"
         if not ch.isspace():
             code = True
             prev = ch
             prev_word = ""
+            member = False
         top = stack[-1] if stack else None
         if ch == "}" and top is not None and top[0] == "code":
             if top[1] == 0:
@@ -339,7 +352,7 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
         elif ch == "{" and top is not None and top[0] == "code":
             stack[-1] = ("code", top[1] + 1)
         i += 1
-    return code, (stack, prev, prev_word, parens, cond_paren)
+    return code, (stack, prev, prev_word, member, parens, cond_paren)
 
 
 def executable_lines(path: str, rev: str) -> set[int] | None:
@@ -367,7 +380,7 @@ def executable_lines(path: str, rev: str) -> set[int] | None:
     except (subprocess.CalledProcessError, OSError):
         return None
     lines = set()
-    state: tuple = ([], "", "", [], False)
+    state: tuple = ([], "", "", False, [], False)
     for number, line in enumerate(content.splitlines(), 1):
         text = line.strip()
         if not text:
