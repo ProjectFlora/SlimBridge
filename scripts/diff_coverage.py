@@ -75,6 +75,42 @@ def lcov_coverage(lcov_path: str) -> dict[str, dict[int, int]]:
     return coverage
 
 
+def _scan_line(text: str, in_block: bool) -> tuple[bool, bool]:
+    """Scan one stripped line through comment syntax.
+
+    Returns (holds code outside any comment, ends inside a block comment).
+    `//` runs to the end of the line and `/* ... */` blocks are tracked
+    across lines, so code after a closing delimiter — `/* note */ const x = 1;`
+    or a multiline comment ending before code — still counts as code. A `//`
+    inside a string literal is treated as a comment start; that only affects
+    lines that are code either way.
+    """
+    i = 0
+    n = len(text)
+    while i < n:
+        if in_block:
+            end = text.find("*/", i)
+            if end == -1:
+                return False, True
+            i = end + 2
+            in_block = False
+            continue
+        opener = text.find("/*", i)
+        line_comment = text.find("//", i)
+        if line_comment != -1 and (opener == -1 or line_comment < opener):
+            # A `//` before any `/*`: the text before it can still be code.
+            return bool(text[i:line_comment].strip()), False
+        if opener == -1:
+            # No comment syntax left: the rest of the line is code.
+            return True, False
+        if text[i:opener].strip():
+            return True, False
+        # Plain text up to the block opener: skip past it and continue inside.
+        i = opener + 2
+        in_block = True
+    return False, in_block
+
+
 def executable_lines(path: str, rev: str) -> set[int] | None:
     """Line numbers of PATH at REV that are neither blank nor comment-only.
 
@@ -86,11 +122,10 @@ def executable_lines(path: str, rev: str) -> set[int] | None:
     comments or blanks, and 467 of those are marked covered). Scoring the DA
     entries as-is would count a comment-only change as covered code, so the
     run reads the source at REV and scores only lines that can carry an
-    instruction. Detection is line-based: blank lines, `//` lines, and lines
-    inside or opened by `/* ... */` blocks are comments; a line with code
-    before a comment opener counts as code. Returns None when the file
-    cannot be read at REV, so scoring falls back to every DA line instead of
-    dropping the file. REV must be the revision the LCOV was generated from.
+    instruction — see `_scan_line` for what counts as code on a line. Returns
+    None when the file cannot be read at REV, so scoring falls back to every
+    DA line instead of dropping the file. REV must be the revision the LCOV
+    was generated from.
     """
     try:
         content = subprocess.run(
@@ -104,18 +139,10 @@ def executable_lines(path: str, rev: str) -> set[int] | None:
     in_block = False
     for number, line in enumerate(content.splitlines(), 1):
         text = line.strip()
-        comment = False
-        if in_block:
-            comment = True
-            if "*/" in text:
-                in_block = False
-        elif text.startswith("/*"):
-            comment = True
-            if "*/" not in text:
-                in_block = True
-        elif text.startswith("//"):
-            comment = True
-        if text and not comment:
+        if not text:
+            continue
+        code, in_block = _scan_line(text, in_block)
+        if code:
             lines.add(number)
     return lines
 

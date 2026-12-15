@@ -112,11 +112,16 @@ class ExecutableLinesTest(RepoTestCase):
             "export const a = 1;\n"  # 6: code
             "/* one-line */\n"  # 7: one-line block comment
             "  // indented\n"  # 8: indented line comment
-            "export const b = 2; // trailing\n",  # 9: code with a trailing comment
+            "export const b = 2; // trailing\n"  # 9: code with a trailing comment
+            "/* note */ export const c = 3;\n"  # 10: code after a closing delimiter
+            "/* starts here\n"  # 11: multiline block comment opens
+            " * continues */ export const d = 4;\n"  # 12: it ends before code
+            "/* a */ /* b */\n"  # 13: adjacent blocks, no code
+            "/* a */ // note\n",  # 14: block comment then a line comment, no code
         )
         self.commit("base")
         rev = self.head_sha()
-        self.assertEqual(diff_coverage.executable_lines("f.ts", rev), {6, 9})
+        self.assertEqual(diff_coverage.executable_lines("f.ts", rev), {6, 9, 10, 12})
 
     def test_missing_file_returns_none(self):
         self.write("f.ts", "x\n")
