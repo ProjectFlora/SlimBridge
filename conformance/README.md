@@ -650,9 +650,10 @@ the device, validates it, uploads it as
 The `ci-conformance` workflow also runs the report validator's tests
 (`test_validate_report.py`) on Ubuntu on every run: they check the
 representative Apple report ([`examples/report.json`](examples/report.json))
-and the shape the Apple harness writes against the current schema, so the
-report contract stays checked even when the macOS and iOS jobs do not run
-(they live in `ci-apple-conformance.yml`, whose paths cover only what the
+and the shape the Apple harness writes — for each of the platform values it
+emits, `apple-macos` and `apple-ios-simulator` — against the current schema,
+so the report contract stays checked even when the macOS and iOS jobs do not
+run (they live in `ci-apple-conformance.yml`, whose paths cover only what the
 suite reads; #160).
 
 ## Checking the cases

@@ -142,7 +142,8 @@ jobs:
   # and pinned dependencies. A change that accepts the Android report but
   # rejects an Apple report fails here rather than on the next Apple run. The
   # macOS and iOS reports share one shape (the same harness writes both,
-  # differing only in the platform), so this covers both Apple jobs.
+  # differing only in the platform), so the shape check runs both platform
+  # values the harness emits, and this covers both Apple jobs.
   validate-report-contract:
     name: validate-report-contract
     runs-on: ubuntu-latest

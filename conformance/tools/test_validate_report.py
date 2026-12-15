@@ -28,23 +28,28 @@ class ValidateReportTests(unittest.TestCase):
 
     def test_apple_report_shape_passes(self) -> None:
         # The shape the Apple harness writes: members sorted by name, and
-        # results as the runner page wrote them.
-        report = {
-            "capabilities": [],
-            "format": 1,
-            "implementation": {"name": "SlimBridge Apple adapter"},
-            "platform": "apple-macos",
-            "protocolVersions": [1],
-            "startedAt": "2026-12-11T04:00:00Z",
-            "results": [
-                {"id": "request/js-to-native-echo", "status": "pass", "durationMs": 12},
-                {"id": "event/js-to-native-null-payload", "status": "skipped", "durationMs": 0,
-                 "reason": "The runner lacks the nativeEvents capability"},
-                {"id": "handshake/native-late", "status": "fail", "durationMs": 5000,
-                 "failure": {"step": None, "message": "The case transport never found the platform transport"}},
-            ],
-        }
-        self.assertEqual(self.run_on(json.dumps(report)), 0)
+        # results as the runner page wrote them. The harness emits
+        # apple-macos on macOS and apple-ios-simulator on an iOS simulator
+        # (ConformanceHarness.platform), so the check runs both: a schema or
+        # validator change must accept the report of each Apple job.
+        for platform in ("apple-macos", "apple-ios-simulator"):
+            with self.subTest(platform=platform):
+                report = {
+                    "capabilities": [],
+                    "format": 1,
+                    "implementation": {"name": "SlimBridge Apple adapter"},
+                    "platform": platform,
+                    "protocolVersions": [1],
+                    "startedAt": "2026-12-11T04:00:00Z",
+                    "results": [
+                        {"id": "request/js-to-native-echo", "status": "pass", "durationMs": 12},
+                        {"id": "event/js-to-native-null-payload", "status": "skipped", "durationMs": 0,
+                         "reason": "The runner lacks the nativeEvents capability"},
+                        {"id": "handshake/native-late", "status": "fail", "durationMs": 5000,
+                         "failure": {"step": None, "message": "The case transport never found the platform transport"}},
+                    ],
+                }
+                self.assertEqual(self.run_on(json.dumps(report)), 0)
 
     def test_missing_report_fails(self) -> None:
         self.assertEqual(self.run_on(None), 1)
