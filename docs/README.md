@@ -16,3 +16,6 @@ SlimBridge is an independent project by ProjectFlora.
 The workflow docs are adapted from [ProjectFlora/NativeOIDC](https://github.com/ProjectFlora/NativeOIDC)
 and carry no NativeOIDC-specific content: they reference only `gh` commands
 and this repository's labels.
+
+CodeQL analysis runs on pushes to `main`, on the weekly schedule, and on
+pull requests for the languages their changed files affect.
