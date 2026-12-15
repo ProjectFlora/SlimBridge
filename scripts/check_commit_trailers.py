@@ -25,8 +25,12 @@ DEFAULT_RANGE = "origin/main..HEAD"
 
 
 def has_trailer(message):
-    """Returns True when the commit message carries an issue trailer."""
-    return any(TRAILER.match(line) for line in message.splitlines())
+    """Returns True when the commit body carries an issue trailer.
+
+    The subject (first line) does not count: the %B format includes it, and a
+    subject-only reference is not the body trailer the rule requires.
+    """
+    return any(TRAILER.match(line) for line in message.splitlines()[1:])
 
 
 def list_commits(rev_range):

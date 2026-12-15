@@ -46,6 +46,17 @@ class HasTrailerTests(unittest.TestCase):
         ):
             self.assertFalse(checker.has_trailer(message), message)
 
+    def test_rejects_a_subject_only_reference(self):
+        # The subject is part of %B but is not the body trailer the rule
+        # requires (Orca Bot review of dd7932c).
+        for message in (
+            "Refs #139\n",
+            "Closes #13\n",
+            "Fixes #7\n",
+            "Add the handshake Refs #13\n",  # not at the start of the subject
+        ):
+            self.assertFalse(checker.has_trailer(message), message)
+
 
 class CommitsMissingTrailerTests(unittest.TestCase):
     def test_reports_only_the_commits_without_a_trailer(self):
