@@ -1,5 +1,9 @@
 name: CodeQL
 
+# Pull requests analyze only the languages their changed files affect (see
+# scripts/codeql-select-languages.py); pushes to main and the scheduled run
+# keep the full scan of every language.
+
 on:
   push:
     branches: [main]
@@ -16,8 +20,55 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Select affected languages
+    runs-on: ubuntu-latest
+    outputs:
+      languages: ${{ steps.select.outputs.languages }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Select the affected languages
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          select_all() {
+            python3 scripts/codeql-select-languages.py --all
+          }
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            # Pushes to main and scheduled runs keep the full scan.
+            echo "languages=$(select_all)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # An incomplete or uncertain diff must never skip a scan, so every
+          # failure selects every language.
+          if ! git fetch --no-tags origin \
+            "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"; then
+            echo "Cannot fetch the base ref ${BASE_REF}; selecting every language." >&2
+            echo "languages=$(select_all)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git diff --name-only --no-renames \
+            "origin/${BASE_REF}...HEAD" |
+            python3 scripts/codeql-select-languages.py > languages.json; then
+            echo "The diff against ${BASE_REF} failed; selecting every language." >&2
+            echo "languages=$(select_all)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "languages=$(cat languages.json)" >> "$GITHUB_OUTPUT"
+
   analyze:
     name: Analyze (${{ matrix.language }})
+    needs: changes
+    # A vector whose condition is false is skipped without allocating a
+    # runner, so an unrelated pull request starts no macOS runner.
+    if: contains(fromJson(needs.changes.outputs.languages), matrix.language)
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
