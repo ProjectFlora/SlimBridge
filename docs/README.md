@@ -9,6 +9,7 @@ SlimBridge is an independent project by ProjectFlora.
 | [agent-workflows/phase-plan.md](agent-workflows/phase-plan.md) | Plan phase (steps 1–2): understand the issue, post the plan |
 | [agent-workflows/phase-implement.md](agent-workflows/phase-implement.md) | Implement phase (steps 3–5): implement, self-review, open the PR |
 | [agent-workflows/phase-pr.md](agent-workflows/phase-pr.md) | PR phase (steps 6–7): handle CI and reviews, final report |
+| [dependabot.md](dependabot.md) | The weekly Dependabot update schedule, how to validate it, and how to compare CI queue times |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | Conventions for humans and agents: branches, commits, PR rules |
 
 The workflow docs are adapted from [ProjectFlora/NativeOIDC](https://github.com/ProjectFlora/NativeOIDC)
