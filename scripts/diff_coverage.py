@@ -30,6 +30,47 @@ import sys
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
+def decode_git_path(target: str) -> str:
+    """Undo Git's C-style quoting of a diff header path.
+
+    With core.quotePath on (the default), Git wraps a path holding
+    non-ASCII characters in double quotes and escapes its bytes, e.g.
+    "b/js/src/caf\\303\\251.ts" for js/src/café.ts. Decoding the escapes
+    back to bytes and re-decoding UTF-8 makes the key match the raw path
+    in the LCOV record. An unquoted path is returned unchanged.
+    """
+    if len(target) < 2 or not target.startswith('"') or not target.endswith('"'):
+        return target
+    simple = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}
+    raw = bytearray()
+    body = target[1:-1]
+    i = 0
+    n = len(body)
+    while i < n:
+        char = body[i]
+        if char != "\\" or i + 1 >= n:
+            raw.extend(char.encode("utf-8"))
+            i += 1
+            continue
+        escape = body[i + 1]
+        if escape in simple:
+            raw.extend(simple[escape].encode("utf-8"))
+            i += 2
+            continue
+        if escape in "01234567":
+            octal = body[i + 1 : i + 4]
+            if len(octal) == 3 and all(c in "01234567" for c in octal):
+                raw.append(int(octal, 8))
+                i += 4
+                continue
+        # An escape this decoder does not know: keep the text as it stands
+        # rather than guess; the path then fails to match and is listed as
+        # not scored instead of scoring the wrong file.
+        raw.extend(char.encode("utf-8"))
+        i += 1
+    return raw.decode("utf-8", "replace")
+
+
 def changed_lines(base: str, head: str) -> dict[str, set[int]]:
     """New-side line numbers added or changed by BASE...HEAD, per path."""
     diff = subprocess.run(
@@ -42,7 +83,7 @@ def changed_lines(base: str, head: str) -> dict[str, set[int]]:
     path = None
     for line in diff.splitlines():
         if line.startswith("+++ "):
-            target = line[4:].split("\t", 1)[0]
+            target = decode_git_path(line[4:].split("\t", 1)[0])
             # /dev/null means the file was added or deleted; b/... paths are
             # repo-relative. A deleted file has no new side, so it is skipped.
             path = None if target == "/dev/null" else target[2:]
@@ -81,34 +122,42 @@ def _scan_line(text: str, in_block: bool) -> tuple[bool, bool]:
     Returns (holds code outside any comment, ends inside a block comment).
     `//` runs to the end of the line and `/* ... */` blocks are tracked
     across lines, so code after a closing delimiter — `/* note */ const x = 1;`
-    or a multiline comment ending before code — still counts as code. A `//`
-    inside a string literal is treated as a comment start; that only affects
-    lines that are code either way.
+    or a multiline comment ending before code — still counts as code, and a
+    block that opens after code (`const value = 1; /* explanation`) keeps the
+    line code while leaving the scanner inside the block, so its continuation
+    lines are not scored as code. Comment syntax inside a string or template
+    literal is not distinguished from real comment syntax; such a misread can
+    only drop lines from the denominator (undercount), and a line holding code
+    before the misread token still counts as code.
     """
     i = 0
     n = len(text)
+    code = False
     while i < n:
         if in_block:
             end = text.find("*/", i)
             if end == -1:
-                return False, True
+                return code, True
             i = end + 2
             in_block = False
             continue
         opener = text.find("/*", i)
         line_comment = text.find("//", i)
         if line_comment != -1 and (opener == -1 or line_comment < opener):
-            # A `//` before any `/*`: the text before it can still be code.
-            return bool(text[i:line_comment].strip()), False
+            # A `//` before any `/*`: the text before it can still be code,
+            # and the rest of the line is a line comment, so stop here.
+            return code or bool(text[i:line_comment].strip()), False
         if opener == -1:
             # No comment syntax left: the rest of the line is code.
             return True, False
         if text[i:opener].strip():
-            return True, False
-        # Plain text up to the block opener: skip past it and continue inside.
+            # Code before the block opener: the line is code, but the block
+            # may still open and run past the end of this line, so keep
+            # scanning instead of returning here.
+            code = True
         i = opener + 2
         in_block = True
-    return False, in_block
+    return code, in_block
 
 
 def executable_lines(path: str, rev: str) -> set[int] | None:

@@ -77,6 +77,17 @@ class ChangedLinesTest(RepoTestCase):
         base = self.head_sha()
         self.assertEqual(diff_coverage.changed_lines(base, "HEAD"), {})
 
+    def test_non_ascii_paths_are_decoded_from_git_quoting(self):
+        # Git C-quotes a path with non-ASCII characters in the diff header
+        # ("b/js/src/caf\\303\\251.ts"); the key must decode to the raw path.
+        self.write("js/src/café.ts", "one\n")
+        self.commit("base")
+        base = self.head_sha()
+        self.write("js/src/café.ts", "one\nchanged\n")
+        self.commit("change")
+        changes = diff_coverage.changed_lines(base, "HEAD")
+        self.assertEqual(changes, {"js/src/café.ts": {2}})
+
 
 class LcovCoverageTest(unittest.TestCase):
     def test_parses_records_and_ignores_other_lines(self):
@@ -117,11 +128,14 @@ class ExecutableLinesTest(RepoTestCase):
             "/* starts here\n"  # 11: multiline block comment opens
             " * continues */ export const d = 4;\n"  # 12: it ends before code
             "/* a */ /* b */\n"  # 13: adjacent blocks, no code
-            "/* a */ // note\n",  # 14: block comment then a line comment, no code
+            "/* a */ // note\n"  # 14: block comment then a line comment, no code
+            "const value = 1; /* explanation\n"  # 15: code, then a block opens
+            " * continuation\n"  # 16: inside that block, no code
+            " */ more;\n",  # 17: the block ends before more code
         )
         self.commit("base")
         rev = self.head_sha()
-        self.assertEqual(diff_coverage.executable_lines("f.ts", rev), {6, 9, 10, 12})
+        self.assertEqual(diff_coverage.executable_lines("f.ts", rev), {6, 9, 10, 12, 15, 17})
 
     def test_missing_file_returns_none(self):
         self.write("f.ts", "x\n")
@@ -232,6 +246,51 @@ class MainTest(RepoTestCase):
         out = self.run_main(lcov, base)
         self.assertIn("No changed file in this diff has instrumented lines.", out)
         self.assertIn("`js/src/d.ts`", out)
+
+    def test_non_ascii_file_is_scored_against_the_raw_lcov_path(self):
+        # The diff header is C-quoted by Git; the LCOV SF: path is raw UTF-8.
+        # The run must match the decoded diff path to it and score the file.
+        self.write("js/src/café.ts", "one\ntwo\nthree\n")
+        self.commit("base")
+        base = self.head_sha()
+        self.write("js/src/café.ts", "ONE\ntwo\nthree\nfour\n")
+        self.commit("change")
+
+        lcov = os.path.join(self.repo, "lcov.info")
+        with open(lcov, "w", encoding="utf-8") as handle:
+            handle.write("SF:src/café.ts\nDA:1,1\nDA:2,1\nDA:3,1\nDA:4,0\nend_of_record\n")
+
+        out = self.run_main(lcov, base)
+        # Changed lines 1 and 4, both instrumented; line 1 covered, line 4 not.
+        self.assertIn("| `js/src/café.ts` | 2 | 2 | 1 | 50.0% |", out)
+
+    def test_edit_confined_to_a_multiline_comment_is_not_scored(self):
+        # A block that opens after code keeps the scanner inside the block,
+        # so an edit confined to its continuation contributes no scored line.
+        self.write(
+            "js/src/e.ts",
+            "export const value = 1; /* explanation\n"
+            " * the value does nothing\n"
+            " */\n",
+        )
+        self.commit("base")
+        base = self.head_sha()
+        self.write(
+            "js/src/e.ts",
+            "export const value = 1; /* explanation\n"
+            " * the value does something now\n"
+            " */\n",
+        )
+        self.commit("change")
+
+        lcov = os.path.join(self.repo, "lcov.info")
+        with open(lcov, "w", encoding="utf-8") as handle:
+            # c8-style: every line covered, including the comment lines.
+            handle.write("SF:src/e.ts\nDA:1,5\nDA:2,5\nDA:3,5\nend_of_record\n")
+
+        out = self.run_main(lcov, base)
+        self.assertIn("No changed file in this diff has instrumented lines.", out)
+        self.assertIn("`js/src/e.ts`", out)
 
     def test_diff_without_instrumented_files_says_so(self):
         self.write("README.md", "# Title\n")
