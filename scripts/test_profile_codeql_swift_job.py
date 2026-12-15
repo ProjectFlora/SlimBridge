@@ -216,5 +216,43 @@ class MainTest(unittest.TestCase):
             os.unlink(path)
 
 
+class PreResolveStepTest(unittest.TestCase):
+    """The codeql-pre-resolve variant runs `xcodebuild -resolvePackageDependencies`
+    before the build step; the parser must measure the build step, not it."""
+
+    def setUp(self):
+        log = "\n".join([
+            line("2026-12-15T17:00:47.0000000Z", "Current runner version: '2.338.2'"),
+            line("2026-12-15T17:00:48.0000000Z", "##[group]Run xcodebuild -resolvePackageDependencies -project ExampleApp.xcodeproj"),
+            line("2026-12-15T17:00:49.0000000Z", "Command line invocation:"),
+            line("2026-12-15T17:00:50.0000000Z", "Resolve Package Graph"),
+            line("2026-12-15T17:00:52.0000000Z", "Resolved source packages:"),
+            line("2026-12-15T17:01:10.0000000Z", "##[endgroup]"),
+            line("2026-12-15T17:01:10.0000000Z", "##[group]Run github/codeql-action/init@bbb"),
+            line("2026-12-15T17:01:40.0000000Z", "##[endgroup]"),
+            line("2026-12-15T17:01:40.0000000Z", "##[group]Run xcodebuild build -project ExampleApp.xcodeproj"),
+            line("2026-12-15T17:03:40.0000000Z", "Command line invocation:"),
+            line("2026-12-15T17:03:45.0000000Z", "Resolve Package Graph"),
+            line("2026-12-15T17:03:50.0000000Z", "Resolved source packages:"),
+            line("2026-12-15T17:04:00.0000000Z", "CompileSwiftSources normal arm64 com.apple.xcode.tools.swift.compiler (in target 'SlimBridge' from project 'SlimBridge')"),
+            line("2026-12-15T17:08:00.0000000Z", "** BUILD SUCCEEDED **"),
+            line("2026-12-15T17:08:00.0000000Z", "##[group]Run github/codeql-action/analyze@ccc"),
+            line("2026-12-15T17:08:40.0000000Z", "Finished writing database (relations: 1 MiB)."),
+            line("2026-12-15T17:09:00.0000000Z", "Exported results to SARIF (1ms)."),
+            line("2026-12-15T17:09:05.0000000Z", "Analysis upload status is complete."),
+        ]) + "\n"
+        self.phases = {p["name"]: p["seconds"]
+                       for p in profiler.phase_table(profiler.parse_log(log))["phases"]}
+
+    def test_build_step_markers_win_over_the_resolve_step(self):
+        # The build step starts at 17:01:40 and xcodebuild prints its first
+        # line at 17:03:40: startup is 120s, not the resolve step's 1s.
+        self.assertAlmostEqual(self.phases["xcodebuild-startup"], 120.0, places=3)
+        # The traced build resolves from 17:03:45 to 17:03:50: 5s, not the
+        # pre-resolve step's 2s.
+        self.assertAlmostEqual(self.phases["package-resolution"], 5.0, places=3)
+        self.assertAlmostEqual(self.phases["compilation"], 240.0, places=3)
+
+
 if __name__ == "__main__":
     unittest.main()

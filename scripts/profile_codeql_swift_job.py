@@ -10,8 +10,7 @@ of the job took:
   given with --run-created-at and --job-started-at (includes runner
   provisioning, so it is an approximation of the queued time)
 - runner-bootstrap: job start to the first log line
-- checkout: first log line to the CodeQL init step (or the build step when
-  the job has no CodeQL init step)
+- checkout: first log line to the end of the checkout step
 - codeql-init: CodeQL init step to the build step
 - xcodebuild-startup: build step start to xcodebuild's first output
 - package-resolution: "Resolve Package Graph" to "Resolved source packages"
@@ -51,9 +50,14 @@ LINE_RE = re.compile(
     r"^[^\t]*\t[^\t]*\t\ufeff?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\.(\d+)Z (.*)$"
 )
 
-# Phase boundaries, matched against the message of a log line.
+# Phase boundaries, matched against the message of a log line. The build
+# group requires "xcodebuild build" so that a preceding
+# "xcodebuild -resolvePackageDependencies" step (the codeql-pre-resolve
+# variant) is not mistaken for the build step.
 INIT_GROUP = re.compile(r"^##\[group\]Run github/codeql-action/init")
-BUILD_GROUP = re.compile(r"^##\[group\]Run xcodebuild")
+CHECKOUT_GROUP = re.compile(r"^##\[group\]Run actions/checkout")
+ENDGROUP = re.compile(r"^##\[endgroup\]")
+BUILD_GROUP = re.compile(r"^##\[group\]Run xcodebuild build")
 ANALYZE_GROUP = re.compile(r"^##\[group\]Run github/codeql-action/analyze")
 COMMAND_LINE = re.compile(r"^Command line invocation:")
 RESOLVE_START = re.compile(r"^Resolve Package Graph\s*$")
@@ -163,7 +167,14 @@ def phase_table(events, run_created_at=None, job_started_at=None):
         boundaries.append(("queue", run_created_at, job_started_at))
     if job_started_at:
         boundaries.append(("runner-bootstrap", job_started_at, events[0].ts))
-    checkout_end = init if init is not None else build
+    # Checkout ends at the checkout step's own endgroup, so that other
+    # steps before the build (the codeql-pre-resolve variant) do not
+    # inflate it. Fall back to the next step group without a checkout step.
+    checkout_group = find(events, CHECKOUT_GROUP)
+    if checkout_group is not None:
+        checkout_end = find(events, ENDGROUP, after=checkout_group)
+    else:
+        checkout_end = init if init is not None else build
     boundaries.append(("checkout", events[0].ts, events[checkout_end].ts if checkout_end is not None else None))
     if init is not None and build is not None:
         boundaries.append(("codeql-init", events[init].ts, events[build].ts))
