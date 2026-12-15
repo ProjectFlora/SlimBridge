@@ -6,14 +6,15 @@ name: Profile the Swift CodeQL build
 # runs on one runner image. See docs/ci-swift-codeql-profiling.md for how
 # the runs are measured and interpreted.
 #
-# The build command and the build flags are the ones .github/workflows/
-# codeql.yml uses; the variants differ only as noted below.
+# The build command mirrors the one .github/workflows/codeql.yml uses. The
+# variants differ only as noted below: the codeql variant builds the
+# universal binary that codeql.yml built before #161, and codeql-arm64 adds
+# the ARCHS=arm64 flag that #161 adopted, so the two remain comparable.
 #
-# A workflow_dispatch input picks one variant. Until this workflow is on
-# the default branch (where dispatch alone would be usable), pushes to the
-# issue branch run the whole matrix instead, so one push measures all four
-# variants; repeated pushes give the repeated runs. That push trigger is
-# campaign scaffolding and is removed once the measurements are done.
+# A workflow_dispatch input picks one variant. (During the #161 campaign a
+# push trigger to the issue branch ran the whole matrix per push, because
+# dispatch needs the workflow on the default branch; it is gone now that the
+# campaign is done.)
 
 on:
   workflow_dispatch:
@@ -33,9 +34,6 @@ on:
           - codeql
           - codeql-arm64
           - codeql-pre-resolve
-  # Campaign trigger for issue #161 (removed before the PR opens; see above).
-  push:
-    branches: [issue-161-profile-swift-codeql-build]
 
 permissions:
   contents: read

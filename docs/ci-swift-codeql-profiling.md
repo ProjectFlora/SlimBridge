@@ -16,8 +16,9 @@ the job logs themselves:
 - Xcode: 26.6 (`/Applications/Xcode_26.6.app`)
 - CodeQL bundle: 2.27.7, `github/codeql-action` v4.39.x
 - Swift build: `xcodebuild build` of `examples/apple/ExampleApp.xcodeproj`
-  with scheme `ExampleApp-macOS`, the same command and flags as the
-  `swift` matrix entry of `codeql.yml`
+  with scheme `ExampleApp-macOS`, the command and flags of the `swift`
+  matrix entry of `codeql.yml` (the `codeql-arm64` variant adds
+  `ARCHS=arm64`, see below)
 
 ## How the measurements work
 
@@ -94,8 +95,8 @@ What the baseline shows:
   arm64), because `ONLY_ACTIVE_ARCH` does not apply to generic
   destinations.
 - The CodeQL-specific parts (finalize, query evaluation, upload) together
-  are 60–100s; the analysis the issue quotes as 48–96s is finalize plus
-  query evaluation.
+  are 48–95s; the issue's 48–96s "analysis" figure matches the analyze
+  step (finalize plus query evaluation plus upload).
 
 ## The variants
 
@@ -104,7 +105,7 @@ What the baseline shows:
 | Variant | What it is | Question it answers |
 |---|---|---|
 | `plain` | the build without CodeQL init/analyze | how much of the job is CodeQL at all |
-| `codeql` | exactly the `codeql.yml` Swift job | the baseline to beat |
+| `codeql` | the `codeql.yml` Swift job as it was before #161 (universal build) | the baseline to beat |
 | `codeql-arm64` | `codeql` plus `ARCHS=arm64` | does building one architecture instead of a universal binary cut the compilation safely |
 | `codeql-pre-resolve` | `codeql` with the package graph resolved before the traced build | is the traced resolution the cause of the resolution gap, and does resolving first avoid it |
 
@@ -117,10 +118,11 @@ traced step removes it.
 
 ## Campaign results
 
-Each variant runs three times on the issue branch (one full matrix per
-push). Runs of the same variant are independent jobs on independent
-runners; queue time is reported separately and not part of the build
-timings.
+Each variant runs three to five times on the issue branch (one full matrix
+per push; more than three because some waves lost jobs to runner-side
+cancellations). Runs of the same variant are independent jobs on
+independent runners; queue time is reported separately and not part of the
+build timings.
 
 The first wave of the campaign (dispatched 2026-12-15 13:03–14:11 UTC)
 met severe hosted-macOS congestion: jobs waited 2–4 hours for a runner,
@@ -145,16 +147,22 @@ cancellations. The table lists the successful runs. All runs are on
 | [49665506815](https://github.com/ProjectFlora/SlimBridge/actions/runs/49665506815) | codeql-arm64 | 131 | 145 | 524 | 24 | 313 | 37 | 47 | 6 | 1152 |
 | [49665506815](https://github.com/ProjectFlora/SlimBridge/actions/runs/49665506815) | codeql-pre-resolve | 132 | 172 | 514 | 34 | 393 | 34 | 46 | 6 | 1286 |
 | [49665506815](https://github.com/ProjectFlora/SlimBridge/actions/runs/49665506815) | plain | 125 | 2 | 18 | 13 | 67 | – | – | – | 115 |
+| [49671911973](https://github.com/ProjectFlora/SlimBridge/actions/runs/49671911973) | codeql | 303 | 72 | 275 | 16 | 162 | 11 | 18 | 6 | 591 |
+| [49671911973](https://github.com/ProjectFlora/SlimBridge/actions/runs/49671911973) | codeql-arm64 | 305 | 115 | 453 | 30 | 239 | 27 | 36 | 6 | 955 |
+| [49671911973](https://github.com/ProjectFlora/SlimBridge/actions/runs/49671911973) | codeql-pre-resolve | 685 | 146 | 512 | 35 | 389 | 39 | 60 | 6 | 1261 |
+| [49671911973](https://github.com/ProjectFlora/SlimBridge/actions/runs/49671911973) | plain | 304 | 2 | 13 | 9 | 37 | – | – | – | 71 |
 
 ### With and without CodeQL
 
 The `plain` build of the same sources, the same command, and the same
-runner image completes its build in about a minute: xcodebuild starts in
-about 2s, resolves the local package graph in 13–17s, and compiles all
-four targets for both architectures in 29–43s. The `codeql` variant's
-build step takes 15–18 times longer (startup 117–139s, resolution
-444–542s, compilation 363–399s), and CodeQL adds the init step, the TRAP
-import (finalize), and query evaluation on top.
+runner image completes its whole build step in 37–100s across five runs:
+xcodebuild starts in about 2s, resolves the local package graph in 6–18s,
+and compiles all four targets for both architectures in 24–67s. The
+`codeql` variant's build step takes 525–1815s (startup 72–274s, resolution
+275–833s, compilation 162–670s), and CodeQL adds the init step, the TRAP
+import (finalize), and query evaluation on top. The spread within each
+variant is hosted-runner hardware and load, not the variants; the gap
+between them is more than an order of magnitude either way.
 
 The difference is the tracer, not the build: CodeQL injects its tracing
 library into every process of the build step
@@ -162,45 +170,107 @@ library into every process of the build step
 environment), and every phase pays for it — xcodebuild startup, the
 SwiftPM subprocesses of package resolution, and every traced `swiftc`
 invocation. Package resolution produces nothing to extract, yet it costs
-444–542s under the tracer against 13–17s without it.
+275–833s under the tracer against 6–18s without it.
 
 ### codeql-arm64 (single architecture)
 
-Compiling arm64 only removes half of the compilation work: the two runs
-compiled in 230s and 313s against 363–399s for the universal builds (the
-230s run and one universal run shared a wave and time window, so that pair
-— 230s against 363s — is directly comparable), with startup and resolution
-unchanged.
+Compiling arm64 only removes half of the traced compilations: the three
+runs compiled in 230s, 239s, and 313s, against 162–670s for the universal
+builds, with startup and resolution unchanged (230s, 239s, and 313s vs a
+median of 381s; the one 162s universal run is a fast-host outlier — its
+whole job finished in 591s).
+
+Hosted macOS runners vary by roughly a factor of two between jobs, so raw
+times overlap. Package resolution does the same work in every CodeQL
+variant and is dominated by the tracer, which makes its duration a usable
+host-speed proxy; dividing compilation by it separates the variants:
+
+| Variant | n | Compilation (median) | Compilation ÷ resolution (all runs) |
+|---|---|---|---|
+| `codeql` | 4 | 381s | 0.59, 0.74, 0.80, 0.82 |
+| `codeql-arm64` | 3 | 239s | 0.46, 0.53, 0.60 |
+| `codeql-pre-resolve` | 5 | 389s | 0.68, 0.72, 0.76, 0.76, 1.05 |
 
 The single-architecture database extracts consistently fewer AST nodes:
-704,586 and 707,650 against 763,019–779,329 for the universal runs (about
-9% less, stable across runs, unresolved nodes 0 in every run). Every source
-file is compiled and extracted in both variants, and the code has no
-architecture-conditional paths (no `#if arch` in `apple/Sources/`, and the
-example app's `#if os(...)`/`#if DEBUG` evaluate the same for both
-architectures), so the difference is the universal build tracing each file
-twice, not coverage the single build misses. The verification below checks
-the file-level evidence.
+704,586, 705,026, and 707,650 against 763,019–779,329 for the universal
+runs (about 9% less, stable across runs, unresolved nodes 0 in every
+run). Every source file is compiled and extracted in both variants, and
+the code has no architecture-conditional paths (no `#if arch` in
+`apple/Sources/`, and the example app's `#if os(...)`/`#if DEBUG` evaluate
+the same for both architectures), so the difference is the universal build
+tracing each file twice, not coverage the single build misses. The
+verification below checks the file-level evidence.
 
 ### codeql-pre-resolve (resolve before the traced build)
 
 The pre-resolve step itself takes about 19s untraced, but the traced build
-still resolved the graph again (344–455s against 444–542s for `codeql`):
-the warm cache does not remove the tracer's cost from resolution, because
-the traced build re-runs the resolution work either way. The variant adds
-a step and does not demonstrably shorten the job.
+still resolved the graph again: its resolution ran 344–605s against
+275–833s for `codeql`, and its compilation 326–413s against 162–670s —
+both inside the `codeql` spread. The warm cache does not remove the
+tracer's cost from resolution, because the traced build re-runs the
+resolution work either way. The variant adds a step and does not shorten
+the job.
 
-CAMPAIGN_ANALYSIS
+### Summary
+
+Medians across the campaign (seconds):
+
+| Variant | n | Startup | Resolution | Compilation | Job total |
+|---|---|---|---|---|---|
+| `plain` | 5 | 2 | 13 | 37 | 71 |
+| `codeql` | 4 | 128 | 493 | 381 | 1239 |
+| `codeql-arm64` | 3 | 120 | 497 | 239 | 1000 |
+| `codeql-pre-resolve` | 5 | 145 | 512 | 389 | 1261 |
+
+The queue range (125s–14,115s across campaign runs) is runner availability
+and is not part of any job's work.
+
+## Coverage verification
+
+Checked on the `codeql-arm64` campaign runs (for example
+[49634538865](https://github.com/ProjectFlora/SlimBridge/actions/runs/49634538865),
+job log of 152864449229), from the job logs themselves:
+
+- every source file is compiled: the 8 files under `apple/Sources/SlimBridge/`
+  and the 4 under `examples/apple/Sources/` all appear as `CompileSwift`
+  lines (arm64 only — no `x86_64` compilation remains)
+- the SwiftPM resource bundle is built: `SlimBridge_SlimBridge.bundle`
+  appears with its `CpResource`/`ProcessInfoPlistFile` lines, as in the
+  universal build
+- the analysis metrics are unchanged: `Number of unresolved AST nodes` is
+  0 in every run, and the `swift/diagnostics/successfully-extracted-files`
+  diagnostic evaluates in every run; its per-file list is on the tool
+  status page of each run (the AST-node counts are compared above)
+
+After `ARCHS=arm64` lands in `codeql.yml`, the pull request's own CodeQL
+run repeats these checks against the real workflow.
 
 ## Decision
 
-DECISION
+- **Adopted: `ARCHS=arm64` for the CodeQL Swift build** (in
+  `codeql.yml`). The single-architecture build halves the traced
+  compilations: median compilation 239s against 381s (−37%), normalized
+  compilation/resolution 0.46–0.60 against 0.59–0.82, and coverage is
+  verified unchanged above. The job-total saving is modest (median 1000s
+  against 1239s) because startup and resolution dominate and do not depend
+  on the architecture.
+- **Rejected: `codeql-pre-resolve`.** Its resolution and compilation ran
+  inside the `codeql` spread in five runs; the traced build re-resolves the
+  graph whether or not a warm cache exists.
+- **Recorded, not actionable here:** the tracer injection is the dominant
+  cost of the job (its build step is more than an order of magnitude above
+  the plain build, package resolution included), and nothing in the workflow
+  can avoid it short of changing how CodeQL traces the build. Reducing the
+  traced work (this PR) is the lever that remains. The queue-time spread
+  (125s–14,115s in the campaign) is runner availability, not job behavior.
 
 ## Reproducing the measurements
 
-1. Dispatch (or push to the campaign branch, while the campaign trigger
-   exists): `gh workflow run profile-swift-codeql.yml --ref <branch> -f
-   variant=<variant>`
+1. Dispatch the harness for one variant: `gh workflow run
+   profile-swift-codeql.yml --ref <branch> -f variant=<variant>` (from the
+   default branch, or with `gh api -X POST
+   repos/ProjectFlora/SlimBridge/actions/workflows/{id}/dispatches` for a
+   branch where the workflow has not been dispatched before)
 2. Save a job log: `gh run view --repo ProjectFlora/SlimBridge --job
    {job-id} --log > job.log`
 3. Profile it: `python3 scripts/profile_codeql_swift_job.py job.log
