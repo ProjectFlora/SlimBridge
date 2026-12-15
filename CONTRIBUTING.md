@@ -29,6 +29,41 @@ issue-{number}-{short-description}        # e.g. issue-13-swift-core-wkwebview
 The base branch is `main`. Never push directly to `main`, and never
 force-push.
 
+## Development flow
+
+This repository follows **GitHub Flow**: ordinary work starts from the
+latest `main` on a short-lived branch (named as above), and lands on `main`
+through a pull request. Review and the required CI checks are part of the
+merge path (see [Pull requests](#pull-requests)).
+
+### Branch lifetime
+
+A branch lives from its creation until its pull request merges or closes:
+
+- When the PR **merges**, delete the branch. GitHub's "Delete branch" button
+  does this at merge time.
+- When the PR **closes unmerged**, delete the branch.
+- When the work is **abandoned**, delete the branch.
+
+Do not leave stale branches around: they clutter the branch list and invite
+reuse of names a later issue expects.
+
+The branch is the **shared unit of work** — it carries the commits between
+machines, between people, and between agent runs.
+
+### Worktrees
+
+A `git worktree` is a **local checkout convenience**, not a unit of
+collaboration: it is a second directory that checks out a branch, so several
+branches can be on disk at once. A worktree says nothing about the branch
+model:
+
+- Reuse the existing worktree that already has the branch you need checked
+  out; create another one only when you need a second branch on disk at the
+  same time.
+- A resumed (or stalled) agent run continues on its existing
+  `issue-{number}-*` branch instead of starting a new one.
+
 ## Commit style
 
 - English, imperative mood: `Add the protocol version handshake`, `Fix ...`
@@ -85,7 +120,9 @@ To release a version:
    that records it (today the JS and Android packages: see
    [js/README.md](js/README.md#publishing) and
    [android/README.md](android/README.md#publishing); the Swift package has no
-   version in its sources).
+   version in its sources). Name its branch `issue-{number}-release-{version}`,
+   with dashes where the version has dots (for example
+   `issue-118-release-0-3-0`), following the convention above.
 2. Tag that merge commit on `main` once per package, with the same version
    (for example `v0.3.0` and `js-v0.3.0`), and push each tag separately
    (`git push origin v0.3.0`, then `git push origin js-v0.3.0`). GitHub
