@@ -1,28 +1,55 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Checks that the per-platform CI workflows encode the path-filter rules from
-# issue #4. Run from the repository root: ruby scripts/check-ci-path-filters.rb
+# Checks that the CI workflows encode the path-filter rules from issues #4 and
+# #160: every workflow triggers only on the paths its jobs read, and the
+# tooling-only updates of #160 schedule no macOS work. Run from the repository
+# root: ruby scripts/check-ci-path-filters.rb
 
 require 'yaml'
 
 PLATFORMS = %w[spec js apple android windows linux conformance].freeze
 CALLERS = PLATFORMS.map { |platform| ".github/workflows/ci-#{platform}.yml" }.freeze
 SHARED_WORKFLOW = '.github/workflows/ci-platform.yml'
+# The Apple conformance runners (#33) live in their own workflow, not a caller
+# of ci-platform.yml, with paths narrowed to what the macOS jobs read (#160).
+APPLE_CONFORMANCE_WORKFLOW = '.github/workflows/ci-apple-conformance.yml'
+APPLE_CONFORMANCE = 'apple-conformance'
+ALL_WORKFLOWS = (PLATFORMS + [APPLE_CONFORMANCE]).freeze
 
 FIXTURES = {
   'docs/README.md' => [],
-  'apple/Sources/SlimBridge/SlimBridge.swift' => %w[apple conformance],
-  'apple/Sources/SlimBridge/Resources/slimbridge.js' => %w[apple conformance js],
+  'apple/Sources/SlimBridge/SlimBridge.swift' => %w[apple apple-conformance conformance],
+  'apple/Sources/SlimBridge/Resources/slimbridge.js' => %w[apple apple-conformance conformance js],
   'android/slimbridge/src/main/assets/slimbridge/slimbridge.js' => %w[android conformance js],
   'windows/shim/slimbridge.js' => %w[js windows],
   'linux/shim/slimbridge.js' => %w[js linux],
-  'Package.swift' => %w[apple conformance],
-  'spec/protocol.md' => PLATFORMS,
-  'js/src/index.ts' => PLATFORMS,
+  'Package.swift' => %w[apple apple-conformance conformance],
+  # The Apple jobs read no spec/ file except the examples BridgeCoreTests
+  # runs through the adapter (#160), so a protocol change triggers every
+  # platform job except the Apple builds.
+  'spec/protocol.md' => %w[android conformance js linux spec windows],
+  'spec/examples/valid/request-js-to-native.json' => PLATFORMS,
+  # Tooling-only updates (#160): a pip bump for the spec validator schedules
+  # no macOS work.
+  'spec/tools/requirements.txt' => %w[android conformance js linux spec windows],
+  'js/src/index.ts' => %w[android conformance js linux spec windows],
+  # An npm dependency bump reaches the Apple jobs only through the shim copy
+  # under apple/ that it regenerates (#160).
+  'js/package-lock.json' => %w[android conformance js linux spec windows],
   'conformance/tests/suite.md' => %w[conformance],
+  'conformance/cases/size/nesting-at-limit.json' => %w[apple-conformance conformance],
+  'conformance/runner/runner.js' => %w[apple-conformance conformance],
+  # The report tools are platform-independent Python (#160): the android job
+  # in ci-conformance.yml validates them on every change, and no macOS job
+  # runs for them.
+  'conformance/tools/requirements.txt' => %w[conformance],
+  'conformance/tools/validate_report.py' => %w[conformance],
+  'conformance/schema/result.schema.json' => %w[conformance],
+  'examples/apple/ExampleApp.xcodeproj/project.pbxproj' => %w[apple],
   'scripts/run-android-conformance.sh' => %w[conformance],
-  SHARED_WORKFLOW => PLATFORMS
+  SHARED_WORKFLOW => PLATFORMS,
+  APPLE_CONFORMANCE_WORKFLOW => [APPLE_CONFORMANCE],
 }.freeze
 
 def fail!(message)
@@ -58,7 +85,16 @@ CALLERS.each do |workflow|
   push_paths, pull_request_paths = path_lists(workflow)
   failures << "#{workflow}: push.paths and pull_request.paths differ" unless push_paths == pull_request_paths
 
-  required = ["#{platform}/**", 'spec/**', 'js/**', SHARED_WORKFLOW, workflow]
+  required = ["#{platform}/**", SHARED_WORKFLOW, workflow]
+  if platform == 'apple'
+    # The Apple jobs read no js/ file (the shim reaches the package only as
+    # the generated copy under apple/Sources/SlimBridge/, which check:shim
+    # keeps fresh) and no spec/ file except the examples the unit tests read
+    # (#160).
+    required << 'spec/examples/**'
+  else
+    required += ['spec/**', 'js/**']
+  end
   # The Apple conformance runner (#33) runs in ci-conformance.yml.
   required += ['apple/**', 'Package.swift'] if platform == 'conformance'
   # The Android conformance runner (#38) runs there too.
@@ -76,9 +112,29 @@ CALLERS.each do |workflow|
   workflows[platform] = push_paths
 end
 
+# The Apple conformance workflow (#160): the patterns the macOS jobs read are
+# required; the patterns a tooling-only change must not trigger are forbidden
+# from this side too, and the fixtures below check the same from the file side.
+push_paths, pull_request_paths = path_lists(APPLE_CONFORMANCE_WORKFLOW)
+failures << "#{APPLE_CONFORMANCE_WORKFLOW}: push.paths and pull_request.paths differ" unless push_paths == pull_request_paths
+
+required = ['apple/**', 'Package.swift', 'conformance/cases/**', 'conformance/runner/**', APPLE_CONFORMANCE_WORKFLOW]
+required.each do |pattern|
+  failures << "#{APPLE_CONFORMANCE_WORKFLOW}: missing #{pattern}" unless push_paths.include?(pattern)
+end
+forbidden = %w[spec/** js/** conformance/** conformance/tools/** conformance/schema/** conformance/examples/**]
+forbidden.each do |pattern|
+  failures << "#{APPLE_CONFORMANCE_WORKFLOW}: #{pattern} must not trigger the Apple conformance jobs" if push_paths.include?(pattern)
+end
+if push_paths.any? { |pattern| pattern == '**' || pattern.start_with?('docs/') }
+  failures << "#{APPLE_CONFORMANCE_WORKFLOW}: docs or catch-all paths must not trigger the Apple conformance jobs"
+end
+
+workflows[APPLE_CONFORMANCE] = push_paths
+
 FIXTURES.each do |file, expected|
-  actual = PLATFORMS.select do |platform|
-    workflows[platform].any? { |pattern| matches?(pattern, file) }
+  actual = ALL_WORKFLOWS.select do |workflow|
+    workflows[workflow].any? { |pattern| matches?(pattern, file) }
   end.sort
   next if actual == expected.sort
 
@@ -87,4 +143,4 @@ end
 
 abort failures.map { |failure| "FAIL: #{failure}" }.join("\n") unless failures.empty?
 
-puts "OK: #{CALLERS.length} platform workflows and #{FIXTURES.length} path fixtures"
+puts "OK: #{ALL_WORKFLOWS.length} CI workflows and #{FIXTURES.length} path fixtures"

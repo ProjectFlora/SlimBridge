@@ -1,12 +1,17 @@
 name: CI - apple
 
 on:
+  # The Apple jobs read no js/ file directly: the shim reaches the package
+  # only as the generated copy under apple/Sources/SlimBridge/, which
+  # `npm run check:shim` in the js job keeps fresh (#160). The unit tests
+  # read spec/examples/ (BridgeCoreTests), so spec/examples/ stays; other
+  # spec/ and js/ changes trigger the jobs that read them.
+  # scripts/check-ci-path-filters.rb checks this contract.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'apple/**'
-      - 'spec/**'
-      - 'js/**'
+      - 'spec/examples/**'
       - 'Package.swift'
       - 'examples/apple/**'
       - '.github/workflows/ci-platform.yml'
@@ -15,8 +20,7 @@ on:
     branches: [main]
     paths:
       - 'apple/**'
-      - 'spec/**'
-      - 'js/**'
+      - 'spec/examples/**'
       - 'Package.swift'
       - 'examples/apple/**'
       - '.github/workflows/ci-platform.yml'
