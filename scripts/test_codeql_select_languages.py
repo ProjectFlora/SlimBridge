@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -160,13 +161,74 @@ class CommandLineTest(unittest.TestCase):
         result = self.run_script(
             "apple/Sources/SlimBridge/SlimBridge.swift\n"
             "js/src/index.ts\n"
-            "\n")  # a trailing empty line must not break anything
+            "\n")  # an empty line must not break anything
         self.assertEqual(json.loads(result.stdout),
                          ["javascript-typescript", "swift"])
+
+    def test_reads_nul_separated_paths(self):
+        # git diff -z output: NUL-separated, never quoted.
+        result = self.run_script("js/a.ts\0apple/b.swift\0")
+        self.assertEqual(json.loads(result.stdout),
+                         ["javascript-typescript", "swift"])
+
+    def test_read_paths_keeps_paths_exactly(self):
+        # Trimming or quote-stripping would corrupt legitimate paths (Orca
+        # Bot review of #164): only the empty segment of a trailing NUL goes.
+        self.assertEqual(
+            select_languages.read_paths("js/a.ts\0scripts/x.py \0apple/b.swift\0"),
+            ["js/a.ts", "scripts/x.py ", "apple/b.swift"])
+        self.assertEqual(select_languages.read_paths("js/a.ts\njs/b.ts\n"),
+                         ["js/a.ts", "js/b.ts"])
 
     def test_all_flag_prints_every_language_without_reading_stdin(self):
         result = self.run_script("", extra_args=("--all",))
         self.assertEqual(json.loads(result.stdout), ALL)
+
+
+class GitPipelineTest(unittest.TestCase):
+    """The real ``git diff -z`` output must reach the selector unquoted.
+
+    Without -z, Git C-quotes paths with non-ASCII characters, tabs, or
+    newlines; a quoted path would miss every rule while the diff still
+    succeeded, silently skipping the analysis (Orca Bot review of #164).
+    """
+
+    def git(self, cwd, *args):
+        return subprocess.run(
+            ["git", "-C", cwd,
+             "-c", "user.name=test", "-c", "user.email=test@example.test",
+             *args],
+            check=True, capture_output=True)
+
+    def select_diff_of_committed_file(self, name):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.git(tmp, "init", "-q")
+            self.git(tmp, "commit", "-q", "--allow-empty", "-m", "base")
+            path = os.path.join(tmp, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("// content\n")
+            self.git(tmp, "add", "-A")
+            self.git(tmp, "commit", "-q", "-m", "Add a file")
+            diff = self.git(tmp, "diff", "--name-only", "-z", "--no-renames",
+                            "HEAD~1", "HEAD").stdout
+            # -z prints the raw path, not a C-quoted one.
+            self.assertIn(name.encode("utf-8"), diff)
+            result = subprocess.run(
+                [sys.executable, SELECT], input=diff,
+                capture_output=True, check=True)
+            return json.loads(result.stdout)
+
+    def test_non_ascii_javascript_filename_selects_javascript(self):
+        self.assertEqual(
+            self.select_diff_of_committed_file("js/スリムブリッジ.ts"),
+            ["javascript-typescript"])
+
+    def test_non_ascii_swift_filename_selects_swift(self):
+        self.assertEqual(
+            self.select_diff_of_committed_file(
+                "apple/Sources/SlimBridge/ブリッジ.swift"),
+            ["swift"])
 
 
 if __name__ == "__main__":

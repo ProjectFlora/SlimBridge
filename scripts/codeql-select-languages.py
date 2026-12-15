@@ -8,12 +8,16 @@ particular no macOS runner for the Swift build). Push and scheduled runs do
 not call this script: they always analyze every language.
 
 Usage:
-    git diff --name-only --no-renames "$BASE"...HEAD | \\
+    git diff --name-only -z --no-renames "$BASE"...HEAD | \\
         python3 scripts/codeql-select-languages.py
     python3 scripts/codeql-select-languages.py --all
 
-Changed paths are read from stdin, one per line, and the selected languages
-are printed to stdout as a JSON array, in the canonical order of LANGUAGES.
+Changed paths are read from stdin, NUL-separated as printed by
+``git diff -z`` (plain newline-separated input also works), and the
+selected languages are printed to stdout as a JSON array, in the canonical
+order of LANGUAGES. NUL separation matters: without it, Git C-quotes paths
+with non-ASCII characters, tabs, or newlines, and a quoted path would miss
+every rule while the diff still succeeded, silently skipping the analysis.
 A path with no rule (Kotlin, JSON, Markdown outside the ignore list) selects
 no language, because the current matrix analyzes none of them. Paths that
 must rescan everything (the analysis workflow itself, this script) and the
@@ -93,11 +97,22 @@ def matches(pattern, path):
     return fnmatch.fnmatchcase(path, pattern)
 
 
+def read_paths(text):
+    """Split the selector input into paths.
+
+    ``git diff -z`` separates paths with NUL and never quotes them, so the
+    paths reach the rules exactly as Git stores them. Newline-separated input
+    (piped by hand) also works; a filename containing a newline cannot.
+    """
+    if "\0" in text:
+        return [path for path in text.split("\0") if path]
+    return [path for path in text.splitlines() if path]
+
+
 def select(paths):
     """Return the languages affected by ``paths``, in canonical order."""
     selected = set()
     for path in paths:
-        path = path.strip()
         if not path:
             continue
         if any(matches(pattern, path) for pattern in IGNORE_PATTERNS):
@@ -121,7 +136,7 @@ def main(argv=None):
     if args.all:
         languages = list(LANGUAGES)
     else:
-        languages = select(sys.stdin.read().splitlines())
+        languages = select(read_paths(sys.stdin.read()))
     print(json.dumps(languages))
     return 0
 
