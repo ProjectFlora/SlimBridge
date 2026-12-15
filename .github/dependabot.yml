@@ -1,0 +1,43 @@
+# Dependabot keeps the pinned dependencies of every ecosystem current, so
+# security fixes arrive as update PRs instead of being missed between manual
+# workflow edits. Actions are pinned to commit SHAs with a version comment
+# (see scripts/check-action-pinning.rb); Dependabot updates the SHA and keeps
+# the comment. Updates are grouped per ecosystem to limit PR noise.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: npm
+    directory: /js
+    schedule:
+      interval: weekly
+    groups:
+      js-dev-dependencies:
+        patterns:
+          - "*"
+
+  - package-ecosystem: gradle
+    directory: /android
+    schedule:
+      interval: weekly
+    groups:
+      android-build:
+        patterns:
+          - "*"
+
+  - package-ecosystem: pip
+    directory: /conformance/tools
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: pip
+    directory: /spec/tools
+    schedule:
+      interval: weekly
