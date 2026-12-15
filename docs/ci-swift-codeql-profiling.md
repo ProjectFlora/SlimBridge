@@ -117,6 +117,11 @@ traced step removes it.
 
 ## Campaign results
 
+Each variant runs three times on the issue branch (one full matrix per
+push). Runs of the same variant are independent jobs on independent
+runners; queue time is reported separately and not part of the build
+timings.
+
 CAMPAIGN_RESULTS
 
 ## Decision
