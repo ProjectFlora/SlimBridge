@@ -123,21 +123,25 @@ runners; queue time is reported separately and not part of the build
 timings.
 
 The first wave of the campaign (dispatched 2026-12-15 13:03–14:11 UTC)
-met severe hosted-macOS congestion: jobs waited 2–4 hours for a runner and
-the jobs that had not started were cancelled. The campaign was repeated
-once runner capacity freed up (20:02 UTC); the table lists the successful
-runs of both waves. All runs are on `macos-26-arm64` 20261207.0551.1 with
-Xcode 26.6.
+met severe hosted-macOS congestion: jobs waited 2–4 hours for a runner,
+and queued jobs that never got one were cancelled GitHub-side. The
+campaign was repeated once runner capacity freed up (20:02 UTC); one more
+wave (21:26 UTC) lost all four queued jobs to the same runner-side
+cancellations. The table lists the successful runs. All runs are on
+`macos-26-arm64` 20261207.0551.1 with Xcode 26.6.
 
 | Run | Variant | Queue | Startup | Resolution | Build desc. | Compilation | Finalize | Evaluation | Upload | Job total |
 |---|---|---|---|---|---|---|---|---|---|---|
 | [49546817941](https://github.com/ProjectFlora/SlimBridge/actions/runs/49546817941) | codeql-pre-resolve | 14115 | 145 | 455 | 28 | 326 | 43 | 43 | 6 | 1117 |
 | [49559695542](https://github.com/ProjectFlora/SlimBridge/actions/runs/49559695542) | codeql | 6499 | 139 | 542 | 37 | 399 | 39 | 43 | 6 | 1262 |
 | [49559695542](https://github.com/ProjectFlora/SlimBridge/actions/runs/49559695542) | plain | 9976 | 2 | 17 | 13 | 43 | – | – | – | 90 |
-| [49634538865](https://github.com/ProjectFlora/SlimBridge/actions/runs/49634538865) | codeql-arm64 | 303 | 120 | 497 | 33 | 230 | 27 | 40 | 6 | 1000 |
 | [49634538865](https://github.com/ProjectFlora/SlimBridge/actions/runs/49634538865) | codeql | 303 | 117 | 444 | 29 | 363 | 90 | 110 | 6 | 1216 |
-| [49634538865](https://github.com/ProjectFlora/SlimBridge/actions/runs/49634538865) | plain | 1538 | 2 | 13 | 10 | 29 | – | – | – | 67 |
+| [49634538865](https://github.com/ProjectFlora/SlimBridge/actions/runs/49634538865) | codeql-arm64 | 303 | 120 | 497 | 33 | 230 | 27 | 40 | 6 | 1000 |
 | [49634538865](https://github.com/ProjectFlora/SlimBridge/actions/runs/49634538865) | codeql-pre-resolve | 303 | 90 | 344 | 31 | 360 | 55 | 44 | 6 | 983 |
+| [49634538865](https://github.com/ProjectFlora/SlimBridge/actions/runs/49634538865) | plain | 1538 | 2 | 13 | 10 | 29 | – | – | – | 67 |
+| [49640514102](https://github.com/ProjectFlora/SlimBridge/actions/runs/49640514102) | codeql | 1382 | 274 | 833 | 38 | 670 | 78 | 78 | 6 | 2055 |
+| [49640514102](https://github.com/ProjectFlora/SlimBridge/actions/runs/49640514102) | codeql-pre-resolve | 1848 | 142 | 605 | 38 | 413 | 49 | 57 | 7 | 1412 |
+| [49640514102](https://github.com/ProjectFlora/SlimBridge/actions/runs/49640514102) | plain | 1937 | 2 | 6 | 5 | 24 | – | – | – | 46 |
 
 ### With and without CodeQL
 
