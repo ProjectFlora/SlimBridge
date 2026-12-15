@@ -14,6 +14,14 @@ on:
         required: false
         type: string
         default: ubuntu-latest
+    secrets:
+      # Codecov Test Analytics upload token (#166), passed by name from the
+      # android caller. Optional: PR builds upload tokenless (public repo,
+      # unprotected branch names); the token authorizes the main-branch
+      # uploads. Without it those fail softly and fail_ci_if_error keeps the
+      # job green (docs/test-analytics.md).
+      CODECOV_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -134,6 +142,28 @@ jobs:
         if: inputs.platform == 'android'
         working-directory: android
         run: ./gradlew build assembleDebugAndroidTest
+
+      # Codecov Test Analytics (#166): upload the JUnit XML the Gradle unit
+      # tests wrote (docs/test-analytics.md). Only the testDebugUnitTest
+      # results: `build` also runs testReleaseUnitTest for the same suite,
+      # and uploading both would duplicate every test in Codecov. The step
+      # runs even when the tests fail (!cancelled()) so a failed run still
+      # reports its available results, but it never fails the job itself:
+      # fail_ci_if_error keeps CI green when the upload cannot happen (no
+      # CODECOV_TOKEN on a main-branch upload, Codecov outage), and
+      # disable_search uploads exactly the intended files. PR builds upload
+      # tokenless (docs/test-analytics.md). The same conventions as the
+      # NativeOIDC Codecov trial (ProjectFlora/NativeOIDC#414/#416).
+      - name: Upload the Android test results to Codecov
+        if: inputs.platform == 'android' && !cancelled()
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          report_type: test_results
+          files: android/slimbridge/build/test-results/testDebugUnitTest/TEST-*.xml
+          disable_search: true
+          flags: android
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
 
       # The example app under examples/android/ includes the build above
       # through a composite build, so it assembles the library from this
