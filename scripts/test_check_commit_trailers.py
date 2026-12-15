@@ -93,8 +93,9 @@ class ListCommitsTests(unittest.TestCase):
 
         commits = checker.list_commits("main..feature")
         subjects = [checker.subject(message) for _, message in commits]
-        # git log order: newest first. The merge commit itself is skipped.
-        self.assertEqual(["Second without one", "Side", "First"], subjects)
+        # git log order is by commit time, which is not deterministic in a
+        # fast test repo; compare as a set. The merge commit is skipped.
+        self.assertCountEqual(["Second without one", "Side", "First"], subjects)
         missing = checker.commits_missing_trailer(commits)
         self.assertEqual(["Second without one"],
                          [checker.subject(message) for _, message in missing])
