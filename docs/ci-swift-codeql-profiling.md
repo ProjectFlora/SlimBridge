@@ -122,7 +122,58 @@ push). Runs of the same variant are independent jobs on independent
 runners; queue time is reported separately and not part of the build
 timings.
 
-CAMPAIGN_RESULTS
+The first wave of the campaign (dispatched 2026-12-15 13:03–14:11 UTC)
+met severe hosted-macOS congestion: jobs waited 2–4 hours for a runner and
+the jobs that had not started were cancelled. The campaign was repeated
+once runner capacity freed up (20:02 UTC); the table lists the successful
+runs of both waves. All runs are on `macos-26-arm64` 20261207.0551.1 with
+Xcode 26.6.
+
+| Run | Variant | Queue | Startup | Resolution | Build desc. | Compilation | Finalize | Evaluation | Upload | Job total |
+|---|---|---|---|---|---|---|---|---|---|---|
+| [49546817941](https://github.com/ProjectFlora/SlimBridge/actions/runs/49546817941) | codeql-pre-resolve | 14115 | 145 | 455 | 28 | 326 | 43 | 43 | 6 | 1117 |
+| [49559695542](https://github.com/ProjectFlora/SlimBridge/actions/runs/49559695542) | codeql | 6499 | 139 | 542 | 37 | 399 | 39 | 43 | 6 | 1262 |
+| [49559695542](https://github.com/ProjectFlora/SlimBridge/actions/runs/49559695542) | plain | 9976 | 2 | 17 | 13 | 43 | – | – | – | 90 |
+| [49634538865](https://github.com/ProjectFlora/SlimBridge/actions/runs/49634538865) | codeql-arm64 | 303 | 120 | 497 | 33 | 230 | 27 | 40 | 6 | 1000 |
+| [49634538865](https://github.com/ProjectFlora/SlimBridge/actions/runs/49634538865) | codeql | 303 | 117 | 444 | 29 | 363 | 90 | 110 | 6 | 1216 |
+| [49634538865](https://github.com/ProjectFlora/SlimBridge/actions/runs/49634538865) | plain | 1538 | 2 | 13 | 10 | 29 | – | – | – | 67 |
+| [49634538865](https://github.com/ProjectFlora/SlimBridge/actions/runs/49634538865) | codeql-pre-resolve | 303 | 90 | 344 | 31 | 360 | 55 | 44 | 6 | 983 |
+
+### With and without CodeQL
+
+The `plain` build of the same sources, the same command, and the same
+runner image completes its build in about a minute: xcodebuild starts in
+about 2s, resolves the local package graph in 13–17s, and compiles all
+four targets for both architectures in 29–43s. The `codeql` variant's
+build step takes 15–18 times longer (startup 117–139s, resolution
+444–542s, compilation 363–399s), and CodeQL adds the init step, the TRAP
+import (finalize), and query evaluation on top.
+
+The difference is the tracer, not the build: CodeQL injects its tracing
+library into every process of the build step
+(`DYLD_INSERT_LIBRARIES`/`SEMMLE_PRELOAD_libtrace` in the job
+environment), and every phase pays for it — xcodebuild startup, the
+SwiftPM subprocesses of package resolution, and every traced `swiftc`
+invocation. Package resolution produces nothing to extract, yet it costs
+444–542s under the tracer against 13–17s without it.
+
+### codeql-arm64 (single architecture)
+
+Compiling arm64 only removes half of the compilation work: the first run
+compiled in 230s against 363–399s for the universal build (median of the
+`codeql` runs), with startup and resolution unchanged. The extracted
+sources are the same files either way, so coverage cannot change; the
+verification below confirms it.
+
+### codeql-pre-resolve (resolve before the traced build)
+
+The pre-resolve step itself takes about 19s untraced, but the traced build
+still resolved the graph again (344–455s against 444–542s for `codeql`):
+the warm cache does not remove the tracer's cost from resolution, because
+the traced build re-runs the resolution work either way. The variant adds
+a step and does not demonstrably shorten the job.
+
+CAMPAIGN_ANALYSIS
 
 ## Decision
 
