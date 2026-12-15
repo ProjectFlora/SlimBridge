@@ -698,6 +698,10 @@ enum CallCoding {
         let text: String
         do {
             text = String(decoding: try encoder.encode(params), as: UTF8.self)
+        } catch let error as BridgeValidationError {
+            // A custom `encode(to:)` may throw its own validation error:
+            // keep its case and payload for the caller instead of wrapping it.
+            throw error
         } catch {
             // A throwing `encode(to:)` (a `BridgeError` included) fails the
             // call locally: nothing is sent.

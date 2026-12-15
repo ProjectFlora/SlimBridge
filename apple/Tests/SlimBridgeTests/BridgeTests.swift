@@ -674,6 +674,43 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testATypedCallPreservesAValidationErrorThrownByACustomEncoder() async throws {
+        // A custom `encode(to:)` may throw its own `BridgeValidationError`:
+        // both typed overloads must propagate it unchanged, keeping its case
+        // and payload, instead of wrapping it in a fresh `.paramsEncodingFailed`.
+        struct CustomFailure: Encodable {
+            func encode(to encoder: any Encoder) throws {
+                throw BridgeValidationError.paramsEncodingFailed("custom detail")
+            }
+        }
+        let bridge = Bridge()
+        // Each call is made in a task that is cancelled on cleanup and awaited
+        // with the shared `awaitSettled`: the params must be refused by
+        // validation, and a regression that lets a call reach the queue must
+        // fail the test within the test deadline instead of stalling CI.
+        let withResult = Task { @MainActor in
+            try await bridge.call("math.add", params: CustomFailure(), timeout: .zero) as Int
+        }
+        defer { withResult.cancel() }
+        do {
+            _ = try await awaitSettled(withResult, "the refused call")
+            XCTFail("call with a throwing encoder should have been refused")
+        } catch let error as BridgeValidationError {
+            XCTAssertEqual(error, .paramsEncodingFailed("custom detail"))
+        }
+        let withoutResult = Task { @MainActor in
+            try await bridge.call("math.add", params: CustomFailure(), timeout: .zero)
+        }
+        defer { withoutResult.cancel() }
+        do {
+            _ = try await awaitSettled(withoutResult, "the refused call")
+            XCTFail("call with a throwing encoder should have been refused")
+        } catch let error as BridgeValidationError {
+            XCTAssertEqual(error, .paramsEncodingFailed("custom detail"))
+        }
+    }
+
+    @MainActor
     func testACallRefusesANegativeTimeout() async throws {
         let bridge = Bridge()
         // Each call is made in a task that is cancelled on cleanup and awaited
