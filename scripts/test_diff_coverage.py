@@ -669,7 +669,10 @@ class MainTest(RepoTestCase):
         # `if (true) {} /[/*]/.test("x");` — a regex statement after a
         # control block: the block's closing brace is statement position,
         # so the regex opens and its class's /* hides nothing; the uncovered
-        # line after it stays in the denominator.
+        # line after it stays in the denominator. The interpolated-template
+        # line covers the same shape when the block also holds a ${}
+        # expression: the interpolation's closing } belongs to the template
+        # and must not pop the enclosing block's brace.
         self.write(
             "js/src/o.ts",
             "export function check(flag: boolean): number {\n"
@@ -677,6 +680,7 @@ class MainTest(RepoTestCase):
             "    return 0;\n"
             "  }\n"
             "  if (true) {} /[/*]/.test(\"x\");\n"
+            "  if (true) { const x = `${1}`; } /[/*]/.test(\"x\");\n"
             "  const uncovered = 1;\n"
             "  return uncovered;\n"
             "}\n",
@@ -690,6 +694,7 @@ class MainTest(RepoTestCase):
             "    return 0;\n"
             "  }\n"
             "  if (true) {} /[/*]/.test(\"x\");\n"
+            "  if (true) { const x = `${1}`; } /[/*]/.test(\"x\");\n"
             "  const uncovered = 1;\n"
             "  return uncovered + 1;\n"
             "}\n",
@@ -698,10 +703,11 @@ class MainTest(RepoTestCase):
 
         lcov = os.path.join(self.repo, "lcov.info")
         with open(lcov, "w", encoding="utf-8") as handle:
-            # c8-style: every line covered except the changed line 7.
+            # c8-style: every line covered except the changed line 8.
             handle.write(
                 "SF:src/o.ts\n"
-                "DA:1,1\nDA:2,1\nDA:3,1\nDA:4,1\nDA:5,1\nDA:6,1\nDA:7,0\nDA:8,1\n"
+                "DA:1,1\nDA:2,1\nDA:3,1\nDA:4,1\nDA:5,1\nDA:6,1\nDA:7,1\n"
+                "DA:8,0\nDA:9,1\n"
                 "end_of_record\n"
             )
 

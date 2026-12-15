@@ -386,7 +386,14 @@ def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
                 else "expr"
             )
         elif ch == "}":
-            block_brace = (braces.pop() if braces else "expr") == "block"
+            # A `}` that closes a ${} interpolation frame (the code frame
+            # sits at depth zero) belongs to the template, not to the
+            # brace stack: it must not pop the brace of the block enclosing
+            # the template, or the block's real closing brace reads as an
+            # expression close.
+            closes_interp = bool(stack) and stack[-1][0] == "code" and stack[-1][1] == 0
+            if not closes_interp:
+                block_brace = (braces.pop() if braces else "expr") == "block"
         if not ch.isspace():
             code = True
             prev = ch
