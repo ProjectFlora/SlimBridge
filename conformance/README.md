@@ -630,7 +630,7 @@ They run in the js CI job (`npm test`) and in the conformance job.
 
 The Apple harness serves this directory's `runner/` to a WKWebView through a
 `slimbridge-test://conformance` scheme handler, so the page has a tuple
-origin to allow and keeps its query string. The `ci-conformance` workflow
+origin to allow and keeps its query string. The `ci-apple-conformance` workflow
 runs it on macOS and on an iOS simulator, validates each report with
 [`tools/validate_report.py`](tools/validate_report.py), uploads it as
 `conformance-report-{platform}.json`, and fails on any failed case.
