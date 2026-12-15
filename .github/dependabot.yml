@@ -3,21 +3,38 @@
 # workflow edits. Actions are pinned to commit SHAs with a version comment
 # (see scripts/check-action-pinning.rb); Dependabot updates the SHA and keeps
 # the comment. Updates are grouped per ecosystem to limit PR noise.
+#
+# Each ecosystem checks on its own weekday at a fixed time, so update PRs do
+# not arrive all at once and trigger overlapping CI runs (the github-actions
+# and npm PRs touch files that start every platform workflow, including the
+# macOS jobs). Monday is left free for the scheduled CodeQL run
+# (cron: '27 4 * * 1', see .github/workflows/codeql.yml). The schedule only
+# controls version updates; security updates run whenever an alert fires.
+# See docs/dependabot.md for the schedule and how to compare queue times.
 version: 2
 updates:
+  # Most expensive: its PRs touch .github/workflows/ci-platform.yml and the
+  # ci-*.yml path triggers, so every platform workflow (including macOS) runs.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+      day: tuesday
+      time: "06:00"
+      timezone: Etc/UTC
     groups:
       github-actions:
         patterns:
           - "*"
 
+  # Also expensive: js/** starts every platform workflow, including macOS.
   - package-ecosystem: npm
     directory: /js
     schedule:
       interval: weekly
+      day: wednesday
+      time: "06:00"
+      timezone: Etc/UTC
     groups:
       js-dev-dependencies:
         patterns:
@@ -27,6 +44,9 @@ updates:
     directory: /android
     schedule:
       interval: weekly
+      day: thursday
+      time: "06:00"
+      timezone: Etc/UTC
     groups:
       android-build:
         patterns:
@@ -36,8 +56,14 @@ updates:
     directory: /conformance/tools
     schedule:
       interval: weekly
+      day: friday
+      time: "06:00"
+      timezone: Etc/UTC
 
   - package-ecosystem: pip
     directory: /spec/tools
     schedule:
       interval: weekly
+      day: saturday
+      time: "06:00"
+      timezone: Etc/UTC
