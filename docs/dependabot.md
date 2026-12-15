@@ -67,25 +67,37 @@ the PR that changes the file); look there after editing.
 
 After the first full week with the stagger (Tuesday through Saturday), compare
 the macOS queue waits of the Dependabot-triggered runs against the December 15
-burst:
+burst. Measure **per job**, not per run: run-level timestamps report no wait
+for these runs (in the baseline run below, `created_at` and `run_started_at`
+are the same second) because the wait happens when individual jobs wait for a
+runner:
 
 1. List recent runs of the macOS-heavy workflows and their branches:
 
    ```sh
    gh run list --repo ProjectFlora/SlimBridge --workflow "CI - apple" --limit 30 \
-     --json databaseId,headBranch,event,createdAt,startedAt
+     --json databaseId,headBranch,event
    ```
 
-2. For each run, the queue wait is `startedAt - createdAt` (a run stays
-   `queued` until a runner picks it up). The same works for
-   `--workflow "CI - conformance"`, which also runs macOS jobs.
+   `CI - conformance` also runs a macOS job (`apple-macos`); list it the same
+   way with `--workflow "CI - conformance"`.
 
-3. Compare the runs whose `headBranch` starts with `dependabot/` from this
-   week (one per weekday) with the December 15 burst, for example run
-   [49529523261](https://github.com/ProjectFlora/SlimBridge/actions/runs/49529523261),
-   where an Apple job waited nearly 38 minutes. With one Dependabot entry per
-   day, each run should queue alone instead of competing with three other
-   bursts and a `main` push.
+2. For each run of interest, list its macOS jobs and compute the wait as
+   `started_at - created_at` per job:
+
+   ```sh
+   gh api --paginate "repos/ProjectFlora/SlimBridge/actions/runs/{run-id}/jobs?per_page=100" \
+     --jq '.jobs[] | select(.name | test("apple|macos"; "i"))
+           | {name, created_at, started_at}'
+   ```
+
+3. Compare the jobs of the runs whose `headBranch` starts with `dependabot/`
+   from this week (one per weekday) with the December 15 burst. Baseline: run
+   [49529523261](https://github.com/ProjectFlora/SlimBridge/actions/runs/49529523261)
+   waited `37m 55s` on `apple / apple` (created `11:28:14Z`, started
+   `12:06:09Z`) and `4m 50s` on `apple-minimum / apple`. With one Dependabot
+   entry per day, each run should queue alone instead of competing with three
+   other bursts and a `main` push.
 
 If macOS queues are still long with a single Dependabot PR per day, the cause
 is runner availability rather than the stagger; consider it then, not before.
