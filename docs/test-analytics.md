@@ -12,17 +12,18 @@ The upload uses `codecov/codecov-action` with `report_type: test_results`, pinne
 
 The `android-instrumented` (emulator), JavaScript, Swift, and shared conformance suites are not uploaded yet; they are follow-ups named in #166. When one is added, it gets its own flag so the suites stay separable in Codecov.
 
-## Behavior when tests fail or credentials are missing
+## Behavior when tests fail or the upload cannot happen
 
 - The upload step runs even when the tests fail (`!cancelled()`), so a failed run still reports its available results to Codecov.
-- The upload step never changes the job's conclusion (`fail_ci_if_error: false`): a failing test step keeps failing the job, and an upload that cannot happen — no `CODECOV_TOKEN`, a fork PR without secrets, a Codecov outage, or no XML because compilation failed — keeps the job green. Test exit status is unaffected by this document's wiring.
+- The upload step never changes the job's conclusion (`fail_ci_if_error: false`): a failing test step keeps failing the job, and an upload that cannot happen — no `CODECOV_TOKEN` on a main-branch upload, a Codecov outage, or no XML because compilation failed — keeps the job green. Test exit status is unaffected by this document's wiring.
 
-## Setting up the token
+## Tokenless uploads and `CODECOV_TOKEN`
 
-The repository has no `CODECOV_TOKEN` secret yet. Until one is set:
+Uploads already work without any secret on pull requests, including fork PRs: this repository is public, and Codecov accepts tokenless uploads for commits on unprotected branch names — which is what PR builds report — and codecov-action gives fork PRs an unprotected name automatically. Verified on #167 and #169: with no `CODECOV_TOKEN` set, the upload was accepted ("Upload queued for processing complete") and Codecov processed the results, including the failed-test report on #169.
 
-- The upload step runs but cannot authorize on runs that need a token, and the job stays green (`fail_ci_if_error: false`).
-- To enable uploads: connect the repository to a Codecov account (org) at [codecov.io](https://codecov.io) with the GitHub App installed, copy the repository upload token, and set it as the `CODECOV_TOKEN` repository secret. `ci-android.yml` passes the secret by name to the reusable `CI platform placeholder` workflow; no other caller passes it.
+The runs that need a token are the uploads for commits on the protected `main` branch (pushes after a merge): Codecov requires a token there for public repositories unless the Codecov organization disables token authentication for public repositories. The repository has no `CODECOV_TOKEN` secret yet, so those uploads fail softly and the job stays green (`fail_ci_if_error: false`); pull-request data is unaffected.
+
+To enable `main` uploads: connect the repository to a Codecov account (org) at [codecov.io](https://codecov.io) with the GitHub App installed, copy the repository upload token, and set it as the `CODECOV_TOKEN` repository secret. `ci-android.yml` passes the secret by name to the reusable `CI platform placeholder` workflow; no other caller passes it.
 
 ## Finding the results
 

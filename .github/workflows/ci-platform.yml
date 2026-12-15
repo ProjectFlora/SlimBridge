@@ -16,8 +16,10 @@ on:
         default: ubuntu-latest
     secrets:
       # Codecov Test Analytics upload token (#166), passed by name from the
-      # android caller. Optional: without it the upload step still runs but
-      # cannot authorize, and fail_ci_if_error keeps the job green.
+      # android caller. Optional: PR builds upload tokenless (public repo,
+      # unprotected branch names); the token authorizes the main-branch
+      # uploads. Without it those fail softly and fail_ci_if_error keeps the
+      # job green (docs/test-analytics.md).
       CODECOV_TOKEN:
         required: false
 
@@ -148,9 +150,10 @@ jobs:
       # runs even when the tests fail (!cancelled()) so a failed run still
       # reports its available results, but it never fails the job itself:
       # fail_ci_if_error keeps CI green when the upload cannot happen (no
-      # CODECOV_TOKEN, fork PR, Codecov outage), and disable_search uploads
-      # exactly the intended files. The same conventions as the NativeOIDC
-      # Codecov trial (ProjectFlora/NativeOIDC#414/#416).
+      # CODECOV_TOKEN on a main-branch upload, Codecov outage), and
+      # disable_search uploads exactly the intended files. PR builds upload
+      # tokenless (docs/test-analytics.md). The same conventions as the
+      # NativeOIDC Codecov trial (ProjectFlora/NativeOIDC#414/#416).
       - name: Upload the Android test results to Codecov
         if: inputs.platform == 'android' && !cancelled()
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
