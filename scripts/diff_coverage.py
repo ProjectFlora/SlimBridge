@@ -23,6 +23,8 @@ of `git diff --unified=0 BASE...HEAD`.
 """
 
 import argparse
+import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -99,14 +101,18 @@ def changed_lines(base: str, head: str) -> dict[str, set[int]]:
 
 
 def lcov_coverage(lcov_path: str) -> dict[str, dict[int, int]]:
-    """Per file: line number -> hit count, for every instrumented line."""
+    """Per file: line number -> hit count, for every instrumented line.
+
+    The SF: keys are normalized to the repo-relative form the diff uses (see
+    `_normalize_lcov_path`), so the lookup in `main` is an exact match.
+    """
     coverage: dict[str, dict[int, int]] = {}
     path = None
     with open(lcov_path, encoding="utf-8") as handle:
         for line in handle:
             line = line.strip()
             if line.startswith("SF:"):
-                path = line[3:]
+                path = _normalize_lcov_path(line[3:])
                 coverage.setdefault(path, {})
             elif line.startswith("DA:") and path is not None:
                 number, _, hits = line[3:].partition(",")
@@ -116,48 +122,164 @@ def lcov_coverage(lcov_path: str) -> dict[str, dict[int, int]]:
     return coverage
 
 
-def _scan_line(text: str, in_block: bool) -> tuple[bool, bool]:
-    """Scan one stripped line through comment syntax.
+def _skip_string(text: str, start: int) -> int:
+    """Index just past the string literal opening at START, quote included.
 
-    Returns (holds code outside any comment, ends inside a block comment).
-    `//` runs to the end of the line and `/* ... */` blocks are tracked
-    across lines, so code after a closing delimiter — `/* note */ const x = 1;`
-    or a multiline comment ending before code — still counts as code, and a
-    block that opens after code (`const value = 1; /* explanation`) keeps the
-    line code while leaving the scanner inside the block, so its continuation
-    lines are not scored as code. Comment syntax inside a string or template
-    literal is not distinguished from real comment syntax; such a misread can
-    only drop lines from the denominator (undercount), and a line holding code
-    before the misread token still counts as code.
+    A string cannot span lines, so an unterminated one consumes the rest of
+    the line. A backslash escapes the next character, so `"\\"` does not end
+    at its quote.
     """
+    quote = text[start]
+    i = start + 1
+    n = len(text)
+    while i < n:
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == quote:
+            return i + 1
+        i += 1
+    return n
+
+
+def _skip_regex(text: str, start: int) -> int:
+    """Index just past the regex literal starting at START, or -1.
+
+    A `/` inside a character class does not end the literal, and a backslash
+    escapes the next character. Flags after the closing `/` are consumed.
+    Returns -1 when the line holds no closing `/`, so the caller reads the
+    slash as division instead.
+    """
+    i = start + 1
+    n = len(text)
+    in_class = False
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            in_class = True
+        elif ch == "]":
+            in_class = False
+        elif ch == "/" and not in_class:
+            i += 1
+            while i < n and text[i].isalpha():
+                i += 1
+            return i
+        i += 1
+    return -1
+
+
+def _regex_allowed(prev: str) -> bool:
+    """Whether a `/` after the significant character PREV opens a regex.
+
+    The division/regex decision needs no full parser: a `/` follows an
+    expression — and is division — after an identifier, number, `)`, `]`,
+    `}`, or a closing quote, backtick, or slash; after anything else it
+    opens a regex. A keyword ends in an identifier character, so a regex
+    right after `return` reads as division; the misread only matters when
+    the literal itself holds comment syntax, and an unterminated candidate
+    stays division anyway.
+    """
+    if not prev:
+        return True
+    if prev.isalnum() or prev in "_$":
+        return False
+    return prev not in ")]}'\"`/"
+
+
+def _scan_line(text: str, stack: list) -> tuple[bool, list]:
+    """Scan one stripped line through JS/TS token syntax.
+
+    Returns (holds code outside any comment or literal, the scanner state
+    for the next line). The state is a stack of open contexts, innermost
+    last: ("block",) inside a /* ... */ comment, ("tpl",) inside template
+    text, ("code", depth) code inside a ${} expression, with depth counting
+    the expression's braces. Comment syntax inside a string, template, or
+    regex literal is literal text and does not change the state: in
+    `const url = "https://example.org"; /* note` the // stays inside the
+    string and the block really opens, while `const marker = "/*";` opens
+    nothing. Code after a closing delimiter — `/* note */ const x = 1;` or
+    a multiline comment ending before code — still counts as code, and a
+    block that opens after code (`const value = 1; /* explanation`) keeps
+    the line code while leaving the scanner inside the block.
+    """
+    stack = list(stack)
+    code = False
     i = 0
     n = len(text)
-    code = False
+    prev = ""
     while i < n:
-        if in_block:
+        kind = stack[-1][0] if stack else "code"
+        if kind == "block":
             end = text.find("*/", i)
             if end == -1:
-                return code, True
+                return code, stack
+            stack = stack[:-1]
             i = end + 2
-            in_block = False
             continue
-        opener = text.find("/*", i)
-        line_comment = text.find("//", i)
-        if line_comment != -1 and (opener == -1 or line_comment < opener):
-            # A `//` before any `/*`: the text before it can still be code,
-            # and the rest of the line is a line comment, so stop here.
-            return code or bool(text[i:line_comment].strip()), False
-        if opener == -1:
-            # No comment syntax left: the rest of the line is code.
-            return True, False
-        if text[i:opener].strip():
-            # Code before the block opener: the line is code, but the block
-            # may still open and run past the end of this line, so keep
-            # scanning instead of returning here.
+        if kind == "tpl":
+            # Template text: escapes, the closing backtick, and ${ which
+            # opens a code expression; nothing here is a comment or code.
+            while i < n:
+                ch = text[i]
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == "`":
+                    stack = stack[:-1]
+                    i += 1
+                    break
+                if text.startswith("${", i):
+                    stack.append(("code", 0))
+                    i += 2
+                    break
+                i += 1
+            else:
+                return code, stack
+            continue
+        # Code context.
+        ch = text[i]
+        if ch in "\"'":
+            i = _skip_string(text, i)
             code = True
-        i = opener + 2
-        in_block = True
-    return code, in_block
+            prev = ch
+            continue
+        if ch == "`":
+            stack.append(("tpl",))
+            i += 1
+            code = True
+            prev = ch
+            continue
+        if text.startswith("//", i):
+            return code, stack
+        if text.startswith("/*", i):
+            stack.append(("block",))
+            i += 2
+            prev = ""
+            continue
+        if ch == "/" and _regex_allowed(prev):
+            end = _skip_regex(text, i)
+            if end != -1:
+                i = end
+                code = True
+                prev = ch
+                continue
+            # No closing slash on this line: read the slash as division.
+        if not ch.isspace():
+            code = True
+            prev = ch
+        top = stack[-1] if stack else None
+        if ch == "}" and top is not None and top[0] == "code":
+            if top[1] == 0:
+                stack = stack[:-1]  # closes the ${} expression
+            else:
+                stack[-1] = ("code", top[1] - 1)
+        elif ch == "{" and top is not None and top[0] == "code":
+            stack[-1] = ("code", top[1] + 1)
+        i += 1
+    return code, stack
 
 
 def executable_lines(path: str, rev: str) -> set[int] | None:
@@ -185,30 +307,31 @@ def executable_lines(path: str, rev: str) -> set[int] | None:
     except (subprocess.CalledProcessError, OSError):
         return None
     lines = set()
-    in_block = False
+    stack: list = []
     for number, line in enumerate(content.splitlines(), 1):
         text = line.strip()
         if not text:
             continue
-        code, in_block = _scan_line(text, in_block)
+        code, stack = _scan_line(text, stack)
         if code:
             lines.add(number)
     return lines
 
 
-def resolve(path: str, coverage: dict[str, dict[int, int]]) -> str | None:
-    """Match a diff path against the LCOV's file keys, whatever form they use.
+def _normalize_lcov_path(key: str) -> str:
+    """Normalize one LCOV SF: path to the repo-relative form the diff uses.
 
-    The c8 report keys files relative to js/ (`src/protocol.ts`) while the
-    diff reports repo-relative paths (`js/src/protocol.ts`); the suffix match
-    bridges the two.
+    c8 runs in js/ and keys its records relative to it (`src/protocol.ts`),
+    or absolutely when it writes absolute paths; the diff reports
+    repo-relative paths (`js/src/protocol.ts`). The script runs from the
+    repository root, so a relative key is prefixed with js/ and an absolute
+    key is made relative to the working directory. Matching is then exact:
+    a same-suffix file outside js/ (docs/src/protocol.ts) must not score
+    against the js record.
     """
-    if path in coverage:
-        return path
-    for key in coverage:
-        if key.endswith(path) or path.endswith(key):
-            return key
-    return None
+    if os.path.isabs(key):
+        return posixpath.normpath(os.path.relpath(key, os.getcwd()))
+    return posixpath.normpath("js/" + key)
 
 
 def percent(covered: int, instrumented: int) -> str:
@@ -230,11 +353,10 @@ def main() -> int:
     total_changed = total_instrumented = total_covered = 0
     for path in sorted(changes):
         lines = changes[path]
-        key = resolve(path, coverage)
-        if key is None or not lines:
+        hits = coverage.get(path)
+        if hits is None or not lines:
             uncovered_files.append(path)
             continue
-        hits = coverage[key]
         executable = executable_lines(path, args.head)
         instrumented = sorted(
             number

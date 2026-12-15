@@ -107,8 +107,21 @@ class LcovCoverageTest(unittest.TestCase):
             )
             path = handle.name
         self.addCleanup(os.remove, path)
+        # The c8-relative keys are normalized to the repo-relative form.
         coverage = diff_coverage.lcov_coverage(path)
-        self.assertEqual(coverage, {"src/protocol.ts": {23: 1, 24: 0}, "src/json.ts": {3: 7}})
+        self.assertEqual(
+            coverage,
+            {"js/src/protocol.ts": {23: 1, 24: 0}, "js/src/json.ts": {3: 7}},
+        )
+
+    def test_absolute_sf_paths_become_working_directory_relative(self):
+        absolute = os.path.join(os.getcwd(), "js", "src", "abs.ts")
+        with tempfile.NamedTemporaryFile("w", suffix=".info", delete=False) as handle:
+            handle.write(f"SF:{absolute}\nDA:1,1\nend_of_record\n")
+            path = handle.name
+        self.addCleanup(os.remove, path)
+        coverage = diff_coverage.lcov_coverage(path)
+        self.assertEqual(coverage, {"js/src/abs.ts": {1: 1}})
 
 
 class ExecutableLinesTest(RepoTestCase):
@@ -131,11 +144,21 @@ class ExecutableLinesTest(RepoTestCase):
             "/* a */ // note\n"  # 14: block comment then a line comment, no code
             "const value = 1; /* explanation\n"  # 15: code, then a block opens
             " * continuation\n"  # 16: inside that block, no code
-            " */ more;\n",  # 17: the block ends before more code
+            " */ more;\n"  # 17: the block ends before more code
+            "const url = \"https://example.org\"; /* explanation\n"  # 18: // inside the string is text; the block really opens
+            " * continuation\n"  # 19: inside that block, no code
+            " */\n"  # 20: the block ends, no code follows
+            "const marker = \"/*\";\n"  # 21: /* inside the string opens nothing
+            "export const after = 2;\n"  # 22: code after the marker line stays code
+            "const t = `a // b ${ value } c`;\n"  # 23: template text and expression
+            "const re = /\\/\\*/;\n",  # 24: /* inside a regex opens nothing
         )
         self.commit("base")
         rev = self.head_sha()
-        self.assertEqual(diff_coverage.executable_lines("f.ts", rev), {6, 9, 10, 12, 15, 17})
+        self.assertEqual(
+            diff_coverage.executable_lines("f.ts", rev),
+            {6, 9, 10, 12, 15, 17, 18, 21, 22, 23, 24},
+        )
 
     def test_missing_file_returns_none(self):
         self.write("f.ts", "x\n")
@@ -144,19 +167,20 @@ class ExecutableLinesTest(RepoTestCase):
         self.assertIsNone(diff_coverage.executable_lines("missing.ts", rev))
 
 
-class ResolveTest(unittest.TestCase):
-    def setUp(self):
-        self.coverage = {"src/protocol.ts": {1: 1}, "README.md": {}}
+class NormalizeLcovPathTest(unittest.TestCase):
+    def test_relative_key_gets_the_js_prefix(self):
+        # c8 keys files relative to js/; the diff reports repo-relative paths.
+        self.assertEqual(
+            diff_coverage._normalize_lcov_path("src/protocol.ts"),
+            "js/src/protocol.ts",
+        )
 
-    def test_exact_match(self):
-        self.assertEqual(diff_coverage.resolve("src/protocol.ts", self.coverage), "src/protocol.ts")
-
-    def test_c8_paths_are_js_relative(self):
-        # The diff reports repo-relative paths, c8 keys files under js/.
-        self.assertEqual(diff_coverage.resolve("js/src/protocol.ts", self.coverage), "src/protocol.ts")
-
-    def test_no_match(self):
-        self.assertIsNone(diff_coverage.resolve("js/src/missing.ts", self.coverage))
+    def test_absolute_key_becomes_working_directory_relative(self):
+        absolute = os.path.join(os.getcwd(), "js", "src", "protocol.ts")
+        self.assertEqual(
+            diff_coverage._normalize_lcov_path(absolute),
+            "js/src/protocol.ts",
+        )
 
 
 class PercentTest(unittest.TestCase):
@@ -291,6 +315,84 @@ class MainTest(RepoTestCase):
         out = self.run_main(lcov, base)
         self.assertIn("No changed file in this diff has instrumented lines.", out)
         self.assertIn("`js/src/e.ts`", out)
+
+    def test_string_containing_a_block_opener_does_not_hide_uncovered_code(self):
+        # `const marker = "/*";` must not open a phantom block: the uncovered
+        # code after it stays in the denominator instead of vanishing, which
+        # the old prefix-blind scan let inflate the reported percentage.
+        self.write(
+            "js/src/f.ts",
+            "const marker = \"/*\";\n"
+            "export const a = 1;\n"
+            "export const b = 2;\n",
+        )
+        self.commit("base")
+        base = self.head_sha()
+        self.write(
+            "js/src/f.ts",
+            "const marker = \"/*\";\n"
+            "export const a = 1;\n"
+            "export const b = 3;\n",
+        )
+        self.commit("change")
+
+        lcov = os.path.join(self.repo, "lcov.info")
+        with open(lcov, "w", encoding="utf-8") as handle:
+            # c8-style: every line covered except the changed line 3.
+            handle.write("SF:src/f.ts\nDA:1,5\nDA:2,5\nDA:3,0\nend_of_record\n")
+
+        out = self.run_main(lcov, base)
+        self.assertIn("| `js/src/f.ts` | 1 | 1 | 0 | 0.0% |", out)
+        self.assertIn("| **TOTAL** | 1 | 1 | 0 | 0.0% |", out)
+
+    def test_edit_inside_a_block_opened_after_a_string_line_is_not_scored(self):
+        # The // inside the string on line 1 is literal text, so the block
+        # really opens there; an edit confined to its continuation contributes
+        # no scored line.
+        self.write(
+            "js/src/g.ts",
+            "const url = \"https://example.org\"; /* explanation\n"
+            " * the url does nothing\n"
+            " */\n",
+        )
+        self.commit("base")
+        base = self.head_sha()
+        self.write(
+            "js/src/g.ts",
+            "const url = \"https://example.org\"; /* explanation\n"
+            " * the url does something now\n"
+            " */\n",
+        )
+        self.commit("change")
+
+        lcov = os.path.join(self.repo, "lcov.info")
+        with open(lcov, "w", encoding="utf-8") as handle:
+            # c8-style: every line covered, including the comment lines.
+            handle.write("SF:src/g.ts\nDA:1,5\nDA:2,5\nDA:3,5\nend_of_record\n")
+
+        out = self.run_main(lcov, base)
+        self.assertIn("No changed file in this diff has instrumented lines.", out)
+        self.assertIn("`js/src/g.ts`", out)
+
+    def test_same_suffix_outside_js_does_not_match_the_lcov_record(self):
+        # The LCOV record is js/src/a.ts (SF:src/a.ts). A change to
+        # docs/src/a.ts must be listed as not scored, not scored against the
+        # js record's hits the way the old suffix match did.
+        self.write("js/src/a.ts", "one\ntwo\nthree\n")
+        self.write("docs/src/a.ts", "one\ntwo\nthree\n")
+        self.commit("base")
+        base = self.head_sha()
+        self.write("docs/src/a.ts", "ONE\ntwo\nthree\n")
+        self.commit("change")
+
+        lcov = os.path.join(self.repo, "lcov.info")
+        with open(lcov, "w", encoding="utf-8") as handle:
+            handle.write("SF:src/a.ts\nDA:1,1\nDA:2,1\nDA:3,0\nend_of_record\n")
+
+        out = self.run_main(lcov, base)
+        self.assertIn("No changed file in this diff has instrumented lines.", out)
+        self.assertIn("Changed files without coverage data (not scored): `docs/src/a.ts`", out)
+        self.assertNotIn("| `docs/src/a.ts` |", out)
 
     def test_diff_without_instrumented_files_says_so(self):
         self.write("README.md", "# Title\n")
