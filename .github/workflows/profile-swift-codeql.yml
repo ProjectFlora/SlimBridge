@@ -48,7 +48,12 @@ jobs:
   profile:
     name: profile (${{ matrix.variant }})
     runs-on: macos-latest
-    timeout-minutes: 45
+    # High on purpose: GitHub counts the job timeout from the moment the
+    # job is queued, and hosted macOS capacity can make jobs wait for
+    # hours (issue #161 campaign). The build itself takes about 20 minutes
+    # at most; the timeout only bounds a job that never gets a runner or
+    # hangs.
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
