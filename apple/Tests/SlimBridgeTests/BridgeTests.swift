@@ -615,6 +615,108 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testATypedCallRefusesParamsThatNestDeeperThanTheLimit() async throws {
+        // Spec §10.1: a request that nests deeper than the depth limit is
+        // refused locally and never sent. Through the typed overloads the
+        // refusal can come from two places, depending on the Foundation
+        // version: `JSONParser.parse`'s tooDeep, which maps to -32003 like
+        // the core's request guard, when the encoder writes the deep value;
+        // or the encoder's own nesting limit (a params encoding failure)
+        // when it refuses the value first — current Foundation enforces a
+        // limit of its own that can sit below the parser's 512. Either way
+        // the call must fail locally and the page must receive nothing.
+        var params: Chain = .leaf
+        for _ in 0...JSONParser.maxDepth { params = .link(params) }
+        let (bridge, page) = try await connectedBridgeWithPage()
+        // The call is made in a task that is cancelled on cleanup and awaited
+        // with the shared `awaitSettled`: a regression that lets the call
+        // reach the queue (no page method answers it, no timeout) must fail
+        // the test within the test deadline instead of stalling CI.
+        let call = Task { @MainActor in
+            try await bridge.call("math.add", params: params, timeout: .zero)
+        }
+        defer { call.cancel() }
+        do {
+            try await awaitSettled(call, "the deep typed call")
+            XCTFail("The call should have been refused")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.messageTooLarge)
+        } catch let error as BridgeValidationError {
+            // The encoder's own nesting limit refused the value first. The
+            // failure must come from the encoder rejecting the deep value,
+            // not from any other params encoding failure.
+            guard case .paramsEncodingFailed(let detail) = error else {
+                return XCTFail("Expected a params encoding failure, got \(error)")
+            }
+            XCTAssertTrue(
+                detail.contains("EncodingError.invalidValue")
+                    && detail.lowercased().contains("nested"),
+                "The encoding failure should come from the encoder refusing the deep value, got: \(detail.prefix(200))")
+        }
+        // Only the hello result was ever delivered.
+        XCTAssertEqual(page.delivered.count, 1)
+    }
+
+    func testTheParamsDepthLimitIsEnforcedOnTheEncodedText() throws {
+        // Focused coverage of the depth-limit mapping in `CallCoding`:
+        // current Foundation's `JSONEncoder` refuses values nested beyond
+        // its own, lower limit before `JSONParser.parse` sees them, so the
+        // -32003 mapping can only be exercised on the encoded text
+        // directly. A request nested deeper than the limit is refused
+        // locally instead of being sent for the page to drop (spec §10.1).
+        let overTheLimit = String(repeating: "{\"a\":", count: JSONParser.maxDepth + 1) + "1"
+            + String(repeating: "}", count: JSONParser.maxDepth + 1)
+        XCTAssertThrowsError(try CallCoding.parseEncodedParams(overTheLimit)) { error in
+            let bridgeError = error as? BridgeError
+            XCTAssertEqual(bridgeError?.code, ErrorCode.messageTooLarge)
+        }
+        // The same object at the limit parses as is.
+        let atTheLimit = String(repeating: "{\"a\":", count: JSONParser.maxDepth) + "1"
+            + String(repeating: "}", count: JSONParser.maxDepth)
+        let value = try CallCoding.parseEncodedParams(atTheLimit)
+        guard case .object = value else {
+            return XCTFail("The params at the limit should parse as an object")
+        }
+    }
+
+    @MainActor
+    func testATypedCallPreservesAValidationErrorThrownByACustomEncoder() async throws {
+        // A custom `encode(to:)` may throw its own `BridgeValidationError`:
+        // both typed overloads must propagate it unchanged, keeping its case
+        // and payload, instead of wrapping it in a fresh `.paramsEncodingFailed`.
+        struct CustomFailure: Encodable {
+            func encode(to encoder: any Encoder) throws {
+                throw BridgeValidationError.paramsEncodingFailed("custom detail")
+            }
+        }
+        let bridge = Bridge()
+        // Each call is made in a task that is cancelled on cleanup and awaited
+        // with the shared `awaitSettled`: the params must be refused by
+        // validation, and a regression that lets a call reach the queue must
+        // fail the test within the test deadline instead of stalling CI.
+        let withResult = Task { @MainActor in
+            try await bridge.call("math.add", params: CustomFailure(), timeout: .zero) as Int
+        }
+        defer { withResult.cancel() }
+        do {
+            _ = try await awaitSettled(withResult, "the refused call")
+            XCTFail("call with a throwing encoder should have been refused")
+        } catch let error as BridgeValidationError {
+            XCTAssertEqual(error, .paramsEncodingFailed("custom detail"))
+        }
+        let withoutResult = Task { @MainActor in
+            try await bridge.call("math.add", params: CustomFailure(), timeout: .zero)
+        }
+        defer { withoutResult.cancel() }
+        do {
+            _ = try await awaitSettled(withoutResult, "the refused call")
+            XCTFail("call with a throwing encoder should have been refused")
+        } catch let error as BridgeValidationError {
+            XCTAssertEqual(error, .paramsEncodingFailed("custom detail"))
+        }
+    }
+
+    @MainActor
     func testACallRefusesANegativeTimeout() async throws {
         let bridge = Bridge()
         // Each call is made in a task that is cancelled on cleanup and awaited
@@ -739,6 +841,13 @@ final class BridgeTests: XCTestCase {
     struct Echoed: Codable, Equatable, Sendable {
         var text: String
         var count: Int
+    }
+
+    /// A params value that nests as deep as its chain is long, for the depth
+    /// limit of the typed `call` overloads (spec §10.1).
+    indirect enum Chain: Encodable, Sendable {
+        case link(Chain)
+        case leaf
     }
 
     struct Profile: Decodable, Equatable, Sendable {

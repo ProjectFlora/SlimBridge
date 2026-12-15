@@ -1120,6 +1120,70 @@ final class BridgeCoreSendTests: XCTestCase {
         XCTAssertEqual(harness.transport.delivered.count, 1)
     }
 
+    // MARK: - Depth limit
+
+    /// A JSON array nested `levels` levels deep around `1`.
+    private func nestedArrays(_ levels: Int) -> JSONValue {
+        var value: JSONValue = .number("1")
+        for _ in 0..<levels { value = .array([value]) }
+        return value
+    }
+
+    @MainActor
+    func testADeepRequestIsRefusedWithoutBeingQueued() async throws {
+        let harness = Harness()
+        try await harness.connect()
+        // The request object and its params add two levels: 511 nested arrays
+        // make the request text 513 levels deep (spec §10.1).
+        do {
+            _ = try await callMathAdd(harness, params: ["n": nestedArrays(JSONParser.maxDepth - 1)])
+            XCTFail("The call should have been refused")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.messageTooLarge)
+        }
+        // Only the hello result was ever delivered.
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
+    func testARequestAtTheDepthLimitIsSent() async throws {
+        let harness = Harness()
+        harness.pageMethods["math.add"] = { _ in .result(["sum": 7]) }
+        try await harness.connect()
+        // 510 nested arrays: the request object and its params bring the text
+        // to 512 levels, the limit, so the call is sent and settles.
+        let result = try await callMathAdd(harness, params: ["n": nestedArrays(JSONParser.maxDepth - 2)])
+        XCTAssertEqual(result, ["sum": 7])
+        XCTAssertEqual(harness.transport.delivered.count, 2)
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
+    func testADeepEventReportsAndIsRefused() async throws {
+        let harness = Harness()
+        try await harness.connect()
+        // The event object adds one level: 512 nested arrays make the event
+        // text 513 levels deep (spec §10.1).
+        XCTAssertThrowsError(try harness.core.emit("page.changed", data: nestedArrays(JSONParser.maxDepth))) { error in
+            XCTAssertEqual((error as? BridgeError)?.code, ErrorCode.messageTooLarge)
+        }
+        XCTAssertEqual(harness.kinds, [.eventTooLarge])
+        // The event was not queued and was never delivered.
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+    }
+
+    @MainActor
+    func testAnEventAtTheDepthLimitIsSent() async throws {
+        let harness = Harness()
+        try await harness.connect()
+        // 511 nested arrays: the event object brings the text to 512 levels,
+        // the limit, so the event is sent.
+        try harness.core.emit("page.changed", data: nestedArrays(JSONParser.maxDepth - 1))
+        XCTAssertEqual(harness.kinds, [])
+        XCTAssertEqual(harness.transport.delivered.count, 2)
+    }
+
     // MARK: - Responses
 
     @MainActor

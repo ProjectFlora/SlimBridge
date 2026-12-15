@@ -41,6 +41,42 @@ struct JSONParser {
         return parser.index == parser.bytes.count
     }
 
+    /// Whether the arrays and objects in `text` nest deeper than
+    /// ``maxDepth``, counting each `{` and `[` outside a string as one level,
+    /// as ``parse`` counts them.
+    ///
+    /// The sending side of spec §10.1 uses it on the text it is about to
+    /// send: a message the receiver would drop as too deep must not be sent.
+    /// It scans the text without parsing it, so it also checks a text built
+    /// from a ``JSONValue`` or written by an encoder. UTF-8 sequences never
+    /// contain an ASCII structural byte, so scanning the UTF-8 bytes is safe;
+    /// text that is not valid JSON only confuses the count, which cannot
+    /// matter here because only well-formed text is sent.
+    static func exceedsNestingDepth(_ text: String) -> Bool {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for byte in text.utf8 {
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if byte == UInt8(ascii: "\\") {
+                    escaped = true
+                } else if byte == UInt8(ascii: "\"") {
+                    inString = false
+                }
+            } else if byte == UInt8(ascii: "\"") {
+                inString = true
+            } else if byte == UInt8(ascii: "{") || byte == UInt8(ascii: "[") {
+                depth += 1
+                if depth > maxDepth { return true }
+            } else if byte == UInt8(ascii: "}") || byte == UInt8(ascii: "]") {
+                depth -= 1
+            }
+        }
+        return false
+    }
+
     /// Parses `text`, which must hold exactly one JSON value, with optional
     /// whitespace around it.
     static func parse(_ text: String) throws -> JSONValue {

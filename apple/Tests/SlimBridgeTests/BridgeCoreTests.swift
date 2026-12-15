@@ -383,6 +383,62 @@ final class BridgeCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testADeepResultBecomesMessageTooLarge() async throws {
+        let harness = try await connectedHarness()
+        // A result 512 levels deep makes the response 513 (spec §10.1).
+        let deep = String(repeating: "[", count: JSONParser.maxDepth) + "1" + String(repeating: "]", count: JSONParser.maxDepth)
+        try harness.core.register("file.read") { _ in deep }
+        let reply = try await harness.send(#"{"id":"js-9","method":"file.read"}"#)
+        XCTAssertEqual(
+            reply, Self.error("js-9", -32003, "Message too large: the result nests deeper than \(JSONParser.maxDepth) levels"))
+        XCTAssertEqual(harness.kinds, [.responseTooLarge])
+    }
+
+    @MainActor
+    func testAResultAtTheDepthLimitIsSent() async throws {
+        let harness = try await connectedHarness()
+        // A result 511 levels deep: the response is 512, the limit, so it is
+        // sent unchanged.
+        let deep = String(repeating: "[", count: JSONParser.maxDepth - 1) + "1" + String(repeating: "]", count: JSONParser.maxDepth - 1)
+        let value = try JSONParser.parse(deep)
+        try harness.core.register("file.read") { _ in deep }
+        let reply = try await harness.send(#"{"id":"js-9","method":"file.read"}"#)
+        XCTAssertEqual(reply, ["id": "js-9", "result": value])
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
+    func testADeepErrorBecomesMessageTooLargeWithoutData() async throws {
+        let harness = try await connectedHarness()
+        // `data` 511 levels deep: the error object and the response bring the
+        // response to 513 levels (spec §10.1).
+        let deep = String(repeating: "[", count: JSONParser.maxDepth - 1) + "1" + String(repeating: "]", count: JSONParser.maxDepth - 1)
+        let data = try JSONParser.parse(deep)
+        try harness.core.register("file.read") { _ in
+            throw BridgeError(code: 7, message: "Failed", data: data)
+        }
+        let reply = try await harness.send(#"{"id":"js-9","method":"file.read"}"#)
+        XCTAssertEqual(
+            reply, Self.error("js-9", -32003, "Message too large: the error nests deeper than \(JSONParser.maxDepth) levels"))
+        XCTAssertEqual(harness.kinds, [.responseTooLarge])
+    }
+
+    @MainActor
+    func testAnErrorAtTheDepthLimitIsSentWithData() async throws {
+        let harness = try await connectedHarness()
+        // `data` 510 levels deep: the response is 512, the limit, so it is
+        // sent unchanged, with its `data`.
+        let deep = String(repeating: "[", count: JSONParser.maxDepth - 2) + "1" + String(repeating: "]", count: JSONParser.maxDepth - 2)
+        let data = try JSONParser.parse(deep)
+        try harness.core.register("file.read") { _ in
+            throw BridgeError(code: 7, message: "Failed", data: data)
+        }
+        let reply = try await harness.send(#"{"id":"js-9","method":"file.read"}"#)
+        XCTAssertEqual(reply, Self.error("js-9", 7, "Failed", data: data))
+        XCTAssertEqual(harness.kinds, [])
+    }
+
+    @MainActor
     func testRejectsInvalidRegistrations() async throws {
         let harness = Harness()
         XCTAssertThrowsError(try harness.core.register("getInfo") { _ in "null" }) { error in

@@ -271,7 +271,8 @@ public final class Bridge {
     /// - Throws: a ``BridgeValidationError`` when the name is invalid or
     ///   reserved, or when `data` holds a number that is not valid JSON number
     ///   text. A ``BridgeError`` with -32003 (Message too large) when the
-    ///   event exceeds the size limit (spec §10.1).
+    ///   event is over the size limit or nests deeper than the depth limit
+    ///   (spec §10.1).
     public func emit(_ event: String, data: JSONValue? = nil) throws {
         try Self.validateName(event)
         if let data {
@@ -303,7 +304,9 @@ public final class Bridge {
     /// - Throws: a ``BridgeValidationError`` when the name is invalid or
     ///   reserved, when `params` is not a JSON object, or when `timeout` is
     ///   negative. A ``BridgeError`` with the page's error object, with
-    ///   -32001 (Timeout) when the timeout ends, -32002 (Cancelled) when the
+    ///   -32003 (Message too large) when the request is over the size limit or
+    ///   nests deeper than the depth limit (spec §10.1), -32001 (Timeout) when
+    ///   the timeout ends, -32002 (Cancelled) when the
     ///   calling task is cancelled, and -32004 (Not connected) when the page
     ///   goes away, the request was not delivered (spec §9.3, §13.6), the
     ///   page's origin is not on the delivery allowlist
@@ -755,20 +758,47 @@ enum CallCoding {
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
+        let text: String
         do {
-            let text = String(decoding: try encoder.encode(params), as: UTF8.self)
-            let value = try JSONParser.parse(text)
-            guard case .object = value else {
-                throw BridgeValidationError.paramsNotAnObject
-            }
-            return value
+            text = String(decoding: try encoder.encode(params), as: UTF8.self)
         } catch let error as BridgeValidationError {
+            // A custom `encode(to:)` may throw its own validation error:
+            // keep its case and payload for the caller instead of wrapping it.
             throw error
         } catch {
             // A throwing `encode(to:)` (a `BridgeError` included) fails the
             // call locally: nothing is sent.
             throw BridgeValidationError.paramsEncodingFailed(String(describing: error))
         }
+        return try parseEncodedParams(text)
+    }
+
+    /// Parses the text `JSONEncoder` wrote for `params` and enforces the
+    /// depth limit: a request nested deeper than the limit is refused with
+    /// -32003, like the core's request guard does for a `JSONValue`
+    /// (spec §10.1). Internal so the mapping can be tested against text
+    /// deeper than the limit: current Foundation's `JSONEncoder` refuses
+    /// such values with its own, lower nesting limit before the parser ever
+    /// sees them.
+    static func parseEncodedParams(_ text: String) throws -> JSONValue {
+        let value: JSONValue
+        do {
+            value = try JSONParser.parse(text)
+        } catch JSONParseError.tooDeep {
+            // The params nest deeper than the depth limit: the page would
+            // drop the request, so the call is refused locally with -32003,
+            // like the core's request guard does for a `JSONValue`
+            // (spec §10.1).
+            throw BridgeError(
+                code: ErrorCode.messageTooLarge,
+                message: "Message too large: the request nests deeper than \(JSONParser.maxDepth) levels")
+        } catch {
+            throw BridgeValidationError.paramsEncodingFailed(String(describing: error))
+        }
+        guard case .object = value else {
+            throw BridgeValidationError.paramsNotAnObject
+        }
+        return value
     }
 
     /// The response's `result`, decoded into the caller's result type.

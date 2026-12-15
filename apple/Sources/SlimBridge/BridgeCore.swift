@@ -456,7 +456,9 @@ final class BridgeCore {
     ///     `nil` uses the 30 second default; `.zero` disables it.
     ///
     /// - Returns: the page's `result`, which may be `null`.
-    /// - Throws: a ``BridgeError`` with the page's error object, or -32001
+    /// - Throws: a ``BridgeError`` with the page's error object, or -32003
+    ///   (Message too large) when the request is over the size limit or nests
+    ///   deeper than the depth limit (spec §10.1), or -32001
     ///   (Timeout) when the timeout ends, or -32004 (Not connected) when the
     ///   page goes away or the request was not delivered. Cancelling the
     ///   calling task fails the call with -32002 (Cancelled) (spec §9.3).
@@ -467,8 +469,8 @@ final class BridgeCore {
         guard !isDetached else {
             throw BridgeError(code: ErrorCode.notConnected, message: "Not connected: the bridge was detached")
         }
-        // The ID and the size check happen when the call is made, before the
-        // request is queued (spec §7, §10.1).
+        // The ID and the size and depth checks happen when the call is made,
+        // before the request is queued (spec §7, §10.1).
         page.nextRequestNumber += 1
         let id = ProtocolRules.requestIdPrefix + String(page.nextRequestNumber)
         let text = ProtocolRules.request(id: id, method: method, params: params)
@@ -476,6 +478,11 @@ final class BridgeCore {
             throw BridgeError(
                 code: ErrorCode.messageTooLarge,
                 message: "Message too large: the request exceeds \(maxMessageSize) bytes")
+        }
+        guard !JSONParser.exceedsNestingDepth(text) else {
+            throw BridgeError(
+                code: ErrorCode.messageTooLarge,
+                message: "Message too large: the request nests deeper than \(JSONParser.maxDepth) levels")
         }
 
         // The page generation the call belongs to: request IDs start over
@@ -559,7 +566,8 @@ final class BridgeCore {
     ///   - data: the payload. `nil` omits the member; `.null` sends an
     ///     explicit `null` (spec §6).
     /// - Throws: a ``BridgeError`` with -32003 (Message too large) when the
-    ///   event exceeds the size limit (spec §10.1).
+    ///   event is over the size limit or nests deeper than the depth limit
+    ///   (spec §10.1).
     func emit(_ event: String, data: JSONValue?) throws {
         // A detached bridge sends nothing; an intentional detach is not a
         // protocol problem, so the event is dropped without a diagnostic.
@@ -570,6 +578,12 @@ final class BridgeCore {
             throw BridgeError(
                 code: ErrorCode.messageTooLarge,
                 message: "Message too large: the event exceeds \(maxMessageSize) bytes")
+        }
+        guard !JSONParser.exceedsNestingDepth(text) else {
+            report(.eventTooLarge, "Did not send the event \(event): it nests deeper than \(JSONParser.maxDepth) levels")
+            throw BridgeError(
+                code: ErrorCode.messageTooLarge,
+                message: "Message too large: the event nests deeper than \(JSONParser.maxDepth) levels")
         }
         if isHandshakeComplete && !page.flushing {
             // The delivery gate of spec §12.1: a refused event is dropped and
@@ -1076,15 +1090,19 @@ final class BridgeCore {
         finish(ProtocolRules.errorResponse(id: id, error: error), id: id, isError: true)
     }
 
-    /// Applies the size limit to an outgoing response (spec §10.1).
+    /// Applies the size and depth limits to an outgoing response (spec §10.1).
     private func finish(_ response: String, id: String, isError: Bool) -> String {
         let size = response.utf8.count
-        guard size > maxMessageSize else { return response }
+        let tooLarge = size > maxMessageSize
+        let tooDeep = !tooLarge && JSONParser.exceedsNestingDepth(response)
+        guard tooLarge || tooDeep else { return response }
         let what = isError ? "error" : "result"
-        report(.responseTooLarge, "The \(what) for \(id) is \(size) bytes; answered with -32003")
+        let why = tooLarge ? "exceeds \(maxMessageSize) bytes" : "nests deeper than \(JSONParser.maxDepth) levels"
+        let problem = tooLarge ? "is \(size) bytes" : "nests deeper than \(JSONParser.maxDepth) levels"
+        report(.responseTooLarge, "The \(what) for \(id) \(problem); answered with -32003")
         let replacement = BridgeError(
             code: ErrorCode.messageTooLarge,
-            message: "Message too large: the \(what) exceeds \(maxMessageSize) bytes")
+            message: "Message too large: the \(what) \(why)")
         return ProtocolRules.errorResponse(id: id, error: replacement)
     }
 
