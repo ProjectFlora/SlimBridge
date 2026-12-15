@@ -39,3 +39,90 @@ jobs:
     with:
       platform: js
       runner: ubuntu-latest
+
+  # Changed-line coverage for pull requests (#151, applying the decision of
+  # ProjectFlora/NativeOIDC#414): the js test suite runs under c8
+  # (npm run test:coverage), which writes js/coverage/lcov.info, and
+  # scripts/diff_coverage.py turns that report and the PR diff into a Markdown
+  # table of coverage on the changed lines. The table is posted as one PR
+  # comment that re-runs update in place, and it always lands in the job
+  # summary: fork PRs have a read-only token, so the comment is skipped for
+  # them and the summary is what those reviewers get. Pull-request-only — the
+  # script path needs no baseline report on main (NativeOIDC#414's finding),
+  # so pushes to main run nothing here.
+  coverage:
+    name: js coverage
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    # Posting the PR comment needs write access to pull requests; everything
+    # else in the job keeps the workflow default of contents: read.
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The changed-line script diffs against the base branch, which a
+          # depth-1 checkout does not have the history for.
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: js/package-lock.json
+
+      - name: Generate the LCOV report from the js tests
+        working-directory: js
+        run: |
+          set -euo pipefail
+          npm ci
+          # c8's text summary goes to the job log through tee; the lcov
+          # report is the changed-line script's input. pipefail keeps a test
+          # failure from hiding behind tee's success.
+          npm run test:coverage 2>&1 | tee coverage-run.log
+          # The coverage totals next to the changed-line table in the summary.
+          {
+            echo "## js coverage"
+            echo
+            echo '```'
+            awk '/Coverage summary/{found=1} found{print} found&&/^[=]+$/{exit}' coverage-run.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post the changed-line coverage table
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          marker='<!-- slimbridge-diff-coverage -->'
+          python3 scripts/diff_coverage.py \
+            --lcov js/coverage/lcov.info \
+            --base "origin/${BASE_REF}" \
+            --head "${GITHUB_SHA}" > diff-coverage-table.md
+          # The table always lands in the job summary: a fork PR has a
+          # read-only token, so the comment path below is same-repository
+          # only.
+          cat diff-coverage-table.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$HEAD_REPO" != "$GH_REPO" ]; then
+            echo "Fork PR: skipping the PR comment (read-only token); the table is in the job summary."
+            exit 0
+          fi
+          { echo "$marker"; cat diff-coverage-table.md; } > diff-coverage-comment.md
+          # Collect every matching id first: piping --paginate into head can
+          # kill gh with SIGPIPE under pipefail once head exits.
+          ids=$(gh api --paginate "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.body | startswith(\"${marker}\")) | .id")
+          existing=$(printf '%s\n' "$ids" | sed -n '1p')
+          if [ -n "$existing" ]; then
+            gh api --method PATCH "repos/${GH_REPO}/issues/comments/${existing}" \
+              -F body=@diff-coverage-comment.md
+          else
+            gh pr comment "${PR_NUMBER}" --body-file diff-coverage-comment.md
+          fi
