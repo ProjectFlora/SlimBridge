@@ -33,6 +33,12 @@ jobs:
     with:
       platform: android
       runner: ubuntu-latest
+    # Passed by name, not inherited: the placeholder job uploads the unit
+    # test results to Codecov Test Analytics (#166) and nothing else needs
+    # a secret. Without CODECOV_TOKEN the upload cannot authorize, but
+    # fail_ci_if_error keeps the job green.
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   # The instrumented WebView test (android/slimbridge/src/androidTest/) on an
   # emulator. The image is a recent API level, not the minimum (API 29): the
