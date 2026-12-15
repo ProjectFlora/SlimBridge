@@ -630,7 +630,7 @@ They run in the js CI job (`npm test`) and in the conformance job.
 
 The Apple harness serves this directory's `runner/` to a WKWebView through a
 `slimbridge-test://conformance` scheme handler, so the page has a tuple
-origin to allow and keeps its query string. The `ci-conformance` workflow
+origin to allow and keeps its query string. The `ci-apple-conformance` workflow
 runs it on macOS and on an iOS simulator, validates each report with
 [`tools/validate_report.py`](tools/validate_report.py), uploads it as
 `conformance-report-{platform}.json`, and fails on any failed case.
@@ -646,6 +646,15 @@ analogue of the Apple adapter's `sendReady()` hold. The `ci-conformance`
 workflow runs it on an API 35 emulator, pulls the report the test writes to
 the device, validates it, uploads it as
 `conformance-report-android.json`, and fails on any failed case.
+
+The `ci-conformance` workflow also runs the report validator's tests
+(`test_validate_report.py`) on Ubuntu on every run: they check the
+representative Apple report ([`examples/report.json`](examples/report.json))
+and the shape the Apple harness writes — for each of the platform values it
+emits, `apple-macos` and `apple-ios-simulator` — against the current schema,
+so the report contract stays checked even when the macOS and iOS jobs do not
+run (they live in `ci-apple-conformance.yml`, whose paths cover only what the
+suite reads; #160).
 
 ## Checking the cases
 

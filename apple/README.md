@@ -452,7 +452,7 @@ view in no window is a hidden page, which WebKit may suspend.
 `ConformanceHarnessVisibilityTests` (iOS only) checks that the pages are
 visible.
 
-The `ci-conformance` workflow runs both, uploads each report, and fails on any
+The `ci-apple-conformance` workflow runs both, uploads each report, and fails on any
 failed case. Cases that need the `nativeEvents` or `nativeVersions`
 capability are reported `skipped`: this adapter has no native event listener
 and a fixed version list.
