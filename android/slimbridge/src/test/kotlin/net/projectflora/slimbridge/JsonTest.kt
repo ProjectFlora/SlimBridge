@@ -203,4 +203,12 @@ class JsonTest {
         assertEquals(map.hashCode(), obj.hashCode())
         assertEquals(1, setOf<Any>(array, list).size)
     }
+
+    // TEMPORARY, on a throwaway verification branch only: fails on purpose
+    // to check that a failing test still fails CI while the Codecov Test
+    // Analytics upload step runs with its available report (#166, #167).
+    @Test
+    fun temporaryFailureForTheCodecovFailurePathVerification() {
+        assertEquals("this-fails-on-purpose", "this-passes")
+    }
 }
