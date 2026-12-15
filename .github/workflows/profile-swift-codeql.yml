@@ -3,22 +3,28 @@ name: Profile the Swift CodeQL build
 # Measurement harness for issue #161: runs the Swift build of the CodeQL
 # workflow, with and without CodeQL and with single-build variants of the
 # optimization candidates, so their timings can be compared across repeated
-# dispatches on one runner image. Dispatch-only: it never runs on push or
-# pull_request. See docs/ci-swift-codeql-profiling.md for how the runs are
-# measured and interpreted.
+# runs on one runner image. See docs/ci-swift-codeql-profiling.md for how
+# the runs are measured and interpreted.
 #
 # The build command and the build flags are the ones .github/workflows/
 # codeql.yml uses; the variants differ only as noted below.
+#
+# A workflow_dispatch input picks one variant. Until this workflow is on
+# the default branch (where dispatch alone would be usable), pushes to the
+# issue branch run the whole matrix instead, so one push measures all four
+# variants; repeated pushes give the repeated runs. That push trigger is
+# campaign scaffolding and is removed once the measurements are done.
 
 on:
   workflow_dispatch:
     inputs:
       variant:
         description: >-
-          plain: the build without CodeQL. codeql: the codeql.yml Swift
-          job. codeql-arm64: codeql with ARCHS=arm64 (one architecture
-          instead of the universal binary). codeql-pre-resolve: codeql with
-          the package graph resolved before the traced build.
+          Which build to measure. plain: the build without CodeQL. codeql:
+          the codeql.yml Swift job. codeql-arm64: codeql with ARCHS=arm64
+          (one architecture instead of the universal binary).
+          codeql-pre-resolve: codeql with the package graph resolved before
+          the traced build.
         type: choice
         required: true
         default: codeql
@@ -27,19 +33,28 @@ on:
           - codeql
           - codeql-arm64
           - codeql-pre-resolve
+  # Campaign trigger for issue #161 (removed before the PR opens; see above).
+  push:
+    branches: [issue-161-profile-swift-codeql-build]
 
 permissions:
   contents: read
 
-# No concurrency group on purpose: repeated dispatches of a measurement
-# campaign are separate runs on separate runners, and one must never cancel
-# or queue behind another, because a cancelled run has no timings.
+# No concurrency group on purpose: repeated runs of a measurement campaign
+# are separate runs on separate runners, and one must never cancel or queue
+# behind another, because a cancelled run has no timings.
 
 jobs:
   profile:
-    name: profile (${{ inputs.variant }})
+    name: profile (${{ matrix.variant }})
     runs-on: macos-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # One variant per dispatch; the whole matrix for runs without a
+        # dispatch input (the campaign push trigger above).
+        variant: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', github.event.inputs.variant)) || fromJSON('["plain", "codeql", "codeql-arm64", "codeql-pre-resolve"]') }}
     permissions:
       contents: read
       actions: read
@@ -52,14 +67,14 @@ jobs:
       # codeql-pre-resolve variant resolves against a warm DerivedData
       # instead of resolving again under the injected tracer.
       - name: Resolve the package graph before CodeQL
-        if: inputs.variant == 'codeql-pre-resolve'
+        if: matrix.variant == 'codeql-pre-resolve'
         run: >-
           xcodebuild -resolvePackageDependencies
           -project examples/apple/ExampleApp.xcodeproj
           -scheme ExampleApp-macOS
 
       - name: Initialize CodeQL
-        if: inputs.variant != 'plain'
+        if: matrix.variant != 'plain'
         uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: swift
@@ -79,10 +94,10 @@ jobs:
           COMPILATION_CACHE_ENABLE_CACHING=NO
           SWIFT_ENABLE_COMPILE_CACHE=NO
           SWIFT_USE_INTEGRATED_DRIVER=NO
-          ${{ inputs.variant == 'codeql-arm64' && 'ARCHS=arm64' || '' }}
+          ${{ matrix.variant == 'codeql-arm64' && 'ARCHS=arm64' || '' }}
 
       - name: Perform CodeQL Analysis
-        if: inputs.variant != 'plain'
+        if: matrix.variant != 'plain'
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: "/language:swift"
