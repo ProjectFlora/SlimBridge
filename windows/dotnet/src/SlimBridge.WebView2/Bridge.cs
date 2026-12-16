@@ -138,6 +138,13 @@ public sealed class Bridge : IDisposable
     /// <c>file:</c>, a page loaded with <c>NavigateToString</c>) are allowed
     /// only by <see cref="AllowedOrigins.Any"/>. The <c>slimbridge</c> module
     /// (the handshake) is not subject to allowlists.
+    ///
+    /// Known limitation: the origin is taken from the document's URL, the
+    /// message <c>Source</c>, because WebView2 does not report the document's
+    /// security origin. A top-level document sandboxed by a
+    /// <c>Content-Security-Policy: sandbox</c> header is therefore treated as
+    /// its URL's origin, not as opaque. Do not serve untrusted content as a
+    /// sandboxed top-level document from an allowlisted origin (issue #196).
     /// </summary>
     /// <exception cref="BridgeRegistrationException">With
     /// <see cref="BridgeRegistrationException.Reason.InvalidModule"/> when

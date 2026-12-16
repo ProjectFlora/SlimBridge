@@ -42,6 +42,14 @@ of the following hold:
 
   - The origin is taken from the URL WebView2 reports as the message's
     `Source`: its scheme, host, and port.
+  - Known limitation: WebView2 reports only the document's URL, not its
+    security origin. A top-level document that its server sandboxes with a
+    `Content-Security-Policy: sandbox` header has an opaque origin in the
+    browser, but the bridge still treats it as its URL's origin, so it can
+    call the modules that allow that origin. Apple and Android treat such a
+    document as opaque. Do not serve untrusted content as a sandboxed
+    top-level document from an allowlisted origin
+    ([#196](https://github.com/ProjectFlora/SlimBridge/issues/196)).
   - A module without an allowlist, or with an empty one, is not callable from
     any origin. `RemoveAllowedOrigins` closes a module again.
   - Entries are exact origins, written `scheme://host` or `scheme://host:port`
