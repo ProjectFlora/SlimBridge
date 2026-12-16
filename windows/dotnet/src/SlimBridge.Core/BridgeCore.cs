@@ -53,6 +53,14 @@ internal sealed class BridgeCore
     /// </summary>
     private PageState _page = new();
 
+    /// <summary>
+    /// The document generation: moved on by <see cref="PageStarted"/> every
+    /// time a new page begins. A request remembers the generation it was
+    /// received in, and its reply goes out only while that generation is still
+    /// the current one.
+    /// </summary>
+    private int _generation;
+
     private bool _detached;
 
     public BridgeCore(int maxMessageSize, Action<Diagnostic>? onDiagnostic, Action<Action> post)
@@ -111,6 +119,11 @@ internal sealed class BridgeCore
     public void PageStarted()
     {
         if (_detached) return;
+        // The document generation moves on: a reply to a request of the page
+        // that is going away is dropped when it completes, so that it cannot
+        // settle a call of the successor that reused the request's id (spec
+        // section 7: a caller MAY start its IDs over once its page is gone).
+        _generation++;
         _page = new PageState();
     }
 
@@ -361,6 +374,11 @@ internal sealed class BridgeCore
             SendError(send, id, new BridgeException(ErrorCode.InternalError, "Internal error"));
             return;
         }
+        // The reply belongs to the document that sent the request: if the
+        // document goes away while the handler runs, the reply is dropped, so
+        // that it cannot settle a call of the successor that reused the
+        // request's id (spec section 7).
+        int generation = _generation;
         _ = RunAsync();
 
         async Task RunAsync()
@@ -379,7 +397,7 @@ internal sealed class BridgeCore
                     // released only once the answer went out.
                     using (document)
                     {
-                        if (_detached) return;
+                        if (_detached || generation != _generation) return;
                         if (error is BridgeException bridgeError)
                         {
                             SendError(send, id, bridgeError);
@@ -397,7 +415,7 @@ internal sealed class BridgeCore
             {
                 using (document)
                 {
-                    if (_detached) return;
+                    if (_detached || generation != _generation) return;
                     SendResult(send, id, result);
                 }
             });
@@ -413,18 +431,19 @@ internal sealed class BridgeCore
         {
             resultText = JsonSerializer.Serialize(value, SerializerOptions);
         }
-        catch (JsonException)
+        catch (JsonException error) when (IsDepthFailure(error))
         {
-            // The result nests deeper than the serializer's limit, which is
-            // the protocol's depth limit: a message no receiver may take. Its
-            // cycle detection is depth-based, so a cyclic object graph fails
-            // the same way, and both are answered with -32003 (spec section
-            // 10.1).
+            // The result nests deeper than the protocol's depth limit: a
+            // message no receiver may take, answered with -32003 (spec section
+            // 10.1). The serializer's cycle detection is depth-based, so a
+            // cyclic object graph fails the same way.
             TooLarge(send, id, "result", $"nests deeper than {JsonParser.MaxDepth} levels");
             return;
         }
         catch (Exception error)
         {
+            // Any other serialization failure, including a JsonException a
+            // converter throws of its own: the handler's result cannot be sent.
             Report(DiagnosticKind.HandlerError, "The result of a request could not be serialized; answered with -32603", error);
             SendError(send, id, new BridgeException(ErrorCode.InternalError, "Internal error"));
             return;
@@ -477,7 +496,7 @@ internal sealed class BridgeCore
             {
                 dataText = JsonSerializer.Serialize(data, SerializerOptions);
             }
-            catch (JsonException)
+            catch (JsonException depthError) when (IsDepthFailure(depthError))
             {
                 // The data nests deeper than the protocol's depth limit (its
                 // cycle detection is depth-based, so a cyclic graph fails the
@@ -488,7 +507,9 @@ internal sealed class BridgeCore
             }
             catch (Exception serializationError)
             {
-                // The error still goes out, without its data, rather than not at all.
+                // Any other serialization failure, including a JsonException a
+                // converter throws of its own: the error still goes out,
+                // without its data, rather than not at all.
                 Report(DiagnosticKind.HandlerError,
                     "The data of an error could not be serialized; sent the error without it", serializationError);
                 data = null;
@@ -583,6 +604,18 @@ internal sealed class BridgeCore
             // the report nor escapes into the WebView's message callback.
         }
     }
+
+    /// <summary>
+    /// Whether <paramref name="error"/> is the serializer's depth or cycle
+    /// failure. System.Text.Json reports both with this one message — its
+    /// cycle detection is the depth limit, so the two cannot be told apart —
+    /// and it has worded it the same since .NET Core 3.0. The message is the
+    /// only signal the exception carries: a converter's own <see
+    /// cref="JsonException"/> says whatever the converter says, and is not a
+    /// depth failure.
+    /// </summary>
+    private static bool IsDepthFailure(JsonException error) =>
+        error.Message.StartsWith("A possible object cycle was detected", StringComparison.Ordinal);
 
     /// <summary>
     /// The options System.Text.Json serializes handler results and error data
