@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using ProjectFlora.SlimBridge;
 using Xunit;
 
@@ -427,6 +428,42 @@ public class BridgeCoreTests
             harness.Sent[1]);
     }
 
+    [Fact]
+    public void AnswersMinus32603WhenAConverterThrowsJsonExceptionOfItsOwn()
+    {
+        // A JsonException that is not the serializer's depth failure keeps
+        // the -32603 mapping: the result cannot be sent, for the converter's
+        // reason, not because it nests too deep.
+        var harness = new Harness();
+        harness.Core.Register("device.bad", _ => Task.FromResult<object?>(new BadValue()));
+        harness.Connect();
+        harness.Receive("{\"id\":\"js-1\",\"method\":\"device.bad\"}");
+        Assert.Equal("{\"id\":\"js-1\",\"error\":{\"code\":-32603,\"message\":\"Internal error\"}}", harness.Sent[1]);
+    }
+
+    [Fact]
+    public void SendsTheOriginalErrorWithoutDataWhenTheErrorDataFailsSerialization()
+    {
+        var harness = new Harness();
+        harness.Core.Register("device.getInfo", _ => throw new BridgeException(1001, "Camera permission denied", new BadValue()));
+        harness.Connect();
+        harness.Receive("{\"id\":\"js-1\",\"method\":\"device.getInfo\"}");
+        Assert.Equal("{\"id\":\"js-1\",\"error\":{\"code\":1001,\"message\":\"Camera permission denied\"}}", harness.Sent[1]);
+    }
+
+    /// <summary>A value whose converter throws a JsonException of its own.</summary>
+    [JsonConverter(typeof(BadValueConverter))]
+    private sealed class BadValue { }
+
+    private sealed class BadValueConverter : JsonConverter<BadValue>
+    {
+        public override BadValue Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            throw new NotSupportedException();
+
+        public override void Write(Utf8JsonWriter writer, BadValue value, JsonSerializerOptions options) =>
+            throw new JsonException("The converter failed on purpose");
+    }
+
     // Handler errors
 
     [Fact]
@@ -488,5 +525,21 @@ public class BridgeCoreTests
         harness.Receive(null);
         Assert.Empty(harness.Sent);
         Assert.Equal(new[] { DiagnosticKind.InvalidMessage }, harness.Kinds);
+    }
+
+    [Fact]
+    public void AReplyIsDroppedAfterTheDocumentIsGone()
+    {
+        // The successor page may reuse the request's id (spec section 7), so
+        // a reply that completes after its document went away is dropped
+        // instead of settling the successor's call.
+        var harness = new Harness();
+        var gate = new TaskCompletionSource<object?>();
+        harness.Core.Register("device.slow", _ => gate.Task);
+        harness.Connect();
+        harness.Receive("{\"id\":\"js-1\",\"method\":\"device.slow\"}");
+        harness.Core.PageStarted();
+        gate.SetResult(1);
+        Assert.Single(harness.Sent); // only the hello result: the late reply went nowhere
     }
 }

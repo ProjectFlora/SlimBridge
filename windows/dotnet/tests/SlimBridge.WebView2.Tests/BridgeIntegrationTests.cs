@@ -219,6 +219,47 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
     }
 
     [Fact]
+    public async Task ALateReplyDoesNotSettleTheSuccessorDocumentsCallWithTheSameId()
+    {
+        using var test = new TestBridge();
+        var oldGate = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var newGate = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        test.Bridge.Register("device.old", _ => oldGate.Task);
+        test.Bridge.Register("device.new", _ => newGate.Task);
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+
+            // Document A's call: after its hello (js-1), its request id is js-2.
+            await _fixture.EvaluateAsync(webView,
+                "SlimBridge.bridge.call('device.old', undefined, { timeout: 30000 }); 'started';");
+            await Task.Delay(300); // let the request reach the handler
+
+            // The new document starts its IDs over (spec section 7): its hello
+            // is js-1 and its first call is js-2 again — the same id as the
+            // call A left behind.
+            await _fixture.NavigateAsync(webView, WebView2Fixture.SecondPage);
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            await _fixture.EvaluateAsync(webView,
+                "window.__result = null; SlimBridge.bridge.call('device.new', undefined, { timeout: 30000 })" +
+                ".then(result => { window.__result = JSON.stringify({ ok: true, result: result ?? null }); }," +
+                " error => { window.__result = 'ERR ' + error.code; });");
+
+            // A's handler completes now. Its reply belongs to the document
+            // that is gone: dropped, not delivered to the successor's pending
+            // call that reused the id.
+            oldGate.SetResult(new { from = "old" });
+            await Task.Delay(500);
+            Assert.Equal("null", await _fixture.EvaluateAsync(webView, "window.__result"));
+
+            // The successor's own call still gets its answer.
+            newGate.SetResult(new { from = "new" });
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"from\\\":\\\"new\\\"}}\"",
+                await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
+    [Fact]
     public async Task ADetachWhileAttachingLeavesTheBridgeDetached()
     {
         using var test = new TestBridge();
