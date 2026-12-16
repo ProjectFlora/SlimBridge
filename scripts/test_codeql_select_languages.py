@@ -116,8 +116,11 @@ class SelectionTest(unittest.TestCase):
             ["javascript-typescript"])
         self.assertEqual(
             select("android/slimbridge/src/main/assets/slimbridge/slimbridge.js",
-                   "windows/shim/slimbridge.js",
+                   "windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js",
                    "linux/shim/slimbridge.js"),
+            ["javascript-typescript"])
+        self.assertEqual(
+            select("windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js"),
             ["javascript-typescript"])
         self.assertEqual(
             select("conformance/runner/cases.js", "conformance/runner/runner.js"),

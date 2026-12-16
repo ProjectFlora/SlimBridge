@@ -1,16 +1,168 @@
 # windows
 
-The Windows adapter, built on WebView2 (.NET).
+The Windows adapter, built on [WebView2](https://learn.microsoft.com/microsoft-edge/webview2/)
+(.NET).
 
-Placeholder — the adapter and its build land in a later milestone.
+The minimums, the supported hosts, and the project layout below were decided
+in [#41](https://github.com/ProjectFlora/SlimBridge/issues/41). The adapter
+itself lands in [#42](https://github.com/ProjectFlora/SlimBridge/issues/42)
+and later issues of the Windows milestone.
+
+## Status
+
+Not implemented yet: this directory holds the decisions and the JS shim copy.
+The solution and the project files are added with the C# code (#42).
+
+## Minimums
+
+| Requirement | Minimum |
+| --- | --- |
+| .NET | 10 (`net10.0-windows` for the adapter, `net10.0` for the core) |
+| Windows | Windows 10 22H2, Windows 11 |
+| `Microsoft.Web.WebView2` (SDK) | 1.0.4370.26 |
+| WebView2 Runtime | No fixed version: the adapter checks the Runtime's features at run time and refuses to attach without them |
+
+### .NET 10
+
+- .NET 8 (LTS) and .NET 9 (STS) reached end of support on November 10, 2026,
+  and no longer get security fixes. .NET 10 is the LTS release supported until
+  November 2028. The bridge exposes native functionality to web content, so it
+  does not support runtimes that no longer get security fixes. This is the
+  same rule as the Apple and Android minimums
+  (see [Supported platforms](../README.md#supported-platforms))
+- Rejected: `net8.0-windows` (already out of support), and an extra `net462`
+  target for .NET Framework apps. .NET Framework would reach more existing
+  WPF and WinForms apps, but adds a second runtime to test and restricts the
+  language and the APIs the code can use
+
+The target follows the .NET support lifecycle, so it is rechecked before 1.0
+and whenever the oldest supported LTS release changes.
+
+### Windows 10 22H2 and Windows 11
+
+- The bridge's security depends on the WebView2 Runtime, which updates
+  independently of the OS, as the Android System WebView does on Android.
+  Microsoft keeps updating the WebView2 Runtime (and Microsoft Edge) on
+  Windows 10 22H2 until at least October 2028, without the Extended Security
+  Updates (ESU) program
+- Rejected: Windows 11 only. It also excludes Windows 10 devices whose
+  WebView2 Runtime still gets security fixes
+
+Windows 10 itself no longer gets OS security updates outside ESU. Keep both
+Windows and the WebView2 Runtime up to date. This minimum is rechecked before
+1.0 and before October 2028.
+
+### WebView2 Runtime: feature check, fail closed
+
+The WebView2 Runtime is Evergreen: it updates on its own, apart from the app
+and the OS, and an app can also ship a Fixed Version Runtime. A minimum
+Runtime version would not tell whether the interfaces the adapter needs are
+there, so the adapter checks the features instead:
+
+- Attaching to a Runtime that lacks an interface the adapter needs throws a
+  dedicated exception. A static `IsSupported` check lets the app decide on a
+  fallback first, like `Bridge.isSupported()` on Android. The exact list of
+  interfaces is part of the core implementation (#42)
+- The adapter never falls back to a channel that does not report the sender's
+  origin (such as host objects), so the origin allowlist is always enforced
+- Rejected: comparing the Runtime's version string with a minimum. It does not
+  match feature availability, and Fixed Version distribution makes it less
+  meaningful
+
+Whether the oldest Runtime that passes the check can run the ES2022 shim is
+checked in [#181](https://github.com/ProjectFlora/SlimBridge/issues/181)
+(see [Supported engines](../js/README.md#supported-engines)).
+
+### `Microsoft.Web.WebView2` 1.0.4370.26
+
+The adapter depends on `Microsoft.Web.WebView2`, the platform's standard
+WebView2 SDK, which the "no third-party runtime dependencies" rule allows (like
+`androidx.webkit` on Android). 1.0.4370.26 was the current stable release
+when this was decided. The adapter requires version 1.0.4370.26 or later, and
+an app may use a newer one. If an app directly references an older version,
+update that reference to meet the adapter's minimum: NuGet prefers the app's
+direct reference and reports a package downgrade. The core has no
+dependencies.
+
+## Hosts
+
+| Host | Support |
+| --- | --- |
+| WPF | Supported (`SlimBridge.WebView2`) |
+| WinForms | Supported (`SlimBridge.WebView2`) |
+| WinUI 3 | Planned: [#182](https://github.com/ProjectFlora/SlimBridge/issues/182) |
+| Native C++ (Win32, MFC, ATL) | Not supported; to be decided in [#183](https://github.com/ProjectFlora/SlimBridge/issues/183) |
+
+The adapter works on `CoreWebView2`, not on a UI control: the app passes the
+control's `CoreWebView2` once `EnsureCoreWebView2Async` has completed. WPF and
+WinForms share the same `CoreWebView2` type from `Microsoft.Web.WebView2`, so
+one adapter serves both.
+
+WinUI 3 does not. Its `CoreWebView2` is the WinRT projection that ships with
+the Windows App SDK: a different .NET type with the same API surface (see
+[microsoft/microsoft-ui-xaml#5689](https://github.com/microsoft/microsoft-ui-xaml/issues/5689)),
+so one assembly cannot accept both. The package is therefore split:
+
+- **`SlimBridge.Core`** (`net10.0`, no dependencies): the protocol handling,
+  the origin checks, the size limits, and the JS shim. It does not depend on
+  WebView2 or on Windows, so its unit tests can also run elsewhere
+- **`SlimBridge.WebView2`** (`net10.0-windows`): the transport on the
+  `Microsoft.Web.WebView2` `CoreWebView2`, for WPF and WinForms
+- A WinUI 3 adapter (#182) is a third project on the same core, using the
+  Windows App SDK's `CoreWebView2`
+
+The boundary between the core and an adapter stays internal: the core grants
+its adapters access with `InternalsVisibleTo`, and each adapter depends on the
+exact same core version (all packages ship with one version). No transport
+abstraction becomes public API.
+
+Rejected:
+
+- One package now, split when WinUI 3 is added: a split after publishing
+  changes the package IDs that apps reference
+- The core and both adapters in the first release: nearly doubles the work of
+  the Windows milestone, and adds a Windows App SDK dependency before there is
+  demand for it
+- WPF and WinForms only, with WinUI 3 excluded for good: saves nothing now,
+  since the split keeps the WinUI 3 adapter small
+- One package with both a `net10.0-windows` and a `net10.0-windows10.0.x`
+  asset: a WPF app with a `windows10.0.x` target framework would get the
+  WinUI 3 asset
+
+Native C++ apps use the COM `ICoreWebView2` and cannot use the .NET core
+directly. Supporting them needs either C++/CLI interop with the .NET adapter
+or a separate C++ implementation; #183 decides. The layout below keeps room
+for a native implementation next to the .NET one.
+
+## Project layout
+
+```
+windows/
+├── README.md
+└── dotnet/                         # every .NET project
+    ├── SlimBridge.slnx
+    ├── src/
+    │   ├── SlimBridge.Core/        # net10.0, no dependencies
+    │   │   └── Resources/slimbridge.js   # the JS shim (generated), an embedded resource
+    │   └── SlimBridge.WebView2/    # net10.0-windows, WPF and WinForms
+    └── tests/
+```
+
+- `windows/dotnet/` holds the .NET solution and its projects, so a native
+  implementation (#183) can sit beside it in `windows/cpp/` without
+  restructuring
+- The root namespaces are `ProjectFlora.SlimBridge` (core) and
+  `ProjectFlora.SlimBridge.WebView2` (adapter), following the .NET
+  Company.Product convention
+- The NuGet package IDs are decided in
+  [#46](https://github.com/ProjectFlora/SlimBridge/issues/46)
 
 ## JS shim
 
-[`shim/slimbridge.js`](shim/slimbridge.js)
+[`dotnet/src/SlimBridge.Core/Resources/slimbridge.js`](dotnet/src/SlimBridge.Core/Resources/slimbridge.js)
 is the injectable JS shim, generated from [`js/`](../js/) — do not edit
 it by hand. After changing `js/`, run `npm run build:shim` (or
 `npm run build`) in `js/` and commit the updated copies; CI fails when a copy
 is stale. See [Injectable shim](../js/README.md#injectable-shim).
-The adapter will load it from here; when the adapter's build layout needs
-another place, move the entry in `SHIM_COPIES` in
-[`js/scripts/shim-build.ts`](../js/scripts/shim-build.ts).
+The core embeds it as a resource, and the adapter injects it with
+`AddScriptToExecuteOnDocumentCreatedAsync`.

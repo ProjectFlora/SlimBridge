@@ -26,7 +26,7 @@ export const SHIM_OUTPUT = 'js/dist/slimbridge.js';
 export const SHIM_COPIES: readonly string[] = [
   'apple/Sources/SlimBridge/Resources/slimbridge.js',
   'android/slimbridge/src/main/assets/slimbridge/slimbridge.js',
-  'windows/shim/slimbridge.js',
+  'windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js',
   'linux/shim/slimbridge.js',
 ];
 

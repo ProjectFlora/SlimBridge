@@ -442,7 +442,7 @@ committed, and are listed in `SHIM_COPIES` in
 |---|---|
 | apple | [`apple/Sources/SlimBridge/Resources/slimbridge.js`](../apple/Sources/SlimBridge/Resources/slimbridge.js) (a SwiftPM resource) |
 | android | [`android/slimbridge/src/main/assets/slimbridge/slimbridge.js`](../android/slimbridge/src/main/assets/slimbridge/slimbridge.js) (an Android asset) |
-| windows | [`windows/shim/slimbridge.js`](../windows/shim/slimbridge.js) |
+| windows | [`windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js`](../windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js) (an embedded resource) |
 | linux | [`linux/shim/slimbridge.js`](../linux/shim/slimbridge.js) |
 
 After changing `js/`, run `npm run build:shim` and commit the updated
@@ -465,7 +465,9 @@ WebViews:
 - Android System WebView on Android 10 (API level 29, decided in
   [#34](https://github.com/ProjectFlora/SlimBridge/issues/34)) or later, that
   supports the WebView features the adapter needs
-- WebView2 on Windows
+- WebView2 Runtime on Windows 10 22H2 / Windows 11 (decided in
+  [#41](https://github.com/ProjectFlora/SlimBridge/issues/41)), that passes
+  the adapter's feature check
 - WebKitGTK on Linux
 
 An engine name does not fix a version floor, so the target is justified only
@@ -485,9 +487,12 @@ passes the feature check can run the shim, and the adapter needs no separate
 WebView version floor. The factory WebView of Android 10 (Chromium 74) fails
 the feature check and is refused before the shim runs. The floor follows the
 feature check: recheck it when Chromium or `androidx.webkit` changes those
-feature strings. The minimums for Windows and Linux are not decided yet. When
-a minimum is decided, verify both the generated syntax and the built-ins used
-by the shim. Lower the build target for unsupported syntax. For a missing
+feature strings. The Windows minimum also fixes no WebView2 Runtime version
+(see [Minimums](../windows/README.md#minimums)); the shim's engine floor on
+WebView2 is checked in
+[#181](https://github.com/ProjectFlora/SlimBridge/issues/181). The minimums
+for Linux are not decided yet. When a minimum is decided, verify both the
+generated syntax and the built-ins used by the shim. Lower the build target for unsupported syntax. For a missing
 built-in, replace or polyfill it, or raise the WebView minimum.
 
 A build check for out-of-target built-ins is not needed. The
