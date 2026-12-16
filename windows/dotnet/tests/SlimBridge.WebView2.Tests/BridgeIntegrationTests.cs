@@ -11,7 +11,9 @@ namespace SlimBridge.WebView2.Tests;
 /// The WebView2-backed integration tests of the adapter (plan for #42, step
 /// 7): a real <see cref="CoreWebView2"/>, the injected shim, and calls from
 /// the page over <c>window.chrome.webview</c>. They need Windows and the
-/// WebView2 Runtime, so they run in the CI windows job.
+/// WebView2 Runtime, so they run in the CI windows job. The fixture runs each
+/// test on its UI thread: it creates the web view, attaches the bridge, and
+/// loads the test page before the body runs.
 /// </summary>
 public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
 {
@@ -41,16 +43,14 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         {
             sum = parameters.GetProperty("a").GetInt32() + parameters.GetProperty("b").GetInt32(),
         }));
-        await using TestWebView page = await _fixture.CreateWebViewAsync();
-        CoreWebView2 webView = page.WebView;
-        await test.Bridge.AttachAsync(webView);
-        await _fixture.NavigateToTestPageAsync(webView);
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            // The handshake completes on its own: the shim's hello is answered.
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
 
-        // The handshake completes on its own: the shim's hello is answered.
-        Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
-
-        await CallAsync(webView, "math.add", "{ a: 1, b: 2 }");
-        Assert.Equal("\"{\\\"sum\\\":3}\"", await _fixture.PollAsync(webView, "window.__result"));
+            await CallAsync(webView, "math.add", "{ a: 1, b: 2 }");
+            Assert.Equal("\"{\\\"sum\\\":3}\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
     }
 
     [Fact]
@@ -58,14 +58,13 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
     {
         using var test = new TestBridge();
         test.Bridge.Register("device.ping", _ => Task.FromResult<object?>(new { pong = true }));
-        await using TestWebView page = await _fixture.CreateWebViewAsync();
-        CoreWebView2 webView = page.WebView;
-        await test.Bridge.AttachAsync(webView);
-        await _fixture.NavigateToTestPageAsync(webView);
-        Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
 
-        await CallAsync(webView, "device.ping");
-        Assert.Equal("\"{\\\"pong\\\":true}\"", await _fixture.PollAsync(webView, "window.__result"));
+            await CallAsync(webView, "device.ping");
+            Assert.Equal("\"{\\\"pong\\\":true}\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
     }
 
     [Fact]
@@ -74,35 +73,33 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         using var test = new TestBridge();
         test.Bridge.Register("device.getInfo", _ =>
             throw new BridgeException(1001, "Camera permission denied", new { permission = "camera" }));
-        await using TestWebView page = await _fixture.CreateWebViewAsync();
-        CoreWebView2 webView = page.WebView;
-        await test.Bridge.AttachAsync(webView);
-        await _fixture.NavigateToTestPageAsync(webView);
-        Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
 
-        await CallAsync(webView, "device.getInfo", errorScript:
-            " error => { window.__result = JSON.stringify({ code: error.code, message: error.message, data: error.data ?? null }); });");
-        string? result = await _fixture.PollAsync(webView, "window.__result");
-        Assert.NotNull(result);
-        // The page saw the error object: its code, message, and data.
-        string inner = JsonSerializer.Deserialize<string>(result)!;
-        Assert.Contains("\"code\":1001", inner);
-        Assert.Contains("\"message\":\"Camera permission denied\"", inner);
-        Assert.Contains("\"data\":{\"permission\":\"camera\"}", inner);
+            await CallAsync(webView, "device.getInfo", errorScript:
+                " error => { window.__result = JSON.stringify({ code: error.code, message: error.message, data: error.data ?? null }); });");
+            string? result = await _fixture.PollAsync(webView, "window.__result");
+            Assert.NotNull(result);
+            // The page saw the error object: its code, message, and data.
+            string inner = JsonSerializer.Deserialize<string>(result)!;
+            Assert.Contains("\"code\":1001", inner);
+            Assert.Contains("\"message\":\"Camera permission denied\"", inner);
+            Assert.Contains("\"data\":{\"permission\":\"camera\"}", inner);
+        });
     }
 
     [Fact]
     public async Task AnUnregisteredMethodGetsMethodNotFound()
     {
         using var test = new TestBridge();
-        await using TestWebView page = await _fixture.CreateWebViewAsync();
-        CoreWebView2 webView = page.WebView;
-        await test.Bridge.AttachAsync(webView);
-        await _fixture.NavigateToTestPageAsync(webView);
-        Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
 
-        await CallAsync(webView, "device.nothing");
-        Assert.Equal("\"-32601\"", await _fixture.PollAsync(webView, "window.__result"));
+            await CallAsync(webView, "device.nothing");
+            Assert.Equal("\"-32601\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
     }
 
     [Fact]
@@ -111,14 +108,13 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         using var test = new TestBridge();
         test.Bridge.Register("device.getInfo", _ => Task.FromResult<object?>(null));
         Assert.True(test.Bridge.Unregister("device.getInfo"));
-        await using TestWebView page = await _fixture.CreateWebViewAsync();
-        CoreWebView2 webView = page.WebView;
-        await test.Bridge.AttachAsync(webView);
-        await _fixture.NavigateToTestPageAsync(webView);
-        Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
 
-        await CallAsync(webView, "device.getInfo");
-        Assert.Equal("\"-32601\"", await _fixture.PollAsync(webView, "window.__result"));
+            await CallAsync(webView, "device.getInfo");
+            Assert.Equal("\"-32601\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
     }
 
     [Fact]
@@ -126,19 +122,18 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
     {
         using var test = new TestBridge();
         test.Bridge.Register("device.ping", _ => Task.FromResult<object?>(null));
-        await using TestWebView page = await _fixture.CreateWebViewAsync();
-        CoreWebView2 webView = page.WebView;
-        await test.Bridge.AttachAsync(webView);
-        await _fixture.NavigateToTestPageAsync(webView);
-        Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
 
-        // An object is not a string message: dropped as invalid, with no answer.
-        await _fixture.EvaluateAsync(webView, "window.chrome.webview.postMessage({ not: 'a string' });");
-        Assert.True(await WaitForDiagnosticAsync(test, DiagnosticKind.InvalidMessage));
+            // An object is not a string message: dropped as invalid, with no answer.
+            await _fixture.EvaluateAsync(webView, "window.chrome.webview.postMessage({ not: 'a string' });");
+            Assert.True(await WaitForDiagnosticAsync(test, DiagnosticKind.InvalidMessage));
 
-        // The receiver keeps processing later messages (spec section 11).
-        await CallAsync(webView, "device.ping");
-        Assert.Equal("\"RESULT\"", await _fixture.PollAsync(webView, "window.__result"));
+            // The receiver keeps processing later messages (spec section 11).
+            await CallAsync(webView, "device.ping");
+            Assert.Equal("\"RESULT\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
     }
 
     [Fact]
@@ -146,21 +141,20 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
     {
         using var test = new TestBridge();
         test.Bridge.Register("device.ping", _ => Task.FromResult<object?>(null));
-        await using TestWebView page = await _fixture.CreateWebViewAsync();
-        CoreWebView2 webView = page.WebView;
-        await test.Bridge.AttachAsync(webView);
-        await _fixture.NavigateToTestPageAsync(webView);
-        Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
 
-        // Over the 1 MiB limit: dropped before parsing, with no answer
-        // (spec section 10.2), reported to the diagnostics hook.
-        await _fixture.EvaluateAsync(webView,
-            "window.chrome.webview.postMessage('{\"id\":\"js-big\",\"method\":\"device.ping\",\"pad\":\"" +
-            new string('x', Bridge.DefaultMaxMessageSize) + "\"}');");
-        Assert.True(await WaitForDiagnosticAsync(test, DiagnosticKind.MessageTooLarge));
+            // Over the 1 MiB limit: dropped before parsing, with no answer
+            // (spec section 10.2), reported to the diagnostics hook.
+            await _fixture.EvaluateAsync(webView,
+                "window.chrome.webview.postMessage('{\"id\":\"js-big\",\"method\":\"device.ping\",\"pad\":\"" +
+                new string('x', Bridge.DefaultMaxMessageSize) + "\"}');");
+            Assert.True(await WaitForDiagnosticAsync(test, DiagnosticKind.MessageTooLarge));
 
-        await CallAsync(webView, "device.ping");
-        Assert.Equal("\"RESULT\"", await _fixture.PollAsync(webView, "window.__result"));
+            await CallAsync(webView, "device.ping");
+            Assert.Equal("\"RESULT\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
     }
 
     [Fact]
@@ -168,19 +162,18 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
     {
         using var test = new TestBridge();
         test.Bridge.Register("device.ping", _ => Task.FromResult<object?>(null));
-        await using TestWebView page = await _fixture.CreateWebViewAsync();
-        CoreWebView2 webView = page.WebView;
-        await test.Bridge.AttachAsync(webView);
-        await _fixture.NavigateToTestPageAsync(webView);
-        Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
 
-        test.Bridge.Detach();
+            test.Bridge.Detach();
 
-        // The page's next call gets no response: it ends in its own timeout.
-        await _fixture.EvaluateAsync(webView,
-            "window.__result = null; SlimBridge.bridge.call('device.ping', undefined, { timeout: 1000 })" +
-            ".then(result => { window.__result = 'RESULT'; }, error => { window.__result = String(error.code); });");
-        Assert.Equal("\"-32001\"", await _fixture.PollAsync(webView, "window.__result"));
+            // The page's next call gets no response: it ends in its own timeout.
+            await _fixture.EvaluateAsync(webView,
+                "window.__result = null; SlimBridge.bridge.call('device.ping', undefined, { timeout: 1000 })" +
+                ".then(result => { window.__result = 'RESULT'; }, error => { window.__result = String(error.code); });");
+            Assert.Equal("\"-32001\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
     }
 
     [Fact]

@@ -1,14 +1,17 @@
 using Microsoft.Web.WebView2.Core;
+using ProjectFlora.SlimBridge.WebView2;
 using Xunit;
 
 namespace SlimBridge.WebView2.Tests;
 
 /// <summary>
 /// A hidden WebView2 host for the integration tests: a dedicated STA thread
-/// with a message pump (the thread WebView2 events fire on and the thread the
-/// adapter answers from), one environment for the whole run, and a fresh web
-/// view per test. It runs on Windows with the WebView2 Runtime installed; the
-/// CI windows job provides both.
+/// with a message pump, one environment for the whole run, and a fresh web
+/// view per test. Every WebView2 call runs on that thread, including the test
+/// bodies: <see cref="RunAsync"/> creates the web view, attaches the bridge,
+/// loads the test page, runs the body, and cleans up, all there. It runs on
+/// Windows with the WebView2 Runtime installed; the CI windows job provides
+/// both.
 /// </summary>
 public sealed class WebView2Fixture : IAsyncLifetime
 {
@@ -38,8 +41,7 @@ public sealed class WebView2Fixture : IAsyncLifetime
     private void ThreadBody()
     {
         // A hidden window: the controller needs a parent, and the tests never
-        // show it. Creating the handle also installs the WinForms
-        // synchronization context the adapter posts handler results through.
+        // show it. Creating the handle also gives the thread a message queue.
         _form = new Form
         {
             ShowInTaskbar = false,
@@ -48,29 +50,47 @@ public sealed class WebView2Fixture : IAsyncLifetime
             Height = 720,
         };
         _ = _form.Handle;
+        // Every await on this thread resumes here, through the form's queue,
+        // whatever the thread's default synchronization context is: the WebView2
+        // objects may only be touched on the thread that created them.
+        SynchronizationContext.SetSynchronizationContext(new UiSynchronizationContext(_form));
         _loopRunning.TrySetResult(true);
         Application.Run();
     }
 
-    /// <summary>A fresh, initialized web view in the hidden window, closed when disposed.</summary>
-    public async Task<TestWebView> CreateWebViewAsync()
+    /// <summary>
+    /// Runs one test against a fresh web view: creates it in the hidden window,
+    /// attaches <paramref name="bridge"/>, loads the test page, runs
+    /// <paramref name="body"/>, and detaches and closes the web view afterwards.
+    /// The whole run happens on the UI thread.
+    /// </summary>
+    public Task RunAsync(Bridge bridge, Func<CoreWebView2, Task> body) => RunOnUiAsync(async () =>
     {
-        CoreWebView2Controller controller = await RunOnUiAsync(() => Environment.CreateCoreWebView2ControllerAsync(_form.Handle));
-        return new TestWebView(controller);
-    }
-
-    /// <summary>Navigates the web view to the test page and waits for it to load.</summary>
-    public async Task NavigateToTestPageAsync(CoreWebView2 webView)
-    {
-        Task<bool> loaded = WaitForLoadAsync(webView);
-        await RunOnUiAsync(() =>
+        CoreWebView2Controller controller = await Environment.CreateCoreWebView2ControllerAsync(_form.Handle);
+        CoreWebView2 webView = controller.CoreWebView2;
+        try
         {
+            await bridge.AttachAsync(webView);
+            Task<bool> loaded = WaitForLoadAsync(webView);
             webView.NavigateToString(Page);
-            return Task.FromResult(true);
-        });
-        if (!await loaded.WaitAsync(TimeSpan.FromSeconds(60)))
-            throw new TimeoutException("The test page did not load in time");
-    }
+            if (!await loaded.WaitAsync(TimeSpan.FromSeconds(60)))
+                throw new TimeoutException("The test page did not load in time");
+            await body(webView);
+        }
+        finally
+        {
+            bridge.Detach();
+            try
+            {
+                controller.Close();
+            }
+            catch (Exception)
+            {
+                // Best effort: the test is ending anyway.
+            }
+        }
+        return true;
+    });
 
     private static Task<bool> WaitForLoadAsync(CoreWebView2 webView)
     {
@@ -140,29 +160,31 @@ public sealed class WebView2Fixture : IAsyncLifetime
         });
         return result.Task;
     }
-}
 
-/// <summary>A web view of one test: its controller, closed when the test ends.</summary>
-public sealed class TestWebView : IAsyncDisposable
-{
-    internal TestWebView(CoreWebView2Controller controller) => Controller = controller;
-
-    /// <summary>The controller; it owns the web view.</summary>
-    public CoreWebView2Controller Controller { get; }
-
-    /// <summary>The web view under test.</summary>
-    public CoreWebView2 WebView => Controller.CoreWebView2;
-
-    public ValueTask DisposeAsync()
+    /// <summary>
+    /// Queues every post on the UI thread's message queue, so that an await
+    /// started there resumes there: the WebView2 objects may only be touched
+    /// on the thread that created them.
+    /// </summary>
+    private sealed class UiSynchronizationContext : SynchronizationContext
     {
-        try
+        private readonly Control _control;
+
+        public UiSynchronizationContext(Control control) => _control = control;
+
+        public override void Post(SendOrPostCallback d, object? state) => _control.BeginInvoke(() => d(state));
+
+        public override void Send(SendOrPostCallback d, object? state)
         {
-            Controller.Close();
+            if (_control.InvokeRequired)
+            {
+                _control.Invoke(d, state);
+            }
+            else
+            {
+                // Never block on the thread that would have to run it.
+                d(state);
+            }
         }
-        catch (Exception)
-        {
-            // Best effort: the test is ending anyway.
-        }
-        return ValueTask.CompletedTask;
     }
 }
