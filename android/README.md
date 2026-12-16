@@ -571,14 +571,17 @@ The first `maven-v*` tag needs, once:
 - A [Central Portal](https://central.sonatype.com) account with the
   `net.projectflora` namespace verified; the `projectflora.net` domain can
   host the verification page
-- These repository secrets:
-  - `SLIMBRIDGE_SIGNING_KEY`: the ASCII-armored PGP private key the artifacts
-    are signed with (Maven Central requires every artifact to be signed)
-  - `SLIMBRIDGE_SIGNING_KEY_ID` (optional): the key's id
-  - `SLIMBRIDGE_SIGNING_PASSWORD`: the key's passphrase, empty if it has none
-  - `CENTRAL_PORTAL_TOKEN_USER` and `CENTRAL_PORTAL_TOKEN_PASSWORD`: a
+- These organization-level Actions secrets (the release workflow maps them
+  to the environment variables the build and the upload script read):
+  - `GPG_PRIVATE_KEY`: the ASCII-armored PGP private key the artifacts
+    are signed with (Maven Central requires every artifact to be signed),
+    passed to the build as `SLIMBRIDGE_SIGNING_KEY`. The key has no
+    passphrase and there is a single signing key, so the build's optional
+    `SLIMBRIDGE_SIGNING_KEY_ID` and `SLIMBRIDGE_SIGNING_PASSWORD` stay unset
+  - `MAVEN_USER` and `MAVEN_PASSWORD`: a
     [user token](https://central.sonatype.org/publish/generate-portal-token/)
-    from the Portal account
+    from the Portal account, passed to the upload script as
+    `CENTRAL_PORTAL_TOKEN_USER` and `CENTRAL_PORTAL_TOKEN_PASSWORD`
 
 ### Staging the artifacts locally
 

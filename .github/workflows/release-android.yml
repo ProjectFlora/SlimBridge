@@ -12,12 +12,14 @@ name: Release - android
 # it, so the job that holds the Central token runs no package code — the same
 # split and reason as release-js.yml.
 #
-# Required repository secrets (android/README.md#publishing):
-#   SLIMBRIDGE_SIGNING_KEY        the ASCII-armored PGP private key
-#   SLIMBRIDGE_SIGNING_KEY_ID     its key id (optional)
-#   SLIMBRIDGE_SIGNING_PASSWORD   its passphrase (empty if none)
-#   CENTRAL_PORTAL_TOKEN_USER     the Central Portal user token username
-#   CENTRAL_PORTAL_TOKEN_PASSWORD the Central Portal user token password
+# Required secrets, set at the organization level (android/README.md#publishing):
+#   GPG_PRIVATE_KEY    the ASCII-armored PGP private key (no passphrase)
+#   MAVEN_USER         the Central Portal user token username
+#   MAVEN_PASSWORD     its password
+#
+# The workflow maps them to the environment variables the build and the
+# upload script read (SLIMBRIDGE_SIGNING_KEY, CENTRAL_PORTAL_TOKEN_USER,
+# CENTRAL_PORTAL_TOKEN_PASSWORD); those names do not change.
 
 on:
   push:
@@ -69,21 +71,22 @@ jobs:
 
       # Fail here with a clear message, rather than letting Gradle publish
       # unsigned artifacts or fail on an empty key.
-      - name: Check the signing secrets
+      - name: Check the signing secret
         env:
-          SIGNING_KEY: ${{ secrets.SLIMBRIDGE_SIGNING_KEY }}
+          SIGNING_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
         run: |
           if [ -z "$SIGNING_KEY" ]; then
-            echo "::error::The SLIMBRIDGE_SIGNING_KEY secret is not set (android/README.md#publishing)" >&2
+            echo "::error::The GPG_PRIVATE_KEY secret is not set (android/README.md#publishing)" >&2
             exit 1
           fi
 
       - name: Build, test, and stage the signed artifacts
         working-directory: android
         env:
-          SLIMBRIDGE_SIGNING_KEY: ${{ secrets.SLIMBRIDGE_SIGNING_KEY }}
-          SLIMBRIDGE_SIGNING_KEY_ID: ${{ secrets.SLIMBRIDGE_SIGNING_KEY_ID }}
-          SLIMBRIDGE_SIGNING_PASSWORD: ${{ secrets.SLIMBRIDGE_SIGNING_PASSWORD }}
+          # The build reads SLIMBRIDGE_SIGNING_KEY and, when set,
+          # SLIMBRIDGE_SIGNING_KEY_ID / SLIMBRIDGE_SIGNING_PASSWORD; the key
+          # has no passphrase and one signing key, so only the key is passed.
+          SLIMBRIDGE_SIGNING_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
         run: ./gradlew build :slimbridge:publishAllPublicationsToStagingRepository
 
       - name: Upload the staged artifacts
@@ -102,11 +105,11 @@ jobs:
     steps:
       - name: Check the Central Portal secrets
         env:
-          TOKEN_USER: ${{ secrets.CENTRAL_PORTAL_TOKEN_USER }}
-          TOKEN_PASSWORD: ${{ secrets.CENTRAL_PORTAL_TOKEN_PASSWORD }}
+          TOKEN_USER: ${{ secrets.MAVEN_USER }}
+          TOKEN_PASSWORD: ${{ secrets.MAVEN_PASSWORD }}
         run: |
           if [ -z "$TOKEN_USER" ] || [ -z "$TOKEN_PASSWORD" ]; then
-            echo "::error::The CENTRAL_PORTAL_TOKEN_USER and CENTRAL_PORTAL_TOKEN_PASSWORD secrets are not set (android/README.md#publishing)" >&2
+            echo "::error::The MAVEN_USER and MAVEN_PASSWORD secrets are not set (android/README.md#publishing)" >&2
             exit 1
           fi
 
@@ -136,8 +139,11 @@ jobs:
       # local stub on every change.
       - name: Upload the deployment and wait for it
         env:
-          CENTRAL_PORTAL_TOKEN_USER: ${{ secrets.CENTRAL_PORTAL_TOKEN_USER }}
-          CENTRAL_PORTAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_PORTAL_TOKEN_PASSWORD }}
+          # The upload script reads the Central Portal credentials under
+          # these environment variable names; the secrets carry the
+          # organization's names.
+          CENTRAL_PORTAL_TOKEN_USER: ${{ secrets.MAVEN_USER }}
+          CENTRAL_PORTAL_TOKEN_PASSWORD: ${{ secrets.MAVEN_PASSWORD }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
