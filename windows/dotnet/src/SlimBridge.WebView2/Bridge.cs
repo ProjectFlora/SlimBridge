@@ -146,7 +146,14 @@ public sealed class Bridge : IDisposable
         try
         {
             if (_injectsShim)
-                _shimScriptId = await webView.AddScriptToExecuteOnDocumentCreatedAsync(Shim.Load()).ConfigureAwait(false);
+            {
+                // No ConfigureAwait(false): WebView2 completes its async calls
+                // on a pool thread, and its members may only be touched on the
+                // UI thread, so the continuation after this await must go back
+                // through the synchronization context, like the WPF and
+                // WinForms samples await it.
+                _shimScriptId = await webView.AddScriptToExecuteOnDocumentCreatedAsync(Shim.Load());
+            }
             webView.WebMessageReceived += OnWebMessageReceived;
             webView.NavigationCompleted += OnNavigationCompleted;
         }
