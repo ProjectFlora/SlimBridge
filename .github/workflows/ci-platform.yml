@@ -35,7 +35,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Placeholder for ${{ inputs.platform }}
-        if: inputs.platform != 'js' && inputs.platform != 'apple' && inputs.platform != 'android' && inputs.platform != 'spec' && inputs.platform != 'conformance'
+        if: inputs.platform != 'js' && inputs.platform != 'apple' && inputs.platform != 'android' && inputs.platform != 'spec' && inputs.platform != 'conformance' && inputs.platform != 'windows'
         run: echo "No build or test commands for ${{ inputs.platform }} yet; see the platform README."
 
       # The spec area has no build, but its schemas and examples must stay in
@@ -122,6 +122,24 @@ jobs:
       - name: Build the example app for the iOS Simulator
         if: inputs.platform == 'apple'
         run: xcodebuild build -project examples/apple/ExampleApp.xcodeproj -scheme ExampleApp-iOS -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
+
+      # The .NET solution under windows/dotnet/ (windows/README.md, "Project
+      # layout"): SlimBridge.Core and SlimBridge.WebView2, their unit tests,
+      # and the WebView2-backed integration tests. The integration tests need
+      # the WebView2 Runtime, which the windows-latest runner has.
+      - name: Set up .NET SDK
+        if: inputs.platform == 'windows'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build and test the .NET projects
+        if: inputs.platform == 'windows'
+        working-directory: windows/dotnet
+        run: |
+          dotnet build SlimBridge.slnx --configuration Release
+          dotnet test tests/SlimBridge.Core.Tests --configuration Release --no-build
+          dotnet test tests/SlimBridge.WebView2.Tests --configuration Release --no-build
 
       # The Gradle build under android/ (android/README.md, "Project layout"):
       # `./gradlew build` compiles the library, runs lint and the JVM unit

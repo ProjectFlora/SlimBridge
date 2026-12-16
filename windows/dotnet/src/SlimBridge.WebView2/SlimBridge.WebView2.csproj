@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The WebView2 transport of the Windows adapter (windows/README.md, "Hosts"):
+    the protocol handling on the Microsoft.Web.WebView2 CoreWebView2, for WPF
+    and WinForms. The WinUI 3 adapter (#182) is a third project on the same
+    core. The NuGet package ID is decided in #46.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>ProjectFlora.SlimBridge.WebView2</RootNamespace>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Lets the project build on non-Windows machines (CI checkouts, code review); the tests need Windows. -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The minimum decided in #41 (windows/README.md, "Minimums"); an app may use a newer one. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <ProjectReference Include="../SlimBridge.Core/SlimBridge.Core.csproj" />
+    <!-- The adapter's test seam (RegisterShimForTests) is internal, like the core's. -->
+    <InternalsVisibleTo Include="SlimBridge.WebView2.Tests" />
+  </ItemGroup>
+
+</Project>
