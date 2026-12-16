@@ -21,7 +21,7 @@ namespace ProjectFlora.SlimBridge;
 /// order of the message, for a parsed object).</item>
 /// </list>
 /// </summary>
-internal abstract class JsonValue
+public abstract class JsonValue
 {
     /// <summary>
     /// The JSON text of this value, without insignificant whitespace.
@@ -37,6 +37,7 @@ internal abstract class JsonValue
         return output.ToString();
     }
 
+    /// <summary>The JSON text of this value.</summary>
     public override string ToString() => ToJsonText();
 
     /// <summary>
@@ -49,31 +50,47 @@ internal abstract class JsonValue
 }
 
 /// <summary>The JSON <c>null</c>.</summary>
-internal sealed class JsonNull : JsonValue
+public sealed class JsonNull : JsonValue
 {
+    /// <summary>The one instance: <c>null</c> carries no state.</summary>
     public static readonly JsonNull Instance = new();
 
     private JsonNull() { }
 
+    /// <summary>The text <c>null</c>.</summary>
     public override string ToJsonText() => "null";
+
+    /// <summary>Every <see cref="JsonNull"/> is equal.</summary>
     public override bool Equals(object? obj) => obj is JsonNull;
+
+    /// <summary>The hash code of every <see cref="JsonNull"/>.</summary>
     public override int GetHashCode() => 0;
 }
 
 /// <summary><c>true</c> or <c>false</c>.</summary>
-internal sealed class JsonBool : JsonValue
+public sealed class JsonBool : JsonValue
 {
+    /// <summary>The JSON <c>true</c>.</summary>
     public static readonly JsonBool True = new(true);
+
+    /// <summary>The JSON <c>false</c>.</summary>
     public static readonly JsonBool False = new(false);
 
+    /// <summary>The value.</summary>
     public bool Value { get; }
 
     private JsonBool(bool value) => Value = value;
 
+    /// <summary><see cref="True"/> or <see cref="False"/>.</summary>
     public static JsonBool Of(bool value) => value ? True : False;
 
+    /// <summary>The text <c>true</c> or <c>false</c>.</summary>
     public override string ToJsonText() => Value ? "true" : "false";
+
+    /// <summary>Two booleans are equal when their values are.</summary>
     public override bool Equals(object? obj) => obj is JsonBool other && other.Value == Value;
+
+    /// <summary>The hash code of the value.</summary>
     public override int GetHashCode() => Value.GetHashCode();
 }
 
@@ -82,11 +99,13 @@ internal sealed class JsonBool : JsonValue
 /// <c>"1e3"</c>). Two numbers are equal when their texts are equal: <c>1</c>
 /// and <c>1.0</c> are different values here, though they are the same number.
 /// </summary>
-internal sealed class JsonNumber : JsonValue
+public sealed class JsonNumber : JsonValue
 {
     /// <summary>The number's JSON text.</summary>
     public string Text { get; }
 
+    /// <summary>A number with <paramref name="text"/> as its JSON text.</summary>
+    /// <exception cref="ArgumentException">When <paramref name="text"/> is not a JSON number.</exception>
     public JsonNumber(string text)
     {
         if (!IsValidNumberText(text)) throw new ArgumentException($"Not a JSON number: {text}", nameof(text));
@@ -190,8 +209,13 @@ internal sealed class JsonNumber : JsonValue
             : (negative && value == long.MinValue ? long.MinValue : (long?)null);
     }
 
+    /// <summary>The number's JSON text.</summary>
     public override string ToJsonText() => Text;
+
+    /// <summary>Two numbers are equal when their texts are equal.</summary>
     public override bool Equals(object? obj) => obj is JsonNumber other && other.Text == Text;
+
+    /// <summary>The hash code of the text.</summary>
     public override int GetHashCode() => Text.GetHashCode();
 
     /// <summary>The number <paramref name="value"/>.</summary>
@@ -259,35 +283,52 @@ internal sealed class JsonNumber : JsonValue
     }
 }
 
-/// <summary>A string.</summary>
-internal sealed class JsonString : JsonValue
+/// <summary>
+/// A string. It is compared by its UTF-16 code units, lone surrogates
+/// included, as JSON text and JavaScript compare them.
+/// </summary>
+public sealed class JsonString : JsonValue
 {
+    /// <summary>The string's characters.</summary>
     public string Value { get; }
 
+    /// <summary>A string with <paramref name="value"/>.</summary>
     public JsonString(string value) => Value = value;
 
+    /// <summary>The quoted JSON text, escaped as <c>JSON.stringify</c> writes it.</summary>
     public override string ToJsonText() => JsonWriter.Quoted(Value);
+
+    /// <summary>Two strings are equal when their characters are.</summary>
     public override bool Equals(object? obj) => obj is JsonString other && other.Value == Value;
+
+    /// <summary>The hash code of the characters.</summary>
     public override int GetHashCode() => Value.GetHashCode();
 }
 
 /// <summary>An array: a read-only list of its elements.</summary>
-internal sealed class JsonArray : JsonValue, IReadOnlyList<JsonValue>
+public sealed class JsonArray : JsonValue, IReadOnlyList<JsonValue>
 {
     private readonly List<JsonValue> _elements;
 
+    /// <summary>An array with <paramref name="elements"/>.</summary>
     public JsonArray(IEnumerable<JsonValue> elements) => _elements = new List<JsonValue>(elements);
 
+    /// <summary>An array with <paramref name="elements"/>.</summary>
     public JsonArray(params JsonValue[] elements) => _elements = new List<JsonValue>(elements);
 
+    /// <summary>The element at <paramref name="index"/>.</summary>
     public JsonValue this[int index] => _elements[index];
 
+    /// <summary>The number of elements.</summary>
     public int Count => _elements.Count;
 
+    /// <summary>Iterates the elements, in order.</summary>
     public IEnumerator<JsonValue> GetEnumerator() => _elements.GetEnumerator();
 
+    /// <summary>Iterates the elements, in order.</summary>
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => _elements.GetEnumerator();
 
+    /// <summary>Two arrays are equal when they have the same elements, in the same order.</summary>
     public override bool Equals(object? obj)
     {
         if (obj is not JsonArray other || other.Count != Count) return false;
@@ -296,6 +337,7 @@ internal sealed class JsonArray : JsonValue, IReadOnlyList<JsonValue>
         return true;
     }
 
+    /// <summary>The hash code of the elements, in order.</summary>
     public override int GetHashCode()
     {
         int hash = 1;
@@ -308,13 +350,15 @@ internal sealed class JsonArray : JsonValue, IReadOnlyList<JsonValue>
 /// An object: a read-only map of its members, in insertion order. Two objects
 /// are equal when they have the same members, in any order.
 /// </summary>
-internal sealed class JsonObject : JsonValue, IReadOnlyDictionary<string, JsonValue>
+public sealed class JsonObject : JsonValue, IReadOnlyDictionary<string, JsonValue>
 {
     private readonly List<string> _order = new();
     private readonly Dictionary<string, JsonValue> _members = new(StringComparer.Ordinal);
 
+    /// <summary>An empty object.</summary>
     public JsonObject() { }
 
+    /// <summary>An object with <paramref name="members"/>.</summary>
     public JsonObject(IEnumerable<KeyValuePair<string, JsonValue>> members)
     {
         foreach (KeyValuePair<string, JsonValue> member in members) Set(member.Key, member.Value);
@@ -334,17 +378,25 @@ internal sealed class JsonObject : JsonValue, IReadOnlyDictionary<string, JsonVa
     /// <summary>Whether the object has a member with this name.</summary>
     public bool Contains(string name) => _members.ContainsKey(name);
 
+    /// <summary>The value of the member with this name; it throws when the object has none.</summary>
     public JsonValue this[string name] => _members[name];
 
+    /// <summary>The value of the member with this name, or <c>null</c> when the object has none.</summary>
     public JsonValue? Get(string name) => _members.GetValueOrDefault(name);
 
+    /// <summary>The number of members.</summary>
     public int Count => _members.Count;
 
+    /// <summary>The member names, in insertion order.</summary>
     public IEnumerable<string> Keys => _order;
+
+    /// <summary>The member values, in insertion order.</summary>
     public IEnumerable<JsonValue> Values => _order.Select(name => _members[name]);
 
+    /// <summary>Whether the object has a member with this key.</summary>
     public bool ContainsKey(string key) => _members.ContainsKey(key);
 
+    /// <summary>Gets the member with this key, when the object has one.</summary>
     public bool TryGetValue(string key, out JsonValue value)
     {
         if (_members.TryGetValue(key, out JsonValue? found))
@@ -362,13 +414,16 @@ internal sealed class JsonObject : JsonValue, IReadOnlyDictionary<string, JsonVa
     /// <summary>The value of the member at <paramref name="index"/>, in insertion order.</summary>
     public JsonValue ValueAt(int index) => _members[_order[index]];
 
+    /// <summary>Iterates the members, in insertion order.</summary>
     public IEnumerator<KeyValuePair<string, JsonValue>> GetEnumerator()
     {
         foreach (string name in _order) yield return new KeyValuePair<string, JsonValue>(name, _members[name]);
     }
 
+    /// <summary>Iterates the members, in insertion order.</summary>
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
+    /// <summary>Two objects are equal when they have the same members, in any order.</summary>
     public override bool Equals(object? obj)
     {
         if (obj is not JsonObject other || other.Count != Count) return false;
@@ -378,6 +433,7 @@ internal sealed class JsonObject : JsonValue, IReadOnlyDictionary<string, JsonVa
         return true;
     }
 
+    /// <summary>The hash code of the members, in any order.</summary>
     public override int GetHashCode()
     {
         int hash = 0;

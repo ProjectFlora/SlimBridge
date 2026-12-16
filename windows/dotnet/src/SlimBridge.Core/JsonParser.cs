@@ -7,7 +7,7 @@ using System.Text;
 namespace ProjectFlora.SlimBridge;
 
 /// <summary>Why <see cref="JsonValue.Parse"/> did not accept a text.</summary>
-internal sealed class JsonParseException : Exception
+public sealed class JsonParseException : Exception
 {
     /// <summary>The kinds of problems.</summary>
     public enum Reason
@@ -31,6 +31,7 @@ internal sealed class JsonParseException : Exception
     /// <summary>What kind of problem it is.</summary>
     public Reason Kind { get; }
 
+    /// <summary>An exception with <paramref name="kind"/> and <paramref name="message"/>.</summary>
     public JsonParseException(Reason kind, string message) : base(message) => Kind = kind;
 }
 
