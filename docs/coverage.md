@@ -104,7 +104,7 @@ The apple lane (#187): the `apple` job (xcode-27 lane) of `CI - apple`, measured
 | What | Time |
 | --- | --- |
 | Before coverage | 207–336 s over the 10 latest successful runs, median 244 s (e.g. [run 49852730693](https://github.com/ProjectFlora/SlimBridge/actions/runs/49852730693): 232 s) |
-| With coverage | measured from the first CI run that carries the change; recorded in the PR that carries it |
+| With coverage | 279 s in [run 49860128958](https://github.com/ProjectFlora/SlimBridge/actions/runs/49860128958/job/153642376949) (35 s above the baseline median, within the observed baseline range) |
 
 ## After merging #186: baseline and patch-coverage check
 
