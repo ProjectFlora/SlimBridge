@@ -162,7 +162,8 @@ internal sealed record WebOrigin(string Scheme, string Host, int? Port)
     /// The origin is the URL's scheme and authority, without its user info,
     /// normalized by the same rules as an allowlist entry, so the two compare
     /// exactly. A URL without an authority (<c>about:blank</c>, <c>data:</c>),
-    /// with an empty host (<c>file:///</c>), or that the entry rules reject in
+    /// a <c>file:</c> URL with or without a host (<c>file:///C:/app/</c>,
+    /// <c>file://server/share/</c>), or a URL that the entry rules reject in
     /// any other way (<c>blob:</c> URLs among them) has no tuple origin here:
     /// it fails closed, and only <see cref="AllowedOrigins.Any"/> allows it.
     /// </summary>
@@ -171,6 +172,9 @@ internal sealed record WebOrigin(string Scheme, string Host, int? Port)
         if (string.IsNullOrEmpty(url)) return null;
         int separator = url.IndexOf("://", StringComparison.Ordinal);
         if (separator < 0) return null;
+        // Chromium gives every `file:` document an opaque origin, a UNC host
+        // (`file://server/share/`) included, so an exact entry never matches it.
+        if (string.Equals(url.Substring(0, separator), "file", StringComparison.OrdinalIgnoreCase)) return null;
         int start = separator + 3;
         int end = url.IndexOfAny(new[] { '/', '?', '#', '\\' }, start);
         string authority = end < 0 ? url.Substring(start) : url.Substring(start, end - start);

@@ -206,6 +206,10 @@ public class OriginTests
     [InlineData("about:blank")]
     [InlineData("data:text/html,<p>hi</p>")]
     [InlineData("file:///C:/app/index.html")]
+    // A file URL is opaque with a (UNC) host too, so an exact entry never matches it.
+    [InlineData("file://server/share/index.html")]
+    [InlineData("FILE://server/share/index.html")]
+    [InlineData("file://localhost/C:/app/index.html")]
     [InlineData("blob:https://app.example/0b4c6ef0-0000-4000-8000-000000000000")]
     [InlineData("https:///path")]
     [InlineData("https://app.example:0/")]
@@ -241,6 +245,16 @@ public class OriginTests
         var any = OriginRule.Parse(AllowedOrigins.Any);
         Assert.True(any.Allows(Origin("https", "evil.example")));
         Assert.True(any.Allows(null));
+    }
+
+    [Fact]
+    public void ExactFileEntriesNeverMatchFileDocuments()
+    {
+        // `file://server` parses as an entry (as on Android and Apple), but a
+        // file document has an opaque origin, so only AllowedOrigins.Any allows it.
+        var rule = OriginRule.Parse(AllowedOrigins.Origins("file://server"));
+        Assert.False(rule.Allows(WebOrigin.FromDocumentUrl("file://server/share/index.html")));
+        Assert.True(OriginRule.Parse(AllowedOrigins.Any).Allows(WebOrigin.FromDocumentUrl("file://server/share/index.html")));
     }
 
     [Fact]

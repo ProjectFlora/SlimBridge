@@ -542,6 +542,7 @@ public class BridgeCoreTests
     [InlineData("about:blank", "null")]
     [InlineData("data:text/html,hi", "null")]
     [InlineData("file:///C:/app/index.html", "null")]
+    [InlineData("file://server/share/index.html", "null")]
     [InlineData(null, "null")]
     public void RefusesAnOriginTheModuleDoesNotAllow(string? sourceUrl, string originText)
     {

@@ -52,8 +52,9 @@ of the following hold:
     internationalized host names in their ASCII (`xn--`) form. A page served
     with `SetVirtualHostNameToFolderMapping("app.example", ...)` has the
     origin `https://app.example`.
-  - Opaque origins (`about:blank`, `data:`, `file:`, a page loaded with
-    `NavigateToString`) match no entry. They are reported as `null`.
+  - Opaque origins (`about:blank`, `data:`, `file:` with or without a host, a
+    page loaded with `NavigateToString`) match no entry. They are reported as
+    `null`.
   - `AllowedOrigins.Any` opts a module out of the check: any origin, opaque
     ones included, may call it. Use it only for modules that are safe to
     expose to any web content, never for modules that handle credentials or
