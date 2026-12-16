@@ -49,7 +49,7 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
             Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
 
             await CallAsync(webView, "math.add", "{ a: 1, b: 2 }");
-            Assert.Equal("\"{\\\"sum\\\":3}\"", await _fixture.PollAsync(webView, "window.__result"));
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
         });
     }
 
@@ -63,7 +63,7 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
             Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
 
             await CallAsync(webView, "device.ping");
-            Assert.Equal("\"{\\\"pong\\\":true}\"", await _fixture.PollAsync(webView, "window.__result"));
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"pong\\\":true}}\"", await _fixture.PollAsync(webView, "window.__result"));
         });
     }
 
@@ -98,7 +98,7 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
             Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
 
             await CallAsync(webView, "device.nothing");
-            Assert.Equal("\"-32601\"", await _fixture.PollAsync(webView, "window.__result"));
+            Assert.Equal("\"ERR -32601\"", await _fixture.PollAsync(webView, "window.__result"));
         });
     }
 
@@ -113,7 +113,7 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
             Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
 
             await CallAsync(webView, "device.getInfo");
-            Assert.Equal("\"-32601\"", await _fixture.PollAsync(webView, "window.__result"));
+            Assert.Equal("\"ERR -32601\"", await _fixture.PollAsync(webView, "window.__result"));
         });
     }
 
@@ -132,7 +132,7 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
 
             // The receiver keeps processing later messages (spec section 11).
             await CallAsync(webView, "device.ping");
-            Assert.Equal("\"RESULT\"", await _fixture.PollAsync(webView, "window.__result"));
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":null}\"", await _fixture.PollAsync(webView, "window.__result"));
         });
     }
 
@@ -153,7 +153,7 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
             Assert.True(await WaitForDiagnosticAsync(test, DiagnosticKind.MessageTooLarge));
 
             await CallAsync(webView, "device.ping");
-            Assert.Equal("\"RESULT\"", await _fixture.PollAsync(webView, "window.__result"));
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":null}\"", await _fixture.PollAsync(webView, "window.__result"));
         });
     }
 
@@ -186,15 +186,17 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
 
     /// <summary>
     /// Calls <paramref name="method"/> from the page with the shim's bridge and
-    /// records the outcome in <c>window.__result</c>: the JSON of the result,
-    /// or <c>ERR {code}</c> for an error, or what <paramref name="errorScript"/>
+    /// records the outcome in <c>window.__result</c>: the JSON of
+    /// <c>{ ok: true, result }</c> for a result (wrapped, so that a <c>null</c>
+    /// result is not the string <c>"null"</c> the polling waits past),
+    /// <c>ERR {code}</c> for an error, or what <paramref name="errorScript"/>
     /// writes.
     /// </summary>
     private Task CallAsync(CoreWebView2 webView, string method, string? parameters = null, string? errorScript = null) =>
         // The call runs in the page; the script returns at once.
         _fixture.EvaluateAsync(webView,
             $"window.__result = null; SlimBridge.bridge.call('{method}'{(parameters is null ? "" : ", " + parameters)})" +
-            ".then(result => { window.__result = JSON.stringify(result); }," +
+            ".then(result => { window.__result = JSON.stringify({ ok: true, result: result ?? null }); }," +
             (errorScript ?? " error => { window.__result = 'ERR ' + error.code; });"));
 
     private static async Task<bool> WaitForDiagnosticAsync(TestBridge test, DiagnosticKind kind, int timeoutMs = 5_000)
