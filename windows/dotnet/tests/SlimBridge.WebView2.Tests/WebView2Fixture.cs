@@ -17,6 +17,9 @@ public sealed class WebView2Fixture : IAsyncLifetime
 {
     private const string Page = "<!doctype html><html><head><title>SlimBridge test</title></head><body><h1>SlimBridge</h1></body></html>";
 
+    /// <summary>A second, distinct document: navigating to it starts a new page.</summary>
+    internal const string SecondPage = "<!doctype html><html><head><title>SlimBridge test 2</title></head><body><h1>SlimBridge 2</h1></body></html>";
+
     private Thread _uiThread = null!;
     private Form _form = null!;
     private readonly TaskCompletionSource<bool> _loopRunning = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -60,21 +63,19 @@ public sealed class WebView2Fixture : IAsyncLifetime
 
     /// <summary>
     /// Runs one test against a fresh web view: creates it in the hidden window,
-    /// attaches <paramref name="bridge"/>, loads the test page, runs
-    /// <paramref name="body"/>, and detaches and closes the web view afterwards.
-    /// The whole run happens on the UI thread.
+    /// attaches <paramref name="bridge"/> (unless <paramref name="attach"/> is
+    /// <c>false</c>), loads the test page, runs <paramref name="body"/>, and
+    /// detaches and closes the web view afterwards. The whole run happens on
+    /// the UI thread.
     /// </summary>
-    public Task RunAsync(Bridge bridge, Func<CoreWebView2, Task> body) => RunOnUiAsync(async () =>
+    public Task RunAsync(Bridge bridge, Func<CoreWebView2, Task> body, bool attach = true) => RunOnUiAsync(async () =>
     {
         CoreWebView2Controller controller = await Environment.CreateCoreWebView2ControllerAsync(_form.Handle);
         CoreWebView2 webView = controller.CoreWebView2;
         try
         {
-            await bridge.AttachAsync(webView);
-            Task<bool> loaded = WaitForLoadAsync(webView);
-            webView.NavigateToString(Page);
-            if (!await loaded.WaitAsync(TimeSpan.FromSeconds(60)))
-                throw new TimeoutException("The test page did not load in time");
+            if (attach) await bridge.AttachAsync(webView);
+            await NavigateAsync(webView, Page);
             await body(webView);
         }
         finally
@@ -91,6 +92,19 @@ public sealed class WebView2Fixture : IAsyncLifetime
         }
         return true;
     });
+
+    /// <summary>Navigates the web view to <paramref name="html"/> and waits for it to load.</summary>
+    public async Task NavigateAsync(CoreWebView2 webView, string html)
+    {
+        Task<bool> loaded = WaitForLoadAsync(webView);
+        await RunOnUiAsync(() =>
+        {
+            webView.NavigateToString(html);
+            return Task.FromResult(true);
+        });
+        if (!await loaded.WaitAsync(TimeSpan.FromSeconds(60)))
+            throw new TimeoutException("The page did not load in time");
+    }
 
     private static Task<bool> WaitForLoadAsync(CoreWebView2 webView)
     {

@@ -145,6 +145,12 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         {
             Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
 
+            // Record every message the native side sends, to watch for an
+            // answer to the oversized request.
+            await _fixture.EvaluateAsync(webView,
+                "window.__raw = []; window.chrome.webview.addEventListener('message', e => {" +
+                " if (typeof e.data === 'string') window.__raw.push(e.data); }); 'ok';");
+
             // Over the 1 MiB limit: dropped before parsing, with no answer
             // (spec section 10.2), reported to the diagnostics hook.
             await _fixture.EvaluateAsync(webView,
@@ -152,9 +158,92 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
                 new string('x', Bridge.DefaultMaxMessageSize) + "\"}');");
             Assert.True(await WaitForDiagnosticAsync(test, DiagnosticKind.MessageTooLarge));
 
+            // No answer to it arrives, whatever its id.
+            await Task.Delay(500);
+            string? raw = await _fixture.EvaluateAsync(webView, "JSON.stringify(window.__raw)");
+            Assert.DoesNotContain("js-big", raw ?? string.Empty);
+
             await CallAsync(webView, "device.ping");
             Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":null}\"", await _fixture.PollAsync(webView, "window.__result"));
         });
+    }
+
+    [Fact]
+    public async Task ASecondDocumentRunsItsOwnHandshakeAndKeepsWorking()
+    {
+        using var test = new TestBridge();
+        test.Bridge.Register("device.ping", _ => Task.FromResult<object?>(new { pong = true }));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            await CallAsync(webView, "device.ping");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"pong\\\":true}}\"", await _fixture.PollAsync(webView, "window.__result"));
+
+            // A new document: a new page, and a new handshake (spec section
+            // 13.4). Its hello is answered, and its calls work.
+            await _fixture.NavigateAsync(webView, WebView2Fixture.SecondPage);
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            await CallAsync(webView, "device.ping");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"pong\\\":true}}\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
+    [Fact]
+    public async Task AHandlerThatCompletesAfterNavigationDoesNotDisturbTheNewDocument()
+    {
+        using var test = new TestBridge();
+        var gate = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        test.Bridge.Register("device.slow", _ => gate.Task);
+        test.Bridge.Register("device.ping", _ => Task.FromResult<object?>(new { pong = true }));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+
+            // A call whose handler does not finish yet.
+            await _fixture.EvaluateAsync(webView,
+                "SlimBridge.bridge.call('device.slow', undefined, { timeout: 30000 }); 'started';");
+            await Task.Delay(300); // let the request reach the handler
+
+            // Navigate while it is pending: the late answer then goes to the
+            // new document, which matches it to no outstanding request and
+            // drops it (spec section 11).
+            await _fixture.NavigateAsync(webView, WebView2Fixture.SecondPage);
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            gate.SetResult(new { late = true });
+            await Task.Delay(300);
+
+            // The new document keeps working.
+            await CallAsync(webView, "device.ping");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"pong\\\":true}}\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
+    [Fact]
+    public async Task ADetachWhileAttachingLeavesTheBridgeDetached()
+    {
+        using var test = new TestBridge();
+        test.Bridge.Register("device.ping", _ => Task.FromResult<object?>(null));
+        // attach: false: the test attaches and detaches itself, while the
+        // page has already loaded and the shim is not in it.
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.EvaluateAsync(webView,
+                "window.__raw = []; window.chrome.webview.addEventListener('message', e => {" +
+                " if (typeof e.data === 'string') window.__raw.push(e.data); }); 'ok';");
+
+            // Detach while the shim registration is still pending: the
+            // attachment unwinds itself when it resumes.
+            Task attaching = test.Bridge.AttachAsync(webView);
+            test.Bridge.Detach();
+            await attaching;
+
+            // The bridge is detached: a request gets no answer.
+            await _fixture.EvaluateAsync(webView,
+                "window.chrome.webview.postMessage('{\"id\":\"js-1\",\"method\":\"device.ping\"}'); 'posted';");
+            await Task.Delay(500);
+            string? raw = await _fixture.EvaluateAsync(webView, "JSON.stringify(window.__raw)");
+            Assert.DoesNotContain("js-1", raw ?? string.Empty);
+        }, attach: false);
     }
 
     [Fact]

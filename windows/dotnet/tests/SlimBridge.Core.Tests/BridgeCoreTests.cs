@@ -399,6 +399,34 @@ public class BridgeCoreTests
         Assert.StartsWith("{\"id\":\"js-1\",\"error\":{\"code\":-32003", harness.Sent[1]);
     }
 
+    [Fact]
+    public void AnswersMinus32003ForAResultDeeperThanTheSerializerLimit()
+    {
+        var harness = new Harness();
+        // Deeper than the serializer's limit (the protocol's depth limit):
+        // still -32003 (spec section 10.1), not a serialization failure.
+        object? deep = 1;
+        for (int i = 0; i < 2000; i++) deep = new[] { deep };
+        harness.Core.Register("device.deep", _ => Task.FromResult<object?>(deep));
+        harness.Connect();
+        harness.Receive("{\"id\":\"js-1\",\"method\":\"device.deep\"}");
+        Assert.StartsWith("{\"id\":\"js-1\",\"error\":{\"code\":-32003", harness.Sent[1]);
+    }
+
+    [Fact]
+    public void ReplacesAnErrorWhoseDataNestsTooDeepWithMinus32003AndNoData()
+    {
+        var harness = new Harness();
+        object? deep = 1;
+        for (int i = 0; i < 600; i++) deep = new[] { deep };
+        harness.Core.Register("device.getInfo", _ => throw new BridgeException(1001, "Camera permission denied", deep));
+        harness.Connect();
+        harness.Receive("{\"id\":\"js-1\",\"method\":\"device.getInfo\"}");
+        Assert.Equal(
+            "{\"id\":\"js-1\",\"error\":{\"code\":-32003,\"message\":\"Message too large: the error nests deeper than 512 levels\"}}",
+            harness.Sent[1]);
+    }
+
     // Handler errors
 
     [Fact]
