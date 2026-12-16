@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using ProjectFlora.SlimBridge;
@@ -304,6 +305,27 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
                 ".then(result => { window.__result = 'RESULT'; }, error => { window.__result = String(error.code); });");
             Assert.Equal("\"-32001\"", await _fixture.PollAsync(webView, "window.__result"));
         });
+    }
+
+    [Fact]
+    public async Task ADetachDuringAFailingRegistrationKeepsTheBridgeDetached()
+    {
+        using var test = new TestBridge();
+        var registration = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // The pending registration fails only when the test says so, after
+        // the detach: the seam stands in for AddScriptToExecuteOnDocumentCreated.
+        test.Bridge.RegisterShimForTests = (_, _) => registration.Task;
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Task attaching = test.Bridge.AttachAsync(webView);
+            test.Bridge.Detach();
+            registration.SetException(new COMException("The registration failed"));
+            await Assert.ThrowsAsync<WebView2NotSupportedException>(() => attaching);
+
+            // The detach already detached the core for good: attaching again
+            // must not report success while every message would be dropped.
+            await Assert.ThrowsAsync<InvalidOperationException>(() => test.Bridge.AttachAsync(webView));
+        }, attach: false);
     }
 
     [Fact]

@@ -158,7 +158,7 @@ public sealed class Bridge : IDisposable
                 // UI thread, so the continuation after this await must go back
                 // through the synchronization context, like the WPF and
                 // WinForms samples await it.
-                _shimScriptId = await webView.AddScriptToExecuteOnDocumentCreatedAsync(Shim.Load());
+                _shimScriptId = await RegisterShim(webView, Shim.Load());
             }
             if (_state != State.Attached)
             {
@@ -174,12 +174,15 @@ public sealed class Bridge : IDisposable
         catch (COMException error)
         {
             // Never half attached: unwind, and leave the bridge attachable
-            // again, like a failed Android attach leaves it.
+            // again, like a failed Android attach leaves it — unless a Detach
+            // ran while the registration was pending: it already detached the
+            // core for good, so the bridge stays detached, and a later attach
+            // cannot report success while every message is dropped.
             RemoveShimScript(webView);
             RemoveWebHandlers(webView);
             _shimScriptId = null;
             _webView = null;
-            _state = State.New;
+            if (_state != State.Detached) _state = State.New;
             throw new WebView2NotSupportedException(error);
         }
         if (pageLoaded && _state == State.Attached) _core.SendReady(Send);
@@ -218,6 +221,17 @@ public sealed class Bridge : IDisposable
         webView.ContentLoading -= OnContentLoading;
         webView.NavigationCompleted -= OnNavigationCompleted;
     }
+
+    /// <summary>
+    /// Test seam: the shim registration the attach performs, replaced by a
+    /// test to make the pending registration fail. Null in normal use, which
+    /// is the real <c>AddScriptToExecuteOnDocumentCreatedAsync</c>. Not part
+    /// of the public API.
+    /// </summary>
+    internal Func<CoreWebView2, string, Task<string>>? RegisterShimForTests { get; set; }
+
+    private Task<string> RegisterShim(CoreWebView2 webView, string shim) =>
+        RegisterShimForTests?.Invoke(webView, shim) ?? webView.AddScriptToExecuteOnDocumentCreatedAsync(shim);
 
     /// <summary>Removes the shim script this bridge added, if it has one.</summary>
     private void RemoveShimScript(CoreWebView2 webView)

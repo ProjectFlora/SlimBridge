@@ -18,6 +18,8 @@
     <!-- The minimum decided in #41 (windows/README.md, "Minimums"); an app may use a newer one. -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <ProjectReference Include="../SlimBridge.Core/SlimBridge.Core.csproj" />
+    <!-- The adapter's test seam (RegisterShimForTests) is internal, like the core's. -->
+    <InternalsVisibleTo Include="SlimBridge.WebView2.Tests" />
   </ItemGroup>
 
 </Project>
