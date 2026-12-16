@@ -99,8 +99,12 @@ jobs:
           SWIFT_USE_INTEGRATED_DRIVER=NO
           ${{ matrix.variant == 'codeql-arm64' && 'ARCHS=arm64' || '' }}
 
+      # A separate category from codeql.yml's /language:swift: uploading a
+      # SARIF for a commit that already has results replaces the results of
+      # that category, so a harness run against an already-analyzed commit
+      # must not overwrite the production analysis.
       - name: Perform CodeQL Analysis
         if: matrix.variant != 'plain'
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          category: "/language:swift"
+          category: "/language:swift/profile"
