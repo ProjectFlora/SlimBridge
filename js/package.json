@@ -38,13 +38,16 @@
     "prepack": "node scripts/license.ts",
     "typecheck": "tsc --project tsconfig.json",
     "test": "node --test \"test/**/*.test.ts\"",
+    "test:coverage": "c8 --all --src src --reporter=text-summary --reporter=lcov node --test \"test/**/*.test.ts\"",
     "test:conformance": "node --test test/conformance.test.ts",
     "conformance": "node ../conformance/reference/run.ts",
     "build:cases": "node ../conformance/reference/build-cases.ts",
     "check:cases": "node ../conformance/reference/build-cases.ts --check"
   },
   "devDependencies": {
+    "@babel/parser": "8.1.8",
     "@types/node": "26.6.12",
+    "c8": "12.0.0",
     "esbuild": "0.28.2",
     "typescript": "7.0.2"
   }

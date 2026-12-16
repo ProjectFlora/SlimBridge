@@ -24,6 +24,20 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: js/package-lock.json
+
+      - name: Install the js toolchain
+        # The changed-line classifier (scripts/code_lines.mjs) parses with
+        # js/'s @babel/parser devDependency; the classifier tests and the
+        # Python tests that classify lines need it installed.
+        run: npm ci
+        working-directory: js
+
       - name: Syntax-check every script
         run: |
           for script in scripts/*.sh; do
@@ -35,6 +49,9 @@ jobs:
 
       - name: Check that actions are pinned to a commit SHA
         run: ruby scripts/check-action-pinning.rb
+
+      - name: Test the line classifier
+        run: node --test scripts/test_code_lines.mjs
 
       - name: Test the Python scripts
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
