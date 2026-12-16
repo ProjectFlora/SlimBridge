@@ -26,7 +26,7 @@ The runs that need a token are the uploads for commits on the protected `main` b
 ## Finding the results
 
 - **Tests tab**: the repository's Codecov page on codecov.io has a *Tests* tab with per-test durations, failure rates, and commit history. The default branch view shows `main`; other branches are selectable via the branch context.
-- **PR comments**: when Test Analytics receives results for a pull request with a failed test, Codecov comments on the PR listing the failures (and known-flaky tests that failed again).
+- **PR comments**: when Test Analytics receives results for a pull request with a failed test, Codecov comments on the PR listing the failures (and known-flaky tests that failed again). This is the same Codecov comment that coverage uses, so `codecov.yml` must not set `comment: false` ([coverage.md](coverage.md)).
 - **Upload logs**: each run's `CI - android` → placeholder job log shows the upload result ("Test Analytics" upload success, or the reason it was skipped).
 
 Data is kept on Codecov servers for 60 days.

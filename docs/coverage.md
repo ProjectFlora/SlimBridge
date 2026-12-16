@@ -33,7 +33,9 @@ Each CI workflow runs only for its own paths, so a commit uploads only the flags
 
 ## Comments, statuses, and annotations
 
-- **One coverage comment per PR**: `comment: false` turns off Codecov's coverage comment, so the `<!-- slimbridge-diff-coverage -->` table is the only one.
+- **No duplicated per-file detail**: the `<!-- slimbridge-diff-coverage -->` table is the per-file changed-line report. Codecov's comment uses `layout: "condensed_header, condensed_footer"`: only the project and patch totals against the base commit, without Codecov's files table.
+- **Why Codecov's comment is not off**: the same Codecov comment carries the Test Analytics failed-test report ([test-analytics.md](test-analytics.md)). On #191, a temporary failing Android unit test got no Codecov comment with `comment: false`, and got the failed-test comment once `comment: false` was removed and with the condensed layout. Do not set `comment: false` while Test Analytics is in use.
+- **When CI fails**: Codecov holds its coverage statuses and coverage section until CI passes (`require_ci_to_pass`), but it still posts the failed-test report.
 - **Statuses**: `codecov/project` and `codecov/patch` are `informational: true`. They show the numbers but always pass.
 - **Forks and unavailable uploads**: the changed-line table always goes to the job summary. On same-repository PRs it is also the PR comment, whether or not the Codecov upload worked. Fork PRs get a read-only GitHub token, so they rely on the summary (and on Codecov, which accepts their tokenless upload).
 
@@ -67,7 +69,15 @@ Per platform:
 
 ## Measured CI overhead
 
-Measured on the PR that added the upload (#186); see the PR description for the run links.
+Measured on #191, the PR that added the upload:
+
+| What | Time |
+| --- | --- |
+| `Upload the js coverage to Codecov` step | 2 s ([run 49795610117](https://github.com/ProjectFlora/SlimBridge/actions/runs/49795610117)) |
+| `js coverage` job, with the upload | 101–107 s over the 4 successful runs of #191 |
+| `js coverage` job, before #186 | median 103 s (96–108 s) over the 8 latest successful PR runs |
+
+The upload adds about 2 s per run, which is within the job's normal variation. The other new cost is that `js coverage` now also runs on pushes to `main` that match `ci-js.yml`'s paths: about 105 s of runner time per such push, running in parallel with the existing `placeholder / js` job, so the workflow's wall-clock time does not grow.
 
 ## After merging #186: baseline and patch-coverage check
 
@@ -78,5 +88,5 @@ Codecov compares a PR with the coverage of its base commit, so patch coverage ne
    - Expect the same changed files.
    - The counts can differ: `diff_coverage.py` scores only lines that can carry an instruction (`executable_lines`), while Codecov scores every line c8 marks.
    - Record the comparison on #186.
-3. **Comments**: check that the PR has the changed-line comment and no Codecov coverage comment.
+3. **Comments**: check that the PR has the changed-line comment, and that Codecov's comment shows only the condensed header and footer (no files table).
 4. **Missing base**: a `main` commit without a `js` upload (a push outside `ci-js.yml`'s paths) has no report of its own. Check that Codecov uses the nearest ancestor with a report for a PR based on such a commit, and note it on #186 if it does not.
