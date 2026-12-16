@@ -12,14 +12,16 @@ Test results (JUnit XML) go to Codecov Test Analytics, which is a separate integ
 | Flag | Source | Job | Report |
 | --- | --- | --- | --- |
 | `js` | `npm run test:coverage` (c8 over `node --test`) | `CI - js` → `js coverage` (`.github/workflows/ci-js.yml`) | `js/coverage/lcov.info` |
-| `apple` | Not uploaded yet | — | — |
+| `apple` | `swift test --enable-code-coverage` + `xcrun llvm-cov export` (#187) | `CI - apple` → `apple` (`.github/workflows/ci-apple.yml`, shared job in `.github/workflows/ci-platform.yml`, xcode-27 lane) | `apple/coverage/lcov.info` |
 | `android` | Not uploaded yet | — | — |
 | `windows` | Not uploaded yet | — | — |
 | `linux` | Not uploaded yet | — | — |
 
 The `js coverage` job runs on pull requests and on pushes to `main`, for the paths in `ci-js.yml`'s filters. It runs the suite once. The upload and the changed-line table both read that one `lcov.info`, and only pull requests get the PR comment.
 
-c8 runs in `js/` and writes paths relative to it (`SF:src/bridge.ts`). The `fixes` in [`codecov.yml`](../codecov.yml) map `src/` and `scripts/` to `js/src/` and `js/scripts/`, so Codecov shows repository paths. `diff_coverage.py` does the same mapping on its side.
+The apple upload runs inside the `apple` job of `CI - apple` (#187): the same test run the job performs is instrumented with `--enable-code-coverage`, exported to `apple/coverage/lcov.info`, and uploaded with the `apple` flag. A `coverage` input on `ci-platform.yml` gates it; only the xcode-27 lane sets it, so the Xcode matrix does not duplicate the flag and `apple-minimum` stays a plain build-and-test run. Apple gets no changed-line table and no PR comment: the table's line classifier is a TypeScript parser (`scripts/code_lines.mjs`), and extending it to Swift is left open (see "Onboarding an adapter").
+
+c8 runs in `js/` and writes paths relative to it (`SF:src/bridge.ts`). The `fixes` in [`codecov.yml`](../codecov.yml) map `src/` and `scripts/` to `js/src/` and `js/scripts/`, so Codecov shows repository paths. `diff_coverage.py` does the same mapping on its side. The apple report needs no such mapping: llvm-cov writes absolute checkout paths (`SF:/Users/runner/work/SlimBridge/SlimBridge/apple/Sources/...`), which Codecov maps itself, and the `fixes` above only rewrite js's bare prefixes.
 
 ## Flags and path-filtered runs
 
@@ -29,7 +31,20 @@ Each CI workflow runs only for its own paths, so a commit uploads only the flags
 
 - **A flag with no upload on a commit is carried forward**: Codecov reuses that flag's last report from the parent commit. A single-platform PR therefore changes only its own flag. The other platforms keep their earlier numbers and are not shown as uncovered or dropped. Codecov marks carried-forward flags as such in its UI.
 - **A commit with no coverage upload at all** (for example a docs-only PR, or an Android-only PR before Android uploads coverage) gets no Codecov coverage report and no coverage statuses. The changed-line table is also absent, because the `js coverage` job does not run. Nothing is misreported, because nothing is reported.
-- **Only `js` uploads today.** The other flags exist so that each adapter only adds an upload step (see "Onboarding an adapter").
+- **Only `js` and `apple` upload today.** The other flags exist so that each adapter only adds an upload step (see "Onboarding an adapter").
+
+## What the apple measurement covers
+
+The `apple` flag measures the Swift adapter code that the macOS test run exercises: `swift test --enable-code-coverage --skip ConformanceTests` on the xcode-27 lane runs the unit tests and the WKWebView integration test, and the export step turns the profiles into LCOV. The report holds the sources under `apple/Sources/SlimBridge/`; the export step verifies this and fails on an empty report or any record outside that directory (#187).
+
+Outside the measurement:
+
+- **WebKit and the WKWebView process**: the integration test drives a real WKWebView, but WebKit runs out of process and is not this repository's code. Only the Swift side of the bridge is instrumented.
+- **The injected JS shim** (`apple/Sources/SlimBridge/Resources/slimbridge.js`): a generated JavaScript resource; its source coverage belongs to the `js` flag.
+- **The conformance suite** (`ConformanceTests`): skipped in this lane, and the conformance runners (`ci-apple-conformance.yml`) do not instrument coverage.
+- **The iOS build and the iOS Simulator runs**: the lane builds for iOS without running tests, and the simulator conformance job has no coverage step.
+- **The example app** (`examples/apple/`): an Xcode project outside the SwiftPM package; `swift test` never builds it, so it never appears in the report.
+- **The `apple-minimum` lane**: runs the same tests but does not upload, so the two Xcode lanes never duplicate the `apple` flag.
 
 ## Comments, statuses, and annotations
 
@@ -62,7 +77,7 @@ Per platform:
 
 | Flag | Where the tests run today | Suggested tool and report | Path notes |
 | --- | --- | --- | --- |
-| `apple` | `ci-platform.yml` apple caller: `swift test --skip ConformanceTests` on macOS | `swift test --enable-code-coverage`, then `xcrun llvm-cov export -format=lcov` with the test bundle and `.build/debug/codecov/default.profdata`, and `-ignore-filename-regex` to drop `.build/` and test sources | Absolute paths in the checkout; Codecov maps them |
+| `apple` | Implemented (#187): the `apple` lane of `ci-apple.yml` runs `swift test --skip ConformanceTests` on macOS, with `--enable-code-coverage` when the `coverage` input is set | Implemented: `xcrun llvm-cov export -format=lcov` over the XCTest bundle binary and `codecov/default.profdata`, with `-ignore-filename-regex='apple/Tests/|\.build/'` to drop test sources and generated files | Absolute paths in the checkout; Codecov maps them |
 | `android` | `ci-platform.yml` android caller: `./gradlew build` runs `testDebugUnitTest` | Kover (or JaCoCo) XML report from `testDebugUnitTest` only, not the release variant | JaCoCo XML uses package-relative paths: add a `fixes` entry to `android/slimbridge/src/main/...` |
 | `windows` | No test project yet (`windows/dotnet/src/SlimBridge.Core` only) | Once a test project exists: coverlet (`dotnet test --collect:"XPlat Code Coverage"`), Cobertura or LCOV output, on `windows-latest` | Cobertura carries source roots; check them on the first upload |
 | `linux` | No adapter code yet (`linux/shim/` only) | Decided with the adapter's language: LCOV from that toolchain's coverage tool | As above |
@@ -84,6 +99,13 @@ Measured on #191, the PR that added the upload:
 
 The upload adds about 2 s per run, which is within the job's normal variation. The other new cost is that `js coverage` now also runs on pushes to `main` that match `ci-js.yml`'s paths: about 105 s of runner time per such push, running in parallel with the existing `placeholder / js` job, so the workflow's wall-clock time does not grow.
 
+The apple lane (#187): the `apple` job (xcode-27 lane) of `CI - apple`, measured from the job's start to its completion:
+
+| What | Time |
+| --- | --- |
+| Before coverage | 207–336 s over the 10 latest successful runs, median 244 s (e.g. [run 49852730693](https://github.com/ProjectFlora/SlimBridge/actions/runs/49852730693): 232 s) |
+| With coverage | 279 s in [run 49860128958](https://github.com/ProjectFlora/SlimBridge/actions/runs/49860128958/job/153642376949) (35 s above the baseline median, within the observed baseline range) |
+
 ## After merging #186: baseline and patch-coverage check
 
 Codecov compares a PR with the coverage of its base commit, so patch coverage needs a report on `main` first. That can exist only after the upload step merges. ProjectFlora/NativeOIDC#416 showed this: with no baseline, Codecov posted no diff coverage. Issue #186 stays open until these checks are done:
@@ -95,3 +117,11 @@ Codecov compares a PR with the coverage of its base commit, so patch coverage ne
    - Record the comparison on #186.
 3. **Comments**: check that the PR has the changed-line comment, and that Codecov's comment shows only the condensed header and footer (no files table).
 4. **Missing base**: a `main` commit without a `js` upload (a push outside `ci-js.yml`'s paths) has no report of its own. Check that Codecov uses the nearest ancestor with a report for a PR based on such a commit, and note it on #186 if it does not.
+
+## After merging #187: main-branch upload
+
+The PR's CI run verifies the export and the upload on a pull request. The main-branch upload can only be checked after the merge, the same way #186 did:
+
+1. **Baseline**: after the merge, a `CI - apple` run on `main` (any `apple/**`, `Package.swift`, or workflow change reaches it) runs the `apple` job with coverage and uploads the `apple` flag with the token. Check that the run's `Upload the apple coverage to Codecov` step succeeded and that Codecov shows the commit on `main` with `apple` totals and `apple/Sources/...` paths.
+2. **No duplicate upload**: exactly one of the two apple lanes uploads. The run shows the upload step only in the `apple` job (xcode-27 lane), none in `apple-minimum`.
+3. **PR report**: on the next PR that changes `apple/Sources/`, the `apple` flag shows its own totals while the other flags are carried forward, and Codecov's `codecov/patch` status (informational) compares against the baseline.

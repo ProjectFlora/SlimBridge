@@ -43,6 +43,17 @@ jobs:
     with:
       platform: apple
       runner: xcode-27
+      # This lane measures and uploads the Swift coverage (#187): its test
+      # step runs with --enable-code-coverage, and the job exports the LCOV
+      # report and uploads it to Codecov with the apple flag (docs/coverage.md).
+      # The minimum lane stays a plain build-and-test run, and only this lane
+      # uploads, so the Xcode matrix does not duplicate the apple flag.
+      coverage: true
+    # Passed by name, as ci-android.yml does: the coverage upload needs
+    # CODECOV_TOKEN for pushes to main; PR builds upload tokenless
+    # (docs/coverage.md).
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   apple-minimum:
     uses: ./.github/workflows/ci-platform.yml
