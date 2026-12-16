@@ -17,7 +17,6 @@ public sealed class WebView2Fixture : IAsyncLifetime
     private Thread _uiThread = null!;
     private Form _form = null!;
     private readonly TaskCompletionSource<bool> _loopRunning = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly List<CoreWebView2Controller> _controllers = new();
     private string _userDataFolder = null!;
 
     /// <summary>The environment every web view of the run is created in.</summary>
@@ -50,13 +49,12 @@ public sealed class WebView2Fixture : IAsyncLifetime
         Application.Run();
     }
 
-    /// <summary>A fresh, initialized web view in the hidden window.</summary>
-    public Task<CoreWebView2> CreateWebViewAsync() => RunOnUiAsync(async () =>
+    /// <summary>A fresh, initialized web view in the hidden window, closed when disposed.</summary>
+    public async Task<TestWebView> CreateWebViewAsync()
     {
-        CoreWebView2Controller controller = await Environment.CreateCoreWebView2ControllerAsync(_form.Handle);
-        lock (_controllers) _controllers.Add(controller);
-        return controller.CoreWebView2;
-    });
+        CoreWebView2Controller controller = await RunOnUiAsync(() => Environment.CreateCoreWebView2ControllerAsync(_form.Handle));
+        return new TestWebView(controller);
+    }
 
     /// <summary>Navigates the web view to the test page and waits for it to load.</summary>
     public async Task NavigateToTestPageAsync(CoreWebView2 webView)
@@ -104,26 +102,9 @@ public sealed class WebView2Fixture : IAsyncLifetime
         return null;
     }
 
-    /// <summary>Closes the web views and shuts the host down.</summary>
+    /// <summary>Shuts the host down.</summary>
     public async Task DisposeAsync()
     {
-        List<CoreWebView2Controller> controllers;
-        lock (_controllers)
-        {
-            controllers = new List<CoreWebView2Controller>(_controllers);
-            _controllers.Clear();
-        }
-        foreach (CoreWebView2Controller controller in controllers)
-        {
-            try
-            {
-                controller.Close();
-            }
-            catch (Exception)
-            {
-                // Best effort: the process is ending anyway.
-            }
-        }
         if (_uiThread.IsAlive)
         {
             _form.BeginInvoke(Application.Exit);
@@ -155,5 +136,30 @@ public sealed class WebView2Fixture : IAsyncLifetime
             }
         });
         return result.Task;
+    }
+}
+
+/// <summary>A web view of one test: its controller, closed when the test ends.</summary>
+public sealed class TestWebView : IAsyncDisposable
+{
+    internal TestWebView(CoreWebView2Controller controller) => Controller = controller;
+
+    /// <summary>The controller; it owns the web view.</summary>
+    public CoreWebView2Controller Controller { get; }
+
+    /// <summary>The web view under test.</summary>
+    public CoreWebView2 WebView => Controller.CoreWebView2;
+
+    public ValueTask DisposeAsync()
+    {
+        try
+        {
+            Controller.Close();
+        }
+        catch (Exception)
+        {
+            // Best effort: the test is ending anyway.
+        }
+        return ValueTask.CompletedTask;
     }
 }
