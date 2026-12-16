@@ -1,0 +1,587 @@
+using ProjectFlora.SlimBridge;
+using Xunit;
+
+namespace SlimBridge.Core.Tests;
+
+/// <summary>The core's sending side (native to JS): events, calls, the queue
+/// before the handshake, timeouts and cancellation, and the settlement of the
+/// native side's own requests (#43).</summary>
+public class BridgeCoreSendTests
+{
+    /// <summary>A core under test: its messages out, its diagnostics, and a
+    /// send that records what the page would receive.
+    /// <see cref="FailFirstSend"/> makes the first delivery throw, as a failed
+    /// delivery does; <see cref="OnReported"/> is what a diagnostic callback
+    /// does.</summary>
+    private sealed class Harness
+    {
+        public BridgeCore Core { get; }
+        public List<string> Sent { get; } = new();
+        public List<Diagnostic> Diagnostics { get; } = new();
+
+        public Action<Diagnostic>? OnReported { get; set; }
+
+        public bool FailFirstSend { get; set; }
+
+        public Harness() => Core = new BridgeCore(ProtocolRules.MinimumMaxMessageSize, Report, action => action());
+
+        private void Report(Diagnostic diagnostic)
+        {
+            Diagnostics.Add(diagnostic);
+            OnReported?.Invoke(diagnostic);
+        }
+
+        private void Send(string text)
+        {
+            Sent.Add(text);
+            if (FailFirstSend && Sent.Count == 1) throw new InvalidOperationException("The delivery failed");
+        }
+
+        /// <summary>The page sends the hello, and the handshake completes.</summary>
+        public void Connect() => Receive("{\"id\":\"js-hello\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}");
+
+        public void Receive(string? text) => Core.Receive(text, Send);
+
+        public void Emit(string eventName, JsonValue? data = null) => Core.Emit(eventName, data, Send);
+
+        public Task<JsonValue> Call(string method, JsonValue? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+            Core.CallAsync(method, parameters, timeout, cancellationToken, Send);
+
+        /// <summary>The page answers the native request with this id and this result text.</summary>
+        public void Answer(string id, string resultText) => Receive($"{{\"id\":\"{id}\",\"result\":{resultText}}}");
+
+        /// <summary>The page answers the native request with this id and this error text.</summary>
+        public void AnswerError(string id, string errorText) => Receive($"{{\"id\":\"{id}\",\"error\":{errorText}}}");
+
+        public List<DiagnosticKind> Kinds => Diagnostics.Select(d => d.Kind).ToList();
+    }
+
+    /// <summary>A string with the characters the issue names: quotes,
+    /// newlines, and non-ASCII text.</summary>
+    private const string Awkward = "a \"quote\" and 'tick' a \\backslash\na newline\tat abreak \0a NUL é ✓ 漢字 \U0001F600 emoji";
+
+    /// <summary>An object with these members, in order.</summary>
+    private static JsonObject Params(params (string Name, JsonValue Value)[] members)
+    {
+        var obj = new JsonObject();
+        foreach ((string name, JsonValue value) in members) obj.Set(name, value);
+        return obj;
+    }
+
+    /// <summary>A value nested <paramref name="depth"/> arrays deep, around 1.</summary>
+    private static JsonValue Nest(int depth)
+    {
+        JsonValue value = JsonNumber.Of(1);
+        for (int i = 0; i < depth; i++) value = new JsonArray(value);
+        return value;
+    }
+
+    /// <summary>The nesting depth of a value: each array or object adds one.</summary>
+    private static int DepthOf(JsonValue value) => value switch
+    {
+        JsonArray array => array.Count == 0 ? 1 : 1 + array.Select(DepthOf).Max(),
+        JsonObject obj => obj.Count == 0 ? 1 : 1 + obj.Values.Select(DepthOf).Max(),
+        _ => 0,
+    };
+
+    // Events
+
+    [Fact]
+    public void AnEmittedEventIsSentWithItsData()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        harness.Emit("page.changed", Params(("online", JsonBool.False)));
+        Assert.Equal("{\"event\":\"page.changed\",\"data\":{\"online\":false}}", Assert.Single(harness.Sent.Skip(1)));
+    }
+
+    [Fact]
+    public void AnEventWithoutDataOmitsTheMember()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        harness.Emit("app.didBecomeActive");
+        Assert.Equal("{\"event\":\"app.didBecomeActive\"}", Assert.Single(harness.Sent.Skip(1)));
+    }
+
+    [Fact]
+    public void AnEventWithJsonNullDataSendsAnExplicitNull()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        harness.Emit("app.changed", JsonNull.Instance);
+        Assert.Equal("{\"event\":\"app.changed\",\"data\":null}", Assert.Single(harness.Sent.Skip(1)));
+    }
+
+    [Fact]
+    public void AnEventPayloadPassesUnchanged()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        JsonValue data = Params(("text", new JsonString(Awkward)), ("count", JsonNumber.Of(3)));
+        harness.Emit("page.changed", data);
+        string sent = Assert.Single(harness.Sent.Skip(1));
+        // The text escapes as JSON.stringify writes it: no raw control
+        // characters, non-ASCII written as it is.
+        Assert.DoesNotContain('\n', sent);
+        Assert.DoesNotContain('\t', sent);
+        Assert.DoesNotContain('\0', sent);
+        Assert.Contains("\\n", sent);
+        Assert.Contains("\\u0000", sent);
+        Assert.Contains("é", sent);
+        Assert.Contains("漢字", sent);
+        // And it reads back unchanged.
+        JsonObject parsed = Assert.IsType<JsonObject>(JsonValue.Parse(sent));
+        Assert.Equal(data, parsed.Get("data"));
+    }
+
+    [Fact]
+    public void EventsAreSentInTheOrderTheyWereMade()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        harness.Emit("app.one");
+        harness.Emit("app.two", JsonNumber.Of(2));
+        harness.Emit("app.three");
+        Assert.Equal(
+            new[] { "{\"event\":\"app.one\"}", "{\"event\":\"app.two\",\"data\":2}", "{\"event\":\"app.three\"}" },
+            harness.Sent.Skip(1).ToArray());
+    }
+
+    [Fact]
+    public void AnEventBeforeTheHandshakeWaitsForTheHelloResult()
+    {
+        var harness = new Harness();
+        harness.Emit("app.early", JsonNumber.Of(1));
+        Assert.Empty(harness.Sent);
+        harness.Connect();
+        // The hello result, then the queue, in order (spec section 13.6).
+        Assert.Equal(2, harness.Sent.Count);
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", harness.Sent[0]);
+        Assert.Equal("{\"event\":\"app.early\",\"data\":1}", harness.Sent[1]);
+    }
+
+    [Fact]
+    public void AnEventAfterDetachIsDroppedSilently()
+    {
+        var harness = new Harness();
+        harness.Core.Detach();
+        harness.Emit("app.late", null);
+        Assert.Empty(harness.Sent);
+        Assert.Empty(harness.Diagnostics);
+    }
+
+    [Fact]
+    public void AnOversizedEventIsNotSent()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        BridgeException error = Assert.Throws<BridgeException>(
+            () => harness.Emit("app.big", new JsonString(new string('x', ProtocolRules.MinimumMaxMessageSize))));
+        Assert.Equal(ErrorCode.MessageTooLarge, error.Code);
+        Assert.Contains(DiagnosticKind.EventTooLarge, harness.Kinds);
+        Assert.Single(harness.Sent); // only the hello result
+    }
+
+    [Fact]
+    public void ATooDeepEventIsNotSent()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        BridgeException error = Assert.Throws<BridgeException>(() => harness.Emit("app.deep", Nest(512)));
+        Assert.Equal(ErrorCode.MessageTooLarge, error.Code);
+        Assert.Contains(DiagnosticKind.EventTooLarge, harness.Kinds);
+        Assert.Single(harness.Sent); // only the hello result
+    }
+
+    [Fact]
+    public void AnInvalidEventNameIsRefused()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Assert.Throws<ArgumentException>(() => harness.Emit("Bad", null));
+        Assert.Throws<ArgumentException>(() => harness.Emit("slimbridge.ready", null));
+        Assert.Single(harness.Sent); // only the hello result
+    }
+
+    [Fact]
+    public void AMessageMadeByADiagnosticCallbackDuringTheFlushJoinsTheQueue()
+    {
+        var harness = new Harness { FailFirstSend = true };
+        harness.Emit("app.first", null);
+        harness.Emit("app.second", null);
+        // The hello result's delivery fails: its diagnostic callback makes an
+        // event, which joins the queue instead of jumping ahead of it, so the
+        // FIFO order of spec section 13.6 is kept.
+        harness.OnReported = _ => harness.Emit("app.late", null);
+        harness.Connect();
+        Assert.Equal(4, harness.Sent.Count);
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", harness.Sent[0]);
+        Assert.Equal("{\"event\":\"app.first\"}", harness.Sent[1]);
+        Assert.Equal("{\"event\":\"app.second\"}", harness.Sent[2]);
+        Assert.Equal("{\"event\":\"app.late\"}", harness.Sent[3]);
+        Assert.Contains(DiagnosticKind.DeliveryError, harness.Kinds);
+    }
+
+    [Fact]
+    public void AnEventEmittedByAHandlerIsSentBeforeTheHandlersResponse()
+    {
+        var harness = new Harness();
+        harness.Core.Register("conformance.emit", _ =>
+        {
+            harness.Emit("page.changed", null);
+            return Task.FromResult<object?>(null);
+        });
+        harness.Connect();
+        harness.Receive("{\"id\":\"js-1\",\"method\":\"conformance.emit\"}");
+        // The event goes out while the handler runs; the response follows: an
+        // event is never answered (spec section 6).
+        Assert.Equal("{\"event\":\"page.changed\"}", harness.Sent[1]);
+        Assert.Equal("{\"id\":\"js-1\",\"result\":null}", harness.Sent[2]);
+    }
+
+    // Calls: sending and settling
+
+    [Fact]
+    public async Task ACallIsSentWithANativeIdAndCompletesWithTheResult()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> call = harness.Call("page.greet", Params(("name", new JsonString("native"))));
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"page.greet\",\"params\":{\"name\":\"native\"}}", Assert.Single(harness.Sent.Skip(1)));
+        harness.Answer("native-1", "{\"greeting\":\"hello, native\"}");
+        Assert.Equal("{\"greeting\":\"hello, native\"}", (await call).ToJsonText());
+    }
+
+    [Fact]
+    public async Task ACallWithoutParametersOmitsTheMember()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> call = harness.Call("page.greet");
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"page.greet\"}", Assert.Single(harness.Sent.Skip(1)));
+        harness.Answer("native-1", "null");
+        await call;
+    }
+
+    [Fact]
+    public async Task ACallResultOfNullCompletesWithJsonNull()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> call = harness.Call("page.ping");
+        harness.Answer("native-1", "null");
+        Assert.Same(JsonNull.Instance, await call);
+    }
+
+    [Fact]
+    public async Task APageErrorObjectFaultsTheCall()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> call = harness.Call("page.read");
+        harness.AnswerError("native-1", "{\"code\":1001,\"message\":\"Denied\",\"data\":{\"who\":\"camera\"}}");
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(1001, error.Code);
+        Assert.Equal("Denied", error.Message);
+        JsonObject data = Assert.IsType<JsonObject>(error.ErrorData);
+        Assert.Equal("\"camera\"", data.Get("who")!.ToJsonText());
+    }
+
+    [Fact]
+    public async Task CallParametersMustBeAnObject()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        await Assert.ThrowsAsync<ArgumentException>(() => harness.Call("page.a", new JsonArray(JsonNumber.Of(1))));
+        await Assert.ThrowsAsync<ArgumentException>(() => harness.Call("page.a", new JsonString("no")));
+        Assert.Single(harness.Sent); // only the hello result
+    }
+
+    [Fact]
+    public async Task AnInvalidMethodNameIsRefused()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        await Assert.ThrowsAsync<ArgumentException>(() => harness.Call("Bad"));
+        await Assert.ThrowsAsync<ArgumentException>(() => harness.Call("slimbridge.hello"));
+        Assert.Single(harness.Sent); // only the hello result
+    }
+
+    [Fact]
+    public async Task ACallPayloadRoundTripsUnchanged()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        JsonValue parameters = Params(("text", new JsonString(Awkward)), ("count", JsonNumber.Of(3)));
+        Task<JsonValue> call = harness.Call("page.echo", parameters);
+        string request = Assert.Single(harness.Sent.Skip(1));
+        // The request text escapes as JSON.stringify writes it, and reads back
+        // to the same params.
+        Assert.DoesNotContain('\n', request);
+        Assert.DoesNotContain('\t', request);
+        Assert.DoesNotContain('\0', request);
+        JsonObject parsed = Assert.IsType<JsonObject>(JsonValue.Parse(request));
+        Assert.Equal(parameters, parsed.Get("params"));
+        // The page echoes the params back as the result.
+        harness.Answer("native-1", parameters.ToJsonText());
+        Assert.Equal(parameters, await call);
+    }
+
+    // Calls: the queue before the handshake
+
+    [Fact]
+    public async Task QueuedCallsAndEventsAreSentInOrderAfterTheHelloResult()
+    {
+        var harness = new Harness();
+        harness.Emit("app.first", null);
+        Task<JsonValue> call = harness.Call("page.middle");
+        harness.Emit("app.last", JsonNull.Instance);
+        Assert.Empty(harness.Sent);
+        harness.Connect();
+        // The hello result, then the queue, in order (spec section 13.6).
+        Assert.Equal(4, harness.Sent.Count);
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", harness.Sent[0]);
+        Assert.Equal("{\"event\":\"app.first\"}", harness.Sent[1]);
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"page.middle\"}", harness.Sent[2]);
+        Assert.Equal("{\"event\":\"app.last\",\"data\":null}", harness.Sent[3]);
+        harness.Answer("native-1", "\"done\"");
+        Assert.Equal("\"done\"", (await call).ToJsonText());
+    }
+
+    [Fact]
+    public async Task AQueuedCallCancelledBeforeTheFlushIsNeverSent()
+    {
+        var harness = new Harness();
+        using var cancellation = new CancellationTokenSource();
+        Task<JsonValue> call = harness.Call("page.slow", null, null, cancellation.Token);
+        cancellation.Cancel();
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.Cancelled, error.Code);
+        harness.Connect();
+        // Only the hello result: the cancelled call was never sent.
+        Assert.Single(harness.Sent);
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", harness.Sent[0]);
+    }
+
+    [Fact]
+    public async Task AQueuedCallThatExpiredBeforeTheFlushIsNotSent()
+    {
+        var harness = new Harness();
+        Task<JsonValue> call = harness.Call("page.slow", null, TimeSpan.FromMilliseconds(50));
+        // The timeout runs from when the call was made, even while the request
+        // is still queued (spec section 9.3).
+        await Task.Delay(300);
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.Timeout, error.Code);
+        harness.Connect();
+        // Only the hello result: the expired call was never sent.
+        Assert.Single(harness.Sent);
+    }
+
+    [Fact]
+    public async Task CallIdsStartOverWithANewPage()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> first = harness.Call("page.a");
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"page.a\"}", Assert.Single(harness.Sent.Skip(1)));
+        harness.Core.PageStarted();
+        BridgeException gone = await Assert.ThrowsAsync<BridgeException>(async () => await first);
+        Assert.Equal(ErrorCode.NotConnected, gone.Code);
+        // The new page's ids start over (spec section 7).
+        harness.Connect();
+        Task<JsonValue> second = harness.Call("page.b");
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"page.b\"}", harness.Sent.Last());
+        harness.Answer("native-1", "1");
+        Assert.Equal("1", (await second).ToJsonText());
+    }
+
+    // Calls: timeouts and cancellation
+
+    [Fact]
+    public async Task ACallThatTimesOutFailsWithMinus32001AndALateResponseIsDropped()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> call = harness.Call("page.slow", null, TimeSpan.FromMilliseconds(100));
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.Timeout, error.Code);
+        // Nothing else was sent to the page about the timeout (spec section 9.3).
+        Assert.Equal(2, harness.Sent.Count); // the hello result and the request
+        // The page's late response matches nothing (spec section 11).
+        harness.Answer("native-1", "\"late\"");
+        Assert.Contains(DiagnosticKind.UnknownResponse, harness.Kinds);
+    }
+
+    [Fact]
+    public async Task AZeroTimeoutDisablesTheTimeout()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> call = harness.Call("page.slow", null, TimeSpan.Zero);
+        await Task.Delay(150);
+        harness.Answer("native-1", "\"done\"");
+        Assert.Equal("\"done\"", (await call).ToJsonText());
+    }
+
+    [Fact]
+    public async Task ACanceledCallFailsWithMinus32002AndALateResponseIsDropped()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        using var cancellation = new CancellationTokenSource();
+        Task<JsonValue> call = harness.Call("page.slow", null, null, cancellation.Token);
+        cancellation.Cancel();
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.Cancelled, error.Code);
+        harness.Answer("native-1", "\"late\"");
+        Assert.Contains(DiagnosticKind.UnknownResponse, harness.Kinds);
+    }
+
+    [Fact]
+    public async Task IdsAreNotReusedWithinAPageAfterATimeout()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> first = harness.Call("page.slow", null, TimeSpan.FromMilliseconds(50));
+        await Assert.ThrowsAsync<BridgeException>(async () => await first);
+        Task<JsonValue> second = harness.Call("page.faster");
+        Assert.Contains("\"id\":\"native-2\"", harness.Sent.Last());
+        harness.Answer("native-2", "\"done\"");
+        Assert.Equal("\"done\"", (await second).ToJsonText());
+        // The first call's late response matches nothing: its id is gone for good.
+        harness.Answer("native-1", "\"late\"");
+        Assert.Contains(DiagnosticKind.UnknownResponse, harness.Kinds);
+    }
+
+    // Calls: the page going away and detaching
+
+    [Fact]
+    public async Task PageStartedRejectsAnOutstandingCallWithMinus32004()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> call = harness.Call("page.a");
+        harness.Core.PageStarted();
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+    }
+
+    [Fact]
+    public async Task PageStartedDropsQueuedCallsAndEvents()
+    {
+        var harness = new Harness();
+        Task<JsonValue> queued = harness.Call("page.a");
+        harness.Emit("app.gone", null);
+        harness.Core.PageStarted();
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await queued);
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        Assert.Contains(DiagnosticKind.EventDropped, harness.Kinds);
+    }
+
+    [Fact]
+    public async Task DetachRejectsOutstandingAndQueuedCallsAndDropsQueuedEvents()
+    {
+        var connected = new Harness();
+        connected.Connect();
+        Task<JsonValue> outstanding = connected.Call("page.a");
+        connected.Core.Detach();
+        BridgeException rejected = await Assert.ThrowsAsync<BridgeException>(async () => await outstanding);
+        Assert.Equal(ErrorCode.NotConnected, rejected.Code);
+
+        var withQueue = new Harness();
+        Task<JsonValue> queued = withQueue.Call("page.b");
+        withQueue.Emit("app.gone", null);
+        withQueue.Core.Detach();
+        BridgeException dropped = await Assert.ThrowsAsync<BridgeException>(async () => await queued);
+        Assert.Equal(ErrorCode.NotConnected, dropped.Code);
+        Assert.Contains(DiagnosticKind.EventDropped, withQueue.Kinds);
+
+        // After a detach: calls fail, and events are dropped silently.
+        BridgeException later = await Assert.ThrowsAsync<BridgeException>(async () => await withQueue.Call("page.c"));
+        Assert.Equal(ErrorCode.NotConnected, later.Code);
+        int before = withQueue.Diagnostics.Count;
+        withQueue.Emit("app.after", null);
+        Assert.Equal(before, withQueue.Diagnostics.Count);
+        Assert.Empty(withQueue.Sent); // nothing was sent: no handshake, and no message after the detach
+    }
+
+    // Calls: limits and response matching
+
+    [Fact]
+    public async Task AnOversizedRequestIsNotSent()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> call = harness.Call("page.echo", Params(("pad", new JsonString(new string('x', ProtocolRules.MinimumMaxMessageSize)))));
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.MessageTooLarge, error.Code);
+        Assert.Single(harness.Sent); // only the hello result
+    }
+
+    [Fact]
+    public async Task ATooDeepRequestIsNotSent()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> call = harness.Call("page.echo", Params(("deep", Nest(512))));
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.MessageTooLarge, error.Code);
+        Assert.Single(harness.Sent); // only the hello result
+    }
+
+    [Fact]
+    public async Task ARequestAtTheDepthLimitIsSent()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        // The request object and the params object add two levels; the value
+        // may nest 510 more: the message reaches the protocol's 512-level
+        // limit and is still sent (spec section 10).
+        Task<JsonValue> call = harness.Call("page.echo", Params(("deep", Nest(510))));
+        Assert.Contains("\"deep\"", harness.Sent.Last());
+        harness.Answer("native-1", "null");
+        await call;
+    }
+
+    [Fact]
+    public async Task ADeepResultPassesThroughUnchanged()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> call = harness.Call("page.deep");
+        // A result nested 511 levels: the response object adds one, and the
+        // protocol requires accepting at least 512 (spec section 10). A
+        // System.Text.Json value would have failed here at its 64-level limit.
+        string deep = new string('[', 511) + "1" + new string(']', 511);
+        harness.Answer("native-1", deep);
+        Assert.Equal(511, DepthOf(await call));
+    }
+
+    [Fact]
+    public async Task OutOfOrderResponsesSettleTheirOwnCalls()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> first = harness.Call("page.a");
+        Task<JsonValue> second = harness.Call("page.b");
+        harness.Answer("native-2", "\"b\"");
+        harness.Answer("native-1", "\"a\"");
+        Assert.Equal("\"a\"", (await first).ToJsonText());
+        Assert.Equal("\"b\"", (await second).ToJsonText());
+        Assert.DoesNotContain(DiagnosticKind.UnknownResponse, harness.Kinds);
+    }
+
+    [Fact]
+    public async Task ASecondResponseToASettledCallIsDropped()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        Task<JsonValue> call = harness.Call("page.a");
+        harness.Answer("native-1", "1");
+        await call;
+        harness.Answer("native-1", "2");
+        Assert.Contains(DiagnosticKind.UnknownResponse, harness.Kinds);
+    }
+}
