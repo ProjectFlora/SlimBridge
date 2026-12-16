@@ -133,7 +133,15 @@ jobs:
         run: |
           set -euo pipefail
           version="$(grep '^slimbridge\.version=' android/gradle.properties | cut -d= -f2 | tr -d '[:space:]')"
-          dir="android/slimbridge/build/staging-repo/net/projectflora/slimbridge/$version"
+          # The staging directory follows the Maven group id, so derive its
+          # path from the build file instead of hardcoding it (#177 renamed
+          # the group and the hardcoded path broke this check).
+          group_path="$(sed -n 's/.*groupId = "\([^"]*\)".*/\1/p' android/slimbridge/build.gradle.kts | head -1 | tr '.' '/')"
+          if [ -z "$group_path" ]; then
+            echo "Could not read the groupId from android/slimbridge/build.gradle.kts" >&2
+            exit 1
+          fi
+          dir="android/slimbridge/build/staging-repo/$group_path/slimbridge/$version"
           base="slimbridge-$version"
           # Every artifact Maven Central requires, and its signature.
           for artifact in "$base.aar" "$base.pom" "$base.module" \
