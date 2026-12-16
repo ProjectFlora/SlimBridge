@@ -17,6 +17,15 @@ coverage:
       default:
         informational: true
 
+# PR comment: the local changed-line table (scripts/diff_coverage.py, #151)
+# carries the per-file detail, so Codecov's comment keeps only its condensed
+# header (project and patch totals against the base) and footer, without the
+# files table. The comment stays on because it also carries the Test
+# Analytics failed-test report: comment: false suppressed that too (verified
+# on #191).
+comment:
+  layout: "condensed_header, condensed_footer"
+
 # c8 runs in js/ and writes SF paths relative to it (SF:src/bridge.ts). Map
 # them to repository paths so they match the files in the repository. Only
 # these bare prefixes are rewritten: other adapters must upload
