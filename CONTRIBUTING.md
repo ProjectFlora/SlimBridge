@@ -90,8 +90,8 @@ number above both.
 
 - **One version for every package.** Each release publishes every released
   package with the same version, including a package with no changes since
-  the previous release. A package that is not released yet (Android,
-  Windows, Linux) joins at the version of the release that first publishes
+  the previous release. A package that is not released yet (Windows,
+  Linux) joins at the version of the release that first publishes
   it.
 - **Pre-1.0 semantics.** Until 1.0, a minor version (0.3.0 → 0.4.0) may make
   breaking changes to the protocol or any package's API; a patch version
