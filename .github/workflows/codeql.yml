@@ -187,12 +187,19 @@ jobs:
           languages: swift
           build-mode: manual
 
+      # ARCHS=arm64: the generic destination otherwise builds a universal
+      # binary, and CodeQL traces every compilation, so the universal build
+      # traces every file twice. One architecture extracts the same sources
+      # (the code has no architecture-conditional paths), which cut the
+      # traced compilation time by about a third without changing coverage
+      # (docs/ci-swift-codeql-profiling.md, issue #161).
       - name: Build the example app and the Swift package
         run: >-
           xcodebuild build
           -project examples/apple/ExampleApp.xcodeproj
           -scheme ExampleApp-macOS
           -destination 'generic/platform=macOS'
+          ARCHS=arm64
           CODE_SIGNING_ALLOWED=NO
           COMPILATION_CACHE_ENABLE_CACHING=NO
           SWIFT_ENABLE_COMPILE_CACHE=NO

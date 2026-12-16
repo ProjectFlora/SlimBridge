@@ -1,0 +1,110 @@
+name: Profile the Swift CodeQL build
+
+# Measurement harness for issue #161: runs the Swift build of the CodeQL
+# workflow, with and without CodeQL and with single-build variants of the
+# optimization candidates, so their timings can be compared across repeated
+# runs on one runner image. See docs/ci-swift-codeql-profiling.md for how
+# the runs are measured and interpreted.
+#
+# The build command mirrors the one .github/workflows/codeql.yml uses. The
+# variants differ only as noted below: the codeql variant builds the
+# universal binary that codeql.yml built before #161, and codeql-arm64 adds
+# the ARCHS=arm64 flag that #161 adopted, so the two remain comparable.
+#
+# A workflow_dispatch input picks one variant. (During the #161 campaign a
+# push trigger to the issue branch ran the whole matrix per push, because
+# dispatch needs the workflow on the default branch; it is gone now that the
+# campaign is done.)
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: >-
+          Which build to measure. plain: the build without CodeQL. codeql:
+          the codeql.yml Swift job. codeql-arm64: codeql with ARCHS=arm64
+          (one architecture instead of the universal binary).
+          codeql-pre-resolve: codeql with the package graph resolved before
+          the traced build.
+        type: choice
+        required: true
+        default: codeql
+        options:
+          - plain
+          - codeql
+          - codeql-arm64
+          - codeql-pre-resolve
+
+permissions:
+  contents: read
+
+# No concurrency group on purpose: repeated runs of a measurement campaign
+# are separate runs on separate runners, and one must never cancel or queue
+# behind another, because a cancelled run has no timings.
+
+jobs:
+  profile:
+    name: profile (${{ matrix.variant }})
+    runs-on: macos-latest
+    # High on purpose: GitHub counts the job timeout from the moment the
+    # job is queued, and hosted macOS capacity can make jobs wait for
+    # hours (issue #161 campaign). The build itself takes about 20 minutes
+    # at most; the timeout only bounds a job that never gets a runner or
+    # hangs.
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        # One variant per dispatch; the whole matrix for runs without a
+        # dispatch input (the campaign push trigger above).
+        variant: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', github.event.inputs.variant)) || fromJSON('["plain", "codeql", "codeql-arm64", "codeql-pre-resolve"]') }}
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Runs before Initialize CodeQL so that the traced build in the
+      # codeql-pre-resolve variant resolves against a warm DerivedData
+      # instead of resolving again under the injected tracer.
+      - name: Resolve the package graph before CodeQL
+        if: matrix.variant == 'codeql-pre-resolve'
+        run: >-
+          xcodebuild -resolvePackageDependencies
+          -project examples/apple/ExampleApp.xcodeproj
+          -scheme ExampleApp-macOS
+
+      - name: Initialize CodeQL
+        if: matrix.variant != 'plain'
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: swift
+          build-mode: manual
+
+      # The same command as the codeql.yml Swift job. The step name and the
+      # first word of the command matter to
+      # scripts/profile_codeql_swift_job.py, which finds the build step by
+      # its "Run xcodebuild" log group.
+      - name: Build the example app and the Swift package
+        run: >-
+          xcodebuild build
+          -project examples/apple/ExampleApp.xcodeproj
+          -scheme ExampleApp-macOS
+          -destination 'generic/platform=macOS'
+          CODE_SIGNING_ALLOWED=NO
+          COMPILATION_CACHE_ENABLE_CACHING=NO
+          SWIFT_ENABLE_COMPILE_CACHE=NO
+          SWIFT_USE_INTEGRATED_DRIVER=NO
+          ${{ matrix.variant == 'codeql-arm64' && 'ARCHS=arm64' || '' }}
+
+      # A separate category from codeql.yml's /language:swift: uploading a
+      # SARIF for a commit that already has results replaces the results of
+      # that category, so a harness run against an already-analyzed commit
+      # must not overwrite the production analysis.
+      - name: Perform CodeQL Analysis
+        if: matrix.variant != 'plain'
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: "/language:swift/profile"
