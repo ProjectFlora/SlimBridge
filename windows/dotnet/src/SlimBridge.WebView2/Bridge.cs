@@ -28,7 +28,9 @@ namespace ProjectFlora.SlimBridge.WebView2;
 /// ```
 ///
 /// The page calls <c>SlimBridge.bridge.call("math.add", { a: 1, b: 2 })</c>
-/// through the JS shim the bridge injects.
+/// through the JS shim the bridge injects. The other direction is here too:
+/// <see cref="CallAsync"/> runs a method the page registered, and
+/// <see cref="Emit"/> pushes an event into the page.
 ///
 /// One bridge serves one web view, and is attached once. It injects the JS
 /// shim (unless <see cref="Options.InjectsShim"/> is <c>false</c>), runs the
@@ -116,6 +118,75 @@ public sealed class Bridge : IDisposable
 
     /// <summary>Removes the handler for <paramref name="method"/>. Later requests get -32601. Returns whether it had one.</summary>
     public bool Unregister(string method) => _core.Unregister(method);
+
+    /// <summary>
+    /// Sends an event to the page (spec section 6): the page's bridge dispatches
+    /// it to its listeners, as <c>SlimBridge.bridge.on(name, listener)</c>
+    /// registers them.
+    ///
+    /// The event is fire and forget: it is never answered, so this returns when
+    /// the event is queued or handed to the transport, not when the page
+    /// received it. Events made before the page's handshake completes wait in
+    /// the queue and are sent, in order, right after the hello result (spec
+    /// section 13.6). Events made after <see cref="Detach"/> are dropped
+    /// silently.
+    ///
+    /// Call it on the thread that owns the web view, like every bridge method.
+    /// The event goes to the main frame, the only frame the bridge serves (an
+    /// iframe never connects: its messages reach
+    /// <c>CoreWebView2Frame.WebMessageReceived</c>, which the bridge does not
+    /// subscribe to).
+    /// </summary>
+    /// <param name="eventName">A valid, non-reserved event name (spec section
+    /// 8), such as <c>network.statusChanged</c>.</param>
+    /// <param name="data">The payload. <c>null</c> omits the <c>data</c> member;
+    /// <see cref="JsonNull.Instance"/> sends an explicit <c>null</c> (spec
+    /// section 6).</param>
+    /// <exception cref="ArgumentException">When <paramref name="eventName"/> is
+    /// not a valid name, or is in the reserved <c>slimbridge</c> module.</exception>
+    /// <exception cref="BridgeException">With -32003 (Message too large) when
+    /// the event is over the size limit or nests deeper than the depth limit
+    /// (spec section 10.1); the event is not sent, and the problem is reported
+    /// to <see cref="Options.OnDiagnostic"/> as
+    /// <see cref="DiagnosticKind.EventTooLarge"/>.</exception>
+    public void Emit(string eventName, JsonValue? data = null) => _core.Emit(eventName, data, Send);
+
+    /// <summary>
+    /// Runs a method the page registered (with <c>SlimBridge.bridge.handle</c>),
+    /// and returns its result (spec sections 4, 9.3, 12).
+    ///
+    /// The request is sent when the page's handshake is complete; calls made
+    /// before that wait in the queue and are sent, in order, right after the
+    /// hello result (spec section 13.6). Its timeout runs from when the call
+    /// was made, even while the request is still queued (spec section 9.3).
+    ///
+    /// Call it on the thread that owns the web view, like every bridge method.
+    /// The request goes to the main frame, the only frame the bridge serves.
+    /// </summary>
+    /// <param name="method">A valid, non-reserved method name (spec section
+    /// 8), such as <c>page.getScrollPosition</c>.</param>
+    /// <param name="parameters">The <c>params</c> object, or <c>null</c> for
+    /// none (spec section 4). It must be a <see cref="JsonObject"/>.</param>
+    /// <param name="timeout">How long to wait for the response. <c>null</c> uses
+    /// the 30 second default (spec section 9.3); <see cref="TimeSpan.Zero"/>
+    /// disables the timeout.</param>
+    /// <param name="cancellationToken">Cancels the call before its response
+    /// arrives: the call fails with -32002 and, while it is still queued, is
+    /// never sent (spec section 9.3).</param>
+    /// <returns>The task completes with the page's <c>result</c>, which is
+    /// <see cref="JsonNull.Instance"/> for <c>"result": null</c>, and faults
+    /// with the errors the remarks list.</returns>
+    /// <exception cref="ArgumentException">For an invalid or reserved name,
+    /// <paramref name="parameters"/> that is not a <see cref="JsonObject"/>, or
+    /// a negative <paramref name="timeout"/>.</exception>
+    /// <remarks>The task faults with a <see cref="BridgeException"/>: the page's
+    /// error object when it answers with one (its <c>data</c> arrives as
+    /// <see cref="BridgeException.ErrorData"/>), or -32003 (Message too large,
+    /// spec section 10.1), -32001 (Timeout), -32002 (Cancelled), and -32004
+    /// (Not connected: the page went away, the request was not delivered, or the
+    /// bridge was detached; spec sections 9.3, 13.6).</remarks>
+    public Task<JsonValue> CallAsync(string method, JsonValue? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _core.CallAsync(method, parameters, timeout, cancellationToken, Send);
 
     /// <summary>
     /// Attaches the bridge to <paramref name="webView"/>: adds the
