@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The protocol core of the Windows adapter (windows/README.md, "Hosts"):
+    the protocol handling, the size limits, and the JS shim. It does not
+    depend on WebView2 or on Windows, so its unit tests run anywhere.
+    The NuGet package ID is decided in #46.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>ProjectFlora.SlimBridge</RootNamespace>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The JS shim generated from js/ (js/scripts/shim-build.ts, SHIM_COPIES): do not edit by hand. -->
+    <EmbeddedResource Include="Resources/slimbridge.js" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The boundary between the core and an adapter stays internal (windows/README.md, "Hosts"). -->
+    <InternalsVisibleTo Include="SlimBridge.WebView2" />
+    <InternalsVisibleTo Include="SlimBridge.Core.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,11 @@
+<Project>
+
+  <!-- Shared settings of every project under windows/dotnet/ (windows/README.md, "Project layout"). -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+</Project>
