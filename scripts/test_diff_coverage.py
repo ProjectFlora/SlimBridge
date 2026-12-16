@@ -5,6 +5,10 @@ are real `git diff --unified=0` output; the LCOV parsing uses fixture files
 in the shape c8 writes for the js test suite (paths relative to js/). The
 end-to-end test drives main() and checks the Markdown table a reviewer sees.
 
+The tests that reach line classification need the TypeScript toolchain the
+classifier runs on — node on PATH and @babel/parser in js/node_modules
+(`cd js && npm ci`); without it they are skipped with a notice.
+
 Run with: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
 import contextlib
@@ -20,6 +24,25 @@ SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS_DIR)
 
 import diff_coverage
+
+
+def _classifier_available():
+    """Whether the node + @babel/parser toolchain the classifier needs exists."""
+    if not shutil.which("node"):
+        return False
+    js_dir = os.path.join(os.path.dirname(SCRIPTS_DIR), "js")
+    probe = subprocess.run(
+        ["node", "-e", "require.resolve('@babel/parser')"],
+        cwd=js_dir,
+        capture_output=True,
+    )
+    return probe.returncode == 0
+
+
+TOOLCHAIN_REQUIRED = unittest.skipUnless(
+    _classifier_available(),
+    "needs node and js/node_modules with @babel/parser: run cd js && npm ci",
+)
 
 
 class RepoTestCase(unittest.TestCase):
@@ -124,6 +147,7 @@ class LcovCoverageTest(unittest.TestCase):
         self.assertEqual(coverage, {"js/src/abs.ts": {1: 1}})
 
 
+@TOOLCHAIN_REQUIRED
 class ExecutableLinesTest(RepoTestCase):
     def test_classifies_comment_blank_and_code_lines(self):
         self.write(
@@ -159,7 +183,7 @@ class ExecutableLinesTest(RepoTestCase):
             "  / 2 /* explanation\n"  # 29: division (prev line ended a value), then a real block opens
             " * continuation\n"  # 30: inside that block, no code
             " */\n"  # 31: the block ends, no code follows
-            "export const after = 1;\n"  # 32: code after the block is scored
+            "export const after2 = 1;\n"  # 32: code after the block is scored
             "if (true) /[/*]/.test(\"/\");\n"  # 33: regex after a control condition's paren
             "const ratio = 10 /* divisor follows */\n"  # 34: a comment ends the line; the token carries through it
             "  / 2 /* explanation\n"  # 35: still division (10 preceded the comment), then a real block opens
@@ -210,6 +234,7 @@ class PercentTest(unittest.TestCase):
         self.assertEqual(diff_coverage.percent(0, 0), "n/a")
 
 
+@TOOLCHAIN_REQUIRED
 class MainTest(RepoTestCase):
     def run_main(self, lcov_path, base):
         argv = ["diff_coverage.py", "--lcov", lcov_path, "--base", base, "--head", "HEAD"]
@@ -713,6 +738,36 @@ class MainTest(RepoTestCase):
 
         out = self.run_main(lcov, base)
         self.assertIn("| `js/src/o.ts` | 1 | 1 | 0 | 0.0% |", out)
+        self.assertIn("| **TOTAL** | 1 | 1 | 0 | 0.0% |", out)
+
+    def test_regex_after_a_function_declaration_keeps_uncovered_lines_scored(self):
+        # `function ready() {} /[/*]/.test("/");` — the declaration body is
+        # a statement block and the regex statement after it is a real
+        # regex, so its class's /* hides nothing; the uncovered line after
+        # stays in the denominator.
+        self.write(
+            "js/src/p.ts",
+            "function ready() {} /[/*]/.test(\"/\");\n"
+            "const uncovered = 1;\n"
+            "export const after = uncovered;\n",
+        )
+        self.commit("base")
+        base = self.head_sha()
+        self.write(
+            "js/src/p.ts",
+            "function ready() {} /[/*]/.test(\"/\");\n"
+            "const uncovered = 2;\n"
+            "export const after = uncovered;\n",
+        )
+        self.commit("change")
+
+        lcov = os.path.join(self.repo, "lcov.info")
+        with open(lcov, "w", encoding="utf-8") as handle:
+            # c8-style: the changed line 2 is uncovered.
+            handle.write("SF:src/p.ts\nDA:1,1\nDA:2,0\nDA:3,1\nend_of_record\n")
+
+        out = self.run_main(lcov, base)
+        self.assertIn("| `js/src/p.ts` | 1 | 1 | 0 | 0.0% |", out)
         self.assertIn("| **TOTAL** | 1 | 1 | 0 | 0.0% |", out)
 
     def test_diff_without_instrumented_files_says_so(self):

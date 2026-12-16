@@ -23,6 +23,7 @@ of `git diff --unified=0 BASE...HEAD`.
 """
 
 import argparse
+import json
 import os
 import posixpath
 import re
@@ -132,287 +133,61 @@ def lcov_coverage(lcov_path: str) -> dict[str, dict[int, int]]:
     return coverage
 
 
-def _skip_string(text: str, start: int) -> int:
-    """Index just past the string literal opening at START, quote included.
+CLASSIFIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "code_lines.mjs")
 
-    A string cannot span lines, so an unterminated one consumes the rest of
-    the line. A backslash escapes the next character, so `"\\"` does not end
-    at its quote.
+
+def executable_lines_batch(contents: dict[str, str]) -> dict[str, set[int] | None]:
+    """Executable line numbers per file, classified in one node run.
+
+    Runs scripts/code_lines.mjs — the TypeScript tokenizer classifier built
+    on js/'s @babel/parser devDependency — once for every file: a line is
+    executable when a real token sits on it, so comment text, template text,
+    and regex contents (the /* inside /[/*]/ is literal text, never a
+    comment) cannot change the classification. A file the parser rejects
+    gets None: the caller then scores every DA line of it instead of
+    dropping it. The toolchain is a hard requirement: node must be on PATH
+    and js/node_modules must hold @babel/parser (`cd js && npm ci`).
     """
-    quote = text[start]
-    i = start + 1
-    n = len(text)
-    while i < n:
-        if text[i] == "\\":
-            i += 2
-            continue
-        if text[i] == quote:
-            return i + 1
-        i += 1
-    return n
-
-
-def _skip_regex(text: str, start: int) -> int:
-    """Index just past the regex literal starting at START, or -1.
-
-    A `/` inside a character class does not end the literal, and a backslash
-    escapes the next character. Flags after the closing `/` are consumed.
-    Returns -1 when the line holds no closing `/`, so the caller reads the
-    slash as division instead.
-    """
-    i = start + 1
-    n = len(text)
-    in_class = False
-    while i < n:
-        ch = text[i]
-        if ch == "\\":
-            i += 2
-            continue
-        if ch == "[":
-            in_class = True
-        elif ch == "]":
-            in_class = False
-        elif ch == "/" and not in_class:
-            i += 1
-            while i < n and text[i].isalpha():
-                i += 1
-            return i
-        i += 1
-    return -1
-
-
-_REGEX_KEYWORDS = frozenset(
-    {
-        "return",
-        "typeof",
-        "instanceof",
-        "in",
-        "of",
-        "new",
-        "delete",
-        "void",
-        "throw",
-        "case",
-        "do",
-        "else",
-        "yield",
-        "await",
+    if not contents:
+        return {}
+    request = json.dumps(
+        {"files": [{"path": path, "text": text} for path, text in contents.items()]}
+    ).encode("utf-8")
+    try:
+        proc = subprocess.run(
+            ["node", CLASSIFIER], input=request, capture_output=True, check=True
+        )
+    except FileNotFoundError as exc:
+        raise SystemExit(
+            "the changed-line classifier needs node on PATH; "
+            "see the js coverage job in .github/workflows/ci-js.yml"
+        ) from exc
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(
+            "the changed-line classifier failed"
+            + (f": {exc.stderr.decode('utf-8', 'replace').strip()}" if exc.stderr else "")
+        ) from exc
+    result = json.loads(proc.stdout.decode("utf-8"))
+    return {
+        path: None if lines is None else set(lines)
+        for path, lines in result["files"].items()
     }
-)
-
-# Keywords whose parenthesized list is a control condition: a `/` after
-# the closing paren opens a regex (`if (x) /re/.test(s);`), while after an
-# ordinary call's paren it is division (`f(x) / 2`).
-_CONTROL_KEYWORDS = frozenset({"if", "while", "for", "switch", "catch", "with"})
 
 
-# Keywords whose block brace opens a statement block: a `/` after the
-# closing brace can open a regex (`else {} /re/`), while after an
-# expression brace it is division.
-_BLOCK_KEYWORDS = frozenset({"else", "do", "try", "finally"})
-
-
-def _regex_allowed(
-    prev: str, prev_word: str, member: bool, cond_paren: bool, block_brace: bool
-) -> bool:
-    """Whether a `/` after the previous token opens a regex.
-
-    The division/regex decision needs no full parser. A `/` follows an
-    expression — and is division — after a value (identifier, number, `)`,
-    `]`, or a closing quote, backtick, or slash), unless the value is
-    a keyword that introduces a regex (`return /[/*]/;` keeps the `/*`
-    inside its character class from reading as a block opener). A word
-    after a dot is a member name, never a keyword: `obj.return / 2` is
-    division even though the name is `return`. A `)` is a regex opener
-    only when it closes a control condition (`if (x) /re/.test(s);`,
-    tracked by the paren stack), and a `}` only when it closes a
-    statement block (`if (x) {} /re/.test(s);`, tracked by the brace
-    stack); after an ordinary call's paren or an expression brace they
-    are division. After operators and punctuation it opens a regex.
-    prev and prev_word carry across lines and through comments, so a line
-    starting with `/ divisor` after a dividend — even with a comment
-    between — reads as division instead of swallowing the real `/*` as a
-    regex terminator.
-    """
-    if member:
-        return False
-    if prev == ")":
-        return cond_paren
-    if prev == "}":
-        return block_brace
-    if prev_word:
-        return prev_word in _REGEX_KEYWORDS
-    if not prev:
-        return True
-    return prev not in ")]'\"`/"
-
-
-def _scan_line(text: str, state: tuple) -> tuple[bool, tuple]:
-    """Scan one stripped line through JS/TS token syntax.
-
-    Returns (holds code outside any comment or literal, the scanner state
-    for the next line). The state is (stack, prev, prev_word, member,
-    parens, cond_paren, braces, block_brace): stack is a list of open
-    contexts, innermost last — ("block",) inside a /* ... */ comment,
-    ("tpl",) inside template text, ("code", depth) code inside a ${}
-    expression, with depth counting the expression's braces; prev and
-    prev_word are the last significant character and word of the scan,
-    carried across lines and through comments so a `/` later still knows
-    what it follows; member says whether prev_word is a member name
-    (`obj.if` — a keyword used as a property, never a control keyword
-    there); parens records the open parentheses as "cond" (a control
-    condition) or "expr", and cond_paren says whether the last `)` closed
-    a control condition; braces records the open braces the same way —
-    "block" for a statement block (after a control condition's `)`, after
-    `else`/`do`/`try`/`finally`, or at statement position), "expr" for an
-    expression brace — and block_brace says whether the last `}` closed a
-    statement block. Comment syntax inside a string, template, or regex
-    literal is literal text and does not change the state: in
-    `const url = "https://example.org"; /* note` the // stays inside the
-    string and the block really opens, while `const marker = "/*";` opens
-    nothing. Code after a closing delimiter — `/* note */ const x = 1;` or
-    a multiline comment ending before code — still counts as code, and a
-    block that opens after code (`const value = 1; /* explanation`) keeps
-    the line code while leaving the scanner inside the block.
-    """
-    stack, prev, prev_word, member, parens, cond_paren, braces, block_brace = state
-    stack = list(stack)
-    parens = list(parens)
-    braces = list(braces)
-    code = False
-    i = 0
-    n = len(text)
-    while i < n:
-        kind = stack[-1][0] if stack else "code"
-        if kind == "block":
-            end = text.find("*/", i)
-            if end == -1:
-                return code, (stack, prev, prev_word, member, parens, cond_paren, braces, block_brace)
-            stack = stack[:-1]
-            i = end + 2
-            continue
-        if kind == "tpl":
-            # Template text: escapes, the closing backtick, and ${ which
-            # opens a code expression; nothing here is a comment or code.
-            while i < n:
-                ch = text[i]
-                if ch == "\\":
-                    i += 2
-                    continue
-                if ch == "`":
-                    stack = stack[:-1]
-                    i += 1
-                    prev = ch
-                    prev_word = ""
-                    member = False
-                    break
-                if text.startswith("${", i):
-                    stack.append(("code", 0))
-                    i += 2
-                    prev = ""
-                    prev_word = ""
-                    member = False
-                    break
-                i += 1
-            else:
-                return code, (stack, prev, prev_word, member, parens, cond_paren, braces, block_brace)
-            continue
-        # Code context.
-        ch = text[i]
-        if ch in "\"'":
-            i = _skip_string(text, i)
-            code = True
-            prev = ch
-            prev_word = ""
-            member = False
-            continue
-        if ch == "`":
-            stack.append(("tpl",))
-            i += 1
-            code = True
-            prev = ch
-            prev_word = ""
-            member = False
-            continue
-        if text.startswith("//", i):
-            return code, (stack, prev, prev_word, member, parens, cond_paren, braces, block_brace)
-        if text.startswith("/*", i):
-            stack.append(("block",))
-            i += 2
-            continue
-        if ch.isalnum() or ch in "_$":
-            j = i
-            while j < n and (text[j].isalnum() or text[j] in "_$"):
-                j += 1
-            word = text[i:j]
-            code = True
-            # A word right after a dot (also the dot of `?.`) is a member
-            # name: `obj.if` is a property call, never a control keyword.
-            member = prev == "."
-            prev = word[-1]
-            prev_word = word
-            i = j
-            continue
-        if ch == "/" and _regex_allowed(
-            prev, prev_word, member, cond_paren, block_brace
-        ):
-            end = _skip_regex(text, i)
-            if end != -1:
-                i = end
-                code = True
-                prev = ch
-                prev_word = ""
-                member = False
-                continue
-            # No closing slash on this line: read the slash as division.
-        if ch == "(":
-            parens.append(
-                "cond" if prev_word in _CONTROL_KEYWORDS and not member else "expr"
-            )
-        elif ch == ")":
-            cond_paren = (parens.pop() if parens else "expr") == "cond"
-        elif ch == "{":
-            # A statement block opens after a control condition's `)`, after
-            # else/do/try/finally, or at statement position (nothing
-            # significant yet, or after `;` / another closing brace);
-            # everywhere else the brace belongs to an expression (object
-            # literal, argument, destructuring pattern).
-            braces.append(
-                "block"
-                if (prev == ")" and cond_paren)
-                or prev_word in _BLOCK_KEYWORDS
-                or prev in "{;}"
-                or not prev
-                else "expr"
-            )
-        elif ch == "}":
-            # A `}` that closes a ${} interpolation frame (the code frame
-            # sits at depth zero) belongs to the template, not to the
-            # brace stack: it must not pop the brace of the block enclosing
-            # the template, or the block's real closing brace reads as an
-            # expression close.
-            closes_interp = bool(stack) and stack[-1][0] == "code" and stack[-1][1] == 0
-            if not closes_interp:
-                block_brace = (braces.pop() if braces else "expr") == "block"
-        if not ch.isspace():
-            code = True
-            prev = ch
-            prev_word = ""
-            member = False
-        top = stack[-1] if stack else None
-        if ch == "}" and top is not None and top[0] == "code":
-            if top[1] == 0:
-                stack = stack[:-1]  # closes the ${} expression
-            else:
-                stack[-1] = ("code", top[1] - 1)
-        elif ch == "{" and top is not None and top[0] == "code":
-            stack[-1] = ("code", top[1] + 1)
-        i += 1
-    return code, (stack, prev, prev_word, member, parens, cond_paren, braces, block_brace)
+def _read_at_rev(path: str, rev: str) -> str | None:
+    """The content of PATH at REV, or None when it cannot be read."""
+    try:
+        return subprocess.run(
+            ["git", "show", f"{rev}:{path}"],
+            check=True,
+            capture_output=True,
+        ).stdout.decode("utf-8", "replace")
+    except (subprocess.CalledProcessError, OSError):
+        return None
 
 
 def executable_lines(path: str, rev: str) -> set[int] | None:
-    """Line numbers of PATH at REV that are neither blank nor comment-only.
+    """Line numbers of PATH at REV that can carry an instruction.
 
     This repository differs from NativeOIDC here: its LCOV comes from
     `cargo llvm-cov`, which records a line only where the compiled code has
@@ -421,30 +196,17 @@ def executable_lines(path: str, rev: str) -> set[int] | None:
     src/bridge.ts carries 1300 DA entries for 1300 lines, 469 of them
     comments or blanks, and 467 of those are marked covered). Scoring the DA
     entries as-is would count a comment-only change as covered code, so the
-    run reads the source at REV and scores only lines that can carry an
-    instruction — see `_scan_line` for what counts as code on a line. Returns
-    None when the file cannot be read at REV, so scoring falls back to every
-    DA line instead of dropping the file. REV must be the revision the LCOV
-    was generated from.
+    run reads the source at REV and scores only the lines a real token sits
+    on — the classification runs through scripts/code_lines.mjs, the
+    TypeScript parser classifier (see `executable_lines_batch`). Returns
+    None when the file cannot be read at REV or the parser rejects it, so
+    scoring falls back to every DA line instead of dropping the file. REV
+    must be the revision the LCOV was generated from.
     """
-    try:
-        content = subprocess.run(
-            ["git", "show", f"{rev}:{path}"],
-            check=True,
-            capture_output=True,
-        ).stdout.decode("utf-8", "replace")
-    except (subprocess.CalledProcessError, OSError):
+    content = _read_at_rev(path, rev)
+    if content is None:
         return None
-    lines = set()
-    state: tuple = ([], "", "", False, [], False, [], False)
-    for number, line in enumerate(content.splitlines(), 1):
-        text = line.strip()
-        if not text:
-            continue
-        code, state = _scan_line(text, state)
-        if code:
-            lines.add(number)
-    return lines
+    return executable_lines_batch({path: content}).get(path)
 
 
 def _normalize_lcov_path(key: str) -> str:
@@ -479,6 +241,17 @@ def main() -> int:
     changes = changed_lines(args.base, args.head)
     coverage = lcov_coverage(args.lcov)
 
+    # Read every file the run may score once and classify them in a single
+    # node run: a file without a changed instrumented line never reaches the
+    # table, so it is not read at all.
+    contents = {}
+    for path in sorted(changes):
+        if changes[path] and path in coverage:
+            content = _read_at_rev(path, args.head)
+            if content is not None:
+                contents[path] = content
+    classified = executable_lines_batch(contents)
+
     rows = []
     uncovered_files = []
     total_changed = total_instrumented = total_covered = 0
@@ -488,7 +261,7 @@ def main() -> int:
         if hits is None or not lines:
             uncovered_files.append(path)
             continue
-        executable = executable_lines(path, args.head)
+        executable = classified.get(path)
         instrumented = sorted(
             number
             for number in lines
