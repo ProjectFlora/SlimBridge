@@ -139,6 +139,12 @@ public sealed class Bridge : IDisposable
         if (_state != State.New)
             throw new InvalidOperationException("A bridge is attached once; create a new bridge for another attach");
 
+        // The attachment is reserved before the first await: a second
+        // AttachAsync is then refused, and a Detach during the shim
+        // registration unwinds this attempt when it resumes.
+        _state = State.Attached;
+        _webView = webView;
+
         // Handler results and replies go out on the thread that owns the web
         // view, like every other bridge action.
         _syncContext = SynchronizationContext.Current;
@@ -154,18 +160,29 @@ public sealed class Bridge : IDisposable
                 // WinForms samples await it.
                 _shimScriptId = await webView.AddScriptToExecuteOnDocumentCreatedAsync(Shim.Load());
             }
+            if (_state != State.Attached)
+            {
+                // Detached while the script registration was pending: it could
+                // not remove the script, so this attempt unwinds it.
+                RemoveShimScript(webView);
+                return;
+            }
             webView.WebMessageReceived += OnWebMessageReceived;
+            webView.ContentLoading += OnContentLoading;
             webView.NavigationCompleted += OnNavigationCompleted;
         }
         catch (COMException error)
         {
-            // Never half attached.
+            // Never half attached: unwind, and leave the bridge attachable
+            // again, like a failed Android attach leaves it.
+            RemoveShimScript(webView);
             RemoveWebHandlers(webView);
+            _shimScriptId = null;
+            _webView = null;
+            _state = State.New;
             throw new WebView2NotSupportedException(error);
         }
-        _webView = webView;
-        _state = State.Attached;
-        if (pageLoaded) _core.SendReady(Send);
+        if (pageLoaded && _state == State.Attached) _core.SendReady(Send);
     }
 
     /// <summary>
@@ -184,17 +201,7 @@ public sealed class Bridge : IDisposable
         if (webView != null)
         {
             RemoveWebHandlers(webView);
-            if (_shimScriptId != null)
-            {
-                try
-                {
-                    webView.RemoveScriptToExecuteOnDocumentCreated(_shimScriptId);
-                }
-                catch (COMException)
-                {
-                    // The web view may be gone by now; there is nothing left to remove then.
-                }
-            }
+            RemoveShimScript(webView);
         }
         _shimScriptId = null;
         _webView = null;
@@ -208,7 +215,23 @@ public sealed class Bridge : IDisposable
     private void RemoveWebHandlers(CoreWebView2 webView)
     {
         webView.WebMessageReceived -= OnWebMessageReceived;
+        webView.ContentLoading -= OnContentLoading;
         webView.NavigationCompleted -= OnNavigationCompleted;
+    }
+
+    /// <summary>Removes the shim script this bridge added, if it has one.</summary>
+    private void RemoveShimScript(CoreWebView2 webView)
+    {
+        if (_shimScriptId == null) return;
+        try
+        {
+            webView.RemoveScriptToExecuteOnDocumentCreated(_shimScriptId);
+        }
+        catch (COMException)
+        {
+            // The web view may be gone by now; there is nothing left to remove then.
+        }
+        _shimScriptId = null;
     }
 
     /// <summary>Posts a message to the page over the string channel.</summary>
@@ -249,6 +272,18 @@ public sealed class Bridge : IDisposable
         _core.Receive(text, Send);
     }
 
+    private void OnContentLoading(object? sender, CoreWebView2ContentLoadingEventArgs e)
+    {
+        // A new main-frame document begins: a new JavaScript context, and a
+        // new handshake (spec section 13.4). ContentLoading is raised before
+        // any content loads, including the document-start shim scripts, so the
+        // new page's hello meets the fresh state, and it is not raised for a
+        // same-page navigation (a hash or the history API) or for a page
+        // restored from the back/forward cache, which keep their context and
+        // their handshake.
+        _core.PageStarted();
+    }
+
     private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
         if (!e.IsSuccess) return;
@@ -256,16 +291,6 @@ public sealed class Bridge : IDisposable
         // (spec section 13.4). A page that answered its hello first is already
         // connected and ignores it; a page whose first hello was lost sends a
         // new one because of it.
-        //
-        // The handshake state is not reset here: this SDK gives no signal that
-        // tells a new document from a same-document navigation (hash, history)
-        // or from a page restored from the back/forward cache, and resetting
-        // on the wrong one would strand the page that kept its JavaScript
-        // context. For a native side that supports only protocol version 1 the
-        // state a new page meets is the same as a fresh one: its hello is
-        // answered with the version already fixed, which is what a fresh
-        // handshake would choose too. The reset becomes observable when #43
-        // adds queued calls, and the core keeps BridgeCore.PageStarted for it.
         _core.SendReady(Send);
     }
 

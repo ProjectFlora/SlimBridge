@@ -413,6 +413,16 @@ internal sealed class BridgeCore
         {
             resultText = JsonSerializer.Serialize(value, SerializerOptions);
         }
+        catch (JsonException)
+        {
+            // The result nests deeper than the serializer's limit, which is
+            // the protocol's depth limit: a message no receiver may take. Its
+            // cycle detection is depth-based, so a cyclic object graph fails
+            // the same way, and both are answered with -32003 (spec section
+            // 10.1).
+            TooLarge(send, id, "result", $"nests deeper than {JsonParser.MaxDepth} levels");
+            return;
+        }
         catch (Exception error)
         {
             Report(DiagnosticKind.HandlerError, "The result of a request could not be serialized; answered with -32603", error);
@@ -466,6 +476,15 @@ internal sealed class BridgeCore
             try
             {
                 dataText = JsonSerializer.Serialize(data, SerializerOptions);
+            }
+            catch (JsonException)
+            {
+                // The data nests deeper than the protocol's depth limit (its
+                // cycle detection is depth-based, so a cyclic graph fails the
+                // same way): the error response is replaced with -32003 and
+                // no data (spec section 10.1).
+                TooLarge(send, id, "error", $"nests deeper than {JsonParser.MaxDepth} levels");
+                return;
             }
             catch (Exception serializationError)
             {
@@ -570,13 +589,13 @@ internal sealed class BridgeCore
     /// with: the web defaults, so property names are camelCase and the text
     /// is escaped as JavaScript expects, not with HTML escapes.
     ///
-    /// <see cref="JsonSerializerOptions.MaxDepth"/> is raised from its default
-    /// of 64 to twice the protocol's depth limit, so that a result the writer
-    /// would reject for nesting deeper than the limit (spec section 10.1:
-    /// answered with -32003) still serializes and reaches that check. A result
-    /// deeper than this limit, and a cyclic object graph, fail serialization
-    /// and are answered with -32603.
+    /// <see cref="JsonSerializerOptions.MaxDepth"/> is the protocol's depth
+    /// limit (spec section 10): a result that nests deeper than it, or a
+    /// cyclic object graph, fails serialization with a <see
+    /// cref="JsonException"/> and is answered with -32003, like a result the
+    /// bounded writer would reject for the same limit. Any other serialization
+    /// failure is answered with -32603.
     /// </summary>
     private static readonly JsonSerializerOptions SerializerOptions =
-        new(JsonSerializerDefaults.Web) { MaxDepth = 2 * JsonParser.MaxDepth };
+        new(JsonSerializerDefaults.Web) { MaxDepth = JsonParser.MaxDepth };
 }
