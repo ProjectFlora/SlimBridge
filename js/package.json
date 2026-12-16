@@ -45,6 +45,7 @@
     "check:cases": "node ../conformance/reference/build-cases.ts --check"
   },
   "devDependencies": {
+    "@babel/parser": "8.1.8",
     "@types/node": "26.6.12",
     "c8": "12.0.0",
     "esbuild": "0.28.2",
