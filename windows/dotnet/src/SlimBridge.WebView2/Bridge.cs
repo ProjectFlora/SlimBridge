@@ -283,7 +283,22 @@ public sealed class Bridge : IDisposable
         {
             text = null;
         }
-        _core.Receive(text, Send);
+        // The origin of the sending document decides which modules it may
+        // call (#44). WebMessageReceived is raised only for the top-level
+        // document: an iframe's postMessage goes to
+        // CoreWebView2Frame.WebMessageReceived, which the bridge does not
+        // subscribe to, so subframes never reach the core.
+        string? source;
+        try
+        {
+            source = e.Source;
+        }
+        catch (COMException)
+        {
+            // No source, no origin: treated as opaque, so it fails closed.
+            source = null;
+        }
+        _core.Receive(text, source, Send);
     }
 
     private void OnContentLoading(object? sender, CoreWebView2ContentLoadingEventArgs e)

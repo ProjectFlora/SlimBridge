@@ -17,10 +17,24 @@ public class BridgeCoreTests
         public List<string> Sent { get; } = new();
         public List<Diagnostic> Diagnostics { get; } = new();
 
-        public Harness(int maxMessageSize = ProtocolRules.MinimumMaxMessageSize) =>
-            Core = new BridgeCore(maxMessageSize, Diagnostics.Add, action => action());
+        /// <summary>The document the messages come from, unless a test passes another one.</summary>
+        public const string PageUrl = "https://app.example/index.html";
 
-        public void Receive(string? text) => Core.Receive(text, Sent.Add);
+        /// <summary>
+        /// A core whose <c>device</c> and <c>camera</c> modules allow the
+        /// origin of <see cref="PageUrl"/>, so tests that are not about the
+        /// allowlist reach the handlers.
+        /// </summary>
+        public Harness(int maxMessageSize = ProtocolRules.MinimumMaxMessageSize)
+        {
+            Core = new BridgeCore(maxMessageSize, Diagnostics.Add, action => action());
+            Core.SetAllowedOrigins("device", AllowedOrigins.Origins("https://app.example"));
+            Core.SetAllowedOrigins("camera", AllowedOrigins.Origins("https://app.example"));
+        }
+
+        public void Receive(string? text) => Core.Receive(text, PageUrl, Sent.Add);
+
+        public void Receive(string? text, string? sourceUrl) => Core.Receive(text, sourceUrl, Sent.Add);
 
         /// <summary>Runs the hello handshake and answers, so requests are served.</summary>
         public void Connect() => Receive("{\"id\":\"js-hello\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}");
@@ -337,8 +351,8 @@ public class BridgeCoreTests
     {
         var core = new BridgeCore(ProtocolRules.MinimumMaxMessageSize, _ => throw new InvalidOperationException(), action => action());
         var sent = new List<string>();
-        core.Receive("not json", sent.Add);
-        core.Receive("{\"id\":\"js-1\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}", sent.Add);
+        core.Receive("not json", Harness.PageUrl, sent.Add);
+        core.Receive("{\"id\":\"js-1\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}", Harness.PageUrl, sent.Add);
         Assert.Equal("{\"id\":\"js-1\",\"result\":{\"version\":1}}", Assert.Single(sent));
     }
 
@@ -500,6 +514,180 @@ public class BridgeCoreTests
         harness.Connect();
         harness.Receive("{\"id\":\"js-1\",\"method\":\"device.getInfo\"}");
         Assert.StartsWith("{\"id\":\"js-1\",\"error\":{\"code\":-32602", harness.Sent[1]);
+    }
+
+    // Origin allowlist (#44)
+
+    private const string GetInfo = "{\"id\":\"js-1\",\"method\":\"device.getInfo\"}";
+
+    [Theory]
+    [InlineData("https://app.example/")]
+    [InlineData("https://app.example/deep/page.html?q=1#top")]
+    [InlineData("HTTPS://APP.example:443/")]
+    public void ServesAnAllowedOrigin(string sourceUrl)
+    {
+        var harness = new Harness();
+        harness.Core.Register("device.getInfo", _ => Task.FromResult<object?>(new { ok = true }));
+        harness.Connect();
+        harness.Receive(GetInfo, sourceUrl);
+        Assert.Equal("{\"id\":\"js-1\",\"result\":{\"ok\":true}}", harness.Sent[1]);
+        Assert.Empty(harness.Diagnostics);
+    }
+
+    [Theory]
+    [InlineData("https://evil.example/", "https://evil.example")]
+    [InlineData("http://app.example/", "http://app.example")]
+    [InlineData("https://www.app.example/", "https://www.app.example")]
+    [InlineData("https://app.example:8443/", "https://app.example:8443")]
+    [InlineData("about:blank", "null")]
+    [InlineData("data:text/html,hi", "null")]
+    [InlineData("file:///C:/app/index.html", "null")]
+    [InlineData(null, "null")]
+    public void RefusesAnOriginTheModuleDoesNotAllow(string? sourceUrl, string originText)
+    {
+        var harness = new Harness();
+        int calls = 0;
+        harness.Core.Register("device.getInfo", _ =>
+        {
+            calls++;
+            return Task.FromResult<object?>(null);
+        });
+        harness.Connect();
+        harness.Receive(GetInfo, sourceUrl);
+        Assert.Equal($"{{\"id\":\"js-1\",\"error\":{{\"code\":-32000,\"message\":\"Origin not allowed: {originText}\"}}}}", harness.Sent[1]);
+        Assert.Equal(0, calls);
+        Assert.Equal(new[] { DiagnosticKind.OriginNotAllowed }, harness.Kinds);
+    }
+
+    [Fact]
+    public void ChecksTheOriginBeforeTheMethodLookup()
+    {
+        // A disallowed origin gets -32000 whether or not the method exists
+        // (spec section 9.2), so it cannot probe which methods exist.
+        var harness = new Harness();
+        harness.Core.Register("device.getInfo", Echo);
+        harness.Connect();
+        harness.Receive(GetInfo, "https://evil.example/");
+        harness.Receive("{\"id\":\"js-2\",\"method\":\"device.missing\"}", "https://evil.example/");
+        Assert.StartsWith("{\"id\":\"js-1\",\"error\":{\"code\":-32000", harness.Sent[1]);
+        Assert.StartsWith("{\"id\":\"js-2\",\"error\":{\"code\":-32000", harness.Sent[2]);
+        // From an allowed origin, the unknown method is -32601.
+        harness.Receive("{\"id\":\"js-3\",\"method\":\"device.missing\"}");
+        Assert.StartsWith("{\"id\":\"js-3\",\"error\":{\"code\":-32601", harness.Sent[3]);
+    }
+
+    [Fact]
+    public void AnswersNotConnectedBeforeTheOriginCheck()
+    {
+        // Row order of spec section 11: the handshake check comes first.
+        var harness = new Harness();
+        harness.Receive(GetInfo, "https://evil.example/");
+        Assert.StartsWith("{\"id\":\"js-1\",\"error\":{\"code\":-32004", harness.Sent[0]);
+    }
+
+    [Fact]
+    public void RefusesAModuleWithoutAnAllowlist()
+    {
+        var harness = new Harness();
+        harness.Core.Register("storage.get", Echo);
+        harness.Connect();
+        harness.Receive("{\"id\":\"js-1\",\"method\":\"storage.get\"}");
+        Assert.StartsWith("{\"id\":\"js-1\",\"error\":{\"code\":-32000", harness.Sent[1]);
+        Assert.Contains("the module storage", harness.Diagnostics[0].Message);
+    }
+
+    [Fact]
+    public void AnEmptyAllowlistAllowsNoOrigin()
+    {
+        var harness = new Harness();
+        harness.Core.Register("device.getInfo", Echo);
+        harness.Core.SetAllowedOrigins("device", AllowedOrigins.Origins(Array.Empty<string>()));
+        harness.Connect();
+        harness.Receive(GetInfo);
+        Assert.StartsWith("{\"id\":\"js-1\",\"error\":{\"code\":-32000", harness.Sent[1]);
+    }
+
+    [Fact]
+    public void AnyAllowsEveryOriginOpaqueIncluded()
+    {
+        var harness = new Harness();
+        harness.Core.Register("device.getInfo", _ => Task.FromResult<object?>(null));
+        harness.Core.SetAllowedOrigins("device", AllowedOrigins.Any);
+        harness.Connect();
+        harness.Receive(GetInfo, "https://evil.example/");
+        harness.Receive("{\"id\":\"js-2\",\"method\":\"device.getInfo\"}", "about:blank");
+        Assert.Equal("{\"id\":\"js-1\",\"result\":null}", harness.Sent[1]);
+        Assert.Equal("{\"id\":\"js-2\",\"result\":null}", harness.Sent[2]);
+    }
+
+    [Fact]
+    public void AllowlistsArePerModule()
+    {
+        var harness = new Harness();
+        harness.Core.Register("device.getInfo", _ => Task.FromResult<object?>(null));
+        harness.Core.Register("camera.takePhoto", _ => Task.FromResult<object?>(null));
+        harness.Core.SetAllowedOrigins("camera", AllowedOrigins.Origins("https://other.example"));
+        harness.Connect();
+        harness.Receive(GetInfo, "https://other.example/");
+        harness.Receive("{\"id\":\"js-2\",\"method\":\"camera.takePhoto\"}", "https://other.example/");
+        harness.Receive("{\"id\":\"js-3\",\"method\":\"camera.takePhoto\"}");
+        Assert.StartsWith("{\"id\":\"js-1\",\"error\":{\"code\":-32000", harness.Sent[1]);
+        Assert.Equal("{\"id\":\"js-2\",\"result\":null}", harness.Sent[2]);
+        Assert.StartsWith("{\"id\":\"js-3\",\"error\":{\"code\":-32000", harness.Sent[3]);
+    }
+
+    [Fact]
+    public void RemovingTheAllowlistRefusesTheModuleAgain()
+    {
+        var harness = new Harness();
+        harness.Core.Register("device.getInfo", _ => Task.FromResult<object?>(null));
+        harness.Connect();
+        Assert.True(harness.Core.RemoveAllowedOrigins("device"));
+        Assert.False(harness.Core.RemoveAllowedOrigins("device"));
+        harness.Receive(GetInfo);
+        Assert.StartsWith("{\"id\":\"js-1\",\"error\":{\"code\":-32000", harness.Sent[1]);
+    }
+
+    [Fact]
+    public void TheReservedModuleIsNotSubjectToTheAllowlist()
+    {
+        // Hello is answered for any origin (spec section 13.3), and other
+        // reserved names stay -32601, not -32000.
+        var harness = new Harness();
+        harness.Receive("{\"id\":\"js-hello\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}", "https://evil.example/");
+        harness.Receive("{\"id\":\"js-2\",\"method\":\"slimbridge.other\"}", "https://evil.example/");
+        Assert.Equal("{\"id\":\"js-hello\",\"result\":{\"version\":1}}", harness.Sent[0]);
+        Assert.StartsWith("{\"id\":\"js-2\",\"error\":{\"code\":-32601", harness.Sent[1]);
+        Assert.Empty(harness.Diagnostics);
+    }
+
+    [Theory]
+    [InlineData("", BridgeRegistrationException.Reason.InvalidModule)]
+    [InlineData("Device", BridgeRegistrationException.Reason.InvalidModule)]
+    [InlineData("device.getInfo", BridgeRegistrationException.Reason.InvalidModule)]
+    [InlineData("my-module", BridgeRegistrationException.Reason.InvalidModule)]
+    [InlineData("slimbridge", BridgeRegistrationException.Reason.ReservedName)]
+    public void RefusesAnAllowlistForAnInvalidModule(string module, BridgeRegistrationException.Reason reason)
+    {
+        var error = Assert.Throws<BridgeRegistrationException>(() =>
+            new Harness().Core.SetAllowedOrigins(module, AllowedOrigins.Any));
+        Assert.Equal(reason, error.Kind);
+        Assert.Equal(module, error.Name);
+    }
+
+    [Fact]
+    public void RefusesAnInvalidOriginAndKeepsTheAllowlist()
+    {
+        var harness = new Harness();
+        harness.Core.Register("device.getInfo", _ => Task.FromResult<object?>(null));
+        var error = Assert.Throws<BridgeRegistrationException>(() =>
+            harness.Core.SetAllowedOrigins("device", AllowedOrigins.Origins("https://other.example", "https://*.example")));
+        Assert.Equal(BridgeRegistrationException.Reason.InvalidOrigin, error.Kind);
+        Assert.Equal("https://*.example", error.Name);
+        // The previous allowlist still applies.
+        harness.Connect();
+        harness.Receive(GetInfo);
+        Assert.Equal("{\"id\":\"js-1\",\"result\":null}", harness.Sent[1]);
     }
 
     // Lifecycle

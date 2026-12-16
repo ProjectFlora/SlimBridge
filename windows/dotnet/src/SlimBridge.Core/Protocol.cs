@@ -133,6 +133,9 @@ internal static class ProtocolRules
     /// <summary>The reserved module prefix (spec section 8).</summary>
     public const string ReservedPrefix = "slimbridge.";
 
+    /// <summary>The reserved module (spec section 8).</summary>
+    public const string ReservedModule = "slimbridge";
+
     /// <summary>The prefix of the request IDs the native side generates (spec section 7).</summary>
     public const string RequestIdPrefix = "native-";
 
