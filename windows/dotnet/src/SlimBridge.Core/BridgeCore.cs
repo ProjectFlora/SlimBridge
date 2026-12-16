@@ -568,6 +568,14 @@ internal sealed class BridgeCore
     /// The options System.Text.Json serializes handler results and error data
     /// with: the web defaults, so property names are camelCase and the text
     /// is escaped as JavaScript expects, not with HTML escapes.
+    ///
+    /// <see cref="JsonSerializerOptions.MaxDepth"/> is raised from its default
+    /// of 64 to twice the protocol's depth limit, so that a result the writer
+    /// would reject for nesting deeper than the limit (spec section 10.1:
+    /// answered with -32003) still serializes and reaches that check. A result
+    /// deeper than this limit, and a cyclic object graph, fail serialization
+    /// and are answered with -32603.
     /// </summary>
-    private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions SerializerOptions =
+        new(JsonSerializerDefaults.Web) { MaxDepth = 2 * JsonParser.MaxDepth };
 }
