@@ -27,6 +27,11 @@ public class OriginTests
     [InlineData("http://[::1]:8080", "http://[::1]:8080")]
     [InlineData("https://[::1]:443/", "https://[::1]")]
     [InlineData("http://app.example:65535", "http://app.example:65535")]
+    // Leading zeros do not change the port.
+    [InlineData("https://app.example:000443", "https://app.example")]
+    [InlineData("http://app.example:08080", "http://app.example:8080")]
+    [InlineData("http://app.example:0000000000065535", "http://app.example:65535")]
+    [InlineData("http://[::1]:0080", "http://[::1]")]
     public void ParsesAndNormalizesAllowlistEntries(string entry, string expected) =>
         Assert.Equal(expected, Describe(entry));
 
@@ -164,6 +169,8 @@ public class OriginTests
     // Explicit ports must be digits in 1...65535.
     [InlineData("https://app.example:")]
     [InlineData("https://app.example:65536")]
+    [InlineData("https://app.example:00")]
+    [InlineData("https://app.example:0065536")]
     [InlineData("https://app.example:99999999999999999999")]
     [InlineData("https://app.example:-1")]
     [InlineData("https://app.example:+443")]
@@ -197,6 +204,7 @@ public class OriginTests
     [InlineData("https://app.example#top", "https://app.example")]
     [InlineData("http://[::1]:8080/page", "http://[::1]:8080")]
     [InlineData("app://Local/index.html", "app://local")]
+    [InlineData("https://app.example:000443/", "https://app.example")]
     public void TakesTheOriginOfADocumentUrl(string url, string expected) =>
         Assert.Equal(expected, WebOrigin.FromDocumentUrl(url)?.ToString());
 

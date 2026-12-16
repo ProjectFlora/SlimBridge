@@ -144,10 +144,16 @@ internal sealed record WebOrigin(string Scheme, string Host, int? Port)
         int? port = null;
         if (portText != null)
         {
-            if (portText.Length == 0 || portText.Length > 5) return null;
+            if (portText.Length == 0) return null;
             foreach (char c in portText)
                 if (c is < '0' or > '9') return null;
-            int value = int.Parse(portText, System.Globalization.CultureInfo.InvariantCulture);
+            // Leading zeros do not change the port (`:000443` is 443), as the
+            // URL Standard and the Android and Apple parsers read it. Strip
+            // them before the length check, which only keeps int.Parse from
+            // overflowing.
+            string digits = portText.TrimStart('0');
+            if (digits.Length > 5) return null;
+            int value = digits.Length == 0 ? 0 : int.Parse(digits, System.Globalization.CultureInfo.InvariantCulture);
             if (value is < 1 or > 65535) return null;
             port = value;
         }
