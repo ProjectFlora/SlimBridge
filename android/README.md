@@ -14,12 +14,10 @@ The page calls methods that the app registers in Kotlin, and the app sends
 events and calls to the page (`Bridge.emit` and `Bridge.call`), following
 [the protocol spec](../spec/protocol.md). The [conformance suite](../conformance/README.md)
 runs against this adapter in a real WebView on an emulator
-([Conformance](#conformance)). Not yet available:
+([Conformance](#conformance)). The package is on Maven Central as
+`net.project-flora:slimbridge` from 0.4.0
+([Publishing](#publishing)). Not yet available:
 
-- A version on Maven Central: publishing is set up
-  ([Publishing](#publishing),
-  [#39](https://github.com/ProjectFlora/SlimBridge/issues/39)), but no
-  release has shipped the package yet
 - A native-side listener API for events the page sends. Events that the page
   sends to the native side are dropped, as events with no listener
 
@@ -540,9 +538,9 @@ The library publishes to Maven Central as `net.project-flora:slimbridge`
 verified Central Portal namespace; the Kotlin package and Android namespace
 stay `net.projectflora.slimbridge` (see
 [Project layout](#project-layout)); the artifact name matches the other
-packages (`slimbridge` on npm, `SlimBridge` in SwiftPM). No version is on Maven
-Central yet: the package joins at the version of the release that first ships
-it (milestone M4, 0.4.0), per
+packages (`slimbridge` on npm, `SlimBridge` in SwiftPM). The package is on
+Maven Central from 0.4.0 (milestone M4), and every release publishes it with
+the repository version, per
 [Versioning and releases](../CONTRIBUTING.md#versioning-and-releases). For
 this package:
 

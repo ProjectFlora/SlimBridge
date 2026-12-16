@@ -24,8 +24,8 @@ rootProject.name = "slimbridge-android-example"
 include(":app")
 
 // The net.project-flora:slimbridge dependency resolves to the library project
-// in ../../android instead of a published artifact: no release has shipped the
-// package yet (android/README.md, "Status").
+// in ../../android instead of the published artifact, so the example builds
+// against the local sources while they are under development.
 includeBuild("../../android") {
     dependencySubstitution {
         substitute(module("net.project-flora:slimbridge")).using(project(":slimbridge"))
