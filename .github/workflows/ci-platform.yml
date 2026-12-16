@@ -14,12 +14,25 @@ on:
         required: false
         type: string
         default: ubuntu-latest
+      # Swift coverage for the apple lane (#187, docs/coverage.md): the caller
+      # that sets it runs the platform tests with coverage instrumentation,
+      # exports the LCOV report, and uploads it to Codecov. Only one lane of
+      # a platform's Xcode matrix sets it, so the platform flag is never
+      # uploaded twice. Every other caller keeps the default and runs as
+      # before.
+      coverage:
+        description: Instrument the platform tests and upload their coverage to Codecov
+        required: false
+        type: boolean
+        default: false
     secrets:
-      # Codecov Test Analytics upload token (#166), passed by name from the
-      # android caller. Optional: PR builds upload tokenless (public repo,
-      # unprotected branch names); the token authorizes the main-branch
-      # uploads. Without it those fail softly and fail_ci_if_error keeps the
-      # job green (docs/test-analytics.md).
+      # Codecov upload token, passed by name from the callers that need it:
+      # the android caller for the Test Analytics upload (#166) and the apple
+      # caller for the coverage upload (#187). Optional: PR builds upload
+      # tokenless (public repo, unprotected branch names); the token
+      # authorizes the main-branch uploads. Without it those fail softly and
+      # fail_ci_if_error keeps the job green (docs/test-analytics.md,
+      # docs/coverage.md).
       CODECOV_TOKEN:
         required: false
 
@@ -102,12 +115,87 @@ jobs:
       # `swift test` runs the unit tests and the WKWebView integration test on
       # macOS; the xcodebuild step checks that the package also builds for iOS.
       # The conformance suite (ConformanceTests) runs in ci-conformance.yml.
+      # With the coverage input set (#187), this one run is also the coverage
+      # run: --enable-code-coverage instruments it and the export step below
+      # turns its profiles into the LCOV report (docs/coverage.md requires the
+      # report to come from the job's own test run, not a second one). The
+      # flag is empty for every other caller, so their command is unchanged.
       - name: Describe, build, and test the Swift package
         if: inputs.platform == 'apple'
+        env:
+          COVERAGE_FLAG: ${{ inputs.coverage && '--enable-code-coverage' || '' }}
         run: |
           swift package describe
           swift build
-          swift test --skip ConformanceTests
+          swift test --skip ConformanceTests $COVERAGE_FLAG
+
+      # The LCOV report for the upload below (#187), exported with the same
+      # toolchain (xcrun llvm-cov) and the test binary from the instrumented
+      # run above. The ignore regex drops the test sources (apple/Tests/) and
+      # the generated files under .build/, leaving the adapter sources under
+      # apple/Sources; the example app is an Xcode project outside the
+      # SwiftPM package and never appears (docs/coverage.md). SF paths stay
+      # absolute checkout paths, which Codecov maps. The step verifies its own
+      # output and fails on an empty report or any record outside
+      # apple/Sources/SlimBridge. It runs only after the test step succeeded,
+      # so a failing test uploads no partial report.
+      - name: Export the apple coverage report
+        if: inputs.platform == 'apple' && inputs.coverage
+        run: |
+          set -euo pipefail
+          bin_dir="$(swift build --show-bin-path)"
+          # The package has one test target, so one XCTest bundle sits in the
+          # bin directory; its executable is the instrumented test binary.
+          bundle="$(find "$bin_dir" -maxdepth 1 -name '*.xctest' | head -n 1)"
+          test -n "$bundle" || { echo "No .xctest bundle in $bin_dir" >&2; exit 1; }
+          mkdir -p apple/coverage
+          xcrun llvm-cov export \
+            -format=lcov \
+            "$bundle/Contents/MacOS/$(basename "$bundle" .xctest)" \
+            -instr-profile="$bin_dir/codecov/default.profdata" \
+            -ignore-filename-regex='apple/Tests/|\.build/' \
+            > apple/coverage/lcov.info
+          records="$(grep -c '^SF:' apple/coverage/lcov.info || true)"
+          if [ "$records" -eq 0 ]; then
+            echo "The apple coverage report has no records" >&2
+            exit 1
+          fi
+          unexpected="$(grep '^SF:' apple/coverage/lcov.info | grep -v '/apple/Sources/SlimBridge/' || true)"
+          if [ -n "$unexpected" ]; then
+            echo "The apple coverage report holds files outside apple/Sources/SlimBridge:" >&2
+            printf '%s\n' "$unexpected" >&2
+            exit 1
+          fi
+          echo "The apple coverage report covers $records files under apple/Sources/SlimBridge"
+
+      # The Codecov upload (#187), copying the js upload in ci-js.yml: exactly
+      # this file and nothing else from the workspace, the apple flag defined
+      # in codecov.yml, and no plugin-generated reports. The token goes only
+      # to trusted contexts (pushes to main and same-repository PRs); fork PRs
+      # upload tokenless. An upload failure fails this step but not the job:
+      # the warning step below surfaces it, and coverage stays informational
+      # (docs/coverage.md).
+      - name: Upload the apple coverage to Codecov
+        if: inputs.platform == 'apple' && inputs.coverage
+        id: codecov
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: apple/coverage/lcov.info
+          disable_search: true
+          plugins: noop
+          flags: apple
+          fail_ci_if_error: true
+          token: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.CODECOV_TOKEN || '' }}
+
+      - name: Report a failed apple Codecov upload
+        if: inputs.platform == 'apple' && inputs.coverage && steps.codecov.outcome == 'failure'
+        run: |
+          echo "::warning title=Codecov upload failed::The apple coverage upload to Codecov failed; see the upload step log. Coverage stays informational, so the job continues."
+          {
+            echo
+            echo "**Codecov upload failed**: see the \`Upload the apple coverage to Codecov\` step log. The coverage numbers stay informational."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build the Swift package for iOS
         if: inputs.platform == 'apple'
