@@ -203,4 +203,11 @@ class JsonTest {
         assertEquals(map.hashCode(), obj.hashCode())
         assertEquals(1, setOf<Any>(array, list).size)
     }
+
+    // Temporary: verifies that Codecov still posts its failed-test comment
+    // with comment: false in codecov.yml (#186). Reverted before merge.
+    @Test
+    fun temporaryFailureForTheCodecovCommentVerification() {
+        assertEquals("this-fails-on-purpose", "this-passes")
+    }
 }
