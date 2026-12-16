@@ -27,7 +27,7 @@ kotlin {
 dependencies {
     // Replaced with the library project in ../../android by the composite
     // build (settings.gradle.kts), so this always builds the current sources.
-    implementation("net.projectflora:slimbridge")
+    implementation("net.project-flora:slimbridge")
     // WebViewAssetLoader serves the demo page from the app's assets. The
     // library itself does not depend on it (implementation, not api).
     implementation(libs.androidx.webkit)

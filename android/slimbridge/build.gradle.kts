@@ -88,7 +88,7 @@ afterEvaluate {
         publications {
             create<MavenPublication>("release") {
                 from(components["release"])
-                groupId = "net.projectflora"
+                groupId = "net.project-flora"
                 artifactId = "slimbridge"
                 version = providers.gradleProperty("slimbridge.version").get()
 

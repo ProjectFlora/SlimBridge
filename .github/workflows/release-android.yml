@@ -191,5 +191,5 @@ jobs:
             *) args+=(--latest) ;;
           esac
 
-          notes="Maven Central: https://central.sonatype.com/artifact/net.projectflora/slimbridge/$version"
+          notes="Maven Central: https://central.sonatype.com/artifact/net.project-flora/slimbridge/$version"
           gh release create "$TAG" "${args[@]}" --notes "$notes"

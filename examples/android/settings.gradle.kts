@@ -23,11 +23,11 @@ dependencyResolutionManagement {
 rootProject.name = "slimbridge-android-example"
 include(":app")
 
-// The net.projectflora:slimbridge dependency resolves to the library project
+// The net.project-flora:slimbridge dependency resolves to the library project
 // in ../../android instead of a published artifact: no release has shipped the
 // package yet (android/README.md, "Status").
 includeBuild("../../android") {
     dependencySubstitution {
-        substitute(module("net.projectflora:slimbridge")).using(project(":slimbridge"))
+        substitute(module("net.project-flora:slimbridge")).using(project(":slimbridge"))
     }
 }

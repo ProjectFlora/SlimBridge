@@ -450,10 +450,12 @@ android/
 - One library module, `slimbridge`
 - The Kotlin package and the Android namespace are `net.projectflora.slimbridge`
   (#35), following the convention of other Project Flora libraries
-  (`net.project-flora` has a `-`, which a package name cannot contain). The
-  Maven coordinates are `net.projectflora:slimbridge`, decided with publishing
-  ([#39](https://github.com/ProjectFlora/SlimBridge/issues/39), see
-  [Publishing](#publishing))
+  (`net.project-flora` has a `-`, which a package name cannot contain)
+- The Maven coordinates are `net.project-flora:slimbridge` (#177), matching
+  the Maven group of the other Project Flora libraries and the verified
+  Central Portal namespace. The first decision (#39) used `net.projectflora`;
+  nothing had shipped, so the group changed before the first publish
+  (see [Publishing](#publishing))
 
 ### Toolchain
 
@@ -531,10 +533,13 @@ pulls the report while the app is still installed, validates it, uploads it as
 
 ## Publishing
 
-The library publishes to Maven Central as `net.projectflora:slimbridge`
-([#39](https://github.com/ProjectFlora/SlimBridge/issues/39)). The group
-follows the Kotlin package and Android namespace `net.projectflora.slimbridge`
-(see [Project layout](#project-layout)); the artifact name matches the other
+The library publishes to Maven Central as `net.project-flora:slimbridge`
+(#177, replacing the first decision in
+[#39](https://github.com/ProjectFlora/SlimBridge/issues/39)). The Maven group
+`net.project-flora` matches the other Project Flora libraries and the
+verified Central Portal namespace; the Kotlin package and Android namespace
+stay `net.projectflora.slimbridge` (see
+[Project layout](#project-layout)); the artifact name matches the other
 packages (`slimbridge` on npm, `SlimBridge` in SwiftPM). No version is on Maven
 Central yet: the package joins at the version of the release that first ships
 it (milestone M4, 0.4.0), per
@@ -569,8 +574,7 @@ this package:
 The first `maven-v*` tag needs, once:
 
 - A [Central Portal](https://central.sonatype.com) account with the
-  `net.projectflora` namespace verified; the `projectflora.net` domain can
-  host the verification page
+  `net.project-flora` namespace verified (verified before the 0.4.0 release)
 - These organization-level Actions secrets (the release workflow maps them
   to the environment variables the build and the upload script read):
   - `GPG_PRIVATE_KEY`: the ASCII-armored PGP private key the artifacts
@@ -627,7 +631,7 @@ So check the deployment before rerunning anything:
    ```sh
    gh release create "maven-v{version}" --verify-tag \
      --title "slimbridge {version} (Android)" --generate-notes --latest \
-     --notes "Maven Central: https://central.sonatype.com/artifact/net.projectflora/slimbridge/{version}"
+     --notes "Maven Central: https://central.sonatype.com/artifact/net.project-flora/slimbridge/{version}"
    ```
 
 4. If it reports `FAILED`, fix the cause (the job log and the Portal show
