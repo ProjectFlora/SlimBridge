@@ -91,6 +91,13 @@ Replying to feedback and resolving it are different. A reply records that you re
 
 ---
 
+## Commit trailers
+
+- Every commit on an issue branch carries a trailer line in its body that references the issue it implements: `Refs #{number}`, or `Closes #{number}` for the commit that completes the work (see the commit style in CONTRIBUTING.md)
+- The Repository checks workflow enforces this for every non-merge commit of a PR (`scripts/check_commit_trailers.py`); a PR with a commit that lacks the trailer fails CI
+
+---
+
 ## Verification Rules
 
 CI results, reviews, and thread states decide whether the work is done, so they must come from what GitHub actually returns.

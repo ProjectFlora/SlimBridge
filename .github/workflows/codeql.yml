@@ -1,5 +1,14 @@
 name: CodeQL
 
+# Pull requests analyze only the languages their changed files affect (see
+# scripts/codeql-select-languages.py); pushes to main and the scheduled run
+# keep the full scan of every language.
+#
+# The languages are explicit jobs, not matrix entries, because a job-level
+# `if` cannot read the matrix context. A job whose `if` is false is skipped
+# without allocating a runner, so an unrelated pull request starts no macOS
+# runner for the Swift build.
+
 on:
   push:
     branches: [main]
@@ -16,37 +25,58 @@ permissions:
   contents: read
 
 jobs:
-  analyze:
-    name: Analyze (${{ matrix.language }})
-    runs-on: ${{ matrix.runner }}
+  changes:
+    name: Select affected languages
+    runs-on: ubuntu-latest
+    outputs:
+      languages: ${{ steps.select.outputs.languages }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Select the affected languages
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          select_all() {
+            python3 scripts/codeql-select-languages.py --all
+          }
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            # Pushes to main and scheduled runs keep the full scan.
+            echo "languages=$(select_all)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # An incomplete or uncertain diff must never skip a scan, so every
+          # failure selects every language.
+          if ! git fetch --no-tags origin \
+            "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"; then
+            echo "Cannot fetch the base ref ${BASE_REF}; selecting every language." >&2
+            echo "languages=$(select_all)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git diff --name-only -z --no-renames \
+            "origin/${BASE_REF}...HEAD" |
+            python3 scripts/codeql-select-languages.py > languages.json; then
+            echo "The diff against ${BASE_REF} failed; selecting every language." >&2
+            echo "languages=$(select_all)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "languages=$(cat languages.json)" >> "$GITHUB_OUTPUT"
+
+  analyze-actions:
+    name: Analyze (actions)
+    needs: changes
+    if: contains(fromJson(needs.changes.outputs.languages), 'actions')
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
       security-events: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - language: actions
-            build-mode: none
-            runner: ubuntu-latest
-          - language: javascript-typescript
-            build-mode: none
-            runner: ubuntu-latest
-          - language: python
-            build-mode: none
-            runner: ubuntu-latest
-          - language: ruby
-            build-mode: none
-            runner: ubuntu-latest
-          # Swift needs a real build. Autobuild picks the example's Xcode
-          # project and builds it with `-target`, which does not produce the
-          # SwiftPM resource bundle (SlimBridge_SlimBridge.bundle), so it
-          # fails. Building the scheme compiles both the package under apple/
-          # and the example app.
-          - language: swift
-            build-mode: manual
-            runner: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,8 +84,108 @@ jobs:
       - name: Initialize CodeQL
         uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
+          languages: actions
+          build-mode: none
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: "/language:actions"
+
+  analyze-javascript-typescript:
+    name: Analyze (javascript-typescript)
+    needs: changes
+    if: contains(fromJson(needs.changes.outputs.languages), 'javascript-typescript')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: javascript-typescript
+          build-mode: none
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: "/language:javascript-typescript"
+
+  analyze-python:
+    name: Analyze (python)
+    needs: changes
+    if: contains(fromJson(needs.changes.outputs.languages), 'python')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: python
+          build-mode: none
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: "/language:python"
+
+  analyze-ruby:
+    name: Analyze (ruby)
+    needs: changes
+    if: contains(fromJson(needs.changes.outputs.languages), 'ruby')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ruby
+          build-mode: none
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: "/language:ruby"
+
+  # Swift needs a real build. Autobuild picks the example's Xcode project and
+  # builds it with `-target`, which does not produce the SwiftPM resource
+  # bundle (SlimBridge_SlimBridge.bundle), so it fails. Building the scheme
+  # compiles both the package under apple/ and the example app.
+  analyze-swift:
+    name: Analyze (swift)
+    needs: changes
+    if: contains(fromJson(needs.changes.outputs.languages), 'swift')
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: swift
+          build-mode: manual
 
       # ARCHS=arm64: the generic destination otherwise builds a universal
       # binary, and CodeQL traces every compilation, so the universal build
@@ -64,7 +194,6 @@ jobs:
       # traced compilation time by about a third without changing coverage
       # (docs/ci-swift-codeql-profiling.md, issue #161).
       - name: Build the example app and the Swift package
-        if: matrix.language == 'swift'
         run: >-
           xcodebuild build
           -project examples/apple/ExampleApp.xcodeproj
@@ -79,4 +208,4 @@ jobs:
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          category: "/language:${{ matrix.language }}"
+          category: "/language:swift"

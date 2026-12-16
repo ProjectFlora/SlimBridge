@@ -38,3 +38,17 @@ jobs:
 
       - name: Test the Python scripts
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+
+  commit-trailers:
+    name: Commit trailers
+    runs-on: ubuntu-latest
+    # Dependabot PRs are exempt: their commits cannot carry an issue trailer.
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check commit trailers
+        run: python3 scripts/check_commit_trailers.py
