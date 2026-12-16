@@ -245,10 +245,20 @@ public sealed class Bridge : IDisposable
     private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
         if (!e.IsSuccess) return;
-        // A new main-frame page: the previous one is gone as far as the
-        // protocol is concerned (spec section 13.4), and the new page gets the
-        // ready signal once it has loaded.
-        _core.PageStarted();
+        // The page has loaded and can receive messages: the ready signal
+        // (spec section 13.4). A page that answered its hello first is already
+        // connected and ignores it; a page whose first hello was lost sends a
+        // new one because of it.
+        //
+        // The handshake state is not reset here: this SDK gives no signal that
+        // tells a new document from a same-document navigation (hash, history)
+        // or from a page restored from the back/forward cache, and resetting
+        // on the wrong one would strand the page that kept its JavaScript
+        // context. For a native side that supports only protocol version 1 the
+        // state a new page meets is the same as a fresh one: its hello is
+        // answered with the version already fixed, which is what a fresh
+        // handshake would choose too. The reset becomes observable when #43
+        // adds queued calls, and the core keeps BridgeCore.PageStarted for it.
         _core.SendReady(Send);
     }
 
