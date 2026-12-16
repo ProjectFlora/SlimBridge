@@ -1,0 +1,78 @@
+//
+// The diagnostics hook (spec section 1): protocol problems reported locally.
+//
+
+namespace ProjectFlora.SlimBridge;
+
+/// <summary>What a <see cref="Diagnostic"/> reports.</summary>
+public enum DiagnosticKind
+{
+    /// <summary>A message is not valid JSON (-32700).</summary>
+    ParseError,
+
+    /// <summary>
+    /// A message's arrays and objects nest deeper than 512 levels (spec
+    /// section 10). Dropped like an oversized message; no answer is sent.
+    /// </summary>
+    TooDeep,
+
+    /// <summary>An object in a message has two members with the same name.</summary>
+    DuplicateMember,
+
+    /// <summary>A message's top-level value is not an object.</summary>
+    NotAnObject,
+
+    /// <summary>A message is not valid: an invalid response or event, or no kind.</summary>
+    InvalidMessage,
+
+    /// <summary>A request has no valid <c>id</c>, so it cannot be answered.</summary>
+    MissingId,
+
+    /// <summary>A received message is larger than the size limit.</summary>
+    MessageTooLarge,
+
+    /// <summary>An application event arrived before the page's handshake completed.</summary>
+    ReceivedBeforeHandshake,
+
+    /// <summary>A response matches no outstanding request.</summary>
+    UnknownResponse,
+
+    /// <summary>A handler threw an error other than <see cref="BridgeException"/>. The page receives -32603 without details.</summary>
+    HandlerError,
+
+    /// <summary>
+    /// A response was larger than the size limit, or nested deeper than
+    /// the depth limit, and was replaced with -32003.
+    /// </summary>
+    ResponseTooLarge,
+
+    /// <summary>A message to the page could not be delivered.</summary>
+    DeliveryError,
+}
+
+/// <summary>
+/// A protocol problem reported to the diagnostics hook. Nothing reported here
+/// is sent to the web content.
+/// </summary>
+public sealed class Diagnostic
+{
+    /// <summary>What happened.</summary>
+    public DiagnosticKind Kind { get; }
+
+    /// <summary>A description for logs.</summary>
+    public string Message { get; }
+
+    /// <summary>The underlying error, if any.</summary>
+    public Exception? Cause { get; }
+
+    /// <summary>A protocol problem, reported to the diagnostics hook.</summary>
+    public Diagnostic(DiagnosticKind kind, string message, Exception? cause = null)
+    {
+        Kind = kind;
+        Message = message;
+        Cause = cause;
+    }
+
+    /// <summary>The kind and the message, for logs.</summary>
+    public override string ToString() => $"Diagnostic({Kind}: {Message})";
+}
