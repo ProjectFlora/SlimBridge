@@ -29,7 +29,10 @@ public sealed class WebView2Fixture : IAsyncLifetime
         _uiThread.SetApartmentState(ApartmentState.STA);
         _uiThread.Start();
         await _loopRunning.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        Environment = await CoreWebView2Environment.CreateAsync(null, _userDataFolder);
+        // The environment is created on the STA thread: CreateAsync fails with
+        // RPC_E_CHANGED_MODE on a thread whose COM apartment is already MTA,
+        // like the xunit test thread.
+        Environment = await RunOnUiAsync(() => CoreWebView2Environment.CreateAsync(null, _userDataFolder));
     }
 
     private void ThreadBody()
