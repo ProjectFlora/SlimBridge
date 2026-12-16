@@ -77,9 +77,12 @@ checked in [#181](https://github.com/ProjectFlora/SlimBridge/issues/181)
 
 The adapter depends on `Microsoft.Web.WebView2`, the platform's standard
 WebView2 SDK, which the "no third-party runtime dependencies" rule allows (like
-`androidx.webkit` on Android). 1.0.4370.26 is the current stable release.
-NuGet resolves the highest version that any dependency requests, so this is a
-floor for apps, not a pin. The core has no dependencies.
+`androidx.webkit` on Android). 1.0.4370.26 was the current stable release
+when this was decided. The adapter requires version 1.0.4370.26 or later, and
+an app may use a newer one. If an app directly references an older version,
+update that reference to meet the adapter's minimum: NuGet prefers the app's
+direct reference and reports a package downgrade. The core has no
+dependencies.
 
 ## Hosts
 
