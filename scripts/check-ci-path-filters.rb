@@ -22,7 +22,7 @@ FIXTURES = {
   'apple/Sources/SlimBridge/SlimBridge.swift' => %w[apple apple-conformance conformance],
   'apple/Sources/SlimBridge/Resources/slimbridge.js' => %w[apple apple-conformance conformance js],
   'android/slimbridge/src/main/assets/slimbridge/slimbridge.js' => %w[android conformance js],
-  'windows/shim/slimbridge.js' => %w[js windows],
+  'windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js' => %w[js windows],
   'linux/shim/slimbridge.js' => %w[js linux],
   'Package.swift' => %w[apple apple-conformance conformance],
   # The Apple jobs read no spec/ file except the examples BridgeCoreTests

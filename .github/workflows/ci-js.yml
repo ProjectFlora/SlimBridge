@@ -9,7 +9,7 @@ on:
       # The shim copies in the native packages, checked by the js job
       - 'apple/Sources/SlimBridge/Resources/slimbridge.js'
       - 'android/slimbridge/src/main/assets/slimbridge/slimbridge.js'
-      - 'windows/shim/slimbridge.js'
+      - 'windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js'
       - 'linux/shim/slimbridge.js'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-js.yml'
@@ -21,7 +21,7 @@ on:
       # The shim copies in the native packages, checked by the js job
       - 'apple/Sources/SlimBridge/Resources/slimbridge.js'
       - 'android/slimbridge/src/main/assets/slimbridge/slimbridge.js'
-      - 'windows/shim/slimbridge.js'
+      - 'windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js'
       - 'linux/shim/slimbridge.js'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-js.yml'

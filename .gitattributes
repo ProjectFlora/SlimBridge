@@ -10,7 +10,7 @@
 # every OS (js/scripts/shim.ts --check)
 apple/Sources/SlimBridge/Resources/slimbridge.js text eol=lf
 android/slimbridge/src/main/assets/slimbridge/slimbridge.js text eol=lf
-windows/shim/slimbridge.js text eol=lf
+windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js text eol=lf
 linux/shim/slimbridge.js text eol=lf
 
 # The generated conformance cases: always LF, so that they match a fresh

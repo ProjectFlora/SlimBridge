@@ -442,7 +442,7 @@ committed, and are listed in `SHIM_COPIES` in
 |---|---|
 | apple | [`apple/Sources/SlimBridge/Resources/slimbridge.js`](../apple/Sources/SlimBridge/Resources/slimbridge.js) (a SwiftPM resource) |
 | android | [`android/slimbridge/src/main/assets/slimbridge/slimbridge.js`](../android/slimbridge/src/main/assets/slimbridge/slimbridge.js) (an Android asset) |
-| windows | [`windows/shim/slimbridge.js`](../windows/shim/slimbridge.js) |
+| windows | [`windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js`](../windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js) (an embedded resource) |
 | linux | [`linux/shim/slimbridge.js`](../linux/shim/slimbridge.js) |
 
 After changing `js/`, run `npm run build:shim` and commit the updated
