@@ -480,17 +480,22 @@ floor: the oldest Android System WebView that passes it is Chromium 101
 ([#121](https://github.com/ProjectFlora/SlimBridge/issues/121)).
 `androidx.webkit` checks the feature strings `WEB_MESSAGE_LISTENER` and
 `DOCUMENT_START_SCRIPT:1`, and no WebView before 101 reports
-`DOCUMENT_START_SCRIPT:1`. The shim runs on Chromium 93 and later — its newest
-built-in is `Object.hasOwn` (93, called during initialization), its newest
-syntax is the logical nullish assignment `??=` (85) — so every WebView that
-passes the feature check can run the shim, and the adapter needs no separate
-WebView version floor. The factory WebView of Android 10 (Chromium 74) fails
+`DOCUMENT_START_SCRIPT:1`. The factory WebView of Android 10 (Chromium 74) fails
 the feature check and is refused before the shim runs. The floor follows the
 feature check: recheck it when Chromium or `androidx.webkit` changes those
 feature strings. The Windows minimum also fixes no WebView2 Runtime version
-(see [Minimums](../windows/README.md#minimums)); the shim's engine floor on
-WebView2 is checked in
-[#181](https://github.com/ProjectFlora/SlimBridge/issues/181). The minimums
+(see [Minimums](../windows/README.md#minimums)): the oldest Runtime that passes
+the adapter's feature check is Chromium 86, the first GA Runtime
+([#181](https://github.com/ProjectFlora/SlimBridge/issues/181)).
+
+The shim's engine floor is Chromium 85, set by its newest syntax, the logical
+nullish assignment `??=`. Its newest built-in was `Object.hasOwn` (93), which
+the shim no longer uses: `Object.hasOwn` needs Chromium 93, above the Windows
+feature-check floor of 86, so the shim uses
+`Object.prototype.hasOwnProperty.call` instead, with the same own-property
+semantics (#181). Every WebView or Runtime that passes a feature check can run
+the shim — 85 ≤ 101 on Android, 85 ≤ 86 on WebView2 — so no adapter needs a
+separate engine version floor. The minimums
 for Linux are not decided yet. When a minimum is decided, verify both the
 generated syntax and the built-ins used by the shim. Lower the build target for unsupported syntax. For a missing
 built-in, replace or polyfill it, or raise the WebView minimum.
