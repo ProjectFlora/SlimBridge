@@ -1,0 +1,54 @@
+# Codecov coverage configuration (#186). docs/coverage.md explains each
+# choice: which CI job uploads what, how path-filtered runs handle missing
+# reports, and how to onboard another adapter.
+
+codecov:
+  # Status checks wait for the rest of CI, as Codecov does by default.
+  require_ci_to_pass: true
+
+# Coverage is informational: the statuses report numbers but never fail a PR,
+# and there are no merge thresholds.
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true
+
+# The local changed-line table (scripts/diff_coverage.py, #151) is the PR
+# coverage comment; Codecov's own comment would duplicate it.
+comment: false
+
+# c8 runs in js/ and writes SF paths relative to it (SF:src/bridge.ts). Map
+# them to repository paths so they match the files in the repository. Only
+# these bare prefixes are rewritten: other adapters must upload
+# repository-relative or absolute paths (docs/coverage.md, onboarding).
+fixes:
+  - "src/::js/src/"
+  - "scripts/::js/scripts/"
+
+# One flag per platform. CI path filters mean a commit uploads only the
+# flags whose workflows ran; carryforward keeps each missing flag's last
+# report, so a single-platform PR does not drop the other platforms. Only js
+# uploads today; the others are defined for their adapters' upload steps.
+flag_management:
+  default_rules:
+    carryforward: true
+  individual_flags:
+    - name: js
+      paths:
+        - js/
+    - name: apple
+      paths:
+        - apple/
+    - name: android
+      paths:
+        - android/
+    - name: windows
+      paths:
+        - windows/
+    - name: linux
+      paths:
+        - linux/
