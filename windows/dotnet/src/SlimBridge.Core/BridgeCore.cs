@@ -9,6 +9,19 @@ using System.Text.Json;
 namespace ProjectFlora.SlimBridge;
 
 /// <summary>
+/// A method handler: receives the request's <c>params</c> as a
+/// <see cref="JsonElement"/> (an empty object when the request had none)
+/// and returns the result, which System.Text.Json serializes. Return
+/// <c>null</c> for a method that returns nothing (spec section 5).
+/// </summary>
+/// <remarks>
+/// Throw a <see cref="BridgeException"/> to answer with that error object;
+/// any other exception answers -32603 (Internal error) without details and
+/// is reported to the diagnostics hook.
+/// </remarks>
+public delegate Task<object?> MethodHandler(JsonElement parameters);
+
+/// <summary>
 /// The native side of the protocol for one web view: answers the page's
 /// requests and runs the handshake of each page (spec sections 11 and 13).
 ///
@@ -19,18 +32,6 @@ namespace ProjectFlora.SlimBridge;
 /// </summary>
 internal sealed class BridgeCore
 {
-    /// <summary>
-    /// A method handler: receives the request's <c>params</c> as a
-    /// <see cref="JsonElement"/> (an empty object when the request had none)
-    /// and returns the result, which System.Text.Json serializes. Return
-    /// <c>null</c> for a method that returns nothing (spec section 5).
-    /// </summary>
-    /// <remarks>
-    /// Throw a <see cref="BridgeException"/> to answer with that error object;
-    /// any other exception answers -32603 (Internal error) without details and
-    /// is reported to the diagnostics hook.
-    /// </remarks>
-    public delegate Task<object?> Handler(JsonElement parameters);
 
     /// <summary>The handshake state of one page (spec section 13.4).</summary>
     private sealed class PageState
@@ -43,7 +44,7 @@ internal sealed class BridgeCore
     private readonly Action<Diagnostic>? _onDiagnostic;
     private readonly Action<Action> _post;
 
-    private readonly Dictionary<string, Handler> _handlers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, MethodHandler> _handlers = new(StringComparer.Ordinal);
 
     /// <summary>
     /// The page native-to-JS messages go to. A navigation or a reload replaces
@@ -74,7 +75,7 @@ internal sealed class BridgeCore
     /// </summary>
     /// <exception cref="BridgeRegistrationException">For an invalid name, a name in the reserved
     /// <c>slimbridge</c> module, or a name that already has a handler.</exception>
-    public void Register(string method, Handler handler)
+    public void Register(string method, MethodHandler handler)
     {
         if (!ProtocolRules.IsValidName(method))
             throw new BridgeRegistrationException(
@@ -231,7 +232,7 @@ internal sealed class BridgeCore
             SendError(send, id, new BridgeException(ErrorCode.NotConnected, "Not connected: the handshake is not complete"));
             return;
         }
-        if (!_handlers.TryGetValue(method, out Handler? handler))
+        if (!_handlers.TryGetValue(method, out MethodHandler? handler))
         {
             SendError(send, id, new BridgeException(ErrorCode.MethodNotFound, $"Method not found: {method}"));
             return;
@@ -342,7 +343,7 @@ internal sealed class BridgeCore
     }
 
     /// <summary>Runs <paramref name="handler"/> and answers with its result or error once it finishes.</summary>
-    private void Dispatch(Action<string> send, string id, Handler handler, JsonValue? paramsValue)
+    private void Dispatch(Action<string> send, string id, MethodHandler handler, JsonValue? paramsValue)
     {
         // The params reach the handler as a System.Text.Json element; the
         // document stays alive until the handler finishes.

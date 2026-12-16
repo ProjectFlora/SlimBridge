@@ -27,7 +27,7 @@ public class BridgeCoreTests
         public List<DiagnosticKind> Kinds => Diagnostics.Select(d => d.Kind).ToList();
     }
 
-    private static BridgeCore.Handler Echo => parameters => Task.FromResult<object?>(parameters);
+    private static MethodHandler Echo => parameters => Task.FromResult<object?>(parameters);
 
     // Registration
 

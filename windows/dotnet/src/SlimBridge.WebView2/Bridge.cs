@@ -1,0 +1,299 @@
+//
+// The public API of the Windows adapter: connects BridgeCore to a
+// CoreWebView2 (windows/README.md, "Hosts").
+//
+
+using System.Text.Json;
+using System.Runtime.InteropServices;
+using Microsoft.Web.WebView2.Core;
+using ProjectFlora.SlimBridge;
+
+namespace ProjectFlora.SlimBridge.WebView2;
+
+/// <summary>
+/// The native side of SlimBridge for a WebView2 <see cref="CoreWebView2"/>.
+///
+/// Register handlers, then attach the bridge to the web view's
+/// <see cref="CoreWebView2"/> once <c>EnsureCoreWebView2Async</c> has
+/// completed, before loading the page:
+///
+/// ```csharp
+/// var bridge = new Bridge();
+/// bridge.Register("math.add", parameters =&gt; Task.FromResult&lt;object?&gt;(new
+/// {
+///     sum = parameters.GetProperty("a").GetInt32() + parameters.GetProperty("b").GetInt32(),
+/// }));
+/// await bridge.AttachAsync(webView.CoreWebView2);
+/// webView.CoreWebView2.Navigate("https://app.example/");
+/// ```
+///
+/// The page calls <c>SlimBridge.bridge.call("math.add", { a: 1, b: 2 })</c>
+/// through the JS shim the bridge injects.
+///
+/// One bridge serves one web view, and is attached once. It injects the JS
+/// shim (unless <see cref="Options.InjectsShim"/> is <c>false</c>), runs the
+/// handshake in every page, and answers the page's requests over
+/// <c>WebMessageReceived</c> and <c>PostWebMessageAsString</c>, the string
+/// channel the JS transport uses.
+///
+/// Every method must be called on the thread that owns the web view (the UI
+/// thread); handler results are answered there too, wherever the handler
+/// completed.
+/// </summary>
+public sealed class Bridge : IDisposable
+{
+    /// <summary>Options for a <see cref="Bridge"/>.</summary>
+    public sealed class Options
+    {
+        /// <summary>
+        /// The size limit in UTF-8 bytes, at least 1 MiB (the default, spec
+        /// section 10). Use the same limit on the page's bridge.
+        /// </summary>
+        public int MaxMessageSize { get; init; } = DefaultMaxMessageSize;
+
+        /// <summary>
+        /// <c>true</c> (the default) injects the JS shim into every page.
+        /// Set it to <c>false</c> for pages that bundle the <c>slimbridge</c>
+        /// npm package.
+        /// </summary>
+        public bool InjectsShim { get; init; } = true;
+
+        /// <summary>
+        /// Receives protocol problems, on the thread that owns the web view.
+        /// Nothing reported there reaches the page. An exception it throws is
+        /// ignored, so that message handling always continues.
+        /// </summary>
+        public Action<Diagnostic>? OnDiagnostic { get; init; }
+    }
+
+    private enum State
+    {
+        New,
+        Attached,
+        Detached,
+    }
+
+    private readonly bool _injectsShim;
+    private readonly BridgeCore _core;
+    private State _state = State.New;
+    private CoreWebView2? _webView;
+    private string? _shimScriptId;
+    private SynchronizationContext? _syncContext;
+
+    /// <summary>A bridge with the default options.</summary>
+    public Bridge() : this(null) { }
+
+    /// <summary>A bridge with <paramref name="options"/>, or the defaults when it is <c>null</c>.</summary>
+    public Bridge(Options? options)
+    {
+        options ??= new Options();
+        if (options.MaxMessageSize < ProtocolRules.MinimumMaxMessageSize)
+            throw new ArgumentOutOfRangeException(nameof(options), options.MaxMessageSize,
+                $"MaxMessageSize must be at least {ProtocolRules.MinimumMaxMessageSize} bytes (spec section 10)");
+        _injectsShim = options.InjectsShim;
+        _core = new BridgeCore(options.MaxMessageSize, options.OnDiagnostic, Post);
+    }
+
+    /// <summary>
+    /// Registers the handler for a method name (<c>module.member</c>,
+    /// lowerCamelCase segments, at most 128 characters). See
+    /// <see cref="MethodHandler"/> for what the handler receives and returns.
+    /// </summary>
+    /// <exception cref="BridgeRegistrationException">For an invalid name, a name in the reserved
+    /// <c>slimbridge</c> module, or a name that already has a handler.</exception>
+    public void Register(string method, MethodHandler handler) => _core.Register(method, handler);
+
+    /// <summary>
+    /// Registers a handler that returns nothing: the page receives
+    /// <c>"result": null</c> (spec section 5).
+    /// </summary>
+    public void Register(string method, Func<JsonElement, Task> handler) =>
+        _core.Register(method, async parameters =>
+        {
+            await handler(parameters).ConfigureAwait(false);
+            return null;
+        });
+
+    /// <summary>Removes the handler for <paramref name="method"/>. Later requests get -32601. Returns whether it had one.</summary>
+    public bool Unregister(string method) => _core.Unregister(method);
+
+    /// <summary>
+    /// Attaches the bridge to <paramref name="webView"/>: adds the
+    /// <c>WebMessageReceived</c> handler and, unless
+    /// <see cref="Options.InjectsShim"/> is <c>false</c>, the JS shim as a
+    /// document-start script.
+    ///
+    /// Pages that start loading after this call get the shim. A page that is
+    /// already loaded does not: reload it, or attach before loading. A page
+    /// that loads after attaching runs its own handshake; the bridge sends
+    /// <c>slimbridge.ready</c> when each page has loaded, and once here when
+    /// the page had already loaded before the attach.
+    /// </summary>
+    /// <exception cref="WebView2NotSupportedException">When the installed
+    /// Runtime lacks an interface the bridge needs. Nothing is attached then.
+    /// Check <see cref="IsSupported"/> first to choose a fallback.</exception>
+    /// <exception cref="InvalidOperationException">When the bridge was already attached.</exception>
+    public async Task AttachAsync(CoreWebView2 webView)
+    {
+        ArgumentNullException.ThrowIfNull(webView);
+        if (_state != State.New)
+            throw new InvalidOperationException("A bridge is attached once; create a new bridge for another attach");
+
+        // Handler results and replies go out on the thread that owns the web
+        // view, like every other bridge action.
+        _syncContext = SynchronizationContext.Current;
+        bool pageLoaded = !string.IsNullOrEmpty(webView.Source);
+        try
+        {
+            if (_injectsShim)
+                _shimScriptId = await webView.AddScriptToExecuteOnDocumentCreatedAsync(Shim.Load()).ConfigureAwait(false);
+            webView.WebMessageReceived += OnWebMessageReceived;
+            webView.NavigationCompleted += OnNavigationCompleted;
+        }
+        catch (COMException error)
+        {
+            // Never half attached.
+            RemoveWebHandlers(webView);
+            throw new WebView2NotSupportedException(error);
+        }
+        _webView = webView;
+        _state = State.Attached;
+        if (pageLoaded) _core.SendReady(Send);
+    }
+
+    /// <summary>
+    /// Detaches the bridge: removes its message handler and its shim script
+    /// from the web view. Pages that are already loaded keep their shim, but
+    /// their messages no longer reach the native side. A request whose handler
+    /// is still running gets no reply.
+    ///
+    /// A detached bridge cannot be attached again. Calling it twice, or before
+    /// <see cref="AttachAsync"/>, is a no-op.
+    /// </summary>
+    public void Detach()
+    {
+        if (_state == State.Detached) return;
+        CoreWebView2? webView = _webView;
+        if (webView != null)
+        {
+            RemoveWebHandlers(webView);
+            if (_shimScriptId != null)
+            {
+                try
+                {
+                    webView.RemoveScriptToExecuteOnDocumentCreated(_shimScriptId);
+                }
+                catch (COMException)
+                {
+                    // The web view may be gone by now; there is nothing left to remove then.
+                }
+            }
+        }
+        _shimScriptId = null;
+        _webView = null;
+        _state = State.Detached;
+        _core.Detach();
+    }
+
+    /// <summary>Detaches the bridge.</summary>
+    public void Dispose() => Detach();
+
+    private void RemoveWebHandlers(CoreWebView2 webView)
+    {
+        webView.WebMessageReceived -= OnWebMessageReceived;
+        webView.NavigationCompleted -= OnNavigationCompleted;
+    }
+
+    /// <summary>Posts a message to the page over the string channel.</summary>
+    private void Send(string text) => _webView?.PostWebMessageAsString(text);
+
+    /// <summary>
+    /// Runs <paramref name="action"/> on the thread that owns the web view:
+    /// through its synchronization context when there is one (the UI thread of
+    /// a WPF or WinForms app), and directly otherwise.
+    /// </summary>
+    private void Post(Action action)
+    {
+        SynchronizationContext? context = _syncContext;
+        if (context != null)
+        {
+            context.Post(_ => action(), null);
+        }
+        else
+        {
+            action();
+        }
+    }
+
+    private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        // Only string messages are protocol messages: the JS transport sends
+        // text (js/src/transports.ts). Any other payload, such as the object
+        // of a PostWebMessageAsJson, throws here and is dropped as invalid.
+        string? text;
+        try
+        {
+            text = e.TryGetWebMessageAsString();
+        }
+        catch (ArgumentException)
+        {
+            text = null;
+        }
+        _core.Receive(text, Send);
+    }
+
+    private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+    {
+        if (!e.IsSuccess) return;
+        // A new main-frame page: the previous one is gone as far as the
+        // protocol is concerned (spec section 13.4), and the new page gets the
+        // ready signal once it has loaded.
+        _core.PageStarted();
+        _core.SendReady(Send);
+    }
+
+    /// <summary>The size limit every implementation accepts, and the default: 1 MiB (spec section 10).</summary>
+    public static int DefaultMaxMessageSize => ProtocolRules.MinimumMaxMessageSize;
+
+    /// <summary>The protocol versions this package supports (spec section 13.2).</summary>
+    public static IReadOnlyList<int> ProtocolVersions { get; } = ProtocolRules.SupportedVersions;
+
+    /// <summary>
+    /// Whether a WebView2 Runtime is installed and the SDK can create an
+    /// environment with it, like <c>Bridge.isSupported()</c> on Android. When
+    /// it is <c>false</c>, <see cref="AttachAsync"/> throws
+    /// <see cref="WebView2NotSupportedException"/>; choose a fallback, such as
+    /// a page without native features or a prompt to update the WebView2
+    /// Runtime.
+    ///
+    /// The Runtime is Evergreen and updates on its own, so there is no minimum
+    /// Runtime version to compare (windows/README.md, "Minimums"); an
+    /// interface the installed Runtime lacks surfaces as
+    /// <see cref="WebView2NotSupportedException"/> from
+    /// <see cref="AttachAsync"/> instead.
+    /// </summary>
+    public static bool IsSupported => CoreWebView2Environment.GetAvailableBrowserVersionString() != null;
+}
+
+/// <summary>
+/// The installed WebView2 Runtime does not support an interface the bridge
+/// needs, so <see cref="Bridge.AttachAsync"/> attached nothing. Check
+/// <see cref="Bridge.IsSupported"/> first to choose a fallback.
+///
+/// The bridge never falls back to a channel that does not report the sender's
+/// origin (such as host objects), so the origin rules of #44 can be enforced
+/// on this transport.
+/// </summary>
+public sealed class WebView2NotSupportedException : NotSupportedException
+{
+    /// <summary>
+    /// The Runtime lacks one of the <c>ICoreWebView2</c> interfaces the bridge
+    /// needs: <c>AddScriptToExecuteOnDocumentCreatedAsync</c>,
+    /// <c>WebMessageReceived</c>, <c>PostWebMessageAsString</c>, and
+    /// <c>NavigationCompleted</c>.
+    /// </summary>
+    public WebView2NotSupportedException(Exception cause)
+        : base(
+            "The installed WebView2 Runtime does not support the interfaces the bridge needs; update the WebView2 Runtime",
+            cause) { }
+}
