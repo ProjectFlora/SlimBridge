@@ -43,7 +43,11 @@ export function isJsonObject(value: unknown): value is JsonObject {
 }
 
 function has(object: JsonObject, member: string): boolean {
-  return Object.hasOwn(object, member);
+  // Not Object.hasOwn: the shim runs on the oldest WebView2 Runtime that
+  // passes the adapter's feature check (Chromium 86, #181), and Object.hasOwn
+  // needs Chromium 93. hasOwnProperty.call has the same own-property
+  // semantics, and calls the original method even with a polluted prototype.
+  return Object.prototype.hasOwnProperty.call(object, member);
 }
 
 /** A received message, classified by the rows of the §11 table. */

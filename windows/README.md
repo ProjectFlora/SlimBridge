@@ -69,9 +69,15 @@ there, so the adapter checks the features instead:
   match feature availability, and Fixed Version distribution makes it less
   meaningful
 
-Whether the oldest Runtime that passes the check can run the ES2022 shim is
-checked in [#181](https://github.com/ProjectFlora/SlimBridge/issues/181)
-(see [Supported engines](../js/README.md#supported-engines)).
+The oldest Runtime that passes the check is Chromium 86, the first GA Runtime
+(86.0.616.0; the stable Evergreen release is 86.0.705.50, Jan. 25, 2021): the
+interfaces the adapter needs are all in the first GA SDK, 1.0.664.37
+(Nov. 20, 2020), so no Runtime before 86 can pass
+([#181](https://github.com/ProjectFlora/SlimBridge/issues/181)). The shim runs
+on Chromium 85 and later (see
+[Supported engines](../js/README.md#supported-engines)), so every Runtime the
+adapter accepts can run it, and no Runtime version floor is needed. Recheck
+this floor when #42's interface list changes.
 
 ### `Microsoft.Web.WebView2` 1.0.4370.26
 

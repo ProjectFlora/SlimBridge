@@ -142,8 +142,10 @@ function createPageBridge(): Bridge | undefined {
 
 // A shim injected again into the same page (for example by a second adapter
 // setup) keeps the first one, so bridges already created keep their classes,
-// and no second bridge is started.
-if (!Object.hasOwn(globalThis, 'SlimBridge')) {
+// and no second bridge is started. Not Object.hasOwn: the shim runs on the
+// oldest WebView2 Runtime that passes the feature check (Chromium 86, #181),
+// and Object.hasOwn needs Chromium 93.
+if (!Object.prototype.hasOwnProperty.call(globalThis, 'SlimBridge')) {
   const api = Object.freeze({
     bridge: createPageBridge(),
     createBridge,

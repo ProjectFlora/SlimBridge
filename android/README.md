@@ -400,8 +400,10 @@ WebView that passes it is Chromium 101. `androidx.webkit` checks
 the feature strings `WEB_MESSAGE_LISTENER` and `DOCUMENT_START_SCRIPT:1`, and
 no WebView before 101 reports `DOCUMENT_START_SCRIPT:1` — it is absent,
 carries a `:dev` suffix, or goes by another name. The shim's newest
-requirements are `Object.hasOwn` (Chromium 93) and the `??=` syntax (Chromium
-85), so every WebView the adapter accepts can run the shim, and no separate
+requirement is the `??=` syntax (Chromium 85); its former newest built-in,
+`Object.hasOwn` (Chromium 93), was replaced for the WebView2 floor
+([#181](https://github.com/ProjectFlora/SlimBridge/issues/181)), so every
+WebView the adapter accepts can run the shim, and no separate
 WebView version floor is needed. The factory WebView of Android 10
 (Chromium 74) fails the check and is refused before the shim runs. Recheck
 this floor when Chromium or `androidx.webkit` changes those feature strings.
