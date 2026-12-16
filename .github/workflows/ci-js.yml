@@ -99,7 +99,9 @@ jobs:
       # Runs only after the tests pass (the default success() condition), so
       # a failing test still fails the job and uploads nothing partial.
       # Exactly the lcov.info above is uploaded: disable_search stops the
-      # uploader from picking up coverage-run.log or anything else. The token
+      # uploader from picking up coverage-run.log or anything else, and
+      # plugins: noop stops it from generating extra reports (its default
+      # gcov, xcode, and coverage.py plugins). The token
       # goes only to trusted contexts, pushes to main and same-repository PRs;
       # fork PRs upload tokenless (docs/test-analytics.md). An upload failure
       # fails this step but not the job (continue-on-error), and the next step
@@ -111,6 +113,7 @@ jobs:
         with:
           files: js/coverage/lcov.info
           disable_search: true
+          plugins: noop
           flags: js
           fail_ci_if_error: true
           token: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.CODECOV_TOKEN || '' }}

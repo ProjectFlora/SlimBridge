@@ -40,7 +40,7 @@ Each CI workflow runs only for its own paths, so a commit uploads only the flags
 ## Security and failure behavior
 
 - **Pinned action**: `codecov/codecov-action` is pinned to a full commit SHA, like every action here (`scripts/check-action-pinning.rb`).
-- **Explicit files**: `files: js/coverage/lcov.info` with `disable_search: true`, so the uploader sends that report and nothing else from the workspace (not `coverage-run.log`, for example).
+- **Explicit files**: `files: js/coverage/lcov.info` with `disable_search: true` and `plugins: noop`. The uploader sends that report and nothing else from the workspace (not `coverage-run.log`, for example), and it does not run its gcov, xcode, or coverage.py plugins to generate extra reports.
 - **Token only in trusted contexts**: `CODECOV_TOKEN` is an organization secret. The upload step passes it only for pushes to `main` and same-repository PRs. Fork PRs upload tokenless, which Codecov accepts for public repositories ([test-analytics.md](test-analytics.md)). The workflow runs on `pull_request`, never `pull_request_target`, so fork code never runs with secrets.
 - **Test failures fail the job**: the upload runs only after the test step succeeds, so a failing test fails the job and uploads no partial report.
 - **Upload failures are visible but not blocking**: the upload step sets `fail_ci_if_error: true` with `continue-on-error: true`. When it fails, the job stays green, and a `Codecov upload failed` warning annotation plus a job-summary line point to the step log.
@@ -52,7 +52,7 @@ To add another platform's coverage, change only that platform's job. Every adapt
 
 1. Produce a coverage report in the platform job that already runs its tests, from the same test run. Do not add a second run. Codecov accepts LCOV, Cobertura, and JaCoCo XML, among others.
 2. Make the report's paths repository-relative (`apple/...`, `android/...`) or absolute in the checkout. Do not emit bare `src/...` or `scripts/...` paths: the `js` fixes in `codecov.yml` would rewrite them into `js/`. If a tool emits package-relative paths, add a precise `fixes` entry for that tool.
-3. Add an upload step after the test step, copying the `js` one: `files` pointing at exactly the report, `disable_search: true`, the platform's `flags`, the same `token` expression, `fail_ci_if_error: true` with `continue-on-error: true`, and the warning step after it. If the job is in the reusable `ci-platform.yml`, the caller passes `CODECOV_TOKEN` by name, as `ci-android.yml` already does.
+3. Add an upload step after the test step, copying the `js` one: `files` pointing at exactly the report, `disable_search: true`, the platform's `flags`, the same `token` expression, `plugins: noop`, `fail_ci_if_error: true` with `continue-on-error: true`, and the warning step after it. If the job is in the reusable `ci-platform.yml`, the caller passes `CODECOV_TOKEN` by name, as `ci-android.yml` already does.
 4. Check the first PR's Codecov report: the files resolve to the platform's directory, and the flag shows its own totals while the other flags are carried forward.
 5. Update the table in "What is uploaded" above. If the changed-line table should cover the platform too, extend `scripts/diff_coverage.py` in the same PR (it reads LCOV only).
 
