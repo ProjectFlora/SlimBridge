@@ -48,6 +48,13 @@ public enum DiagnosticKind
 
     /// <summary>A message to the page could not be delivered.</summary>
     DeliveryError,
+
+    /// <summary>
+    /// A request came from an origin that the allowlist of its method's
+    /// module does not allow, and was answered with -32000 (Origin not
+    /// allowed).
+    /// </summary>
+    OriginNotAllowed,
 }
 
 /// <summary>
