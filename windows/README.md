@@ -71,8 +71,11 @@ there, so the adapter checks the features instead:
 
 The oldest Runtime that passes the check is Chromium 86, the first GA Runtime
 (86.0.616.0; the stable Evergreen release is 86.0.705.50, Jan. 25, 2021): the
-interfaces the adapter needs are all in the first GA SDK, 1.0.664.37
-(Nov. 20, 2020), so no Runtime before 86 can pass
+interfaces the adapter needs are all part of the GA API set — the first GA
+Release SDK is 1.0.622.22 (Oct. 19, 2020) and using the GA APIs requires
+Runtime 86.0.616.0 or later
+([WebView2 versioning](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/versioning))
+— so no Runtime before 86 can pass
 ([#181](https://github.com/ProjectFlora/SlimBridge/issues/181)). The shim runs
 on Chromium 85 and later (see
 [Supported engines](../js/README.md#supported-engines)), so every Runtime the
