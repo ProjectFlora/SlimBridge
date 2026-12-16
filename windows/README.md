@@ -13,9 +13,62 @@ and later issues of the Windows milestone.
 The C# core (#42) is implemented here: the solution `dotnet/SlimBridge.slnx`
 holds `SlimBridge.Core` (the protocol handling and the JS shim) and
 `SlimBridge.WebView2` (the transport on `CoreWebView2`, for WPF and WinForms),
-with unit tests and WebView2-backed integration tests. The conformance suite
-(#45), the native-to-JS delivery (#43), the origin allowlist (#44), and the
-WinUI 3 adapter (#182) build on it.
+with unit tests and WebView2-backed integration tests. The per-module origin
+allowlist (#44) is in place (see [Origins and frames](#origins-and-frames)).
+The conformance suite (#45), the native-to-JS delivery (#43), and the WinUI 3
+adapter (#182) build on it.
+
+## Origins and frames
+
+The bridge is closed by default. A request reaches a handler only when both
+of the following hold:
+
+- It comes from the **top-level document**. WebView2 raises
+  `CoreWebView2.WebMessageReceived` only for the top-level document; an
+  iframe's `chrome.webview.postMessage` goes to
+  `CoreWebView2Frame.WebMessageReceived`, which the bridge does not listen to.
+  The shim is injected into iframes too (`AddScriptToExecuteOnDocumentCreatedAsync`
+  covers child frames), but an iframe's hello is never answered, so its bridge
+  becomes `unavailable` after the handshake wait and its calls reject locally
+  with -32004. This holds whatever the iframe's origin. (Android answers a
+  subframe's requests with -32000 instead; either way the handler never runs.)
+- The document's origin is on the allowlist of the method's **module**, the
+  first segment of its name (`math` for `math.add`), set with
+  `Bridge.SetAllowedOrigins`:
+
+  ```csharp
+  bridge.SetAllowedOrigins("math", AllowedOrigins.Origins("https://app.example"));
+  ```
+
+  - The origin is taken from the URL WebView2 reports as the message's
+    `Source`: its scheme, host, and port.
+  - A module without an allowlist, or with an empty one, is not callable from
+    any origin. `RemoveAllowedOrigins` closes a module again.
+  - Entries are exact origins, written `scheme://host` or `scheme://host:port`
+    (a trailing `/` is accepted), with the same rules as the Android and
+    Apple adapters: no wildcards, scheme and host compared in lowercase
+    (custom schemes included), the scheme's default port optional, IP
+    addresses compared in the form the URL Standard serializes them, and
+    internationalized host names in their ASCII (`xn--`) form. A page served
+    with `SetVirtualHostNameToFolderMapping("app.example", ...)` has the
+    origin `https://app.example`.
+  - Opaque origins (`about:blank`, `data:`, `file:`, a page loaded with
+    `NavigateToString`) match no entry. They are reported as `null`.
+  - `AllowedOrigins.Any` opts a module out of the check: any origin, opaque
+    ones included, may call it. Use it only for modules that are safe to
+    expose to any web content, never for modules that handle credentials or
+    tokens.
+  - An invalid module name or entry throws `BridgeRegistrationException`
+    (`InvalidModule`, `ReservedName` for `slimbridge`, or `InvalidOrigin`),
+    and the allowlist does not change.
+
+A refused request is answered with -32000 (`Origin not allowed: <origin>`)
+and reported to `OnDiagnostic` (`OriginNotAllowed`). The handler never runs.
+The origin check comes after the handshake check and before the method
+lookup, so a refused page gets -32000 for methods that do not exist too, and
+cannot learn which ones do. The handshake (`slimbridge.hello`) is not subject
+to allowlists: the top-level document of any origin connects, and then gets
+-32000 for each module that does not allow it.
 
 ## Minimums
 
