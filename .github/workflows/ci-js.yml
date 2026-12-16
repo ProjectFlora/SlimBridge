@@ -40,22 +40,26 @@ jobs:
       platform: js
       runner: ubuntu-latest
 
-  # Changed-line coverage for pull requests (#151, applying the decision of
-  # ProjectFlora/NativeOIDC#414): the js test suite runs under c8
-  # (npm run test:coverage), which writes js/coverage/lcov.info, and
-  # scripts/diff_coverage.py turns that report and the PR diff into a Markdown
-  # table of coverage on the changed lines. The table is posted as one PR
-  # comment that re-runs update in place, and it always lands in the job
-  # summary: fork PRs have a read-only token, so the comment is skipped for
-  # them and the summary is what those reviewers get. Pull-request-only — the
-  # script path needs no baseline report on main (NativeOIDC#414's finding),
-  # so pushes to main run nothing here.
+  # Coverage for the js suite. The test suite runs once under c8
+  # (npm run test:coverage), which writes js/coverage/lcov.info, and that one
+  # report feeds two outputs (docs/coverage.md):
+  # - Codecov (#186): the report is uploaded with the js flag on pull
+  #   requests and on pushes to main, which give Codecov its main baseline.
+  #   Coverage there is informational; codecov.yml holds the flags and
+  #   statuses.
+  # - The changed-line table (#151, applying the decision of
+  #   ProjectFlora/NativeOIDC#414): scripts/diff_coverage.py turns the report
+  #   and the PR diff into a Markdown table of coverage on the changed lines,
+  #   posted as one PR comment that re-runs update in place. It always lands
+  #   in the job summary: fork PRs have a read-only token, so the comment is
+  #   skipped for them and the summary is what those reviewers get. It needs
+  #   no upload, so it stays available when Codecov is not.
   coverage:
     name: js coverage
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     # Posting the PR comment needs write access to pull requests; everything
-    # else in the job keeps the workflow default of contents: read.
+    # else in the job keeps the workflow default of contents: read. The
+    # Codecov upload authenticates with its token, not the GitHub token.
     permissions:
       contents: read
       pull-requests: write
@@ -92,7 +96,39 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Runs only after the tests pass (the default success() condition), so
+      # a failing test still fails the job and uploads nothing partial.
+      # Exactly the lcov.info above is uploaded: disable_search stops the
+      # uploader from picking up coverage-run.log or anything else, and
+      # plugins: noop stops it from generating extra reports (its default
+      # gcov, xcode, and coverage.py plugins). The token
+      # goes only to trusted contexts, pushes to main and same-repository PRs;
+      # fork PRs upload tokenless (docs/test-analytics.md). An upload failure
+      # fails this step but not the job (continue-on-error), and the next step
+      # surfaces it.
+      - name: Upload the js coverage to Codecov
+        id: codecov
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: js/coverage/lcov.info
+          disable_search: true
+          plugins: noop
+          flags: js
+          fail_ci_if_error: true
+          token: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.CODECOV_TOKEN || '' }}
+
+      - name: Report a failed Codecov upload
+        if: steps.codecov.outcome == 'failure'
+        run: |
+          echo "::warning title=Codecov upload failed::The js coverage upload to Codecov failed; see the upload step log. Coverage stays informational, so the job continues."
+          {
+            echo
+            echo "**Codecov upload failed**: see the \`Upload the js coverage to Codecov\` step log. The changed-line table below does not depend on it."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Post the changed-line coverage table
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

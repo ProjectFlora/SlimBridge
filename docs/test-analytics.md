@@ -21,14 +21,12 @@ The `android-instrumented` (emulator), JavaScript, Swift, and shared conformance
 
 Uploads already work without any secret on pull requests, including fork PRs: this repository is public, and Codecov accepts tokenless uploads for commits on unprotected branch names — which is what PR builds report — and codecov-action gives fork PRs an unprotected name automatically. Verified on #167 and #169: with no `CODECOV_TOKEN` set, the upload was accepted ("Upload queued for processing complete") and Codecov processed the results, including the failed-test report on #169.
 
-The runs that need a token are the uploads for commits on the protected `main` branch (pushes after a merge): Codecov requires a token there for public repositories unless the Codecov organization disables token authentication for public repositories. The repository has no `CODECOV_TOKEN` secret yet, so those uploads fail softly and the job stays green (`fail_ci_if_error: false`); pull-request data is unaffected.
-
-To enable `main` uploads: connect the repository to a Codecov account (org) at [codecov.io](https://codecov.io) with the GitHub App installed, copy the repository upload token, and set it as the `CODECOV_TOKEN` repository secret. `ci-android.yml` passes the secret by name to the reusable `CI platform placeholder` workflow; no other caller passes it.
+The runs that need a token are the uploads for commits on the protected `main` branch (pushes after a merge): Codecov requires a token there for public repositories unless the Codecov organization disables token authentication for public repositories. `CODECOV_TOKEN` is set as a ProjectFlora organization secret. `ci-android.yml` passes it by name to the reusable `CI platform placeholder` workflow, and the `js coverage` job in `ci-js.yml` uses it for the coverage upload ([coverage.md](coverage.md)). If the secret is missing or rejected, the test-results upload fails softly and the job stays green (`fail_ci_if_error: false`).
 
 ## Finding the results
 
 - **Tests tab**: the repository's Codecov page on codecov.io has a *Tests* tab with per-test durations, failure rates, and commit history. The default branch view shows `main`; other branches are selectable via the branch context.
-- **PR comments**: when Test Analytics receives results for a pull request with a failed test, Codecov comments on the PR listing the failures (and known-flaky tests that failed again).
+- **PR comments**: when Test Analytics receives results for a pull request with a failed test, Codecov comments on the PR listing the failures (and known-flaky tests that failed again). This is the same Codecov comment that coverage uses, so `codecov.yml` must not set `comment: false` ([coverage.md](coverage.md)).
 - **Upload logs**: each run's `CI - android` → placeholder job log shows the upload result ("Test Analytics" upload success, or the reason it was skipped).
 
 Data is kept on Codecov servers for 60 days.
