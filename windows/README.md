@@ -10,8 +10,12 @@ and later issues of the Windows milestone.
 
 ## Status
 
-Not implemented yet: this directory holds the decisions and the JS shim copy.
-The solution and the project files are added with the C# code (#42).
+The C# core (#42) is implemented here: the solution `dotnet/SlimBridge.slnx`
+holds `SlimBridge.Core` (the protocol handling and the JS shim) and
+`SlimBridge.WebView2` (the transport on `CoreWebView2`, for WPF and WinForms),
+with unit tests and WebView2-backed integration tests. The conformance suite
+(#45), the native-to-JS delivery (#43), the origin allowlist (#44), and the
+WinUI 3 adapter (#182) build on it.
 
 ## Minimums
 
