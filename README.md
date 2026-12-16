@@ -50,6 +50,7 @@ for each package's release notes.
 | iOS, iPadOS | 18 |
 | macOS | 15 |
 | Android | 10 (API level 29) |
+| Windows | Windows 10 22H2, Windows 11 (.NET 10) |
 
 The Apple minimums were decided in
 [#12](https://github.com/ProjectFlora/SlimBridge/issues/12) and are declared
@@ -86,7 +87,16 @@ needs two WebView features at run time, and refuses to attach to a WebView
 that lacks them. See [Minimums](android/README.md#minimums) in
 `android/README.md` for the details and the rationale.
 
-The minimums for Windows and Linux are not decided yet.
+The Windows minimums were decided in
+[#41](https://github.com/ProjectFlora/SlimBridge/issues/41) by the same rule:
+the adapter targets .NET 10, the oldest .NET release still receiving security
+fixes, and supports Windows 10 22H2 and Windows 11, where the WebView2 Runtime
+still gets security fixes. Like Android, it checks the WebView2 Runtime's
+features at run time and refuses to attach without them. See
+[Minimums](windows/README.md#minimums) in `windows/README.md` for the details,
+the supported hosts, and the rationale.
+
+The minimums for Linux are not decided yet.
 
 ## Non-goals
 
