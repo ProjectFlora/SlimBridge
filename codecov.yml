@@ -17,10 +17,6 @@ coverage:
       default:
         informational: true
 
-# The local changed-line table (scripts/diff_coverage.py, #151) is the PR
-# coverage comment; Codecov's own comment would duplicate it.
-comment: false
-
 # c8 runs in js/ and writes SF paths relative to it (SF:src/bridge.ts). Map
 # them to repository paths so they match the files in the repository. Only
 # these bare prefixes are rewritten: other adapters must upload
