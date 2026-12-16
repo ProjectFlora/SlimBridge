@@ -67,6 +67,11 @@ Per platform:
 | `windows` | No test project yet (`windows/dotnet/src/SlimBridge.Core` only) | Once a test project exists: coverlet (`dotnet test --collect:"XPlat Code Coverage"`), Cobertura or LCOV output, on `windows-latest` | Cobertura carries source roots; check them on the first upload |
 | `linux` | No adapter code yet (`linux/shim/` only) | Decided with the adapter's language: LCOV from that toolchain's coverage tool | As above |
 
+**`android` is already a flag name on Codecov.** The Android Test Analytics upload in `ci-platform.yml` (`report_type: test_results`) uses `flags: android`, so Codecov lists `android` as a flag before any Android coverage exists. Its API reports the flag at 0.0% with no coverage data. On #186, no page of the Codecov UI showed Android as uncovered, and the repository total is the `js` total. The Flags page counts `android` among the configured flags. Its per-flag table stays hidden while Flag analytics is off, so the `android` row there was not checked.
+
+- If Flag analytics is turned on, check whether the Flags table shows an `android` row at 0%. If it does, it misrepresents Android coverage until Android uploads coverage.
+- When Android coverage is onboarded (#188), the coverage upload and the test-results upload would both use `android`. Decide in that PR whether to rename the test-results flag (for example `android-tests`) so that the two stay apart on Codecov. A rename also changes the flag that Test Analytics filters by.
+
 ## Measured CI overhead
 
 Measured on #191, the PR that added the upload:
