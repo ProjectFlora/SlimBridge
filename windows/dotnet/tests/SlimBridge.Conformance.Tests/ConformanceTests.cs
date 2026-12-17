@@ -25,18 +25,18 @@ public class ConformanceTests
         try
         {
             report = await harness.RunSuiteAsync();
+            // Write the report as soon as the suite returns and before the
+            // teardown, so CI can validate and upload it even when cases fail
+            // or the teardown throws (it is the record of what failed).
+            string? path = Environment.GetEnvironmentVariable(ReportPathVariable);
+            if (!string.IsNullOrEmpty(path))
+            {
+                File.WriteAllText(path, report);
+            }
         }
         finally
         {
             await harness.DisposeAsync();
-        }
-
-        // Write the report before the assertions, so CI can validate and upload
-        // it even when cases fail (it is the record of what failed).
-        string? path = Environment.GetEnvironmentVariable(ReportPathVariable);
-        if (!string.IsNullOrEmpty(path))
-        {
-            File.WriteAllText(path, report);
         }
 
         using JsonDocument document = JsonDocument.Parse(

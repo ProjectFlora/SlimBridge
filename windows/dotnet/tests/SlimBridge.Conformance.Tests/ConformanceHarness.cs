@@ -588,9 +588,13 @@ internal sealed class ConformanceHarness
         {
             Directory.Delete(_userDataFolder, recursive: true);
         }
-        catch (IOException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            // The Runtime may still hold a file; the temp directory cleans it up.
+            // Best effort: the Runtime may still hold a file after the pages
+            // close — its BrowserMetrics store stays memory-mapped for a
+            // moment, so the recursive delete fails with access denied — and
+            // the temp directory cleans it up. Cleanup must never throw: the
+            // suite's report is written before this runs.
         }
     }
 
