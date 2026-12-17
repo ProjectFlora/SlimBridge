@@ -486,17 +486,35 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         await _fixture.RunAsync(test.Bridge, async webView =>
         {
             Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            // One listener per emitted name, each recording a distinguishable
+            // observation: the payload's JSON text for a value, and a marker
+            // for omitted data (`undefined`) and for an explicit `null`, which
+            // JSON.stringify would otherwise record identically (spec section 6).
             await _fixture.EvaluateAsync(webView,
-                "window.__events = []; SlimBridge.bridge.on('page.changed', data => { window.__events.push(data); }); 'ok';");
+                "window.__events = [];" +
+                "function observe(name) { return function (data) {" +
+                "window.__events.push(name + ':' + (data === undefined ? '(omitted)' : data === null ? 'null' : JSON.stringify(data))); }; }" +
+                "SlimBridge.bridge.on('page.changed', observe('page.changed'));" +
+                "SlimBridge.bridge.on('app.didBecomeActive', observe('app.didBecomeActive'));" +
+                "SlimBridge.bridge.on('app.changed', observe('app.changed')); 'ok';");
 
             test.Bridge.Emit("page.changed", JsonValue.Parse("{\"online\":false}"));
-            Assert.Equal("\"[{\\\"online\\\":false}]\"", await _fixture.PollAsync(webView, "JSON.stringify(window.__events)"));
-
             // An event without data arrives without one, and an explicit null
             // stays null (spec section 6).
             test.Bridge.Emit("app.didBecomeActive");
             test.Bridge.Emit("app.changed", JsonNull.Instance);
-            Assert.Equal("\"[{\\\"online\\\":false},{}]\"", await _fixture.PollAsync(webView, "JSON.stringify(window.__events)"));
+
+            // Poll for the explicit completion condition - all three events
+            // observed - then compare the decoded observations. Polling the
+            // stringified array instead would return "[]" before any event
+            // arrived, so it could not tell a pending event from a missing one.
+            string? received = await _fixture.PollAsync(webView, "window.__events.length >= 3 ? window.__events : null");
+            Assert.NotNull(received);
+            JsonArray events = Assert.IsType<JsonArray>(JsonValue.Parse(received!));
+            Assert.Equal(3, events.Count);
+            Assert.Equal("page.changed:{\"online\":false}", Assert.IsType<JsonString>(events[0]).Value);
+            Assert.Equal("app.didBecomeActive:(omitted)", Assert.IsType<JsonString>(events[1]).Value);
+            Assert.Equal("app.changed:null", Assert.IsType<JsonString>(events[2]).Value);
         });
     }
 
@@ -529,10 +547,16 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
                 "window.__events = []; SlimBridge.bridge.on('page.changed', data => { window.__events.push(data); }); " +
                 "SlimBridge.bridge.handle('page.echo', params => params); 'ok';");
 
-            // Native to JS: the page's JSON.parse gives back the same text.
+            // Native to JS: the emitted object reaches the listener unchanged.
+            // The poll waits for the event itself (the empty array stringifies
+            // to "[]" already, which is not null, so polling that could finish
+            // before the event), and the observation is compared after decoding:
+            // ExecuteScriptAsync reports the result as JSON text, so comparing
+            // the decoded value is what shows the payload came back unchanged.
             test.Bridge.Emit("page.changed", parameters);
-            string? received = await _fixture.PollAsync(webView, "JSON.stringify(window.__events)");
-            Assert.Equal("[" + parameters.ToJsonText() + "]", received);
+            string? received = await _fixture.PollAsync(webView, "window.__events.length >= 1 ? window.__events[0] : null");
+            Assert.NotNull(received);
+            Assert.Equal(parameters, JsonValue.Parse(received!));
 
             // JS to native: the params reach the handler, and the handler's
             // result comes back unchanged.
