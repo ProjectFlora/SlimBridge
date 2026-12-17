@@ -109,8 +109,10 @@ the top-level document. No `CoreWebView2Frame` targeting is involved.
 **Known gap (spec section 12.1):** application-level messages - events the
 application emits, calls it makes - are not yet checked against a delivery
 origin allowlist: they reach whatever page completes the handshake, whatever
-its origin. The gate needs the message-source origin tracking #44 adds (the
-origin of the document a message came from), so it follows #44, as it did on
+its origin. The gate builds on the message-source origin tracking #44 adds
+(the origin of the document a message came from), which has landed; the gate
+itself is tracked in
+[#198](https://github.com/ProjectFlora/SlimBridge/issues/198), as it was on
 Apple (#16, then #134). Until it lands, an app that lets users navigate to
 untrusted origins in the same web view should not rely on `Emit` and
 `CallAsync` reaching only its own pages.
