@@ -83,17 +83,21 @@ component_management:
       name: Apple adapter
       paths:
         - apple/Sources/SlimBridge/**
-        # Generated from js/shim/; its source coverage is js_shim's.
+        # Each adapter carries a generated copy of the shim; its source is
+        # js/shim/, so the copies stay out of the adapter components.
         - "!apple/Sources/SlimBridge/Resources/slimbridge.js"
     - component_id: android_adapter
       name: Android adapter
       paths:
         - android/slimbridge/src/main/**
+        - "!android/slimbridge/src/main/assets/slimbridge/slimbridge.js"
     - component_id: windows_adapter
       name: Windows adapter
       paths:
         - windows/dotnet/src/**
+        - "!windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js"
     - component_id: linux_adapter
       name: Linux adapter
       paths:
         - linux/**
+        - "!linux/shim/slimbridge.js"
