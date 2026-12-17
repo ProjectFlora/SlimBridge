@@ -48,6 +48,9 @@ FIXTURES = {
   'conformance/schema/result.schema.json' => %w[conformance],
   'examples/apple/ExampleApp.xcodeproj/project.pbxproj' => %w[apple],
   'scripts/run-android-conformance.sh' => %w[conformance],
+  # A Codecov config change runs the two coverage uploads (#201), so the PR
+  # shows its effect.
+  'codecov.yml' => %w[apple js],
   SHARED_WORKFLOW => PLATFORMS,
   APPLE_CONFORMANCE_WORKFLOW => [APPLE_CONFORMANCE],
 }.freeze

@@ -16,6 +16,9 @@ on:
       - 'examples/apple/**'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-apple.yml'
+      # Codecov applies codecov.yml to the uploads of the same commit, so a
+      # config change gets its own coverage upload (#201)
+      - 'codecov.yml'
   push:
     branches: [main]
     paths:
@@ -25,6 +28,9 @@ on:
       - 'examples/apple/**'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-apple.yml'
+      # Codecov applies codecov.yml to the uploads of the same commit, so a
+      # config change gets its own coverage upload (#201)
+      - 'codecov.yml'
 
 concurrency:
   group: "ci-apple-${{ github.event.pull_request.number || github.ref }}"
