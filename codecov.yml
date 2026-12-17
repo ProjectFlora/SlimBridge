@@ -57,3 +57,43 @@ flag_management:
     - name: linux
       paths:
         - linux/
+
+# Components group the code by area, whatever upload measured it: flags
+# answer "what did this platform's CI measure", components "how well is this
+# part of the code covered". Paths are the repository paths Codecov stores
+# after the fixes above. Every uploaded path belongs to exactly one
+# component. No component statuses: components only add views, so nothing
+# new can fail a PR. docs/coverage.md lists which components have data today
+# and how to add a path.
+component_management:
+  individual_components:
+    - component_id: js_runtime
+      name: JS bridge runtime
+      paths:
+        - js/src/**
+    - component_id: js_shim
+      name: JS shim
+      paths:
+        - js/shim/**
+    - component_id: js_scripts
+      name: JS build scripts
+      paths:
+        - js/scripts/**
+    - component_id: apple_adapter
+      name: Apple adapter
+      paths:
+        - apple/Sources/SlimBridge/**
+        # Generated from js/shim/; its source coverage is js_shim's.
+        - "!apple/Sources/SlimBridge/Resources/slimbridge.js"
+    - component_id: android_adapter
+      name: Android adapter
+      paths:
+        - android/slimbridge/src/main/**
+    - component_id: windows_adapter
+      name: Windows adapter
+      paths:
+        - windows/dotnet/src/**
+    - component_id: linux_adapter
+      name: Linux adapter
+      paths:
+        - linux/**
