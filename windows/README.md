@@ -17,7 +17,8 @@ with unit tests and WebView2-backed integration tests. The per-module origin
 allowlist (#44) is in place (see [Origins and frames](#origins-and-frames)),
 and the native-to-JS delivery (#43) is implemented here too: `Bridge.Emit` and
 `Bridge.CallAsync` (see [Native-to-JS delivery](#native-to-js-delivery)). The
-conformance suite (#45) and the WinUI 3 adapter (#182) build on it.
+conformance suite (#45) runs here too (see [Conformance](#conformance)), and
+the WinUI 3 adapter (#182) builds on it.
 
 ## Origins and frames
 
@@ -119,6 +120,38 @@ itself is tracked in
 Apple (#16, then #134). Until it lands, an app that lets users navigate to
 untrusted origins in the same web view should not rely on `Emit` and
 `CallAsync` reaching only its own pages.
+
+## Conformance
+
+[`ConformanceTests`](dotnet/tests/SlimBridge.Conformance.Tests/ConformanceTests.cs)
+runs the shared [conformance suite](../conformance/README.md) against this
+adapter: the runner page (`conformance/runner/`) in a real WebView2, with the
+adapter and the [native test API](../conformance/README.md#native-test-api)
+(`ConformanceNative`) as the native side. It needs Windows and the WebView2
+Runtime (`windows-latest` in CI).
+
+```sh
+cd windows/dotnet
+# Point SLIMBRIDGE_CONFORMANCE_REPORT at the file to write the report to,
+# then run the suite (PowerShell: $env:SLIMBRIDGE_CONFORMANCE_REPORT = ...):
+dotnet test tests/SlimBridge.Conformance.Tests
+```
+
+The harness (`ConformanceHarness`) serves the runner directory through a
+WebView2 virtual host mapping, at `https://app.example`. On WebView2 the
+platform channel exists from the start, so for an `afterLoad` case it loads
+the page with the adapter's shim but without the adapter, attaches the adapter
+with its `slimbridge.ready` held back (`Bridge.AttachForConformanceAsync` and
+`SendReadyForConformance`, test-only hooks) once the page has loaded, waits
+for the case transport to find the channel, and then releases the ready
+signal. That is the WebView2 analogue of the Apple adapter's `sendReady()`
+hold.
+
+The suite offers neither the `nativeEvents` nor the `nativeVersions`
+[capability](../conformance/README.md#capabilities): the adapter has no native
+event listener and a fixed `[1]` version list, so the cases that require them
+are reported `skipped`. The `ci-conformance` workflow runs the suite, validates
+the report, and fails on any failed case.
 
 ## Minimums
 
