@@ -231,25 +231,30 @@ internal sealed class ConformanceHarness
         }
 
         CoreWebView2Controller controller;
+        CoreWebView2 webView;
         try
         {
-            controller = await RunOnUiAsync(async () =>
+            // The CoreWebView2 getter runs on the STA thread that created the
+            // controller, like WebView2Fixture.RunAsync: reading it back on the
+            // xUnit caller fails the COM cast with E_NOINTERFACE. Both objects
+            // come back from the callback; the caller only holds them, and every
+            // call on them goes back through RunOnUiAsync.
+            (controller, webView) = await RunOnUiAsync(async () =>
             {
                 CoreWebView2Controller created = await _environment!.CreateCoreWebView2ControllerAsync(_form.Handle);
+                CoreWebView2 createdView = created.CoreWebView2;
                 // The runner page is served from the repository's own
                 // conformance/runner/ directory, at an https origin the harness
                 // allows for the conformance module.
-                created.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                createdView.SetVirtualHostNameToFolderMapping(
                     VirtualHost, RunnerDirectory, CoreWebView2HostResourceAccessKind.Allow);
-                return created;
+                return (created, createdView);
             });
         }
         catch (Exception error)
         {
             return new Failed($"The web view could not be created: {error.Message}");
         }
-
-        CoreWebView2 webView = controller.CoreWebView2;
         Bridge? bridge = null;
         try
         {
