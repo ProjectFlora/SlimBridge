@@ -96,12 +96,25 @@ public class BridgeRegistrationException : ArgumentException
 
         /// <summary>A handler is already registered for this name.</summary>
         AlreadyRegistered,
+
+        /// <summary>
+        /// The module name of an origin allowlist is not one lowerCamelCase
+        /// segment (spec section 8).
+        /// </summary>
+        InvalidModule,
+
+        /// <summary>
+        /// An entry of an origin allowlist is not an origin of the form
+        /// <c>scheme://host</c> or <c>scheme://host:port</c>.
+        /// <see cref="Name"/> is that entry.
+        /// </summary>
+        InvalidOrigin,
     }
 
     /// <summary>Why it was refused.</summary>
     public Reason Kind { get; }
 
-    /// <summary>The method name.</summary>
+    /// <summary>The method name, the module name, or the allowlist entry that was refused.</summary>
     public string Name { get; }
 
     internal BridgeRegistrationException(Reason kind, string name, string message) : base(message, name) =>
@@ -119,6 +132,9 @@ internal static class ProtocolRules
 
     /// <summary>The reserved module prefix (spec section 8).</summary>
     public const string ReservedPrefix = "slimbridge.";
+
+    /// <summary>The reserved module (spec section 8).</summary>
+    public const string ReservedModule = "slimbridge";
 
     /// <summary>The prefix of the request IDs the native side generates (spec section 7).</summary>
     public const string RequestIdPrefix = "native-";
@@ -151,6 +167,21 @@ internal static class ProtocolRules
         }
         return segments >= 2;
     }
+
+    /// <summary>
+    /// Whether <paramref name="module"/> is a valid module name: one segment of
+    /// a method name (spec section 8), <c>^[a-z][a-zA-Z0-9]*$</c>.
+    /// </summary>
+    public static bool IsValidModuleName(string module)
+    {
+        if (module.Length == 0 || module.Length > MaxNameLength || module[0] is < 'a' or > 'z') return false;
+        foreach (char c in module)
+            if (c is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')) return false;
+        return true;
+    }
+
+    /// <summary>The module of a valid method name: its first segment (<c>math</c> for <c>math.add</c>).</summary>
+    public static string ModuleOf(string name) => name.Substring(0, name.IndexOf('.'));
 
     /// <summary>Whether <paramref name="id"/> is a valid ID (spec section 7): 1 to 64 characters from U+0021 to U+007E.</summary>
     public static bool IsValidId(string id)

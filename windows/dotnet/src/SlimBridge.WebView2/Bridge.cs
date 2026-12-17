@@ -13,9 +13,9 @@ namespace ProjectFlora.SlimBridge.WebView2;
 /// <summary>
 /// The native side of SlimBridge for a WebView2 <see cref="CoreWebView2"/>.
 ///
-/// Register handlers, then attach the bridge to the web view's
-/// <see cref="CoreWebView2"/> once <c>EnsureCoreWebView2Async</c> has
-/// completed, before loading the page:
+/// Register handlers and the origins that may use each module, then attach
+/// the bridge to the web view's <see cref="CoreWebView2"/> once
+/// <c>EnsureCoreWebView2Async</c> has completed, before loading the page:
 ///
 /// ```csharp
 /// var bridge = new Bridge();
@@ -23,6 +23,7 @@ namespace ProjectFlora.SlimBridge.WebView2;
 /// {
 ///     sum = parameters.GetProperty("a").GetInt32() + parameters.GetProperty("b").GetInt32(),
 /// }));
+/// bridge.SetAllowedOrigins("math", AllowedOrigins.Origins("https://app.example"));
 /// await bridge.AttachAsync(webView.CoreWebView2);
 /// webView.CoreWebView2.Navigate("https://app.example/");
 /// ```
@@ -35,6 +36,14 @@ namespace ProjectFlora.SlimBridge.WebView2;
 /// handshake in every page, and answers the page's requests over
 /// <c>WebMessageReceived</c> and <c>PostWebMessageAsString</c>, the string
 /// channel the JS transport uses.
+///
+/// Access is denied by default: a module is callable only from the origins
+/// on its allowlist (<see cref="SetAllowedOrigins"/>), checked against the
+/// document that sent each request. Requests from other origins get -32000
+/// (Origin not allowed) and never reach a handler. Only the top-level
+/// document can use the bridge: WebView2 delivers an iframe's messages to
+/// <c>CoreWebView2Frame</c>, which the bridge does not listen to, so an
+/// iframe never connects, whatever its origin.
 ///
 /// Every method must be called on the thread that owns the web view (the UI
 /// thread); handler results are answered there too, wherever the handler
@@ -116,6 +125,43 @@ public sealed class Bridge : IDisposable
 
     /// <summary>Removes the handler for <paramref name="method"/>. Later requests get -32601. Returns whether it had one.</summary>
     public bool Unregister(string method) => _core.Unregister(method);
+
+    /// <summary>
+    /// Sets the origins that may call the methods of
+    /// <paramref name="module"/>, the first segment of their names
+    /// (<c>math</c> for <c>math.add</c>). It replaces the module's previous
+    /// allowlist and applies to the next request.
+    ///
+    /// A module without an allowlist is not callable from any origin. The
+    /// origin is that of the top-level document that sent the request;
+    /// documents with an opaque origin (<c>about:blank</c>, <c>data:</c>,
+    /// <c>file:</c>, a page loaded with <c>NavigateToString</c>) are allowed
+    /// only by <see cref="AllowedOrigins.Any"/>. The <c>slimbridge</c> module
+    /// (the handshake) is not subject to allowlists.
+    ///
+    /// Known limitation: the origin is taken from the document's URL, the
+    /// message <c>Source</c>, because WebView2 does not report the document's
+    /// security origin. A top-level document sandboxed by a
+    /// <c>Content-Security-Policy: sandbox</c> header is therefore treated as
+    /// its URL's origin, not as opaque. Do not serve untrusted content as a
+    /// sandboxed top-level document from an allowlisted origin (issue #196).
+    /// </summary>
+    /// <exception cref="BridgeRegistrationException">With
+    /// <see cref="BridgeRegistrationException.Reason.InvalidModule"/> when
+    /// <paramref name="module"/> is not one lowerCamelCase segment, with
+    /// <see cref="BridgeRegistrationException.Reason.ReservedName"/> for
+    /// <c>slimbridge</c>, or with
+    /// <see cref="BridgeRegistrationException.Reason.InvalidOrigin"/> when an
+    /// entry of <paramref name="allowed"/> is not an origin of the form
+    /// <c>scheme://host</c> or <c>scheme://host:port</c>. The allowlist does
+    /// not change then.</exception>
+    public void SetAllowedOrigins(string module, AllowedOrigins allowed) => _core.SetAllowedOrigins(module, allowed);
+
+    /// <summary>
+    /// Removes the origin allowlist of <paramref name="module"/>: no origin
+    /// may call it anymore. Returns whether the module had an allowlist.
+    /// </summary>
+    public bool RemoveAllowedOrigins(string module) => _core.RemoveAllowedOrigins(module);
 
     /// <summary>
     /// Attaches the bridge to <paramref name="webView"/>: adds the
@@ -283,7 +329,22 @@ public sealed class Bridge : IDisposable
         {
             text = null;
         }
-        _core.Receive(text, Send);
+        // The origin of the sending document decides which modules it may
+        // call (#44). WebMessageReceived is raised only for the top-level
+        // document: an iframe's postMessage goes to
+        // CoreWebView2Frame.WebMessageReceived, which the bridge does not
+        // subscribe to, so subframes never reach the core.
+        string? source;
+        try
+        {
+            source = e.Source;
+        }
+        catch (COMException)
+        {
+            // No source, no origin: treated as opaque, so it fails closed.
+            source = null;
+        }
+        _core.Receive(text, source, Send);
     }
 
     private void OnContentLoading(object? sender, CoreWebView2ContentLoadingEventArgs e)
@@ -337,7 +398,7 @@ public sealed class Bridge : IDisposable
 /// <see cref="Bridge.IsSupported"/> first to choose a fallback.
 ///
 /// The bridge never falls back to a channel that does not report the sender's
-/// origin (such as host objects), so the origin rules of #44 can be enforced
+/// origin (such as host objects), so the origin allowlist is always enforced
 /// on this transport.
 /// </summary>
 public sealed class WebView2NotSupportedException : NotSupportedException

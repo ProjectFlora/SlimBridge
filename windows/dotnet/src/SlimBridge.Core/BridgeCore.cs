@@ -47,6 +47,12 @@ internal sealed class BridgeCore
     private readonly Dictionary<string, MethodHandler> _handlers = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// The origin allowlist of each module (issue #15). A module without one
+    /// is not callable from any origin.
+    /// </summary>
+    private readonly Dictionary<string, OriginRule> _allowedOrigins = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// The page native-to-JS messages go to. A navigation or a reload replaces
     /// it with a fresh state (<see cref="PageStarted"/>): the handshake state
     /// lasts for the lifetime of the page (spec section 13.4).
@@ -101,6 +107,43 @@ internal sealed class BridgeCore
     public bool Unregister(string method) => _handlers.Remove(method);
 
     /// <summary>
+    /// Replaces the origin allowlist of <paramref name="module"/>: the origins
+    /// whose documents may call its methods. A module without an allowlist is
+    /// not callable from any origin.
+    /// </summary>
+    /// <exception cref="BridgeRegistrationException">With
+    /// <see cref="BridgeRegistrationException.Reason.InvalidModule"/> when
+    /// <paramref name="module"/> is not one lowerCamelCase segment, with
+    /// <see cref="BridgeRegistrationException.Reason.ReservedName"/> for
+    /// <c>slimbridge</c>, or with
+    /// <see cref="BridgeRegistrationException.Reason.InvalidOrigin"/> when an
+    /// entry of <paramref name="allowed"/> is not an origin. Nothing changes
+    /// then.</exception>
+    public void SetAllowedOrigins(string module, AllowedOrigins allowed)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        ArgumentNullException.ThrowIfNull(allowed);
+        if (!ProtocolRules.IsValidModuleName(module))
+            throw new BridgeRegistrationException(
+                BridgeRegistrationException.Reason.InvalidModule, module, $"Not a valid module name: {module}");
+        if (module == ProtocolRules.ReservedModule)
+            throw new BridgeRegistrationException(
+                BridgeRegistrationException.Reason.ReservedName, module, $"The slimbridge module is reserved: {module}");
+        try
+        {
+            _allowedOrigins[module] = OriginRule.Parse(allowed);
+        }
+        catch (BridgeOriginException error)
+        {
+            throw new BridgeRegistrationException(
+                BridgeRegistrationException.Reason.InvalidOrigin, error.Entry, error.Message);
+        }
+    }
+
+    /// <summary>Removes the origin allowlist of <paramref name="module"/>: no origin may call it. Returns whether it had one.</summary>
+    public bool RemoveAllowedOrigins(string module) => _allowedOrigins.Remove(module);
+
+    /// <summary>
     /// Stops answering: later messages are ignored, and handlers still running
     /// get no reply. An intentional detach is not a protocol problem.
     /// </summary>
@@ -138,16 +181,20 @@ internal sealed class BridgeCore
     /// Handles one message from the page.
     /// </summary>
     /// <param name="text">The message, or <c>null</c> when it is not a string.</param>
+    /// <param name="sourceUrl">The URL of the document that sent it, as the
+    /// transport reports it (<c>CoreWebView2WebMessageReceivedEventArgs.Source</c>).
+    /// Its origin is checked against the allowlist of the requested method's
+    /// module; a URL without a tuple origin is treated as opaque.</param>
     /// <param name="send">Sends a response or event back to the page. Exceptions are reported as
     /// <see cref="DiagnosticKind.DeliveryError"/>.</param>
-    public void Receive(string? text, Action<string> send)
+    public void Receive(string? text, string? sourceUrl, Action<string> send)
     {
         if (_detached) return;
-        Process(text, send);
+        Process(text, sourceUrl, send);
     }
 
     /// <summary>Applies the rows of spec section 11, in order, to one message.</summary>
-    private void Process(string? text, Action<string> send)
+    private void Process(string? text, string? sourceUrl, Action<string> send)
     {
         if (text == null)
         {
@@ -194,7 +241,7 @@ internal sealed class BridgeCore
         bool hasResponse = message.Contains("result") || message.Contains("error");
         if (message.Contains("method"))
         {
-            ProcessRequest(message, hasOtherKinds: hasEvent || hasResponse, send);
+            ProcessRequest(message, hasOtherKinds: hasEvent || hasResponse, sourceUrl, send);
         }
         else if (hasEvent)
         {
@@ -210,7 +257,7 @@ internal sealed class BridgeCore
         }
     }
 
-    private void ProcessRequest(JsonObject message, bool hasOtherKinds, Action<string> send)
+    private void ProcessRequest(JsonObject message, bool hasOtherKinds, string? sourceUrl, Action<string> send)
     {
         string? id = message.Get("id") is JsonString idValue ? idValue.Value : null;
         if (id == null || !ProtocolRules.IsValidId(id))
@@ -245,7 +292,26 @@ internal sealed class BridgeCore
             SendError(send, id, new BridgeException(ErrorCode.NotConnected, "Not connected: the handshake is not complete"));
             return;
         }
-        if (!_handlers.TryGetValue(method, out MethodHandler? handler))
+        // The origin check comes before the method lookup (spec section 9.2),
+        // so that a disallowed origin cannot learn which methods exist. The
+        // `slimbridge` module is not subject to the allowlist (spec section
+        // 13.3); the reserved names other than hello are answered with
+        // -32601 below.
+        bool isReserved = method.StartsWith(ProtocolRules.ReservedPrefix, StringComparison.Ordinal);
+        if (!isReserved)
+        {
+            string module = ProtocolRules.ModuleOf(method);
+            WebOrigin? origin = WebOrigin.FromDocumentUrl(sourceUrl);
+            if (!_allowedOrigins.TryGetValue(module, out OriginRule? rule) || !rule.Allows(origin))
+            {
+                string originText = origin?.ToString() ?? "null";
+                Report(DiagnosticKind.OriginNotAllowed,
+                    $"Answered a request for {method} from {originText} with -32000: the origin is not allowed for the module {module}");
+                SendError(send, id, new BridgeException(ErrorCode.OriginNotAllowed, $"Origin not allowed: {originText}"));
+                return;
+            }
+        }
+        if (isReserved || !_handlers.TryGetValue(method, out MethodHandler? handler))
         {
             SendError(send, id, new BridgeException(ErrorCode.MethodNotFound, $"Method not found: {method}"));
             return;

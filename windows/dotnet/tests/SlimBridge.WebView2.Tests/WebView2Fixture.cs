@@ -24,6 +24,14 @@ public sealed class WebView2Fixture : IAsyncLifetime
     private Form _form = null!;
     private readonly TaskCompletionSource<bool> _loopRunning = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string _userDataFolder = null!;
+    private string _contentFolder = null!;
+
+    /// <summary>
+    /// The virtual hosts every web view serves <see cref="WriteContent"/>
+    /// files from, as two distinct origins: <c>https://app.example</c> and
+    /// <c>https://other.example</c>.
+    /// </summary>
+    internal static readonly string[] VirtualHosts = { "app.example", "other.example" };
 
     /// <summary>The environment every web view of the run is created in.</summary>
     public CoreWebView2Environment Environment { get; private set; } = null!;
@@ -31,6 +39,8 @@ public sealed class WebView2Fixture : IAsyncLifetime
     public async Task InitializeAsync()
     {
         _userDataFolder = Path.Combine(Path.GetTempPath(), "slimbridge-webview2-tests-" + Guid.NewGuid().ToString("N"));
+        _contentFolder = Path.Combine(Path.GetTempPath(), "slimbridge-webview2-content-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_contentFolder);
         _uiThread = new Thread(ThreadBody) { IsBackground = true, Name = "webview2-test-ui" };
         _uiThread.SetApartmentState(ApartmentState.STA);
         _uiThread.Start();
@@ -74,6 +84,8 @@ public sealed class WebView2Fixture : IAsyncLifetime
         CoreWebView2 webView = controller.CoreWebView2;
         try
         {
+            foreach (string host in VirtualHosts)
+                webView.SetVirtualHostNameToFolderMapping(host, _contentFolder, CoreWebView2HostResourceAccessKind.Allow);
             if (attach) await bridge.AttachAsync(webView);
             await NavigateAsync(webView, Page);
             await body(webView);
@@ -104,6 +116,26 @@ public sealed class WebView2Fixture : IAsyncLifetime
         });
         if (!await loaded.WaitAsync(TimeSpan.FromSeconds(60)))
             throw new TimeoutException("The page did not load in time");
+    }
+
+    /// <summary>
+    /// Writes <paramref name="html"/> to the file <paramref name="name"/>,
+    /// served at <c>https://{host}/{name}</c> on every
+    /// <see cref="VirtualHosts"/> host.
+    /// </summary>
+    public void WriteContent(string name, string html) => File.WriteAllText(Path.Combine(_contentFolder, name), html);
+
+    /// <summary>Navigates the web view to <paramref name="url"/> and waits for it to load.</summary>
+    public async Task NavigateToUrlAsync(CoreWebView2 webView, string url)
+    {
+        Task<bool> loaded = WaitForLoadAsync(webView);
+        await RunOnUiAsync(() =>
+        {
+            webView.Navigate(url);
+            return Task.FromResult(true);
+        });
+        if (!await loaded.WaitAsync(TimeSpan.FromSeconds(60)))
+            throw new TimeoutException($"{url} did not load in time");
     }
 
     private static Task<bool> WaitForLoadAsync(CoreWebView2 webView)
@@ -147,13 +179,16 @@ public sealed class WebView2Fixture : IAsyncLifetime
             _form.BeginInvoke(Application.Exit);
             _uiThread.Join(TimeSpan.FromSeconds(10));
         }
-        try
+        foreach (string folder in new[] { _userDataFolder, _contentFolder })
         {
-            Directory.Delete(_userDataFolder, recursive: true);
-        }
-        catch (IOException)
-        {
-            // The Runtime may still hold a file; the temp directory cleans it up.
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (IOException)
+            {
+                // The Runtime may still hold a file; the temp directory cleans it up.
+            }
         }
     }
 

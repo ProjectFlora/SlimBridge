@@ -28,10 +28,22 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         public Bridge Bridge { get; }
         public ConcurrentQueue<Diagnostic> Diagnostics { get; } = new();
 
-        public TestBridge() => Bridge = new Bridge(new Bridge.Options
+        /// <summary>
+        /// A bridge for the test. Unless <paramref name="allowAnyOrigin"/> is
+        /// <c>false</c>, the <c>device</c> and <c>math</c> modules allow any
+        /// origin: the fixture's default page is loaded with
+        /// <c>NavigateToString</c>, which has an opaque origin.
+        /// </summary>
+        public TestBridge(bool allowAnyOrigin = true)
         {
-            OnDiagnostic = diagnostic => Diagnostics.Enqueue(diagnostic),
-        });
+            Bridge = new Bridge(new Bridge.Options
+            {
+                OnDiagnostic = diagnostic => Diagnostics.Enqueue(diagnostic),
+            });
+            if (!allowAnyOrigin) return;
+            Bridge.SetAllowedOrigins("device", AllowedOrigins.Any);
+            Bridge.SetAllowedOrigins("math", AllowedOrigins.Any);
+        }
 
         public void Dispose() => Bridge.Dispose();
     }
@@ -326,6 +338,135 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
             // must not report success while every message would be dropped.
             await Assert.ThrowsAsync<InvalidOperationException>(() => test.Bridge.AttachAsync(webView));
         }, attach: false);
+    }
+
+    // Origin allowlist (#44)
+
+    private const string OriginPage = "<!doctype html><html><head><title>SlimBridge origin test</title></head><body></body></html>";
+
+    /// <summary>
+    /// A page that loads <paramref name="frames"/> as iframes and records what
+    /// each one reports in <c>window.__frames[name]</c>.
+    /// </summary>
+    private static string FrameHostPage(params string[] frames) =>
+        "<!doctype html><html><head><title>SlimBridge frame host</title><script>" +
+        "window.__frames = {};" +
+        "window.addEventListener('message', e => { if (e.data && e.data.frame) window.__frames[e.data.frame] = e.data.outcome; });" +
+        "</script></head><body>" +
+        string.Concat(frames.Select(src => $"<iframe src=\"{src}\"></iframe>")) +
+        "</body></html>";
+
+    /// <summary>
+    /// A page for an iframe: it calls <c>math.add</c> with the injected shim and
+    /// reports the outcome (<c>OK</c>, <c>ERR {code}</c>, or <c>NO SHIM</c>) to
+    /// its parent, under the <c>frame</c> query parameter.
+    /// </summary>
+    private const string FramePage =
+        "<!doctype html><html><head><title>SlimBridge frame</title><script>" +
+        "const frame = new URLSearchParams(location.search).get('frame');" +
+        "const report = outcome => parent.postMessage({ frame, outcome }, '*');" +
+        "if (!window.SlimBridge) { report('NO SHIM'); } else {" +
+        "SlimBridge.bridge.call('math.add', { a: 1, b: 2 }).then(() => report('OK'), error => report('ERR ' + error.code)); }" +
+        "</script></head><body></body></html>";
+
+    [Fact]
+    public async Task AnAllowedOriginReachesTheHandler()
+    {
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins("https://app.example"));
+        _fixture.WriteContent("allowed.html", OriginPage);
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, "https://app.example/allowed.html");
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            await CallAsync(webView, "math.add", "{ a: 1, b: 2 }");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+            Assert.DoesNotContain(test.Diagnostics, diagnostic => diagnostic.Kind == DiagnosticKind.OriginNotAllowed);
+        });
+    }
+
+    [Fact]
+    public async Task ADisallowedOriginGetsMinus32000AndNeverReachesTheHandler()
+    {
+        using var test = new TestBridge(allowAnyOrigin: false);
+        int calls = 0;
+        test.Bridge.Register("math.add", _ =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult<object?>(new { sum = 3 });
+        });
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins("https://app.example"));
+        _fixture.WriteContent("disallowed.html", OriginPage);
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, "https://other.example/disallowed.html");
+            // The handshake is not subject to the allowlist (spec section 13.3).
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            await CallAsync(webView, "math.add", "{ a: 1, b: 2 }");
+            Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__result"));
+            // An unregistered method gets the same answer (spec section 9.2).
+            await CallAsync(webView, "math.missing");
+            Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
+        Assert.Equal(0, calls);
+        Assert.Contains(test.Diagnostics, diagnostic =>
+            diagnostic.Kind == DiagnosticKind.OriginNotAllowed && diagnostic.Message.Contains("https://other.example"));
+    }
+
+    [Fact]
+    public async Task AnOpaqueOriginNeedsAny()
+    {
+        // The fixture's default page is loaded with NavigateToString: an
+        // opaque origin, which no exact entry allows.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins("https://app.example"));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            await CallAsync(webView, "math.add", "{ a: 1, b: 2 }");
+            Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__result"));
+
+            test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Any);
+            await CallAsync(webView, "math.add", "{ a: 1, b: 2 }");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
+    [Fact]
+    public async Task AnIframeCannotUseTheBridgeWhateverItsOrigin()
+    {
+        // Both origins are allowed, so only the frame rule can refuse the
+        // iframes: WebView2 delivers an iframe's messages to
+        // CoreWebView2Frame, which the bridge does not listen to, so neither
+        // iframe ever connects and its call never reaches the handler.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        int calls = 0;
+        test.Bridge.Register("math.add", _ =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult<object?>(new { sum = 3 });
+        });
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins("https://app.example", "https://other.example"));
+        _fixture.WriteContent("frame.html", FramePage);
+        _fixture.WriteContent("frame-host.html", FrameHostPage(
+            "https://app.example/frame.html?frame=same",
+            "https://other.example/frame.html?frame=cross"));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, "https://app.example/frame-host.html");
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            // An iframe's handshake wait (10 seconds) ends without a hello
+            // result, so its queued call rejects locally with Not connected.
+            Assert.Equal("\"ERR -32004\"", await _fixture.PollAsync(webView, "window.__frames.same ?? null", timeoutMs: 30_000));
+            Assert.Equal("\"ERR -32004\"", await _fixture.PollAsync(webView, "window.__frames.cross ?? null", timeoutMs: 30_000));
+
+            // The top-level document itself is served.
+            await CallAsync(webView, "math.add", "{ a: 1, b: 2 }");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
+        Assert.Equal(1, calls);
     }
 
     [Fact]
