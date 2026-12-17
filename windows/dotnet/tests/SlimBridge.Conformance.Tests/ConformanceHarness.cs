@@ -129,7 +129,25 @@ internal sealed class ConformanceHarness
         // The environment is created on the STA thread: CreateAsync fails with
         // RPC_E_CHANGED_MODE on a thread whose COM apartment is already MTA,
         // like the xunit test thread.
-        _environment = await RunOnUiAsync(() => CoreWebView2Environment.CreateAsync(null, _userDataFolder));
+        //
+        // The browser arguments keep the page's timers unthrottled. The host
+        // window is never shown, so the Runtime treats the page as
+        // backgrounded, and Chromium then delays its timers to about one
+        // wake-up per second. The shared runner's timing needs those timers
+        // to run on time — a 100 ms call timeout queued during the connect
+        // (handshake/timeout-while-queued), a 200 ms handshake wait
+        // (handshake/unavailable-then-attached), a 300 ms reply delay whose
+        // place decides the settling order
+        // (request/native-caller-out-of-order) — as they do in the browsers
+        // the Android and Apple harnesses run in. The flags change only when
+        // timers and background work run; what the messages carry is
+        // unaffected.
+        var environmentOptions = new CoreWebView2EnvironmentOptions
+        {
+            AdditionalBrowserArguments =
+                "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows",
+        };
+        _environment = await RunOnUiAsync(() => CoreWebView2Environment.CreateAsync(null, _userDataFolder, environmentOptions));
     }
 
     private void ThreadBody()
