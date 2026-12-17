@@ -23,7 +23,18 @@ public class BridgeCoreSendTests
 
         public bool FailFirstSend { get; set; }
 
-        public Harness() => Core = new BridgeCore(ProtocolRules.MinimumMaxMessageSize, Report, action => action());
+        /// <summary>When set, a delivery whose text contains this string
+        /// throws, as a failed delivery does: any send, not only the first.</summary>
+        public string? FailSendContaining { get; set; }
+
+        /// <summary>A core whose <c>conformance</c> module allows the test
+        /// page's origin, so the tests that are not about the allowlist
+        /// (#44) reach the handler.</summary>
+        public Harness()
+        {
+            Core = new BridgeCore(ProtocolRules.MinimumMaxMessageSize, Report, action => action());
+            Core.SetAllowedOrigins("conformance", AllowedOrigins.Origins("https://app.example"));
+        }
 
         private void Report(Diagnostic diagnostic)
         {
@@ -35,12 +46,14 @@ public class BridgeCoreSendTests
         {
             Sent.Add(text);
             if (FailFirstSend && Sent.Count == 1) throw new InvalidOperationException("The delivery failed");
+            if (FailSendContaining != null && text.Contains(FailSendContaining, StringComparison.Ordinal))
+                throw new InvalidOperationException("The delivery failed");
         }
 
         /// <summary>The page sends the hello, and the handshake completes.</summary>
         public void Connect() => Receive("{\"id\":\"js-hello\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}");
 
-        public void Receive(string? text) => Core.Receive(text, Send);
+        public void Receive(string? text) => Core.Receive(text, "https://app.example/index.html", Send);
 
         public void Emit(string eventName, JsonValue? data = null) => Core.Emit(eventName, data, Send);
 
@@ -377,6 +390,27 @@ public class BridgeCoreSendTests
         harness.Connect();
         // Only the hello result: the expired call was never sent.
         Assert.Single(harness.Sent);
+    }
+
+    [Fact]
+    public async Task AQueuedCallWhoseDeliveryFailsIsSettledAndForgotten()
+    {
+        var harness = new Harness { FailSendContaining = "\"method\":\"page.greet\"" };
+        // Queued, with the timeout disabled: when the flush's delivery fails,
+        // no timeout callback would ever clean the call up afterwards.
+        Task<JsonValue> call = harness.Call("page.greet", null, TimeSpan.Zero);
+        harness.Connect();
+        // The flush tried to send the request and its delivery failed: the call
+        // is settled with -32004, as an immediate send that is not delivered
+        // is (spec section 13.6).
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        Assert.Contains(DiagnosticKind.DeliveryError, harness.Kinds);
+        // The failed request is no longer outstanding: a response to it matches
+        // nothing and is dropped and reported (spec section 11), instead of
+        // settling the entry a failed delivery left behind.
+        harness.Answer("native-1", "\"late\"");
+        Assert.Contains(DiagnosticKind.UnknownResponse, harness.Kinds);
     }
 
     [Fact]

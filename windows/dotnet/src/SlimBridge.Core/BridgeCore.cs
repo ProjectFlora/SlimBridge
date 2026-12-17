@@ -618,7 +618,12 @@ internal sealed class BridgeCore
                             break;
                         }
                         page.Outstanding[call.Id] = call.Pending;
-                        if (!TrySend(send, call.Pending.Text)) Settle(call.Pending, NotConnected("the message was not delivered to the page"));
+                        // The same settlement path as an immediate send: the
+                        // failed request is removed from the page's outstanding
+                        // calls, not just settled, so with a disabled timeout
+                        // (no callback would ever remove it) repeated delivery
+                        // failures do not accumulate entries.
+                        if (!TrySend(send, call.Pending.Text)) SettleCall(call.Id, call.Pending.Generation, NotConnected("the message was not delivered to the page"));
                         break;
                     case QueuedEvent queuedEvent:
                         // Fire and forget: a delivery failure is reported as DeliveryError.
