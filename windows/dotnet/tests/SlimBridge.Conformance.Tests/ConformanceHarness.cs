@@ -311,11 +311,22 @@ internal sealed class ConformanceHarness
                 // start, so this makes the native side answer, and the hold
                 // keeps its ready from arriving before the case transport has
                 // subscribed (conformance/README.md, "Late attachment").
-                await RunOnUiAsync(async () =>
+                try
                 {
-                    await bridge!.AttachForConformanceAsync(webView);
-                    return true;
-                });
+                    await RunOnUiAsync(async () =>
+                    {
+                        await bridge!.AttachForConformanceAsync(webView);
+                        return true;
+                    });
+                }
+                catch (Exception error)
+                {
+                    // An attach the Runtime refuses (it lacks an interface the
+                    // bridge needs) fails this page like the beforeLoad setup
+                    // above does, instead of ending the suite before it writes
+                    // the report.
+                    return new Failed($"The page could not be set up: {error.Message}");
+                }
 
                 DateTime attachDeadline = loadedAt.AddMilliseconds(attachDeadlineMs);
                 while (true)
