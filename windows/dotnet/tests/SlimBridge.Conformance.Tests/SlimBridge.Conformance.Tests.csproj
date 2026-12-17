@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The Windows conformance runner (#45): the conformance suite
+    (conformance/README.md) in a real WebView2, with the Windows adapter and
+    the native test API as the native side. It needs Windows and the WebView2
+    Runtime, so it runs in the ci-conformance workflow's windows job, not in
+    the regular CI windows job (which runs SlimBridge.WebView2.Tests).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/SlimBridge.WebView2/SlimBridge.WebView2.csproj" />
+  </ItemGroup>
+
+</Project>

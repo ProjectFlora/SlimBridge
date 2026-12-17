@@ -3,4 +3,5 @@
   <Project Path="src/SlimBridge.WebView2/SlimBridge.WebView2.csproj" />
   <Project Path="tests/SlimBridge.Core.Tests/SlimBridge.Core.Tests.csproj" />
   <Project Path="tests/SlimBridge.WebView2.Tests/SlimBridge.WebView2.Tests.csproj" />
+  <Project Path="tests/SlimBridge.Conformance.Tests/SlimBridge.Conformance.Tests.csproj" />
 </Solution>

@@ -21,6 +21,7 @@
     <!-- The boundary between the core and an adapter stays internal (windows/README.md, "Hosts"). -->
     <InternalsVisibleTo Include="SlimBridge.WebView2" />
     <InternalsVisibleTo Include="SlimBridge.Core.Tests" />
+    <InternalsVisibleTo Include="SlimBridge.Conformance.Tests" />
   </ItemGroup>
 
 </Project>
