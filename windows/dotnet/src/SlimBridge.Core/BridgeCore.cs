@@ -409,7 +409,7 @@ internal sealed class BridgeCore
     /// It must be a <see cref="JsonObject"/>.</param>
     /// <param name="timeout">How long to wait for the response. <c>null</c> uses
     /// the 30 second default; <see cref="TimeSpan.Zero"/> disables the timeout.
-    /// The maximum is 2,147,483,647 milliseconds (about 24.9 days, the limit of
+    /// The maximum is 4,294,967,294 milliseconds (about 49.7 days, the limit of
     /// the timer the timeout runs on); a longer timeout is rejected.</param>
     /// <param name="cancellationToken">Cancels the call: it fails with -32002 and,
     /// while it is still queued, is never sent (spec section 9.3).</param>
@@ -421,7 +421,7 @@ internal sealed class BridgeCore
     /// <exception cref="ArgumentException">For an invalid or reserved name,
     /// <paramref name="parameters"/> that is not a JSON object, a negative
     /// <paramref name="timeout"/>, or a <paramref name="timeout"/> over the
-    /// maximum of 2,147,483,647 milliseconds (about 24.9 days).</exception>
+    /// maximum of 4,294,967,294 milliseconds (about 49.7 days).</exception>
     /// <remarks>The task faults with a <see cref="BridgeException"/>: the page's
     /// error object when it answers with one (<see cref="BridgeException.ErrorData"/>
     /// carries its <c>data</c>), or -32003 (Message too large, spec section
@@ -455,13 +455,14 @@ internal sealed class BridgeCore
         TimeSpan effective = timeout ?? ProtocolRules.DefaultCallTimeout;
         if (effective < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "The timeout must not be negative");
-        // CancelAfter cannot run a delay longer than Int32.MaxValue
-        // milliseconds: reject it here, so the call fails with a clear
-        // argument error instead of an exception from the timer.
+        // CancelAfter on .NET 10 cannot run a delay longer than the timer's
+        // maximum supported timeout (4,294,967,294 milliseconds): reject it
+        // here, so the call fails with a clear argument error instead of an
+        // exception from the timer.
         if (effective > ProtocolRules.MaxCallTimeout)
             throw new ArgumentOutOfRangeException(
                 nameof(timeout), timeout,
-                $"The timeout must be at most {ProtocolRules.MaxCallTimeout.TotalMilliseconds:N0} milliseconds (about 24.9 days)");
+                $"The timeout must be at most {ProtocolRules.MaxCallTimeout.TotalMilliseconds:N0} milliseconds (about 49.7 days)");
         // A detached bridge sends nothing, so a request could never be answered:
         // fail it now instead of queuing it for a handshake that cannot come.
         if (_detached) throw NotConnected("the bridge was detached");

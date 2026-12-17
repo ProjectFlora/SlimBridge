@@ -465,8 +465,9 @@ public class BridgeCoreSendTests
         var harness = new Harness();
         harness.Connect();
         // The timeout runs on CancellationTokenSource.CancelAfter, whose delay
-        // is limited to Int32.MaxValue milliseconds: a longer timeout is
-        // rejected up front, not by the timer, and never reaches the queue.
+        // on .NET 10 is limited to 4,294,967,294 milliseconds: a longer
+        // timeout is rejected up front, not by the timer, and never reaches
+        // the queue.
         Task<JsonValue> call = harness.Call("page.a", null, TimeSpan.FromDays(60));
         ArgumentOutOfRangeException error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await call);
         Assert.Equal("timeout", error.ParamName);
@@ -480,7 +481,20 @@ public class BridgeCoreSendTests
         var harness = new Harness();
         harness.Connect();
         // The boundary itself is within the timer's limit, so the call runs.
-        Task<JsonValue> call = harness.Call("page.a", null, TimeSpan.FromMilliseconds(int.MaxValue));
+        Task<JsonValue> call = harness.Call("page.a", null, TimeSpan.FromMilliseconds(4_294_967_294));
+        harness.Answer("native-1", "\"done\"");
+        Assert.Equal("\"done\"", (await call).ToJsonText());
+    }
+
+    [Fact]
+    public async Task ATimeoutAboveInt32MaxValueIsAcceptedAndTheCallCompletes()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        // The timer's limit is above Int32.MaxValue milliseconds, so a 30 day
+        // timeout is within it: the call is queued and completes with the
+        // page's response.
+        Task<JsonValue> call = harness.Call("page.a", null, TimeSpan.FromDays(30));
         harness.Answer("native-1", "\"done\"");
         Assert.Equal("\"done\"", (await call).ToJsonText());
     }
