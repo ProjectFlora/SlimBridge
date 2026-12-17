@@ -46,6 +46,21 @@ public enum DiagnosticKind
     /// </summary>
     ResponseTooLarge,
 
+    /// <summary>A message to the page could not be delivered.</summary>
+    DeliveryError,
+
+    /// <summary>
+    /// A request came from an origin that the allowlist of its method's
+    /// module does not allow, and was answered with -32000 (Origin not
+    /// allowed).
+    /// </summary>
+    OriginNotAllowed,
+
+    // New members go at the end: a consumer compiled against an earlier
+    // assembly has the numeric values of the members it knows embedded in
+    // its code, so inserting a member ahead of DeliveryError or
+    // OriginNotAllowed would shift their values and misclassify a kind.
+
     /// <summary>
     /// An event the application emitted was larger than the size limit, or
     /// nested deeper than the depth limit, and was not sent; the emitter gets
@@ -58,16 +73,6 @@ public enum DiagnosticKind
     /// detached, before the event could be sent (spec section 13.6).
     /// </summary>
     EventDropped,
-
-    /// <summary>A message to the page could not be delivered.</summary>
-    DeliveryError,
-
-    /// <summary>
-    /// A request came from an origin that the allowlist of its method's
-    /// module does not allow, and was answered with -32000 (Origin not
-    /// allowed).
-    /// </summary>
-    OriginNotAllowed,
 }
 
 /// <summary>
