@@ -477,6 +477,127 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         Assert.Equal(1_048_576, Bridge.DefaultMaxMessageSize);
     }
 
+    // Native-to-JS delivery (#43): Emit and CallAsync over a real WebView2.
+
+    [Fact]
+    public async Task AnEmittedEventReachesThePageListener()
+    {
+        using var test = new TestBridge();
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            // One listener per emitted name, each recording a distinguishable
+            // observation: the payload's JSON text for a value, and a marker
+            // for omitted data (`undefined`) and for an explicit `null`, which
+            // JSON.stringify would otherwise record identically (spec section 6).
+            await _fixture.EvaluateAsync(webView,
+                "window.__events = [];" +
+                "function observe(name) { return function (data) {" +
+                "window.__events.push(name + ':' + (data === undefined ? '(omitted)' : data === null ? 'null' : JSON.stringify(data))); }; }" +
+                "SlimBridge.bridge.on('page.changed', observe('page.changed'));" +
+                "SlimBridge.bridge.on('app.didBecomeActive', observe('app.didBecomeActive'));" +
+                "SlimBridge.bridge.on('app.changed', observe('app.changed')); 'ok';");
+
+            test.Bridge.Emit("page.changed", JsonValue.Parse("{\"online\":false}"));
+            // An event without data arrives without one, and an explicit null
+            // stays null (spec section 6).
+            test.Bridge.Emit("app.didBecomeActive");
+            test.Bridge.Emit("app.changed", JsonNull.Instance);
+
+            // Poll for the explicit completion condition - all three events
+            // observed - then compare the decoded observations. Polling the
+            // stringified array instead would return "[]" before any event
+            // arrived, so it could not tell a pending event from a missing one.
+            string? received = await _fixture.PollAsync(webView, "window.__events.length >= 3 ? window.__events : null");
+            Assert.NotNull(received);
+            JsonArray events = Assert.IsType<JsonArray>(JsonValue.Parse(received!));
+            Assert.Equal(3, events.Count);
+            Assert.Equal("page.changed:{\"online\":false}", Assert.IsType<JsonString>(events[0]).Value);
+            Assert.Equal("app.didBecomeActive:(omitted)", Assert.IsType<JsonString>(events[1]).Value);
+            Assert.Equal("app.changed:null", Assert.IsType<JsonString>(events[2]).Value);
+        });
+    }
+
+    [Fact]
+    public async Task ACallAsyncReachesAJsHandlerAndReturnsItsResult()
+    {
+        using var test = new TestBridge();
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            await _fixture.EvaluateAsync(webView,
+                "SlimBridge.bridge.handle('page.greet', params => ({ greeting: 'hello, ' + params.name })); 'ok';");
+
+            JsonValue result = await test.Bridge.CallAsync("page.greet", JsonValue.Parse("{\"name\":\"native\"}"));
+            Assert.Equal("{\"greeting\":\"hello, native\"}", result.ToJsonText());
+        });
+    }
+
+    [Fact]
+    public async Task APayloadRoundTripsUnchangedThroughBothDirections()
+    {
+        using var test = new TestBridge();
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            // The characters the issue names: quotes, newlines, and non-ASCII.
+            var parameters = new JsonObject();
+            parameters.Set("text", new JsonString("a \"quote\" and 'tick' a \\backslash\na newline\tat abreak é ✓ 漢字 😀 emoji"));
+            await _fixture.EvaluateAsync(webView,
+                "window.__events = []; SlimBridge.bridge.on('page.changed', data => { window.__events.push(data); }); " +
+                "SlimBridge.bridge.handle('page.echo', params => params); 'ok';");
+
+            // Native to JS: the emitted object reaches the listener unchanged.
+            // The poll waits for the event itself (the empty array stringifies
+            // to "[]" already, which is not null, so polling that could finish
+            // before the event), and the observation is compared after decoding:
+            // ExecuteScriptAsync reports the result as JSON text, so comparing
+            // the decoded value is what shows the payload came back unchanged.
+            test.Bridge.Emit("page.changed", parameters);
+            string? received = await _fixture.PollAsync(webView, "window.__events.length >= 1 ? window.__events[0] : null");
+            Assert.NotNull(received);
+            Assert.Equal(parameters, JsonValue.Parse(received!));
+
+            // JS to native: the params reach the handler, and the handler's
+            // result comes back unchanged.
+            JsonValue result = await test.Bridge.CallAsync("page.echo", parameters);
+            Assert.Equal(parameters, result);
+        });
+    }
+
+    [Fact]
+    public async Task ACallToAnUnhandledMethodFaultsWithThePageError()
+    {
+        using var test = new TestBridge();
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+
+            // The page answers Method not found for a method it did not
+            // register (spec section 11); the call faults with that error.
+            BridgeException error = await Assert.ThrowsAsync<BridgeException>(
+                () => test.Bridge.CallAsync("page.unknown"));
+            Assert.Equal(-32601, error.Code);
+        });
+    }
+
+    [Fact]
+    public async Task ACallThatThePageNeverAnswersTimesOutWithMinus32001()
+    {
+        using var test = new TestBridge();
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            // A handler whose promise never settles: no response ever comes.
+            await _fixture.EvaluateAsync(webView,
+                "SlimBridge.bridge.handle('page.hang', () => new Promise(() => {})); 'ok';");
+
+            BridgeException error = await Assert.ThrowsAsync<BridgeException>(
+                () => test.Bridge.CallAsync("page.hang", null, TimeSpan.FromMilliseconds(500)));
+            Assert.Equal(-32001, error.Code);
+        });
+    }
+
     /// <summary>
     /// Calls <paramref name="method"/> from the page with the shim's bridge and
     /// records the outcome in <c>window.__result</c>: the JSON of

@@ -62,7 +62,10 @@ public class BridgeException : Exception
 
     /// <summary>
     /// Extra information, serialized to the error's <c>data</c> member with
-    /// System.Text.Json, or <c>null</c> for no <c>data</c> member.
+    /// System.Text.Json, or <c>null</c> for no <c>data</c> member. When the
+    /// exception is the page's answer to a call (the <c>CallAsync</c> task
+    /// faults with it), this is the error's <c>data</c> as a
+    /// <see cref="JsonValue"/>, or <c>null</c> when the error had none.
     /// </summary>
     /// <remarks>Named apart from <see cref="System.Exception.Data"/>, which
     /// is the exception's own diagnostic dictionary.</remarks>
@@ -129,6 +132,22 @@ internal static class ProtocolRules
 
     /// <summary>The minimum size limit every implementation accepts (spec section 10).</summary>
     public const int MinimumMaxMessageSize = 1_048_576;
+
+    /// <summary>
+    /// The default timeout of a call the native side makes: how long it waits
+    /// for the page's response (spec section 9.3).
+    /// </summary>
+    public static readonly TimeSpan DefaultCallTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The longest timeout a call may set: the timeout runs on
+    /// <c>CancellationTokenSource.CancelAfter</c>, whose delay on .NET 10 is
+    /// limited to 4,294,967,294 milliseconds (about 49.7 days), the timer's
+    /// internal maximum supported timeout. A longer timeout is rejected with
+    /// <see cref="ArgumentOutOfRangeException"/> before the call is queued or
+    /// sent.
+    /// </summary>
+    public static readonly TimeSpan MaxCallTimeout = TimeSpan.FromMilliseconds(4_294_967_294);
 
     /// <summary>The reserved module prefix (spec section 8).</summary>
     public const string ReservedPrefix = "slimbridge.";

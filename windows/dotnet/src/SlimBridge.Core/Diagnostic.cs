@@ -55,6 +55,24 @@ public enum DiagnosticKind
     /// allowed).
     /// </summary>
     OriginNotAllowed,
+
+    // New members go at the end: a consumer compiled against an earlier
+    // assembly has the numeric values of the members it knows embedded in
+    // its code, so inserting a member ahead of DeliveryError or
+    // OriginNotAllowed would shift their values and misclassify a kind.
+
+    /// <summary>
+    /// An event the application emitted was larger than the size limit, or
+    /// nested deeper than the depth limit, and was not sent; the emitter gets
+    /// -32003 (spec section 10.1).
+    /// </summary>
+    EventTooLarge,
+
+    /// <summary>
+    /// A queued event was dropped: its page went away, or the bridge was
+    /// detached, before the event could be sent (spec section 13.6).
+    /// </summary>
+    EventDropped,
 }
 
 /// <summary>

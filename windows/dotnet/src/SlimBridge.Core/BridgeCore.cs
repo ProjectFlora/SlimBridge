@@ -3,6 +3,7 @@
 // runs in unit tests on any OS. The adapter connects it to a CoreWebView2.
 //
 
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 
@@ -38,6 +39,114 @@ internal sealed class BridgeCore
     {
         /// <summary>The version fixed by the first hello result, or <c>null</c> while the handshake is not complete.</summary>
         public int? Version;
+
+        /// <summary>
+        /// The number of the next request id the native side generates. Ids
+        /// start over with each new page, and are never reused within one
+        /// (spec section 7).
+        /// </summary>
+        public int NextRequestNumber;
+
+        /// <summary>
+        /// The calls the native side made and waits for the answer of, by
+        /// request id (spec sections 4, 12).
+        /// </summary>
+        public Dictionary<string, PendingCall> Outstanding = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// The calls and events made before the handshake completes, in order:
+        /// they are sent, in order, right after the hello result (spec section
+        /// 13.6).
+        /// </summary>
+        public List<QueuedMessage> Queue = new();
+
+        /// <summary>
+        /// Whether the queue is being flushed after the hello result: a message
+        /// made while the drain runs joins the queue instead of being sent
+        /// ahead of the queued messages (spec section 13.6).
+        /// </summary>
+        public bool Flushing;
+    }
+
+    /// <summary>
+    /// A call the native side made and waits for the answer of (spec sections
+    /// 4, 9.3): the request text, the task that settles it, and the state of
+    /// its timeout and cancellation.
+    /// </summary>
+    private sealed class PendingCall
+    {
+        public PendingCall(string text, TaskCompletionSource<JsonValue> completion, int generation)
+        {
+            Text = text;
+            Completion = completion;
+            Generation = generation;
+        }
+
+        /// <summary>The JSON text of the request.</summary>
+        public string Text { get; }
+
+        /// <summary>Settles the call: with the page's result, or with the error it fails with.</summary>
+        public TaskCompletionSource<JsonValue> Completion { get; }
+
+        /// <summary>The document generation the call belongs to: a settlement of an older generation settles nothing (spec section 7).</summary>
+        public int Generation { get; }
+
+        /// <summary>The caller's token: cancelling it fails the call with -32002 (spec section 9.3).</summary>
+        public CancellationToken CallerToken { get; set; }
+
+        /// <summary>Unregisters the caller's cancellation callback when the call is settled.</summary>
+        public CancellationTokenRegistration CallerRegistration { get; set; }
+
+        /// <summary>
+        /// The source of the timeout: cancelled when the deadline elapses, and
+        /// disposed when the call is settled by any other path. <c>null</c>
+        /// when the timeout is disabled.
+        /// </summary>
+        public CancellationTokenSource? Timeout { get; set; }
+
+        /// <summary>
+        /// The deadline of the timeout as a <see cref="Stopwatch"/> timestamp,
+        /// or 0 when the timeout is disabled. It is rechecked when the response
+        /// arrives, because the timer callback may not have run yet.
+        /// </summary>
+        public long Deadline { get; set; }
+
+        /// <summary>The timeout the call was made with, for its message.</summary>
+        public TimeSpan EffectiveTimeout { get; set; }
+    }
+
+    /// <summary>A message waiting in the page's queue (spec section 13.6).</summary>
+    private abstract class QueuedMessage
+    {
+        /// <summary>The JSON text of the message.</summary>
+        public abstract string Text { get; }
+    }
+
+    /// <summary>A call waiting for the handshake (spec section 13.6).</summary>
+    private sealed class QueuedCall : QueuedMessage
+    {
+        public QueuedCall(string id, PendingCall pending) => (Id, Pending) = (id, pending);
+
+        /// <summary>The request's id.</summary>
+        public string Id { get; }
+
+        /// <summary>The call's pending state.</summary>
+        public PendingCall Pending { get; }
+
+        /// <summary>The request text.</summary>
+        public override string Text => Pending.Text;
+    }
+
+    /// <summary>An event waiting for the handshake (spec section 13.6).</summary>
+    private sealed class QueuedEvent : QueuedMessage
+    {
+        public QueuedEvent(string name, string text) => (Name, Text) = (name, text);
+
+        /// <summary>The event's name, for the drop report.</summary>
+        public string Name { get; }
+
+        /// <summary>The event text.</summary>
+        public override string Text { get; }
     }
 
     private readonly int _maxMessageSize;
@@ -145,19 +254,27 @@ internal sealed class BridgeCore
 
     /// <summary>
     /// Stops answering: later messages are ignored, and handlers still running
-    /// get no reply. An intentional detach is not a protocol problem.
+    /// get no reply. The page's queued and outstanding calls are rejected with
+    /// Not connected (-32004), as when the page goes away, since their
+    /// responses can no longer arrive, and its queued events are dropped and
+    /// reported. An intentional detach is not a protocol problem.
     /// </summary>
     public void Detach()
     {
+        if (_detached) return;
         _detached = true;
+        PageState gone = _page;
         _page = new PageState();
+        SettlePageGone(gone, "the bridge was detached");
     }
 
     /// <summary>
     /// Tells the core that a new main-frame page began: the previous page is
     /// gone as far as the protocol is concerned, so its handshake state is
     /// dropped and the page that follows runs its own handshake (spec section
-    /// 13.4).
+    /// 13.4). Its queued and outstanding calls are rejected with Not connected
+    /// (-32004), and its queued events are dropped and reported (spec section
+    /// 13.6).
     /// </summary>
     public void PageStarted()
     {
@@ -167,7 +284,32 @@ internal sealed class BridgeCore
         // settle a call of the successor that reused the request's id (spec
         // section 7: a caller MAY start its IDs over once its page is gone).
         _generation++;
+        // The new state is in place before the old one is settled and reported:
+        // a diagnostic callback that makes a call or an event while the report
+        // runs belongs to the new page, where it waits for the handshake.
+        PageState gone = _page;
         _page = new PageState();
+        SettlePageGone(gone, "the page went away");
+    }
+
+    /// <summary>
+    /// Settles what a page left behind: its calls are rejected with Not
+    /// connected (-32004) and its queued events are dropped and reported (spec
+    /// section 13.6).
+    /// </summary>
+    private void SettlePageGone(PageState gone, string reason)
+    {
+        foreach (PendingCall pending in gone.Outstanding.Values)
+            Settle(pending, NotConnected(reason));
+        foreach (QueuedMessage message in gone.Queue)
+            SettleQueued(message, reason);
+    }
+
+    /// <summary>Settles one queued message as when its page went away (spec section 13.6).</summary>
+    private void SettleQueued(QueuedMessage message, string reason)
+    {
+        if (message is QueuedCall call) Settle(call.Pending, NotConnected(reason));
+        else Report(DiagnosticKind.EventDropped, $"Dropped the event {((QueuedEvent)message).Name}: {reason}");
     }
 
     /// <summary>
@@ -176,6 +318,338 @@ internal sealed class BridgeCore
     /// receive a hello from the page and send messages to it.
     /// </summary>
     public void SendReady(Action<string> send) => Send(send, ProtocolRules.Event("slimbridge.ready"));
+
+    // Sending (native to JS)
+
+    /// <summary>
+    /// Sends an event to the page (spec section 6).
+    ///
+    /// The event is fire and forget: it is never answered, so this returns when
+    /// the event is queued or handed to the transport, not when the page
+    /// received it. Events made before the handshake completes wait in the
+    /// queue and are sent, in order, right after the hello result (spec section
+    /// 13.6). Events made after a detach are dropped silently.
+    /// </summary>
+    /// <param name="eventName">A valid, non-reserved event name (spec section 8).</param>
+    /// <param name="data">The payload: <c>null</c> omits the <c>data</c> member;
+    /// <see cref="JsonNull.Instance"/> sends an explicit <c>null</c> (spec section 6).</param>
+    /// <param name="send">Sends the event to the page. A failure is reported as
+    /// <see cref="DiagnosticKind.DeliveryError"/>.</param>
+    /// <exception cref="ArgumentException">When the name is invalid or in the reserved
+    /// <c>slimbridge</c> module.</exception>
+    /// <exception cref="BridgeException">With -32003 (Message too large) when the
+    /// event is over the size limit or nests deeper than the depth limit (spec
+    /// section 10.1); the event is not sent and the problem is reported as
+    /// <see cref="DiagnosticKind.EventTooLarge"/>.</exception>
+    public void Emit(string eventName, JsonValue? data, Action<string> send)
+    {
+        if (!ProtocolRules.IsValidName(eventName))
+            throw new ArgumentException($"Not a valid event name: {eventName}", nameof(eventName));
+        if (eventName.StartsWith(ProtocolRules.ReservedPrefix, StringComparison.Ordinal))
+            throw new ArgumentException($"The slimbridge module is reserved: {eventName}", nameof(eventName));
+        // A detached bridge sends nothing; an intentional detach is not a
+        // protocol problem, so the event is dropped without a diagnostic.
+        if (_detached) return;
+        string text = BuildEvent(eventName, data);
+        if (_page.Version != null && !_page.Flushing)
+        {
+            Send(send, text);
+        }
+        else
+        {
+            _page.Queue.Add(new QueuedEvent(eventName, text));
+        }
+    }
+
+    /// <summary>
+    /// The JSON text of an event, within the size and depth limits (spec section
+    /// 10.1). An event over them is not sent: it is reported as
+    /// <see cref="DiagnosticKind.EventTooLarge"/>, and -32003 is thrown, as the
+    /// spec asks of an API that can return an error.
+    /// </summary>
+    private string BuildEvent(string eventName, JsonValue? data)
+    {
+        var output = new StringBuilder();
+        output.Append("{\"event\":").Append(JsonWriter.Quoted(eventName));
+        if (data != null)
+        {
+            output.Append(",\"data\":");
+            // The event object adds one level and its closing brace.
+            long budget = _maxMessageSize - ProtocolRules.Utf8Size(output.ToString()) - 1;
+            JsonWriter.Outcome outcome = budget < 0
+                ? JsonWriter.Outcome.TooLarge
+                : JsonWriter.Write(data, output, JsonParser.MaxDepth - 1, budget);
+            if (outcome != JsonWriter.Outcome.Written) TooLargeEvent(eventName, outcome);
+        }
+        output.Append('}');
+        if (ProtocolRules.Utf8Size(output.ToString()) > _maxMessageSize) TooLargeEvent(eventName, JsonWriter.Outcome.TooLarge);
+        return output.ToString();
+    }
+
+    /// <summary>Reports an event that is over the limits and throws -32003 for it (spec section 10.1).</summary>
+    private void TooLargeEvent(string eventName, JsonWriter.Outcome outcome)
+    {
+        string why = outcome == JsonWriter.Outcome.TooDeep
+            ? $"it nests deeper than {JsonParser.MaxDepth} levels"
+            : $"it exceeds {_maxMessageSize} bytes";
+        Report(DiagnosticKind.EventTooLarge, $"Did not send the event {eventName}: {why}");
+        throw new BridgeException(ErrorCode.MessageTooLarge, $"Message too large: the event {why}");
+    }
+
+    /// <summary>
+    /// Runs a method the page registered (spec sections 4, 9.3).
+    ///
+    /// The request is sent when the page's handshake is complete; calls made
+    /// before that wait in the queue and are sent, in order, right after the
+    /// hello result (spec section 13.6). Its timeout runs from when the call is
+    /// made, even while the request is still queued (spec section 9.3).
+    /// </summary>
+    /// <param name="method">A valid, non-reserved method name (spec section 8).</param>
+    /// <param name="parameters">The <c>params</c> object, or <c>null</c> for none (spec section 4).
+    /// It must be a <see cref="JsonObject"/>.</param>
+    /// <param name="timeout">How long to wait for the response. <c>null</c> uses
+    /// the 30 second default; <see cref="TimeSpan.Zero"/> disables the timeout.
+    /// The maximum is 4,294,967,294 milliseconds (about 49.7 days, the limit of
+    /// the timer the timeout runs on); a longer timeout is rejected.</param>
+    /// <param name="cancellationToken">Cancels the call: it fails with -32002 and,
+    /// while it is still queued, is never sent (spec section 9.3).</param>
+    /// <param name="send">Sends the request to the page. A failure settles the call
+    /// with -32004.</param>
+    /// <returns>The task completes with the page's <c>result</c>, which may be
+    /// <see cref="JsonNull.Instance"/>, and faults with the errors the remarks
+    /// list.</returns>
+    /// <exception cref="ArgumentException">For an invalid or reserved name,
+    /// <paramref name="parameters"/> that is not a JSON object, a negative
+    /// <paramref name="timeout"/>, or a <paramref name="timeout"/> over the
+    /// maximum of 4,294,967,294 milliseconds (about 49.7 days).</exception>
+    /// <remarks>The task faults with a <see cref="BridgeException"/>: the page's
+    /// error object when it answers with one (<see cref="BridgeException.ErrorData"/>
+    /// carries its <c>data</c>), or -32003 (Message too large, spec section
+    /// 10.1), -32001 (Timeout), -32002 (Cancelled), and -32004 (Not connected:
+    /// the page went away, the request was not delivered, or the bridge was
+    /// detached; spec sections 9.3, 13.6).</remarks>
+    public Task<JsonValue> CallAsync(string method, JsonValue? parameters, TimeSpan? timeout, CancellationToken cancellationToken, Action<string> send)
+    {
+        // Everything runs synchronously on the calling thread: the returned
+        // task completes when the response, the timeout, the cancellation, or
+        // the page going away settles the call. A validation failure faults the
+        // task, like any other outcome.
+        try
+        {
+            return StartCall(method, parameters, timeout, cancellationToken, send);
+        }
+        catch (Exception error)
+        {
+            return Task.FromException<JsonValue>(error);
+        }
+    }
+
+    private Task<JsonValue> StartCall(string method, JsonValue? parameters, TimeSpan? timeout, CancellationToken cancellationToken, Action<string> send)
+    {
+        if (!ProtocolRules.IsValidName(method))
+            throw new ArgumentException($"Not a valid method name: {method}", nameof(method));
+        if (method.StartsWith(ProtocolRules.ReservedPrefix, StringComparison.Ordinal))
+            throw new ArgumentException($"The slimbridge module is reserved: {method}", nameof(method));
+        if (parameters != null && parameters is not JsonObject)
+            throw new ArgumentException("Invalid params: params must be a JSON object (spec section 4)", nameof(parameters));
+        TimeSpan effective = timeout ?? ProtocolRules.DefaultCallTimeout;
+        if (effective < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "The timeout must not be negative");
+        // CancelAfter on .NET 10 cannot run a delay longer than the timer's
+        // maximum supported timeout (4,294,967,294 milliseconds): reject it
+        // here, so the call fails with a clear argument error instead of an
+        // exception from the timer.
+        if (effective > ProtocolRules.MaxCallTimeout)
+            throw new ArgumentOutOfRangeException(
+                nameof(timeout), timeout,
+                $"The timeout must be at most {ProtocolRules.MaxCallTimeout.TotalMilliseconds:N0} milliseconds (about 49.7 days)");
+        // A detached bridge sends nothing, so a request could never be answered:
+        // fail it now instead of queuing it for a handshake that cannot come.
+        if (_detached) throw NotConnected("the bridge was detached");
+
+        // The id and the size and depth checks happen when the call is made,
+        // before the request is queued (spec sections 7, 10.1).
+        _page.NextRequestNumber++;
+        string id = ProtocolRules.RequestIdPrefix + _page.NextRequestNumber;
+        string text = BuildRequest(id, method, (JsonObject?)parameters);
+
+        // The page generation the call belongs to: request ids start over with
+        // each new page (spec section 7), so a settlement that outlived its
+        // page must not settle the new page's call with the same id.
+        int generation = _generation;
+        var completion = new TaskCompletionSource<JsonValue>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new PendingCall(text, completion, generation)
+        {
+            CallerToken = cancellationToken,
+            EffectiveTimeout = effective,
+            Deadline = effective > TimeSpan.Zero
+                ? Stopwatch.GetTimestamp() + (long)(effective.Ticks * (double)Stopwatch.Frequency / TimeSpan.TicksPerSecond)
+                : 0,
+        };
+        if (effective > TimeSpan.Zero)
+        {
+            CancellationTokenSource timeoutSource = new();
+            pending.Timeout = timeoutSource;
+            timeoutSource.Token.Register(() => _post(() => SettleCall(id, generation, TimeoutError(effective))));
+            timeoutSource.CancelAfter(effective);
+        }
+        if (_page.Version != null && !_page.Flushing)
+        {
+            _page.Outstanding[id] = pending;
+            pending.CallerRegistration = cancellationToken.Register(() => _post(() => SettleCall(id, generation, CancelledError())));
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // The caller cancelled while the call was being registered:
+                // settle it here, so a cancelled caller cannot make the page
+                // run a request with side effects (spec section 9.3).
+                SettleCall(id, generation, CancelledError());
+                return completion.Task;
+            }
+            if (!TrySend(send, text)) SettleCall(id, generation, NotConnected("the message was not delivered to the page"));
+            return completion.Task;
+        }
+        _page.Queue.Add(new QueuedCall(id, pending));
+        pending.CallerRegistration = cancellationToken.Register(() => _post(() => SettleCall(id, generation, CancelledError())));
+        if (cancellationToken.IsCancellationRequested) SettleCall(id, generation, CancelledError());
+        return completion.Task;
+    }
+
+    /// <summary>
+    /// The JSON text of a request, within the size and depth limits (spec section
+    /// 10.1). A request over them is not sent: the call is rejected with -32003
+    /// where the call was made.
+    /// </summary>
+    private string BuildRequest(string id, string method, JsonObject? parameters)
+    {
+        var output = new StringBuilder();
+        output.Append("{\"id\":").Append(JsonWriter.Quoted(id)).Append(",\"method\":").Append(JsonWriter.Quoted(method));
+        if (parameters != null)
+        {
+            output.Append(",\"params\":");
+            // The request object adds one level and its closing brace.
+            long budget = _maxMessageSize - ProtocolRules.Utf8Size(output.ToString()) - 1;
+            JsonWriter.Outcome outcome = budget < 0
+                ? JsonWriter.Outcome.TooLarge
+                : JsonWriter.Write(parameters, output, JsonParser.MaxDepth - 1, budget);
+            if (outcome != JsonWriter.Outcome.Written) throw TooLargeRequest(outcome);
+        }
+        output.Append('}');
+        if (ProtocolRules.Utf8Size(output.ToString()) > _maxMessageSize) throw TooLargeRequest(JsonWriter.Outcome.TooLarge);
+        return output.ToString();
+    }
+
+    /// <summary>The -32003 error of a request that is over the limits (spec section 10.1).</summary>
+    private BridgeException TooLargeRequest(JsonWriter.Outcome outcome) => new(
+        ErrorCode.MessageTooLarge,
+        outcome == JsonWriter.Outcome.TooDeep
+            ? $"Message too large: the request nests deeper than {JsonParser.MaxDepth} levels"
+            : $"Message too large: the request exceeds {_maxMessageSize} bytes");
+
+    /// <summary>Settles the call with this id, if it is still outstanding or queued and the generation is still the current one (spec sections 7, 9.3).</summary>
+    private void SettleCall(string id, int generation, BridgeException error)
+    {
+        if (generation != _generation) return;
+        if (_page.Outstanding.TryGetValue(id, out PendingCall? pending))
+        {
+            _page.Outstanding.Remove(id);
+            Settle(pending, error);
+            return;
+        }
+        for (int i = 0; i < _page.Queue.Count; i++)
+        {
+            if (_page.Queue[i] is QueuedCall queued && queued.Id == id)
+            {
+                _page.Queue.RemoveAt(i);
+                Settle(queued.Pending, error);
+                return;
+            }
+        }
+        // Already settled, or the page is gone: the request is no longer
+        // outstanding, so there is nothing to do.
+    }
+
+    /// <summary>Settles one call with the page's result: cancels its timeout and ends its task. Only the first settlement counts (spec section 9.3).</summary>
+    private static void Settle(PendingCall pending, JsonValue result)
+    {
+        CancelTimers(pending);
+        pending.Completion.TrySetResult(result);
+    }
+
+    /// <summary>Settles one call with an error: cancels its timeout and ends its task. Only the first settlement counts (spec section 9.3).</summary>
+    private static void Settle(PendingCall pending, BridgeException error)
+    {
+        CancelTimers(pending);
+        pending.Completion.TrySetException(error);
+    }
+
+    /// <summary>Unregisters the call's callbacks and stops its timeout.</summary>
+    private static void CancelTimers(PendingCall pending)
+    {
+        pending.CallerRegistration.Dispose();
+        pending.Timeout?.Cancel();
+        pending.Timeout?.Dispose();
+    }
+
+    /// <summary>Sends the whole queue, in order (spec section 13.6). Runs synchronously on the thread that owns the web view.</summary>
+    private void FlushQueue(Action<string> send)
+    {
+        PageState page = _page;
+        while (page.Queue.Count > 0)
+        {
+            // Each batch leaves the queue in one step, so a message made while
+            // the drain runs — by a diagnostic callback of a failed delivery —
+            // joins the queue and the drain picks it up, keeping the FIFO order.
+            List<QueuedMessage> batch = page.Queue;
+            page.Queue = new List<QueuedMessage>();
+            for (int i = 0; i < batch.Count; i++)
+            {
+                if (_detached)
+                {
+                    // Detached while the drain runs (by a diagnostic callback):
+                    // the rest of the batch is settled as when the page went away.
+                    for (int j = i; j < batch.Count; j++) SettleQueued(batch[j], "the bridge was detached");
+                    return;
+                }
+                switch (batch[i])
+                {
+                    case QueuedCall call:
+                        // A queued call is rechecked before it is sent (spec section
+                        // 9.3): the caller may have cancelled it, or its deadline
+                        // may have elapsed, while it waited for the handshake. Such
+                        // a call is settled here instead, so the page does not run a
+                        // request that is cancelled or expired.
+                        if (call.Pending.CallerToken.IsCancellationRequested)
+                        {
+                            Settle(call.Pending, CancelledError());
+                            break;
+                        }
+                        if (call.Pending.Deadline != 0 && Stopwatch.GetTimestamp() >= call.Pending.Deadline)
+                        {
+                            Settle(call.Pending, TimeoutError(call.Pending.EffectiveTimeout));
+                            break;
+                        }
+                        page.Outstanding[call.Id] = call.Pending;
+                        // The same settlement path as an immediate send: the
+                        // failed request is removed from the page's outstanding
+                        // calls, not just settled, so with a disabled timeout
+                        // (no callback would ever remove it) repeated delivery
+                        // failures do not accumulate entries.
+                        if (!TrySend(send, call.Pending.Text)) SettleCall(call.Id, call.Pending.Generation, NotConnected("the message was not delivered to the page"));
+                        break;
+                    case QueuedEvent queuedEvent:
+                        // Fire and forget: a delivery failure is reported as DeliveryError.
+                        TrySend(send, queuedEvent.Text);
+                        break;
+                }
+            }
+        }
+    }
+
+    private static BridgeException CancelledError() => new(ErrorCode.Cancelled, "Cancelled");
+
+    private static BridgeException TimeoutError(TimeSpan timeout) => new(ErrorCode.Timeout, $"Timeout: no response within {timeout}");
+
+    private static BridgeException NotConnected(string reason) => new(ErrorCode.NotConnected, $"Not connected: {reason}");
 
     /// <summary>
     /// Handles one message from the page.
@@ -352,7 +826,23 @@ internal sealed class BridgeCore
             return;
         }
         _page.Version = version;
-        Send(send, ProtocolRules.SuccessResponse(id, $"{{\"version\":{version.Value}}}"));
+        // The page must be connected before it receives queued application
+        // messages, or it would answer them with -32004 (spec sections 13.6,
+        // 13.7): the hello result goes out first, then the queue, in order.
+        // The flush is marked before the result is delivered: a synchronous
+        // delivery failure reports a diagnostic, and a message made by the
+        // diagnostic callback joins the queue instead of being sent ahead of
+        // the queued messages, so the FIFO order is kept.
+        _page.Flushing = true;
+        try
+        {
+            Send(send, ProtocolRules.SuccessResponse(id, $"{{\"version\":{version.Value}}}"));
+            FlushQueue(send);
+        }
+        finally
+        {
+            _page.Flushing = false;
+        }
     }
 
     /// <summary>The versions in a hello, or <c>null</c> unless they are a non-empty array of unique integers from 1 to 2147483647.</summary>
@@ -388,7 +878,7 @@ internal sealed class BridgeCore
             Report(DiagnosticKind.ReceivedBeforeHandshake, $"Dropped the event {name}: the handshake is not complete");
             return;
         }
-        // There are no native event listeners yet (#43), and `slimbridge.*`
+        // There are no native event listeners, and `slimbridge.*`
         // events never reach the application: dropped silently (spec section 6).
     }
 
@@ -416,8 +906,44 @@ internal sealed class BridgeCore
             Report(DiagnosticKind.InvalidMessage, "Dropped a response with an invalid error object");
             return;
         }
-        // The native side makes no calls of its own yet (#43), so no response
-        // matches an outstanding request: dropped (spec section 11).
+        // A response to one of the requests this side sent settles the call
+        // (spec section 5). A response to a request that is still queued cannot
+        // match, because the page has not received it yet.
+        if (_page.Outstanding.TryGetValue(id, out PendingCall? pending))
+        {
+            _page.Outstanding.Remove(id);
+            // Recheck cancellation and the deadline before accepting the
+            // response (spec section 9.3): the caller may have cancelled the
+            // call, or its deadline may have elapsed, while the settlement the
+            // cancellation or the timeout scheduled is still waiting for the
+            // web view's thread. Such a call is no longer accepted: it is
+            // settled here with the error it must end with.
+            if (pending.CallerToken.IsCancellationRequested)
+            {
+                Settle(pending, CancelledError());
+                return;
+            }
+            if (pending.Deadline != 0 && Stopwatch.GetTimestamp() >= pending.Deadline)
+            {
+                Settle(pending, TimeoutError(pending.EffectiveTimeout));
+                return;
+            }
+            if (message.Contains("result"))
+            {
+                Settle(pending, message.Get("result") ?? JsonNull.Instance);
+            }
+            else
+            {
+                // The error object's shape was validated above.
+                JsonObject answer = (JsonObject)message.Get("error")!;
+                int answerCode = ((JsonNumber)answer.Get("code")!).ToInt32OrNull()!.Value;
+                string answerMessage = ((JsonString)answer.Get("message")!).Value;
+                Settle(pending, new BridgeException(answerCode, answerMessage, answer.Get("data")));
+            }
+            return;
+        }
+        // No outstanding request: a late response to a call that timed out or
+        // was cancelled, or a response the page made on its own (spec section 9.3).
         Report(DiagnosticKind.UnknownResponse, $"Dropped a response that matches no outstanding request: {id}");
     }
 
@@ -642,18 +1168,29 @@ internal sealed class BridgeCore
         Send(send, ProtocolRules.ErrorResponse(id, new BridgeException(ErrorCode.MessageTooLarge, $"Message too large: the {what} {why}"), string.Empty));
     }
 
-    private void Send(Action<string> send, string text)
+    private void Send(Action<string> send, string text) => TrySend(send, text);
+
+    /// <summary>
+    /// Hands one outgoing message to the transport, and returns whether it was
+    /// delivered: a delivery failure is reported as
+    /// <see cref="DiagnosticKind.DeliveryError"/>. A call whose request is not
+    /// delivered can never be answered, so its caller settles it with Not
+    /// connected (-32004; spec section 13.6).
+    /// </summary>
+    private bool TrySend(Action<string> send, string text)
     {
         // A diagnostic callback may have detached the bridge while this
         // message was being processed: nothing goes out after a detach.
-        if (_detached) return;
+        if (_detached) return false;
         try
         {
             send(text);
+            return true;
         }
         catch (Exception error)
         {
             Report(DiagnosticKind.DeliveryError, "A message to the page could not be delivered", error);
+            return false;
         }
     }
 

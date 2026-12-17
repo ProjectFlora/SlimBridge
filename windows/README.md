@@ -14,9 +14,10 @@ The C# core (#42) is implemented here: the solution `dotnet/SlimBridge.slnx`
 holds `SlimBridge.Core` (the protocol handling and the JS shim) and
 `SlimBridge.WebView2` (the transport on `CoreWebView2`, for WPF and WinForms),
 with unit tests and WebView2-backed integration tests. The per-module origin
-allowlist (#44) is in place (see [Origins and frames](#origins-and-frames)).
-The conformance suite (#45), the native-to-JS delivery (#43), and the WinUI 3
-adapter (#182) build on it.
+allowlist (#44) is in place (see [Origins and frames](#origins-and-frames)),
+and the native-to-JS delivery (#43) is implemented here too: `Bridge.Emit` and
+`Bridge.CallAsync` (see [Native-to-JS delivery](#native-to-js-delivery)). The
+conformance suite (#45) and the WinUI 3 adapter (#182) build on it.
 
 ## Origins and frames
 
@@ -78,6 +79,46 @@ lookup, so a refused page gets -32000 for methods that do not exist too, and
 cannot learn which ones do. The handshake (`slimbridge.hello`) is not subject
 to allowlists: the top-level document of any origin connects, and then gets
 -32000 for each module that does not allow it.
+
+## Native-to-JS delivery
+
+`Bridge.Emit(eventName, data)` pushes an event into the page, and
+`Bridge.CallAsync(method, parameters, timeout, cancellationToken)` runs a
+method the page registered and awaits its result. Both build the JSON text in
+the core; no JavaScript source string is involved. The payload type is the
+core's `JsonValue`, the counterpart of the `JSONValue` the Apple and Android
+adapters use: `null` omits an event's `data` member, and `JsonNull.Instance`
+sends an explicit `null` (spec section 6).
+
+Calls and events made before the page's handshake completes wait in one queue
+and are sent, in order, right after the hello result (spec section 13.6). A
+call's timeout runs from when the call was made, even while the request is
+still queued (spec section 9.3): it fails with -32001 (Timeout) at the
+deadline (30 seconds by default, `TimeSpan.Zero` disables it, and the maximum
+is 4,294,967,294 milliseconds - about 49.7 days, the limit of the timer the
+timeout runs on; a longer timeout is rejected with
+`ArgumentOutOfRangeException` before the call is queued), -32002
+(Cancelled) when the caller's `CancellationToken` cancels it, and -32004 (Not
+connected) when its page goes away or the bridge detaches. A request or event
+over the size or depth limit is not sent: the call faults and `Emit` throws
+-32003 (Message too large), and the event is reported to the diagnostics hook
+(spec section 10.1).
+
+Delivery goes to the main frame, the only frame the bridge serves:
+`CoreWebView2.WebMessageReceived` is raised only for the top-level document,
+so an iframe never connects (#44), and `PostWebMessageAsString` delivers to
+the top-level document. No `CoreWebView2Frame` targeting is involved.
+
+**Known gap (spec section 12.1):** application-level messages - events the
+application emits, calls it makes - are not yet checked against a delivery
+origin allowlist: they reach whatever page completes the handshake, whatever
+its origin. The gate builds on the message-source origin tracking #44 adds
+(the origin of the document a message came from), which has landed; the gate
+itself is tracked in
+[#198](https://github.com/ProjectFlora/SlimBridge/issues/198), as it was on
+Apple (#16, then #134). Until it lands, an app that lets users navigate to
+untrusted origins in the same web view should not rely on `Emit` and
+`CallAsync` reaching only its own pages.
 
 ## Minimums
 
