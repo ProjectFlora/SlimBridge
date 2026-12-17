@@ -22,7 +22,7 @@ FIXTURES = {
   'apple/Sources/SlimBridge/SlimBridge.swift' => %w[apple apple-conformance conformance],
   'apple/Sources/SlimBridge/Resources/slimbridge.js' => %w[apple apple-conformance conformance js],
   'android/slimbridge/src/main/assets/slimbridge/slimbridge.js' => %w[android conformance js],
-  'windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js' => %w[js windows],
+  'windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js' => %w[conformance js windows],
   'linux/shim/slimbridge.js' => %w[js linux],
   'Package.swift' => %w[apple apple-conformance conformance],
   # The Apple jobs read no spec/ file except the examples BridgeCoreTests
@@ -99,6 +99,8 @@ CALLERS.each do |workflow|
   required += ['apple/**', 'Package.swift'] if platform == 'conformance'
   # The Android conformance runner (#38) runs there too.
   required += ['android/**'] if platform == 'conformance'
+  # The Windows conformance runner (#45) runs there too.
+  required += ['windows/**'] if platform == 'conformance'
   # Its emulator script is part of that runner (#38 review).
   required << 'scripts/run-android-conformance.sh' if platform == 'conformance'
   required << 'Package.swift' if platform == 'apple'
