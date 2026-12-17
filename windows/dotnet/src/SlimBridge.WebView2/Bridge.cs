@@ -91,6 +91,14 @@ public sealed class Bridge : IDisposable
     private string? _shimScriptId;
     private SynchronizationContext? _syncContext;
 
+    /// <summary>
+    /// Whether the ready signal is held back (conformance testing only, see
+    /// <see cref="AttachForConformanceAsync"/>): while it is held, neither the
+    /// attach of a loaded page nor a completed navigation sends
+    /// <c>slimbridge.ready</c>.
+    /// </summary>
+    private bool _readyHeld;
+
     /// <summary>A bridge with the default options.</summary>
     public Bridge() : this(null) { }
 
@@ -305,7 +313,46 @@ public sealed class Bridge : IDisposable
             if (_state != State.Detached) _state = State.New;
             throw new WebView2NotSupportedException(error);
         }
-        if (pageLoaded && _state == State.Attached) _core.SendReady(Send);
+        if (pageLoaded && _state == State.Attached && !_readyHeld) _core.SendReady(Send);
+    }
+
+    /// <summary>
+    /// Conformance testing only (conformance/README.md, "Late attachment"):
+    /// attaches like <see cref="AttachAsync"/>, then holds the ready signal,
+    /// so the bridge sends no <c>slimbridge.ready</c> until
+    /// <see cref="SendReadyForConformance"/>. The conformance harness loads
+    /// the runner page with the shim first and attaches after it has loaded,
+    /// which <see cref="AttachAsync"/> reads as an already loaded page and
+    /// would send ready for at once. Not part of the public API.
+    /// </summary>
+    /// <exception cref="WebView2NotSupportedException">As
+    /// <see cref="AttachAsync"/>; the hold ends with the failed attempt.</exception>
+    /// <exception cref="InvalidOperationException">As
+    /// <see cref="AttachAsync"/>.</exception>
+    internal async Task AttachForConformanceAsync(CoreWebView2 webView)
+    {
+        _readyHeld = true;
+        try
+        {
+            await AttachAsync(webView);
+        }
+        catch
+        {
+            _readyHeld = false;
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Conformance testing only: releases the hold set by
+    /// <see cref="AttachForConformanceAsync"/> and sends
+    /// <c>slimbridge.ready</c> to the page once. Like every bridge method, it
+    /// runs on the thread that owns the web view. Not part of the public API.
+    /// </summary>
+    internal void SendReadyForConformance()
+    {
+        _readyHeld = false;
+        if (_state == State.Attached) _core.SendReady(Send);
     }
 
     /// <summary>
@@ -439,8 +486,9 @@ public sealed class Bridge : IDisposable
         // The page has loaded and can receive messages: the ready signal
         // (spec section 13.4). A page that answered its hello first is already
         // connected and ignores it; a page whose first hello was lost sends a
-        // new one because of it.
-        _core.SendReady(Send);
+        // new one because of it. A conformance hold (AttachForConformanceAsync)
+        // keeps it back until the harness releases it.
+        if (!_readyHeld) _core.SendReady(Send);
     }
 
     /// <summary>The size limit every implementation accepts, and the default: 1 MiB (spec section 10).</summary>

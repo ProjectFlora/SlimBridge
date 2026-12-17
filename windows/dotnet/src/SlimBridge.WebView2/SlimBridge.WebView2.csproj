@@ -20,6 +20,8 @@
     <ProjectReference Include="../SlimBridge.Core/SlimBridge.Core.csproj" />
     <!-- The adapter's test seam (RegisterShimForTests) is internal, like the core's. -->
     <InternalsVisibleTo Include="SlimBridge.WebView2.Tests" />
+    <!-- The conformance harness needs the ready-hold hook, which is internal too. -->
+    <InternalsVisibleTo Include="SlimBridge.Conformance.Tests" />
   </ItemGroup>
 
 </Project>
