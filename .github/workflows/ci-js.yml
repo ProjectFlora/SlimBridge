@@ -13,6 +13,9 @@ on:
       - 'linux/shim/slimbridge.js'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-js.yml'
+      # Codecov applies codecov.yml to the uploads of the same commit, so a
+      # config change gets its own coverage upload (#201)
+      - 'codecov.yml'
   push:
     branches: [main]
     paths:
@@ -25,6 +28,9 @@ on:
       - 'linux/shim/slimbridge.js'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-js.yml'
+      # Codecov applies codecov.yml to the uploads of the same commit, so a
+      # config change gets its own coverage upload (#201)
+      - 'codecov.yml'
 
 concurrency:
   group: "ci-js-${{ github.event.pull_request.number || github.ref }}"
