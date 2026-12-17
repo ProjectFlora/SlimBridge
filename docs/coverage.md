@@ -3,7 +3,7 @@
 SlimBridge reports test coverage in two ways from one coverage run per suite:
 
 - **The changed-line table** (#151): `scripts/diff_coverage.py` combines the suite's LCOV report with the PR diff into a Markdown table of coverage on the changed lines. It is posted as one PR comment that re-runs update in place, and it is always in the job summary. It needs no external service, no token, and no baseline. This is the standard PR coverage summary, decided in ProjectFlora/NativeOIDC#414.
-- **Codecov** (#186): the same LCOV report is uploaded to [Codecov](https://codecov.io), which adds the `main` baseline, history, per-flag totals, the `codecov/project` and `codecov/patch` status checks, and coverage annotations on the PR diff. Coverage there is informational: no status fails a PR, and there are no merge thresholds.
+- **Codecov** (#186): the same LCOV report is uploaded to [Codecov](https://codecov.io), which adds the `main` baseline, history, per-flag and per-component totals, the `codecov/project` and `codecov/patch` status checks, and coverage annotations on the PR diff. Coverage there is informational: no status fails a PR, and there are no merge thresholds.
 
 Test results (JUnit XML) go to Codecov Test Analytics, which is a separate integration: see [test-analytics.md](test-analytics.md).
 
@@ -32,6 +32,29 @@ Each CI workflow runs only for its own paths, so a commit uploads only the flags
 - **A flag with no upload on a commit is carried forward**: Codecov reuses that flag's last report from the parent commit. A single-platform PR therefore changes only its own flag. The other platforms keep their earlier numbers and are not shown as uncovered or dropped. Codecov marks carried-forward flags as such in its UI.
 - **A commit with no coverage upload at all** (for example a docs-only PR, or an Android-only PR before Android uploads coverage) gets no Codecov coverage report and no coverage statuses. The changed-line table is also absent, because the `js coverage` job does not run. Nothing is misreported, because nothing is reported.
 - **Only `js` and `apple` upload today.** The other flags exist so that each adapter only adds an upload step (see "Onboarding an adapter").
+- **A `codecov.yml` change runs the `js` and `apple` uploads.** Codecov applies the `codecov.yml` of the commit an upload belongs to, so `ci-js.yml` and `ci-apple.yml` also trigger on `codecov.yml` (#201). A PR that changes only the Codecov configuration then gets its own report, and its effect can be checked before the merge.
+
+## Components
+
+Flags and components answer different questions, and both are kept:
+
+- **Flags** follow the upload: a flag is "what this platform's CI measured". Carryforward works per flag, so flags are what keeps path-filtered runs from dropping the other platforms.
+- **Components** follow the code: a component is "how well this part of the code is covered", whatever upload measured it. They are defined only in `codecov.yml` (`component_management`), by repository path, and need no change to any upload step.
+
+| Component (`component_id`) | Paths | Data today |
+| --- | --- | --- |
+| JS bridge runtime (`js_runtime`) | `js/src/**` | Yes (`js` flag) |
+| JS shim (`js_shim`) | `js/shim/**` | No: c8 measures `--src src` only, and `js/shim/entry.ts` is bundled by esbuild, never loaded by the tests |
+| JS build scripts (`js_scripts`) | `js/scripts/**` | Partly: only `js/scripts/shim-build.ts`, which the tests import; the other scripts are command-line entry points the tests do not load |
+| Apple adapter (`apple_adapter`) | `apple/Sources/SlimBridge/**`, except `apple/Sources/SlimBridge/Resources/slimbridge.js` | Yes (`apple` flag) |
+| Android adapter (`android_adapter`) | `android/slimbridge/src/main/**`, except `android/slimbridge/src/main/assets/slimbridge/slimbridge.js` | No: Android coverage is not uploaded yet (#188) |
+| Windows adapter (`windows_adapter`) | `windows/dotnet/src/**`, except `windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js` | No: Windows coverage is not uploaded yet (#189) |
+| Linux adapter (`linux_adapter`) | `linux/**`, except `linux/shim/slimbridge.js` | No: Linux coverage is not uploaded yet (#190) |
+
+- **Repository paths**: component paths match the paths Codecov stores, after the `fixes` (`js/src/...`, `js/scripts/...`) and after Codecov maps apple's absolute checkout paths (`apple/Sources/...`).
+- **Exactly one component per path**: every file in the uploaded reports (`js/src/*`, `js/scripts/shim-build.ts`, `apple/Sources/SlimBridge/*.swift`) falls in exactly one component, and the component paths do not overlap. The generated shim copies in the adapters (the same files `ci-js.yml` checks with `check:shim`) are excluded from the adapter components, because their source is `js/shim/`. The apple export step drops its copy anyway (see "What the apple measurement covers"); the exclusions keep the other adapters' copies out once those adapters upload.
+- **No component statuses**: components add views on Codecov (the Components tab, and per-component totals on the PR page) and no check runs, so they cannot fail a PR. The informational `codecov/project` and `codecov/patch` statuses stay as they are.
+- **Empty components** stay defined so that an adapter's first upload shows up in its component without a `codecov.yml` change.
 
 ## What the apple measurement covers
 
@@ -70,8 +93,9 @@ To add another platform's coverage, change only that platform's job. Every adapt
 1. Produce a coverage report in the platform job that already runs its tests, from the same test run. Do not add a second run. Codecov accepts LCOV, Cobertura, and JaCoCo XML, among others.
 2. Make the report's paths repository-relative (`apple/...`, `android/...`) or absolute in the checkout. Do not emit bare `src/...` or `scripts/...` paths: the `js` fixes in `codecov.yml` would rewrite them into `js/`. If a tool emits package-relative paths, add a precise `fixes` entry for that tool.
 3. Add an upload step after the test step, copying the `js` one: `files` pointing at exactly the report, `disable_search: true`, the platform's `flags`, the same `token` expression, `plugins: noop`, `fail_ci_if_error: true` with `continue-on-error: true`, and the warning step after it. If the job is in the reusable `ci-platform.yml`, the caller passes `CODECOV_TOKEN` by name, as `ci-android.yml` already does.
-4. Check the first PR's Codecov report: the files resolve to the platform's directory, and the flag shows its own totals while the other flags are carried forward.
-5. Update the table in "What is uploaded" above. If the changed-line table should cover the platform too, extend `scripts/diff_coverage.py` in the same PR (it reads LCOV only).
+4. Check that every path of the new report falls in exactly one component (see "Components"). If the report covers code outside the adapter's component paths, add those paths to that component, or add a component, in `codecov.yml` in the same PR, and keep the paths from overlapping other components.
+5. Check the first PR's Codecov report: the files resolve to the platform's directory, the flag shows its own totals while the other flags are carried forward, and the adapter's component now has data.
+6. Update the tables in "What is uploaded" and "Components" above. If the changed-line table should cover the platform too, extend `scripts/diff_coverage.py` in the same PR (it reads LCOV only).
 
 Per platform:
 
