@@ -460,6 +460,32 @@ public class BridgeCoreSendTests
     }
 
     [Fact]
+    public async Task ATimeoutOverTheMaximumIsRejectedBeforeTheCallIsSent()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        // The timeout runs on CancellationTokenSource.CancelAfter, whose delay
+        // is limited to Int32.MaxValue milliseconds: a longer timeout is
+        // rejected up front, not by the timer, and never reaches the queue.
+        Task<JsonValue> call = harness.Call("page.a", null, TimeSpan.FromDays(60));
+        ArgumentOutOfRangeException error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await call);
+        Assert.Equal("timeout", error.ParamName);
+        // Only the hello result was sent: the rejected call consumed no id.
+        Assert.Single(harness.Sent);
+    }
+
+    [Fact]
+    public async Task TheMaximumSupportedTimeoutIsAccepted()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        // The boundary itself is within the timer's limit, so the call runs.
+        Task<JsonValue> call = harness.Call("page.a", null, TimeSpan.FromMilliseconds(int.MaxValue));
+        harness.Answer("native-1", "\"done\"");
+        Assert.Equal("\"done\"", (await call).ToJsonText());
+    }
+
+    [Fact]
     public async Task ACanceledCallFailsWithMinus32002AndALateResponseIsDropped()
     {
         var harness = new Harness();

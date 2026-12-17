@@ -94,7 +94,10 @@ Calls and events made before the page's handshake completes wait in one queue
 and are sent, in order, right after the hello result (spec section 13.6). A
 call's timeout runs from when the call was made, even while the request is
 still queued (spec section 9.3): it fails with -32001 (Timeout) at the
-deadline (30 seconds by default, `TimeSpan.Zero` disables it), -32002
+deadline (30 seconds by default, `TimeSpan.Zero` disables it, and the maximum
+is 2,147,483,647 milliseconds - about 24.9 days, the limit of the timer the
+timeout runs on; a longer timeout is rejected with
+`ArgumentOutOfRangeException` before the call is queued), -32002
 (Cancelled) when the caller's `CancellationToken` cancels it, and -32004 (Not
 connected) when its page goes away or the bridge detaches. A request or event
 over the size or depth limit is not sent: the call faults and `Emit` throws

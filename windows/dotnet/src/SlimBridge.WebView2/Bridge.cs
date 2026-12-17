@@ -215,7 +215,9 @@ public sealed class Bridge : IDisposable
     /// none (spec section 4). It must be a <see cref="JsonObject"/>.</param>
     /// <param name="timeout">How long to wait for the response. <c>null</c> uses
     /// the 30 second default (spec section 9.3); <see cref="TimeSpan.Zero"/>
-    /// disables the timeout.</param>
+    /// disables the timeout. The maximum is 2,147,483,647 milliseconds (about
+    /// 24.9 days, the limit of the timer the timeout runs on); a longer timeout
+    /// is rejected.</param>
     /// <param name="cancellationToken">Cancels the call before its response
     /// arrives: the call fails with -32002 and, while it is still queued, is
     /// never sent (spec section 9.3).</param>
@@ -223,8 +225,9 @@ public sealed class Bridge : IDisposable
     /// <see cref="JsonNull.Instance"/> for <c>"result": null</c>, and faults
     /// with the errors the remarks list.</returns>
     /// <exception cref="ArgumentException">For an invalid or reserved name,
-    /// <paramref name="parameters"/> that is not a <see cref="JsonObject"/>, or
-    /// a negative <paramref name="timeout"/>.</exception>
+    /// <paramref name="parameters"/> that is not a <see cref="JsonObject"/>, a
+    /// negative <paramref name="timeout"/>, or a <paramref name="timeout"/>
+    /// over the maximum of 2,147,483,647 milliseconds (about 24.9 days).</exception>
     /// <remarks>The task faults with a <see cref="BridgeException"/>: the page's
     /// error object when it answers with one (its <c>data</c> arrives as
     /// <see cref="BridgeException.ErrorData"/>), or -32003 (Message too large,

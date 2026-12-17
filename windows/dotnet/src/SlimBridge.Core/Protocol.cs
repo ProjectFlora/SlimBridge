@@ -139,6 +139,15 @@ internal static class ProtocolRules
     /// </summary>
     public static readonly TimeSpan DefaultCallTimeout = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// The longest timeout a call may set: the timeout runs on
+    /// <c>CancellationTokenSource.CancelAfter</c>, whose delay is limited to
+    /// <see cref="int.MaxValue"/> milliseconds (about 24.9 days). A longer
+    /// timeout is rejected with <see cref="ArgumentOutOfRangeException"/>
+    /// before the call is queued or sent.
+    /// </summary>
+    public static readonly TimeSpan MaxCallTimeout = TimeSpan.FromMilliseconds(int.MaxValue);
+
     /// <summary>The reserved module prefix (spec section 8).</summary>
     public const string ReservedPrefix = "slimbridge.";
 
