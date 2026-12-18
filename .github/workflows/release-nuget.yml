@@ -1,0 +1,174 @@
+name: Release - nuget
+
+# Builds and tests the .NET projects at a release tag, packs the two NuGet
+# packages, publishes them to nuget.org, then creates their GitHub Release.
+# The `nuget-` prefix separates this package's tags from the tags of the
+# other packages in this repository (`v*` for SwiftPM, `js-v*` for npm,
+# `maven-v*` for Maven); every tag of a release goes on the same commit
+# (CONTRIBUTING.md, "Versioning and releases").
+#
+# The build job runs dotnet build, test, and pack; the publish job only
+# downloads the packed artifacts and uploads them, so the job that holds the
+# NuGet API key runs no package code — the same split and reason as
+# release-android.yml.
+#
+# Required secret, set at the organization level (windows/README.md#publishing):
+#   NUGET_API_KEY   the nuget.org API key the packages are pushed with
+
+on:
+  push:
+    tags:
+      - 'nuget-v*'
+
+concurrency:
+  group: "release-nuget-${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and stage the packages
+    # windows-latest so the WebView2 integration tests run here too, as they
+    # do in CI: a release tests the full suite.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      # The tag must name the version recorded in Directory.Build.props, so a
+      # wrong tag fails before anything is published.
+      - name: Verify the tag matches the package version
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            nuget-v*) version="${TAG#nuget-v}" ;;
+            *) echo "::error::Tag $TAG does not start with nuget-v" >&2; exit 1 ;;
+          esac
+          package_version="$(sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' windows/dotnet/Directory.Build.props | head -1 | tr -d '[:space:]')"
+          if [ "$version" != "$package_version" ]; then
+            echo "::error::Tag $TAG does not match the package version $package_version" >&2
+            exit 1
+          fi
+          echo "Publishing $package_version"
+
+      # bash keeps the failure handling identical to release-android.yml:
+      # set -e stops at the first failed command, where pwsh would need a
+      # $LASTEXITCODE check after every dotnet invocation.
+      - name: Build, test, and pack the projects
+        working-directory: windows/dotnet
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet build SlimBridge.slnx --configuration Release
+          dotnet test tests/SlimBridge.Core.Tests --configuration Release --no-build
+          dotnet test tests/SlimBridge.WebView2.Tests --configuration Release --no-build
+          dotnet pack src/SlimBridge.Core --configuration Release --no-build -o "$GITHUB_WORKSPACE/artifacts"
+          dotnet pack src/SlimBridge.WebView2 --configuration Release --no-build -o "$GITHUB_WORKSPACE/artifacts"
+
+      - name: Upload the packed packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget-packages
+          path: artifacts
+
+  publish:
+    name: Publish to NuGet
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Check the NuGet secret
+        env:
+          API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          if [ -z "$API_KEY" ]; then
+            echo "::error::The NUGET_API_KEY secret is not set (windows/README.md#publishing)" >&2
+            exit 1
+          fi
+
+      # The job downloads the packed artifacts and uploads them: it runs no
+      # package code, so the job that holds the API key stays away from the
+      # build (the split the other release workflows use). No checkout: there
+      # is no repository script to run.
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Download the packed packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget-packages
+          path: artifacts
+
+      # Both packages push in one command; the shell expands the globs so
+      # each package's .nupkg goes before its .snupkg. --skip-duplicate makes
+      # a re-run after a partial failure skip the packages that already
+      # landed (NuGet never overwrites a published version;
+      # windows/README.md, "If a publish fails").
+      - name: Push the packages to nuget.org
+        env:
+          API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          dotnet nuget push artifacts/*.nupkg artifacts/*.snupkg \
+            --api-key "$API_KEY" \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate
+
+  github-release:
+    name: Create the GitHub Release
+    needs: publish
+    runs-on: ubuntu-latest
+    # Only this job can write to the repository, and it runs no package code.
+    permissions:
+      contents: write
+    steps:
+      # Notes are generated from the pull requests merged since the previous
+      # nuget-v* tag, not since the previous release of any package in this
+      # repository. A version with a pre-release part (such as 0.5.0-beta.1)
+      # becomes a pre-release, and never the latest release.
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#nuget-v}"
+          # Re-running the workflow, for example after a failed publish, must
+          # not fail here because an earlier attempt created the release.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "The release $TAG already exists"
+            exit 0
+          fi
+
+          previous="$(gh api "repos/$GH_REPO/git/matching-refs/tags/nuget-v" --jq '.[].ref | sub("^refs/tags/"; "")' \
+            | sort -V | awk -v tag="$TAG" '$0 == tag { print last; exit } { last = $0 }')"
+
+          args=(--verify-tag --title "slimbridge $version (Windows)" --generate-notes)
+          if [ -n "$previous" ]; then
+            args+=(--notes-start-tag "$previous")
+          fi
+          # Strip build metadata before checking for prerelease identifier.
+          base_version="${version%%+*}"
+          case "$base_version" in
+            *-*) args+=(--prerelease --latest=false) ;;
+            *) args+=(--latest) ;;
+          esac
+
+          notes="NuGet: SlimBridge.Core $version: https://www.nuget.org/packages/SlimBridge.Core/$version and SlimBridge.WebView2 $version: https://www.nuget.org/packages/SlimBridge.WebView2/$version"
+          gh release create "$TAG" "${args[@]}" --notes "$notes"
