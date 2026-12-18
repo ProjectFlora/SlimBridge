@@ -14,12 +14,12 @@ on:
         required: false
         type: string
         default: ubuntu-latest
-      # Swift coverage for the apple lane (#187, docs/coverage.md): the caller
-      # that sets it runs the platform tests with coverage instrumentation,
-      # exports the LCOV report, and uploads it to Codecov. Only one lane of
-      # a platform's Xcode matrix sets it, so the platform flag is never
-      # uploaded twice. Every other caller keeps the default and runs as
-      # before.
+      # Platform coverage for Codecov (#187 apple, #189 windows,
+      # docs/coverage.md): the caller that sets it runs the platform tests
+      # with coverage instrumentation, exports the LCOV reports, and uploads
+      # them to Codecov. Only one lane of a platform's Xcode matrix sets it,
+      # so the platform flag is never uploaded twice. Every other caller
+      # keeps the default and runs as before.
       coverage:
         description: Instrument the platform tests and upload their coverage to Codecov
         required: false
@@ -27,8 +27,9 @@ on:
         default: false
     secrets:
       # Codecov upload token, passed by name from the callers that need it:
-      # the android caller for the Test Analytics upload (#166) and the apple
-      # caller for the coverage upload (#187). Optional: PR builds upload
+      # the android caller for the Test Analytics upload (#166), the apple
+      # caller for its coverage upload (#187), and the windows caller for its
+      # coverage upload (#189). Optional: PR builds upload
       # tokenless (public repo, unprotected branch names); the token
       # authorizes the main-branch uploads. Without it those fail softly and
       # fail_ci_if_error keeps the job green (docs/test-analytics.md,
@@ -221,13 +222,26 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      # With the coverage input set (#189), both test runs also collect
+      # coverage in the same invocation: coverlet.collector instruments them
+      # and writes one LCOV report per project (Format=lcov; the export step
+      # below normalizes and verifies the reports). The array is empty for
+      # every other caller, so their command is unchanged. The flag goes
+      # through a splatted array because it contains spaces: pwsh passes each
+      # array element as a single argument, and an empty array adds none.
       - name: Build and test the .NET projects
         if: inputs.platform == 'windows'
         working-directory: windows/dotnet
+        env:
+          COLLECT_COVERAGE: ${{ inputs.coverage }}
         run: |
           dotnet build SlimBridge.slnx --configuration Release
-          dotnet test tests/SlimBridge.Core.Tests --configuration Release --no-build
-          dotnet test tests/SlimBridge.WebView2.Tests --configuration Release --no-build
+          $collectArgs = @()
+          if ($env:COLLECT_COVERAGE -eq 'true') {
+            $collectArgs = @('--collect:XPlat Code Coverage;Format=lcov')
+          }
+          dotnet test tests/SlimBridge.Core.Tests --configuration Release --no-build @collectArgs
+          dotnet test tests/SlimBridge.WebView2.Tests --configuration Release --no-build @collectArgs
 
       # The Gradle build under android/ (android/README.md, "Project layout"):
       # `./gradlew build` compiles the library, runs lint and the JVM unit
