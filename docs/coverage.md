@@ -14,7 +14,7 @@ Test results (JUnit XML) go to Codecov Test Analytics, which is a separate integ
 | `js` | `npm run test:coverage` (c8 over `node --test`) | `CI - js` → `js coverage` (`.github/workflows/ci-js.yml`) | `js/coverage/lcov.info` |
 | `apple` | `swift test --enable-code-coverage` + `xcrun llvm-cov export` (#187) | `CI - apple` → `apple` (`.github/workflows/ci-apple.yml`, shared job in `.github/workflows/ci-platform.yml`, xcode-27 lane) | `apple/coverage/lcov.info` |
 | `android` | Kover over the existing Gradle unit-test run (#188) | `CI - android` → `placeholder` (`.github/workflows/ci-android.yml`, shared job in `.github/workflows/ci-platform.yml`, android caller with the `coverage` input) | `android/slimbridge/build/reports/kover/xml/report-debug.xml` |
-| `windows` | Not uploaded yet | — | — |
+| `windows` | coverlet over the two `dotnet test` runs (#189) | `CI - windows` → `placeholder` (`.github/workflows/ci-windows.yml`, shared job in `.github/workflows/ci-platform.yml`, windows caller with the `coverage` input) | `windows/coverage/lcov-core.info`, `windows/coverage/lcov-webview2.info` |
 | `linux` | Not uploaded yet | — | — |
 
 The `js coverage` job runs on pull requests and on pushes to `main`, for the paths in `ci-js.yml`'s filters. It runs the suite once. The upload and the changed-line table both read that one `lcov.info`, and only pull requests get the PR comment.
@@ -23,7 +23,9 @@ The apple upload runs inside the `apple` job of `CI - apple` (#187): the same te
 
 The android upload runs inside the `placeholder` job of `CI - android` (#188): the Kover Gradle plugin instruments the JVM unit tests, and the caller's `coverage` input adds Kover's debug-variant report task (`:slimbridge:koverXmlReportDebug`) to the job's own `./gradlew build` invocation. The report task depends on `testDebugUnitTest`, which `build` has already run in the same invocation, so the suite runs once and the JaCoCo-compatible XML report comes from that run. The caller passes `CODECOV_TOKEN` by name, as it already did for the Test Analytics upload (#166), which stays a separate step.
 
-c8 runs in `js/` and writes paths relative to it (`SF:src/bridge.ts`). The `fixes` in [`codecov.yml`](../codecov.yml) map `src/` and `scripts/` to `js/src/` and `js/scripts/`, so Codecov shows repository paths. `diff_coverage.py` does the same mapping on its side. The apple report needs no such mapping: llvm-cov writes absolute checkout paths (`SF:/Users/runner/work/SlimBridge/SlimBridge/apple/Sources/...`), which Codecov maps itself, and the `fixes` above only rewrite js's bare prefixes. The android report needs a mapping too: Kover's JaCoCo XML carries no `sourcepath`, so Codecov derives each file's path from its package (`net/projectflora/slimbridge/Bridge.kt`); the `fixes` entry maps that prefix to `android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/`.
+The windows upload runs inside the `placeholder` job of `CI - windows` (#189): the caller's `coverage` input makes the job's own two `dotnet test` invocations (`SlimBridge.Core.Tests`, `SlimBridge.WebView2.Tests`) collect coverage with coverlet's `XPlat Code Coverage` collector in LCOV format (`--collect:"XPlat Code Coverage;Format=lcov"`), so the suite runs once. The export step normalizes each report's Windows backslash paths to forward slashes, verifies the report, and saves it as `windows/coverage/lcov-core.info` or `lcov-webview2.info`; one upload step sends both with the `windows` flag and Codecov merges them. Windows gets no changed-line table either, for the same classifier reason as apple.
+
+c8 runs in `js/` and writes paths relative to it (`SF:src/bridge.ts`). The `fixes` in [`codecov.yml`](../codecov.yml) map `src/` and `scripts/` to `js/src/` and `js/scripts/`, so Codecov shows repository paths. `diff_coverage.py` does the same mapping on its side. The apple report needs no such mapping: llvm-cov writes absolute checkout paths (`SF:/Users/runner/work/SlimBridge/SlimBridge/apple/Sources/...`), which Codecov maps itself, and the `fixes` above only rewrite js's bare prefixes. The android report needs a mapping too: Kover's JaCoCo XML carries no `sourcepath`, so Codecov derives each file's path from its package (`net/projectflora/slimbridge/Bridge.kt`); the `fixes` entry maps that prefix to `android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/`. The windows report needs no mapping either: coverlet also writes absolute checkout paths, and the export step's backslash normalization keeps them in the forward-slash form Codecov maps.
 
 ## Flags and path-filtered runs
 
@@ -32,8 +34,8 @@ c8 runs in `js/` and writes paths relative to it (`SF:src/bridge.ts`). The `fixe
 Each CI workflow runs only for its own paths, so a commit uploads only the flags whose workflows ran:
 
 - **A flag with no upload on a commit is carried forward**: Codecov reuses that flag's last report from the parent commit. A single-platform PR therefore changes only its own flag. The other platforms keep their earlier numbers and are not shown as uncovered or dropped. Codecov marks carried-forward flags as such in its UI.
-- **A commit with no coverage upload at all** (for example a docs-only PR, or a windows-only PR) gets no Codecov coverage report and no coverage statuses. The changed-line table is also absent, because the `js coverage` job does not run. Nothing is misreported, because nothing is reported.
-- **Only `js`, `apple`, and `android` upload today.** The other flags exist so that each adapter only adds an upload step (see "Onboarding an adapter").
+- **A commit with no coverage upload at all** (for example a docs-only PR, or a linux-only PR) gets no Codecov coverage report and no coverage statuses. The changed-line table is also absent, because the `js coverage` job does not run. Nothing is misreported, because nothing is reported.
+- **Only `js`, `apple`, `android`, and `windows` upload today.** The other flags exist so that each adapter only adds an upload step (see "Onboarding an adapter").
 - **A `codecov.yml` change runs the `js` and `apple` uploads.** Codecov applies the `codecov.yml` of the commit an upload belongs to, so `ci-js.yml` and `ci-apple.yml` also trigger on `codecov.yml` (#201). A PR that changes only the Codecov configuration then gets its own report, and its effect can be checked before the merge.
 
 ## Components
@@ -50,11 +52,11 @@ Flags and components answer different questions, and both are kept:
 | JS build scripts (`js_scripts`) | `js/scripts/**` | Partly: only `js/scripts/shim-build.ts`, which the tests import; the other scripts are command-line entry points the tests do not load |
 | Apple adapter (`apple_adapter`) | `apple/Sources/SlimBridge/**`, except `apple/Sources/SlimBridge/Resources/slimbridge.js` | Yes (`apple` flag) |
 | Android adapter (`android_adapter`) | `android/slimbridge/src/main/**`, except `android/slimbridge/src/main/assets/slimbridge/slimbridge.js` | Yes (`android` flag) |
-| Windows adapter (`windows_adapter`) | `windows/dotnet/src/**`, except `windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js` | No: Windows coverage is not uploaded yet (#189) |
+| Windows adapter (`windows_adapter`) | `windows/dotnet/src/**`, except `windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js` | Yes (`windows` flag) |
 | Linux adapter (`linux_adapter`) | `linux/**`, except `linux/shim/slimbridge.js` | No: Linux coverage is not uploaded yet (#190) |
 
 - **Repository paths**: component paths match the paths Codecov stores, after the `fixes` (`js/src/...`, `js/scripts/...`) and after Codecov maps apple's absolute checkout paths (`apple/Sources/...`).
-- **Exactly one component per path**: every file in the uploaded reports (`js/src/*`, `js/scripts/shim-build.ts`, `apple/Sources/SlimBridge/*.swift`, `android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/*.kt`) falls in exactly one component, and the component paths do not overlap. The generated shim copies in the adapters (the same files `ci-js.yml` checks with `check:shim`) are excluded from the adapter components, because their source is `js/shim/`. The apple export step drops its copy anyway (see "What the apple measurement covers"); the exclusions keep the other adapters' copies out once those adapters upload.
+- **Exactly one component per path**: every file in the uploaded reports (`js/src/*`, `js/scripts/shim-build.ts`, `apple/Sources/SlimBridge/*.swift`, `android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/*.kt`, `windows/dotnet/src/SlimBridge.Core/*.cs`, `windows/dotnet/src/SlimBridge.WebView2/*.cs`) falls in exactly one component, and the component paths do not overlap. The generated shim copies in the adapters (the same files `ci-js.yml` checks with `check:shim`) are excluded from the adapter components, because their source is `js/shim/`. The apple export step drops its copy anyway (see "What the apple measurement covers"); the exclusions keep the other adapters' copies out once those adapters upload.
 - **No component statuses**: components add views on Codecov (the Components tab, and per-component totals on the PR page) and no check runs, so they cannot fail a PR. The informational `codecov/project` and `codecov/patch` statuses stay as they are.
 - **Empty components** stay defined so that an adapter's first upload shows up in its component without a `codecov.yml` change.
 
@@ -81,6 +83,17 @@ Outside the measurement:
 - **The release variant's test run**: `build` runs the same suite for the release variant too; only the debug variant's report is generated and uploaded, so the flag is not measured twice.
 - **The generated shim copy** (`android/slimbridge/src/main/assets/slimbridge/slimbridge.js`): a generated JavaScript asset; it is not Kotlin code and never appears in the JaCoCo report, and the `android_adapter` component excludes it anyway.
 - **Test Analytics**: the JUnit test-results upload (#166) stays a separate step with its own report source ([test-analytics.md](test-analytics.md)).
+
+## What the windows measurement covers
+
+The `windows` flag measures the .NET adapter code that the `CI - windows` job exercises: its two `dotnet test` runs, `SlimBridge.Core.Tests` (the protocol engine, the JSON parser, and the rules, on any OS) and `SlimBridge.WebView2.Tests` (the transport on a real `CoreWebView2` in a hidden window), are instrumented with coverlet in the same invocation, and the export step turns the two LCOV reports into `windows/coverage/lcov-core.info` and `lcov-webview2.info`. The WebView2 run also measures the core it references, and Codecov merges the two reports. The export step verifies each report and fails on a missing or empty report, any record outside `windows/dotnet/src/` (the test projects live under `windows/dotnet/tests/`), or any JavaScript record (#189).
+
+Outside the measurement:
+
+- **The WebView2 Runtime and its browser process**: the integration test drives a real `CoreWebView2`, but the Runtime runs out of process and is not this repository's code. Only the managed side of the adapter is instrumented.
+- **The injected JS shim** (`windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js`): a generated JavaScript resource, embedded and never compiled, so it never appears in a report; its source coverage belongs to the `js` flag, and the component excludes the copy.
+- **The conformance suite** (`SlimBridge.Conformance.Tests`): it runs in the `ci-conformance.yml` windows job, which does not instrument coverage, as on the other platforms.
+- **The WinUI 3 adapter** (#182): not in the solution yet; when it lands, its tests join the coverage run with their own `dotnet test` invocation and report.
 
 ## Comments, statuses, and annotations
 
@@ -116,7 +129,7 @@ Per platform:
 | --- | --- | --- | --- |
 | `apple` | Implemented (#187): the `apple` lane of `ci-apple.yml` runs `swift test --skip ConformanceTests` on macOS, with `--enable-code-coverage` when the `coverage` input is set | Implemented: `xcrun llvm-cov export -format=lcov` over the XCTest bundle binary and `codecov/default.profdata`, with `-ignore-filename-regex='apple/Tests/|\.build/'` to drop test sources and generated files | Absolute paths in the checkout; Codecov maps them |
 | `android` | Implemented (#188): the `placeholder` job of `ci-android.yml` runs `./gradlew build`; with the `coverage` input, Kover's `:slimbridge:koverXmlReportDebug` joins the same invocation | Implemented: Kover 0.9.11, `koverXmlReportDebug` writes `android/slimbridge/build/reports/kover/xml/report-debug.xml` (the file name is set in `android/slimbridge/build.gradle.kts`), uploaded with the `android` flag | The JaCoCo XML carries no sourcepath: Codecov derives package-relative paths; the `fixes` entry maps `net/projectflora/slimbridge/` to `android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/` |
-| `windows` | No test project yet (`windows/dotnet/src/SlimBridge.Core` only) | Once a test project exists: coverlet (`dotnet test --collect:"XPlat Code Coverage"`), Cobertura or LCOV output, on `windows-latest` | Cobertura carries source roots; check them on the first upload |
+| `windows` | Implemented (#189): the `CI - windows` job runs `dotnet test` for `SlimBridge.Core.Tests` and `SlimBridge.WebView2.Tests`, with `--collect:"XPlat Code Coverage;Format=lcov"` when the `coverage` input is set | Implemented: coverlet.collector 10.1.1 (test projects only), one LCOV report per test project; the export step normalizes the paths, verifies them, and saves both under `windows/coverage/` | Absolute paths in the checkout; Windows backslashes are normalized to forward slashes, which Codecov maps; no `fixes` entry |
 | `linux` | No adapter code yet (`linux/shim/` only) | Decided with the adapter's language: LCOV from that toolchain's coverage tool | As above |
 
 **`android` is already a flag name on Codecov.** The Android Test Analytics upload in `ci-platform.yml` (`report_type: test_results`) uses `flags: android`, so Codecov listed `android` as a flag before any Android coverage existed. Its API reported the flag at 0.0% with no coverage data. On #186, no page of the Codecov UI showed Android as uncovered, and the repository total was the `js` total. The Flags page counts `android` among the configured flags. Its per-flag table stays hidden while Flag analytics is off, so the `android` row there was not checked.
@@ -152,6 +165,13 @@ The android lane (#188): the `placeholder / android` job of `CI - android`, meas
 
 The Kover agent adds a small overhead to the instrumented unit-test runs, and the report task itself adds seconds (locally: under 1 s once the tests have run).
 
+The windows lane (#189): the `placeholder` job of `CI - windows`, measured from the job's start to its completion:
+
+| What | Time |
+| --- | --- |
+| Before coverage | 89–128 s over the 4 latest successful `main` runs, median 98 s (e.g. [run 50161862462](https://github.com/ProjectFlora/SlimBridge/actions/runs/50161862462): 128 s) |
+| With coverage | 88 s in [run 50267052317](https://github.com/ProjectFlora/SlimBridge/actions/runs/50267052317/job/155039607963) (10 s below the baseline median) |
+
 ## After merging #186: baseline and patch-coverage check
 
 Codecov compares a PR with the coverage of its base commit, so patch coverage needs a report on `main` first. That can exist only after the upload step merges. ProjectFlora/NativeOIDC#416 showed this: with no baseline, Codecov posted no diff coverage. Issue #186 stays open until these checks are done:
@@ -179,3 +199,13 @@ The PR's CI run verifies the report task and the upload on a pull request. The m
 1. **Baseline**: after the merge, the next `CI - android` run on `main` (any `android/**`, `examples/android/**`, `spec/**`, `js/**`, or workflow change reaches it; a `codecov.yml`-only change does not) runs the `placeholder / android` job with the `coverage` input and uploads the `android` flag with the token. Check that the run's `Upload the android coverage to Codecov` step succeeded and that Codecov shows the commit on `main` with `android` totals and `android/slimbridge/src/main/kotlin/...` paths.
 2. **Live carryforward check** (#186, deferred by the decision on #188, tracked in #208): this check cannot run on the onboarding PR or its merge run — the diff touches `.github/workflows/ci-platform.yml` and `codecov.yml`, so `CI - js` runs and uploads every flag. It happens on the first PR that changes `android/**` without touching `js/**`, `spec/**`, workflow files, or `codecov.yml` (or that PR's merge run on `main`). On that qualifying run, the `android` flag shows its own totals, `js` and `apple` are marked as carried forward, and the `android_adapter` component has data. Record the result on #208.
 3. **Test Analytics unchanged**: the test-results upload still posts for the same runs, and the `android` flag carries both the coverage and the test-results data (the decision above).
+
+## After merging #189: main-branch upload and first-upload checks
+
+The PR's CI run verifies the export and the upload on a pull request. The main-branch upload can only be checked after the merge, the same way #187 did:
+
+1. **Baseline**: after the merge, a `CI - windows` run on `main` (any `windows/**` or workflow change reaches it) runs the job with coverage and uploads the `windows` flag with the token. Check that the run's `Upload the windows coverage to Codecov` step succeeded and that Codecov shows the commit on `main` with `windows` totals.
+2. **Path resolution**: the first upload is also the check the onboarding guide asks for: the `SF:` paths resolve to `windows/dotnet/src/SlimBridge.Core/...` and `windows/dotnet/src/SlimBridge.WebView2/...` on Codecov (the export step normalizes the Windows backslashes to forward slashes; confirm Codecov maps them without a `fixes` entry). If they do not, normalize differently or fall back to the Cobertura format and record the decision here.
+3. **No duplicate upload**: only the windows caller of `ci-platform.yml` sets the `coverage` input, so exactly one job uploads the `windows` flag; the conformance workflow's windows job stays without coverage.
+4. **PR report**: verify that a Windows PR shows totals for the `windows` flag and data for the `windows_adapter` component. Follow [#208](https://github.com/ProjectFlora/SlimBridge/issues/208) for the shared carryforward check on a qualifying single-platform run.
+5. **Overhead**: record the with-coverage job time in "Measured CI overhead" above, and the coverlet restore and instrumentation cost if it stands out.

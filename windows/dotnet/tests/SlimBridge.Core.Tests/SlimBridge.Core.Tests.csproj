@@ -10,6 +10,15 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
+    <!--
+      Coverage collection for the CI coverage run (#189, docs/coverage.md):
+      the windows job's own test steps pass the XPlat Code Coverage
+      collector in LCOV format, and the reports go to Codecov with the
+      windows flag. Test-only tooling: this project is not packed
+      (IsPackable=false) and the src projects do not reference it, so
+      nothing ships to NuGet.
+    -->
+    <PackageReference Include="coverlet.collector" Version="10.1.1" />
   </ItemGroup>
 
   <ItemGroup>

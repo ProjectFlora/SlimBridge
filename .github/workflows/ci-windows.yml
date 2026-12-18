@@ -31,3 +31,15 @@ jobs:
     with:
       platform: windows
       runner: windows-latest
+      # The test runs of this job are also the coverage run (#189,
+      # docs/coverage.md): coverlet instruments both dotnet test invocations
+      # in the same steps, and their LCOV reports are uploaded to Codecov
+      # with the windows flag. No second test run.
+      coverage: true
+    # Passed by name, not inherited: the placeholder job uploads the coverage
+    # reports to Codecov (#189) and nothing else needs a secret. PR builds
+    # upload tokenless; without CODECOV_TOKEN the main-branch upload cannot
+    # authorize, but fail_ci_if_error keeps the job green
+    # (docs/coverage.md).
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
