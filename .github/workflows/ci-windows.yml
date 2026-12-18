@@ -43,3 +43,95 @@ jobs:
     # (docs/coverage.md).
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  # Dry-run of the NuGet publish (#46), modeled on android-publish-dry-run in
+  # ci-android.yml: pack both projects, verify the package contents, and push
+  # the packages to a local folder feed. No credentials are involved; the real
+  # publish needs the NUGET_API_KEY secret (windows/README.md#publishing).
+  windows-publish-dry-run:
+    name: windows-publish-dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      # Packs both projects. EnableWindowsTargeting (SlimBridge.WebView2.csproj)
+      # lets the net10.0-windows adapter pack on a Linux runner, the same way
+      # CI builds it.
+      - name: Pack the packages
+        working-directory: windows/dotnet
+        run: |
+          set -euo pipefail
+          dotnet pack src/SlimBridge.Core --configuration Release -o "$RUNNER_TEMP/packages"
+          dotnet pack src/SlimBridge.WebView2 --configuration Release -o "$RUNNER_TEMP/packages"
+
+      # Every package ships a .nupkg and a .snupkg symbol package at the
+      # version in Directory.Build.props — the same property the release
+      # workflow checks the nuget-v{version} tag against. The nuspec carries
+      # the metadata the publish needs, and the package its library under
+      # lib/. The Target Framework Monitors are not hardcoded: the check
+      # matches any lib/<tfm>/ path holding the package's assembly.
+      - name: Verify the packages
+        env:
+          PACKAGES: ${{ runner.temp }}/packages
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' windows/dotnet/Directory.Build.props | head -1 | tr -d '[:space:]')"
+          if [ -z "$version" ]; then
+            echo "Could not read the version from windows/dotnet/Directory.Build.props" >&2
+            exit 1
+          fi
+          for id in SlimBridge.Core SlimBridge.WebView2; do
+            pkg="$PACKAGES/$id.$version.nupkg"
+            symbols="$PACKAGES/$id.$version.snupkg"
+            for artifact in "$pkg" "$symbols"; do
+              if [ ! -f "$artifact" ]; then
+                echo "Missing $artifact" >&2
+                exit 1
+              fi
+            done
+            nuspec="$(unzip -p "$pkg" '*.nuspec')"
+            for element in id version authors description; do
+              if ! printf '%s' "$nuspec" | grep -q "<$element"; then
+                echo "$pkg has no <$element> element" >&2
+                exit 1
+              fi
+            done
+            if ! printf '%s' "$nuspec" | grep -q 'license type="expression"'; then
+              echo "$pkg has no license expression" >&2
+              exit 1
+            fi
+            if ! unzip -l "$pkg" | grep -q "lib/.*/$id.dll"; then
+              echo "$pkg has no lib/<tfm>/$id.dll library" >&2
+              exit 1
+            fi
+          done
+          echo "Both packages are complete at version $version"
+
+      # The publish path without credentials: push the packages to a local
+      # folder feed and check they land (dotnet nuget push accepts a folder
+      # source). A folder feed does not take .snupkg symbol packages — it
+      # skips them — so the dry-run pushes the .nupkg files; their symbols
+      # are verified above, and nuget.org takes them at the first real
+      # publish.
+      - name: Dry-run the publish to a local feed
+        env:
+          PACKAGES: ${{ runner.temp }}/packages
+        run: |
+          set -euo pipefail
+          feed="$RUNNER_TEMP/feed"
+          mkdir -p "$feed"
+          dotnet nuget push "$PACKAGES"/*.nupkg --source "$feed"
+          for id in SlimBridge.Core SlimBridge.WebView2; do
+            if ! ls "$feed/$id".*.nupkg >/dev/null 2>&1; then
+              echo "The feed did not receive $id" >&2
+              exit 1
+            fi
+          done
+          echo "The dry-run publish landed both packages in $feed"
