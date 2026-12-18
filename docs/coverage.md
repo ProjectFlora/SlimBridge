@@ -148,7 +148,7 @@ The android lane (#188): the `placeholder / android` job of `CI - android`, meas
 | What | Time |
 | --- | --- |
 | Before coverage | 95–118 s over the 6 latest successful main runs, median 105 s (e.g. [run 49919418325](https://github.com/ProjectFlora/SlimBridge/actions/runs/49919418325): 118 s) |
-| With coverage | to be measured from the #188 PR's run and committed as a follow-up |
+| With coverage | 133 s in [run 50231995711](https://github.com/ProjectFlora/SlimBridge/actions/runs/50231995711/job/154923965829), 28 s above the baseline median |
 
 The Kover agent adds a small overhead to the instrumented unit-test runs, and the report task itself adds seconds (locally: under 1 s once the tests have run).
 
