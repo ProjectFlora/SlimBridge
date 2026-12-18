@@ -170,7 +170,7 @@ The windows lane (#189): the `placeholder` job of `CI - windows`, measured from 
 | What | Time |
 | --- | --- |
 | Before coverage | 89–128 s over the 4 latest successful `main` runs, median 98 s (e.g. [run 50161862462](https://github.com/ProjectFlora/SlimBridge/actions/runs/50161862462): 128 s) |
-| With coverage | follow-up: measured on the PR's own run and committed once the run exists (the run only exists after the PR), as #187 did |
+| With coverage | 88 s in [run 50267052317](https://github.com/ProjectFlora/SlimBridge/actions/runs/50267052317/job/155039607963) (10 s below the baseline median) |
 
 ## After merging #186: baseline and patch-coverage check
 
