@@ -270,7 +270,7 @@ jobs:
       # separate step with its own report source (docs/coverage.md).
       - name: Upload the android coverage to Codecov
         if: inputs.platform == 'android' && inputs.coverage
-        id: codecov
+        id: codecov_android
         continue-on-error: true
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
@@ -282,7 +282,7 @@ jobs:
           token: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.CODECOV_TOKEN || '' }}
 
       - name: Report a failed android Codecov upload
-        if: inputs.platform == 'android' && inputs.coverage && steps.codecov.outcome == 'failure'
+        if: inputs.platform == 'android' && inputs.coverage && steps.codecov_android.outcome == 'failure'
         run: |
           echo "::warning title=Codecov upload failed::The android coverage upload to Codecov failed; see the upload step log. Coverage stays informational, so the job continues."
           {
