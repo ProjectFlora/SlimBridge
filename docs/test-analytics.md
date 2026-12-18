@@ -12,6 +12,8 @@ The upload uses `codecov/codecov-action` with `report_type: test_results`, pinne
 
 The `android-instrumented` (emulator), JavaScript, Swift, and shared conformance suites are not uploaded yet; they are follow-ups named in #166. When one is added, it gets its own flag so the suites stay separable in Codecov.
 
+Since #188 the `android` flag also carries the coverage upload from the same job: the flag is deliberately shared between the two uploads (the decision is recorded in [coverage.md](coverage.md)).
+
 ## Behavior when tests fail or the upload cannot happen
 
 - The upload step runs even when the tests fail (`!cancelled()`), so a failed run still reports its available results to Codecov.
