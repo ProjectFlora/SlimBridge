@@ -493,6 +493,23 @@ the API 29 image (Chromium 74) fails it (see
 `ci-android` workflow runs `./gradlew build` and the instrumented test on an
 API 35 emulator.
 
+### Coverage
+
+The JVM unit tests are measured with
+[Kover](https://kover.io), and the debug variant's report is uploaded to
+Codecov with the `android` flag (#188). To generate the reports locally, run
+the report task of the same Gradle invocation that runs the tests; it reuses
+their results instead of running the suite twice:
+
+```sh
+cd android
+./gradlew :slimbridge:koverHtmlReportDebug   # HTML report under slimbridge/build/reports/kover/htmlDebug/
+./gradlew :slimbridge:koverXmlReportDebug    # the XML report CI uploads (slimbridge/build/reports/kover/xml/report-debug.xml)
+```
+
+What the measurement covers, the instrumented-test decision, and the measured
+CI overhead are recorded in [docs/coverage.md](../docs/coverage.md).
+
 ## Conformance
 
 [`ConformanceTests`](slimbridge/src/androidTest/kotlin/net/projectflora/slimbridge/ConformanceTests.kt)
