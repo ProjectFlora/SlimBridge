@@ -107,9 +107,9 @@ number above both.
   | `SlimBridge` (Swift) | `v{version}` | [apple/README.md](apple/README.md#releasing) |
   | `slimbridge` (npm) | `js-v{version}` | [js/README.md](js/README.md#publishing) |
   | `slimbridge` (Maven) | `maven-v{version}` | [android/README.md](android/README.md#publishing) |
+  | `SlimBridge.Core`, `SlimBridge.WebView2` (NuGet) | `nuget-v{version}` | [windows/README.md](windows/README.md#publishing) |
 
-  Later packages add their own prefix on that same commit (NuGet,
-  [#46](https://github.com/ProjectFlora/SlimBridge/issues/46)), and a row
+  Later packages add their own prefix on that same commit, and a row
   here.
 - **Milestones carry the version they release**, for example
   "M4: Android (v0.4.0)".
@@ -117,9 +117,10 @@ number above both.
 To release a version:
 
 1. Merge one pull request that bumps the version in every package source
-   that records it (today the JS and Android packages: see
-   [js/README.md](js/README.md#publishing) and
-   [android/README.md](android/README.md#publishing); the Swift package has no
+   that records it (today the JS, Android, and Windows packages: see
+   [js/README.md](js/README.md#publishing),
+   [android/README.md](android/README.md#publishing), and
+   [windows/README.md](windows/README.md#publishing); the Swift package has no
    version in its sources). Name its branch `issue-{number}-release-{version}`,
    with dashes where the version has dots (for example
    `issue-118-release-0-3-0`), following the convention above.
