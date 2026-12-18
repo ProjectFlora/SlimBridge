@@ -76,7 +76,13 @@ jobs:
       # workflow checks the nuget-v{version} tag against. The nuspec carries
       # the metadata the publish needs, and the package its library under
       # lib/. The Target Framework Monitors are not hardcoded: the check
-      # matches any lib/<tfm>/ path holding the package's assembly.
+      # matches any lib/<tfm>/ path holding the package's assembly. The
+      # symbol package gets its own checks: the folder feed below never
+      # consumes it, so this step is the only place its contents are
+      # verified before a real publish. It must be a readable archive
+      # holding the assembly's portable PDB, and that PDB must carry the
+      # Source Link mapping for the built commit (Microsoft.SourceLink.GitHub
+      # embeds it as a URL under raw.githubusercontent.com).
       - name: Verify the packages
         env:
           PACKAGES: ${{ runner.temp }}/packages
@@ -87,6 +93,10 @@ jobs:
             echo "Could not read the version from windows/dotnet/Directory.Build.props" >&2
             exit 1
           fi
+          # The commit the packages are built from: the checked-out HEAD,
+          # which is what Source Link records in the PDB.
+          commit="$(git rev-parse HEAD)"
+          source_link="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$commit/"
           for id in SlimBridge.Core SlimBridge.WebView2; do
             pkg="$PACKAGES/$id.$version.nupkg"
             symbols="$PACKAGES/$id.$version.snupkg"
@@ -109,6 +119,18 @@ jobs:
             fi
             if ! unzip -l "$pkg" | grep -q "lib/.*/$id.dll"; then
               echo "$pkg has no lib/<tfm>/$id.dll library" >&2
+              exit 1
+            fi
+            if ! unzip -t "$symbols" >/dev/null; then
+              echo "$symbols is not a readable archive" >&2
+              exit 1
+            fi
+            if ! unzip -l "$symbols" | grep -q "lib/.*/$id\.pdb"; then
+              echo "$symbols has no lib/<tfm>/$id.pdb symbols" >&2
+              exit 1
+            fi
+            if ! unzip -p "$symbols" "lib/*/$id.pdb" | grep -aqF "$source_link"; then
+              echo "$symbols has no Source Link mapping for $commit" >&2
               exit 1
             fi
           done
