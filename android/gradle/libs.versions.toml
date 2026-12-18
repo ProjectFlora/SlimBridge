@@ -2,6 +2,7 @@
 [versions]
 agp = "9.5.3"
 androidx-webkit = "1.18.0"
+kover = "0.9.11"
 junit = "4.13.2"
 androidx-test-runner = "1.7.0"
 androidx-test-ext-junit = "1.3.0"
@@ -14,3 +15,7 @@ androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "a
 
 [plugins]
 android-library = { id = "com.android.library", version.ref = "agp" }
+# Coverage tooling for the JVM unit tests (#188, docs/coverage.md). The
+# latest release: its 0.9.4/0.9.5 fixes added AGP 9 support, and the
+# 0.9.9+ releases fix the Gradle 9.6 deprecation warnings.
+kover = { id = "org.jetbrains.kotlinx.kover", version.ref = "kover" }

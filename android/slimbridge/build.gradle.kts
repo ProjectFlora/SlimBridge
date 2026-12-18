@@ -3,6 +3,7 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
 plugins {
     alias(libs.plugins.android.library)
+    alias(libs.plugins.kover)
     id("maven-publish")
     id("signing")
 }
@@ -59,6 +60,25 @@ kotlin {
         // or later can use the library (android/README.md, "Toolchain").
         languageVersion.set(KotlinVersion.KOTLIN_2_2)
         apiVersion.set(KotlinVersion.KOTLIN_2_2)
+    }
+}
+
+// Kover measures the coverage of the existing JVM unit tests (#188,
+// docs/coverage.md). Build tooling only: the plugin attaches an agent to
+// the test tasks and adds no dependency to the published artifacts. CI
+// runs the debug variant's report task (:slimbridge:koverXmlReportDebug)
+// in the same Gradle invocation as `build`, so the suite runs once and
+// the report reuses its results. The XML file name is set explicitly so
+// the Codecov upload points at a fixed path; the instrumented emulator
+// tests are not measured (Kover does not support them; the decision is
+// recorded in docs/coverage.md).
+kover {
+    reports {
+        variant("debug") {
+            xml {
+                xmlFile = file("build/reports/kover/xml/report-debug.xml")
+            }
+        }
     }
 }
 

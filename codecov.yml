@@ -28,16 +28,21 @@ comment:
 
 # c8 runs in js/ and writes SF paths relative to it (SF:src/bridge.ts). Map
 # them to repository paths so they match the files in the repository. Only
-# these bare prefixes are rewritten: other adapters must upload
+# these bare prefixes are rewritten: uploads must otherwise use
 # repository-relative or absolute paths (docs/coverage.md, onboarding).
+# Kover's JaCoCo XML carries no sourcepath, so Codecov derives each file's
+# path from its package (net/projectflora/slimbridge/Bridge.kt); the third
+# entry maps that to the real sources under android/ (#188).
 fixes:
   - "src/::js/src/"
   - "scripts/::js/scripts/"
+  - "net/projectflora/slimbridge/::android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/"
 
 # One flag per platform. CI path filters mean a commit uploads only the
 # flags whose workflows ran; carryforward keeps each missing flag's last
-# report, so a single-platform PR does not drop the other platforms. Only js
-# uploads today; the others are defined for their adapters' upload steps.
+# report, so a single-platform PR does not drop the other platforms. js,
+# apple, and android upload today; windows and linux are defined for their
+# adapters' upload steps.
 flag_management:
   default_rules:
     carryforward: true
