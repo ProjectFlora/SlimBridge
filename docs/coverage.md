@@ -13,7 +13,7 @@ Test results (JUnit XML) go to Codecov Test Analytics, which is a separate integ
 | --- | --- | --- | --- |
 | `js` | `npm run test:coverage` (c8 over `node --test`) | `CI - js` → `js coverage` (`.github/workflows/ci-js.yml`) | `js/coverage/lcov.info` |
 | `apple` | `swift test --enable-code-coverage` + `xcrun llvm-cov export` (#187) | `CI - apple` → `apple` (`.github/workflows/ci-apple.yml`, shared job in `.github/workflows/ci-platform.yml`, xcode-27 lane) | `apple/coverage/lcov.info` |
-| `android` | Not uploaded yet | — | — |
+| `android` | Kover over the existing Gradle unit-test run (#188) | `CI - android` → `placeholder` (`.github/workflows/ci-android.yml`, shared job in `.github/workflows/ci-platform.yml`, android caller with the `coverage` input) | `android/slimbridge/build/reports/kover/xml/report-debug.xml` |
 | `windows` | Not uploaded yet | — | — |
 | `linux` | Not uploaded yet | — | — |
 
@@ -21,7 +21,9 @@ The `js coverage` job runs on pull requests and on pushes to `main`, for the pat
 
 The apple upload runs inside the `apple` job of `CI - apple` (#187): the same test run the job performs is instrumented with `--enable-code-coverage`, exported to `apple/coverage/lcov.info`, and uploaded with the `apple` flag. A `coverage` input on `ci-platform.yml` gates it; only the xcode-27 lane sets it, so the Xcode matrix does not duplicate the flag and `apple-minimum` stays a plain build-and-test run. Apple gets no changed-line table and no PR comment: the table's line classifier is a TypeScript parser (`scripts/code_lines.mjs`), and extending it to Swift is left open (see "Onboarding an adapter").
 
-c8 runs in `js/` and writes paths relative to it (`SF:src/bridge.ts`). The `fixes` in [`codecov.yml`](../codecov.yml) map `src/` and `scripts/` to `js/src/` and `js/scripts/`, so Codecov shows repository paths. `diff_coverage.py` does the same mapping on its side. The apple report needs no such mapping: llvm-cov writes absolute checkout paths (`SF:/Users/runner/work/SlimBridge/SlimBridge/apple/Sources/...`), which Codecov maps itself, and the `fixes` above only rewrite js's bare prefixes.
+The android upload runs inside the `placeholder` job of `CI - android` (#188): the Kover Gradle plugin instruments the JVM unit tests, and the caller's `coverage` input adds Kover's debug-variant report task (`:slimbridge:koverXmlReportDebug`) to the job's own `./gradlew build` invocation. The report task depends on `testDebugUnitTest`, which `build` has already run in the same invocation, so the suite runs once and the JaCoCo-compatible XML report comes from that run. The caller passes `CODECOV_TOKEN` by name, as it already did for the Test Analytics upload (#166), which stays a separate step.
+
+c8 runs in `js/` and writes paths relative to it (`SF:src/bridge.ts`). The `fixes` in [`codecov.yml`](../codecov.yml) map `src/` and `scripts/` to `js/src/` and `js/scripts/`, so Codecov shows repository paths. `diff_coverage.py` does the same mapping on its side. The apple report needs no such mapping: llvm-cov writes absolute checkout paths (`SF:/Users/runner/work/SlimBridge/SlimBridge/apple/Sources/...`), which Codecov maps itself, and the `fixes` above only rewrite js's bare prefixes. The android report needs a mapping too: Kover's JaCoCo XML carries no `sourcepath`, so Codecov derives each file's path from its package (`net/projectflora/slimbridge/Bridge.kt`); the `fixes` entry maps that prefix to `android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/`.
 
 ## Flags and path-filtered runs
 
@@ -30,8 +32,8 @@ c8 runs in `js/` and writes paths relative to it (`SF:src/bridge.ts`). The `fixe
 Each CI workflow runs only for its own paths, so a commit uploads only the flags whose workflows ran:
 
 - **A flag with no upload on a commit is carried forward**: Codecov reuses that flag's last report from the parent commit. A single-platform PR therefore changes only its own flag. The other platforms keep their earlier numbers and are not shown as uncovered or dropped. Codecov marks carried-forward flags as such in its UI.
-- **A commit with no coverage upload at all** (for example a docs-only PR, or an Android-only PR before Android uploads coverage) gets no Codecov coverage report and no coverage statuses. The changed-line table is also absent, because the `js coverage` job does not run. Nothing is misreported, because nothing is reported.
-- **Only `js` and `apple` upload today.** The other flags exist so that each adapter only adds an upload step (see "Onboarding an adapter").
+- **A commit with no coverage upload at all** (for example a docs-only PR, or a windows-only PR) gets no Codecov coverage report and no coverage statuses. The changed-line table is also absent, because the `js coverage` job does not run. Nothing is misreported, because nothing is reported.
+- **Only `js`, `apple`, and `android` upload today.** The other flags exist so that each adapter only adds an upload step (see "Onboarding an adapter").
 - **A `codecov.yml` change runs the `js` and `apple` uploads.** Codecov applies the `codecov.yml` of the commit an upload belongs to, so `ci-js.yml` and `ci-apple.yml` also trigger on `codecov.yml` (#201). A PR that changes only the Codecov configuration then gets its own report, and its effect can be checked before the merge.
 
 ## Components
@@ -47,12 +49,12 @@ Flags and components answer different questions, and both are kept:
 | JS shim (`js_shim`) | `js/shim/**` | No: c8 measures `--src src` only, and `js/shim/entry.ts` is bundled by esbuild, never loaded by the tests |
 | JS build scripts (`js_scripts`) | `js/scripts/**` | Partly: only `js/scripts/shim-build.ts`, which the tests import; the other scripts are command-line entry points the tests do not load |
 | Apple adapter (`apple_adapter`) | `apple/Sources/SlimBridge/**`, except `apple/Sources/SlimBridge/Resources/slimbridge.js` | Yes (`apple` flag) |
-| Android adapter (`android_adapter`) | `android/slimbridge/src/main/**`, except `android/slimbridge/src/main/assets/slimbridge/slimbridge.js` | No: Android coverage is not uploaded yet (#188) |
+| Android adapter (`android_adapter`) | `android/slimbridge/src/main/**`, except `android/slimbridge/src/main/assets/slimbridge/slimbridge.js` | Yes (`android` flag) |
 | Windows adapter (`windows_adapter`) | `windows/dotnet/src/**`, except `windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js` | No: Windows coverage is not uploaded yet (#189) |
 | Linux adapter (`linux_adapter`) | `linux/**`, except `linux/shim/slimbridge.js` | No: Linux coverage is not uploaded yet (#190) |
 
 - **Repository paths**: component paths match the paths Codecov stores, after the `fixes` (`js/src/...`, `js/scripts/...`) and after Codecov maps apple's absolute checkout paths (`apple/Sources/...`).
-- **Exactly one component per path**: every file in the uploaded reports (`js/src/*`, `js/scripts/shim-build.ts`, `apple/Sources/SlimBridge/*.swift`) falls in exactly one component, and the component paths do not overlap. The generated shim copies in the adapters (the same files `ci-js.yml` checks with `check:shim`) are excluded from the adapter components, because their source is `js/shim/`. The apple export step drops its copy anyway (see "What the apple measurement covers"); the exclusions keep the other adapters' copies out once those adapters upload.
+- **Exactly one component per path**: every file in the uploaded reports (`js/src/*`, `js/scripts/shim-build.ts`, `apple/Sources/SlimBridge/*.swift`, `android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/*.kt`) falls in exactly one component, and the component paths do not overlap. The generated shim copies in the adapters (the same files `ci-js.yml` checks with `check:shim`) are excluded from the adapter components, because their source is `js/shim/`. The apple export step drops its copy anyway (see "What the apple measurement covers"); the exclusions keep the other adapters' copies out once those adapters upload.
 - **No component statuses**: components add views on Codecov (the Components tab, and per-component totals on the PR page) and no check runs, so they cannot fail a PR. The informational `codecov/project` and `codecov/patch` statuses stay as they are.
 - **Empty components** stay defined so that an adapter's first upload shows up in its component without a `codecov.yml` change.
 
@@ -68,6 +70,17 @@ Outside the measurement:
 - **The iOS build and the iOS Simulator runs**: the lane builds for iOS without running tests, and the simulator conformance job has no coverage step.
 - **The example app** (`examples/apple/`): an Xcode project outside the SwiftPM package; `swift test` never builds it, so it never appears in the report.
 - **The `apple-minimum` lane**: runs the same tests but does not upload, so the two Xcode lanes never duplicate the `apple` flag.
+
+## What the android measurement covers
+
+The `android` flag measures the Kotlin adapter code that the JVM unit tests exercise: `./gradlew build` runs `testDebugUnitTest` (and `testReleaseUnitTest` for the same suite), Kover instruments both runs, and CI generates the debug variant's XML report from that one run (#188). The report holds the sources under `android/slimbridge/src/main/kotlin/`. Test sources are excluded from Kover reports by default, and no generated class (e.g. `BuildConfig`) appears in the report; both were checked on the first local run.
+
+Outside the measurement:
+
+- **The instrumented emulator tests** (`connectedDebugAndroidTest`): Kover does not support on-device instrumented tests, and device-side coverage would need AGP's Emma-style `.ec` instrumentation on the emulator job. Decision (#188): unit tests only; the `android-instrumented` job stays uninstrumented. The suite drives a real WebView, which runs out of process and is not this repository's code, and the injected shim's source coverage belongs to the `js` flag.
+- **The release variant's test run**: `build` runs the same suite for the release variant too; only the debug variant's report is generated and uploaded, so the flag is not measured twice.
+- **The generated shim copy** (`android/slimbridge/src/main/assets/slimbridge/slimbridge.js`): a generated JavaScript asset; it is not Kotlin code and never appears in the JaCoCo report, and the `android_adapter` component excludes it anyway.
+- **Test Analytics**: the JUnit test-results upload (#166) stays a separate step with its own report source ([test-analytics.md](test-analytics.md)).
 
 ## Comments, statuses, and annotations
 
@@ -102,14 +115,14 @@ Per platform:
 | Flag | Where the tests run today | Suggested tool and report | Path notes |
 | --- | --- | --- | --- |
 | `apple` | Implemented (#187): the `apple` lane of `ci-apple.yml` runs `swift test --skip ConformanceTests` on macOS, with `--enable-code-coverage` when the `coverage` input is set | Implemented: `xcrun llvm-cov export -format=lcov` over the XCTest bundle binary and `codecov/default.profdata`, with `-ignore-filename-regex='apple/Tests/|\.build/'` to drop test sources and generated files | Absolute paths in the checkout; Codecov maps them |
-| `android` | `ci-platform.yml` android caller: `./gradlew build` runs `testDebugUnitTest` | Kover (or JaCoCo) XML report from `testDebugUnitTest` only, not the release variant | JaCoCo XML uses package-relative paths: add a `fixes` entry to `android/slimbridge/src/main/...` |
+| `android` | Implemented (#188): the `placeholder` job of `ci-android.yml` runs `./gradlew build`; with the `coverage` input, Kover's `:slimbridge:koverXmlReportDebug` joins the same invocation | Implemented: Kover 0.9.11, `koverXmlReportDebug` writes `android/slimbridge/build/reports/kover/xml/report-debug.xml` (the file name is set in `android/slimbridge/build.gradle.kts`), uploaded with the `android` flag | The JaCoCo XML carries no sourcepath: Codecov derives package-relative paths; the `fixes` entry maps `net/projectflora/slimbridge/` to `android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/` |
 | `windows` | No test project yet (`windows/dotnet/src/SlimBridge.Core` only) | Once a test project exists: coverlet (`dotnet test --collect:"XPlat Code Coverage"`), Cobertura or LCOV output, on `windows-latest` | Cobertura carries source roots; check them on the first upload |
 | `linux` | No adapter code yet (`linux/shim/` only) | Decided with the adapter's language: LCOV from that toolchain's coverage tool | As above |
 
-**`android` is already a flag name on Codecov.** The Android Test Analytics upload in `ci-platform.yml` (`report_type: test_results`) uses `flags: android`, so Codecov lists `android` as a flag before any Android coverage exists. Its API reports the flag at 0.0% with no coverage data. On #186, no page of the Codecov UI showed Android as uncovered, and the repository total is the `js` total. The Flags page counts `android` among the configured flags. Its per-flag table stays hidden while Flag analytics is off, so the `android` row there was not checked.
+**`android` is already a flag name on Codecov.** The Android Test Analytics upload in `ci-platform.yml` (`report_type: test_results`) uses `flags: android`, so Codecov listed `android` as a flag before any Android coverage existed. Its API reported the flag at 0.0% with no coverage data. On #186, no page of the Codecov UI showed Android as uncovered, and the repository total was the `js` total. The Flags page counts `android` among the configured flags. Its per-flag table stays hidden while Flag analytics is off, so the `android` row there was not checked.
 
-- If Flag analytics is turned on, check whether the Flags table shows an `android` row at 0%. If it does, it misrepresents Android coverage until Android uploads coverage.
-- When Android coverage is onboarded (#188), the coverage upload and the test-results upload would both use `android`. Decide in that PR whether to rename the test-results flag (for example `android-tests`) so that the two stay apart on Codecov. A rename also changes the flag that Test Analytics filters by.
+- If Flag analytics is turned on, check the Flags table's `android` row: before #188 it showed 0.0% with no coverage data (the test-results upload created the flag); since #188 it shows the coverage upload's numbers.
+- **Decided in #188: both uploads keep the `android` flag.** The coverage upload and the test-results upload stay separate steps, and the flag is not renamed: one flag per platform is the model #186 established, a rename would change the flag Test Analytics filters by and split the test-result history, and with the coverage upload in place the flag shows real Android coverage instead of the 0.0% placeholder. If the two ever need to be told apart on Codecov, renaming the test-results flag (for example `android-tests`) remains the option.
 
 ## Measured CI overhead
 
@@ -130,6 +143,15 @@ The apple lane (#187): the `apple` job (xcode-27 lane) of `CI - apple`, measured
 | Before coverage | 207–336 s over the 10 latest successful runs, median 244 s (e.g. [run 49852730693](https://github.com/ProjectFlora/SlimBridge/actions/runs/49852730693): 232 s) |
 | With coverage | 279 s in [run 49860128958](https://github.com/ProjectFlora/SlimBridge/actions/runs/49860128958/job/153642376949) (35 s above the baseline median, within the observed baseline range) |
 
+The android lane (#188): the `placeholder / android` job of `CI - android`, measured from the job's start to its completion:
+
+| What | Time |
+| --- | --- |
+| Before coverage | 95–118 s over the 6 latest successful main runs, median 105 s (e.g. [run 49919418325](https://github.com/ProjectFlora/SlimBridge/actions/runs/49919418325): 118 s) |
+| With coverage | to be measured from the #188 PR's run and committed as a follow-up |
+
+The Kover agent adds a small overhead to the instrumented unit-test runs, and the report task itself adds seconds (locally: under 1 s once the tests have run).
+
 ## After merging #186: baseline and patch-coverage check
 
 Codecov compares a PR with the coverage of its base commit, so patch coverage needs a report on `main` first. That can exist only after the upload step merges. ProjectFlora/NativeOIDC#416 showed this: with no baseline, Codecov posted no diff coverage. Issue #186 stays open until these checks are done:
@@ -149,3 +171,11 @@ The PR's CI run verifies the export and the upload on a pull request. The main-b
 1. **Baseline**: after the merge, a `CI - apple` run on `main` (any `apple/**`, `Package.swift`, or workflow change reaches it) runs the `apple` job with coverage and uploads the `apple` flag with the token. Check that the run's `Upload the apple coverage to Codecov` step succeeded and that Codecov shows the commit on `main` with `apple` totals and `apple/Sources/...` paths.
 2. **No duplicate upload**: exactly one of the two apple lanes uploads. The run shows the upload step only in the `apple` job (xcode-27 lane), none in `apple-minimum`.
 3. **PR report**: on the next PR that changes `apple/Sources/`, the `apple` flag shows its own totals while the other flags are carried forward, and Codecov's `codecov/patch` status (informational) compares against the baseline.
+
+## After merging #188: main-branch upload
+
+The PR's CI run verifies the report task and the upload on a pull request. The main-branch upload can only be checked after the merge, the same way #186 and #187 did:
+
+1. **Baseline**: after the merge, the next `CI - android` run on `main` (any `android/**`, `examples/android/**`, `spec/**`, `js/**`, or workflow change reaches it; a `codecov.yml`-only change does not) runs the `placeholder / android` job with the `coverage` input and uploads the `android` flag with the token. Check that the run's `Upload the android coverage to Codecov` step succeeded and that Codecov shows the commit on `main` with `android` totals and `android/slimbridge/src/main/kotlin/...` paths.
+2. **Live carryforward check** (#186, deferred to the first adapter upload): on the run, the `android` flag shows its own totals while the other flags are carried forward, and the `android_adapter` component has data.
+3. **Test Analytics unchanged**: the test-results upload still posts for the same runs, and the `android` flag carries both the coverage and the test-results data (the decision above).
