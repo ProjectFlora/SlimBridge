@@ -243,6 +243,85 @@ jobs:
           dotnet test tests/SlimBridge.Core.Tests --configuration Release --no-build @collectArgs
           dotnet test tests/SlimBridge.WebView2.Tests --configuration Release --no-build @collectArgs
 
+      # The LCOV reports for the upload below (#189), one per test project,
+      # from the same instrumented run above. coverlet writes absolute
+      # checkout paths; on Windows they carry backslashes, which LCOV
+      # consumers do not expect, so each report is normalized to forward
+      # slashes before it is saved under windows/coverage/ (the gitignored
+      # coverage/ directory, like the apple report's). The step verifies its
+      # own output and fails on a missing or empty report, on any record
+      # outside windows/dotnet/src (the test projects live under
+      # windows/dotnet/tests/), and on any JavaScript record (the generated
+      # shim copy is an EmbeddedResource and never compiled). It runs only
+      # after the test step succeeded, so a failing test uploads no partial
+      # report. shell: bash keeps the checks in the same idiom as the apple
+      # export above.
+      - name: Export the windows coverage reports
+        if: inputs.platform == 'windows' && inputs.coverage
+        working-directory: windows/dotnet
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../coverage
+          core="$(find tests/SlimBridge.Core.Tests/TestResults -name coverage.info 2>/dev/null | head -n 1 || true)"
+          test -n "$core" || { echo "The core coverage report is missing" >&2; exit 1; }
+          webview2="$(find tests/SlimBridge.WebView2.Tests/TestResults -name coverage.info 2>/dev/null | head -n 1 || true)"
+          test -n "$webview2" || { echo "The WebView2 coverage report is missing" >&2; exit 1; }
+          tr '\\' '/' < "$core" > ../coverage/lcov-core.info
+          tr '\\' '/' < "$webview2" > ../coverage/lcov-webview2.info
+          for report in ../coverage/lcov-core.info ../coverage/lcov-webview2.info; do
+            records="$(grep -c '^SF:' "$report" || true)"
+            if [ "$records" -eq 0 ]; then
+              echo "$report has no records" >&2
+              exit 1
+            fi
+            unexpected="$(grep '^SF:' "$report" | grep -v '/windows/dotnet/src/' || true)"
+            if [ -n "$unexpected" ]; then
+              echo "$report holds files outside windows/dotnet/src:" >&2
+              printf '%s\n' "$unexpected" >&2
+              exit 1
+            fi
+            js="$(grep '^SF:' "$report" | grep '\.js$' || true)"
+            if [ -n "$js" ]; then
+              echo "$report holds generated JavaScript:" >&2
+              printf '%s\n' "$js" >&2
+              exit 1
+            fi
+            echo "$report covers $records files under windows/dotnet/src"
+          done
+
+      # The Codecov upload (#189), copying the apple upload above: both LCOV
+      # reports and nothing else from the workspace, the windows flag defined
+      # in codecov.yml, and no plugin-generated reports. Codecov merges the
+      # two reports into the commit's windows report; the source paths keep
+      # the core and the WebView2 adapter distinguishable. The token goes
+      # only to trusted contexts (pushes to main and same-repository PRs);
+      # fork PRs upload tokenless. An upload failure fails this step but not
+      # the job: the warning step below surfaces it, and coverage stays
+      # informational (docs/coverage.md).
+      - name: Upload the windows coverage to Codecov
+        if: inputs.platform == 'windows' && inputs.coverage
+        id: codecov_windows
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: windows/coverage/lcov-core.info,windows/coverage/lcov-webview2.info
+          disable_search: true
+          plugins: noop
+          flags: windows
+          fail_ci_if_error: true
+          token: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.CODECOV_TOKEN || '' }}
+
+      - name: Report a failed windows Codecov upload
+        if: inputs.platform == 'windows' && inputs.coverage && steps.codecov_windows.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::warning title=Codecov upload failed::The windows coverage upload to Codecov failed; see the upload step log. Coverage stays informational, so the job continues."
+          {
+            echo
+            echo "**Codecov upload failed**: see the \`Upload the windows coverage to Codecov\` step log. The coverage numbers stay informational."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # The Gradle build under android/ (android/README.md, "Project layout"):
       # `./gradlew build` compiles the library, runs lint and the JVM unit
       # tests, and assembles the AAR. The instrumented WebView test needs an
