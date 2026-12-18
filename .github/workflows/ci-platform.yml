@@ -230,6 +230,12 @@ jobs:
       # every other caller, so their command is unchanged. The flag goes
       # through a splatted array because it contains spaces: pwsh passes each
       # array element as a single argument, and an empty array adds none.
+      # The build and the Core test check $LASTEXITCODE right after the
+      # command: pwsh does not stop at a native command's exit code, and the
+      # runner ends the step with the last command's code, so without the
+      # checks a failed build or Core test run would be masked by a successful
+      # WebView2 run, and a partial report could reach the export below. The
+      # last command needs no check of its own: its exit code ends the step.
       - name: Build and test the .NET projects
         if: inputs.platform == 'windows'
         working-directory: windows/dotnet
@@ -237,11 +243,13 @@ jobs:
           COLLECT_COVERAGE: ${{ inputs.coverage }}
         run: |
           dotnet build SlimBridge.slnx --configuration Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $collectArgs = @()
           if ($env:COLLECT_COVERAGE -eq 'true') {
             $collectArgs = @('--collect:XPlat Code Coverage;Format=lcov')
           }
           dotnet test tests/SlimBridge.Core.Tests --configuration Release --no-build @collectArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet test tests/SlimBridge.WebView2.Tests --configuration Release --no-build @collectArgs
 
       # The LCOV reports for the upload below (#189), one per test project,
