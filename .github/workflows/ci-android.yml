@@ -33,11 +33,17 @@ jobs:
     with:
       platform: android
       runner: ubuntu-latest
+      # The unit-test run of this job is also the coverage run (#188,
+      # docs/coverage.md): Kover's debug-variant report task joins the same
+      # Gradle invocation and its XML report is uploaded to Codecov with the
+      # android flag. No second test run.
+      coverage: true
     # Passed by name, not inherited: the placeholder job uploads the unit
-    # test results to Codecov Test Analytics (#166) and nothing else needs
-    # a secret. PR builds upload tokenless; without CODECOV_TOKEN the
-    # main-branch uploads cannot authorize, but fail_ci_if_error keeps the
-    # job green (docs/test-analytics.md).
+    # test results to Codecov Test Analytics (#166) and the coverage report
+    # to Codecov (#188), and nothing else needs a secret. PR builds upload
+    # tokenless; without CODECOV_TOKEN the main-branch uploads cannot
+    # authorize, but fail_ci_if_error keeps the job green
+    # (docs/test-analytics.md, docs/coverage.md).
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 

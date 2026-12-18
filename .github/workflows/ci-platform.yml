@@ -14,10 +14,11 @@ on:
         required: false
         type: string
         default: ubuntu-latest
-      # Swift coverage for the apple lane (#187, docs/coverage.md): the caller
-      # that sets it runs the platform tests with coverage instrumentation,
-      # exports the LCOV report, and uploads it to Codecov. Only one lane of
-      # a platform's Xcode matrix sets it, so the platform flag is never
+      # Platform coverage for Codecov (#187 apple, #188 android,
+      # docs/coverage.md): the caller that sets it runs the platform tests
+      # with coverage instrumentation (or, for Gradle, adds the coverage
+      # report task to the same invocation) and uploads the report. Only
+      # the lane that measures uploads, so a platform's flag is never
       # uploaded twice. Every other caller keeps the default and runs as
       # before.
       coverage:
@@ -27,12 +28,12 @@ on:
         default: false
     secrets:
       # Codecov upload token, passed by name from the callers that need it:
-      # the android caller for the Test Analytics upload (#166) and the apple
-      # caller for the coverage upload (#187). Optional: PR builds upload
-      # tokenless (public repo, unprotected branch names); the token
-      # authorizes the main-branch uploads. Without it those fail softly and
-      # fail_ci_if_error keeps the job green (docs/test-analytics.md,
-      # docs/coverage.md).
+      # the android caller for the Test Analytics upload (#166) and the
+      # coverage upload (#188), and the apple caller for its coverage upload
+      # (#187). Optional: PR builds upload tokenless (public repo,
+      # unprotected branch names); the token authorizes the main-branch
+      # uploads. Without it those fail softly and fail_ci_if_error keeps the
+      # job green (docs/test-analytics.md, docs/coverage.md).
       CODECOV_TOKEN:
         required: false
 
@@ -244,10 +245,50 @@ jobs:
         if: inputs.platform == 'android'
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
+      # With the coverage input set (#188), Kover's debug-variant report
+      # task joins the same invocation: its testDebugUnitTest dependency is
+      # already run by `build`, so the suite runs once and the XML report
+      # reuses its results (docs/coverage.md requires the report to come
+      # from the job's own test run, not a second one). The task is empty
+      # for every other caller, so their command is unchanged.
       - name: Build and test the Android library
         if: inputs.platform == 'android'
         working-directory: android
-        run: ./gradlew build assembleDebugAndroidTest
+        env:
+          KOVER_TASK: ${{ inputs.coverage && ':slimbridge:koverXmlReportDebug' || '' }}
+        run: ./gradlew build assembleDebugAndroidTest $KOVER_TASK
+
+      # The Codecov coverage upload (#188), copying the apple upload above:
+      # exactly this file and nothing else from the workspace, the android
+      # flag defined in codecov.yml, and no plugin-generated reports. The
+      # token goes only to trusted contexts (pushes to main and
+      # same-repository PRs); fork PRs upload tokenless. An upload failure
+      # fails this step but not the job: the warning step below surfaces it,
+      # and coverage stays informational (docs/coverage.md). The step keeps
+      # the default success() condition, so a failing test fails the job and
+      # uploads no partial report. The Test Analytics upload below stays a
+      # separate step with its own report source (docs/coverage.md).
+      - name: Upload the android coverage to Codecov
+        if: inputs.platform == 'android' && inputs.coverage
+        id: codecov
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: android/slimbridge/build/reports/kover/xml/report-debug.xml
+          disable_search: true
+          plugins: noop
+          flags: android
+          fail_ci_if_error: true
+          token: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.CODECOV_TOKEN || '' }}
+
+      - name: Report a failed android Codecov upload
+        if: inputs.platform == 'android' && inputs.coverage && steps.codecov.outcome == 'failure'
+        run: |
+          echo "::warning title=Codecov upload failed::The android coverage upload to Codecov failed; see the upload step log. Coverage stays informational, so the job continues."
+          {
+            echo
+            echo "**Codecov upload failed**: see the \`Upload the android coverage to Codecov\` step log. The coverage numbers stay informational."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Codecov Test Analytics (#166): upload the JUnit XML the Gradle unit
       # tests wrote (docs/test-analytics.md). Only the testDebugUnitTest
