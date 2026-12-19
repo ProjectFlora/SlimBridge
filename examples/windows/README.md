@@ -73,10 +73,12 @@ _webView.CoreWebView2.Navigate("https://app.example/index.html");
   shim defines before the page's scripts run.
 - Every bridge method runs on the thread that owns the web view: this app
   creates everything on the UI thread and calls the bridge from there.
-- `WebView2NotSupportedException` from `AttachAsync` means the installed
-  Runtime lacks an interface the bridge needs; the app logs it and shows a
-  message instead of crashing (the bridge fails closed; see
+- `Bridge.IsSupported` is checked before the web view is created: when the
+  installed Runtime is missing or lacks an interface the bridge needs, the
+  app shows a message instead of crashing (the bridge fails closed; see
   [windows/README.md](../../windows/README.md#webview2-runtime-feature-check-fail-closed)).
+  `WebView2NotSupportedException` from `AttachAsync` covers the same case at
+  attach time.
 
 ### Why a virtual host mapping
 

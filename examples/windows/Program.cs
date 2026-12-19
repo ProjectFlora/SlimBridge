@@ -97,6 +97,20 @@ internal sealed class ExampleForm : Form
     {
         try
         {
+            // The installed Runtime supports the bridge's interfaces? The
+            // Windows counterpart of Android's Bridge.isSupported(): check it
+            // before creating the web view, and show a message instead of
+            // crashing when it is missing (the bridge fails closed; see
+            // windows/README.md, "WebView2 Runtime: feature check, fail closed").
+            if (!Bridge.IsSupported)
+            {
+                Log("the WebView2 Runtime does not support the bridge");
+                MessageBox.Show(this,
+                    "The WebView2 Runtime is missing, or lacks the interfaces the bridge needs. Update the WebView2 Runtime.",
+                    "SlimBridge example", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
             // The WebView2 control creates its CoreWebView2 here. The window
             // must have a handler by then; Load runs after the first paint.
             await _webView.EnsureCoreWebView2Async();
