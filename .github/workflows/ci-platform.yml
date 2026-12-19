@@ -331,6 +331,14 @@ jobs:
             echo "**Codecov upload failed**: see the \`Upload the windows coverage to Codecov\` step log. The coverage numbers stay informational."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The example app under examples/windows/ references the projects above
+      # as project references (examples/windows/README.md), so it builds them
+      # from this checkout too. Like the Apple and Android examples, CI builds
+      # it only; running it needs Windows and the WebView2 Runtime.
+      - name: Build the example app
+        if: inputs.platform == 'windows'
+        run: dotnet build examples/windows/ExampleApp.csproj --configuration Release
+
       # The Gradle build under android/ (android/README.md, "Project layout"):
       # `./gradlew build` compiles the library, runs lint and the JVM unit
       # tests, and assembles the AAR. The instrumented WebView test needs an

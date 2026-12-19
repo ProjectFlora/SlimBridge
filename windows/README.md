@@ -18,7 +18,8 @@ allowlist (#44) is in place (see [Origins and frames](#origins-and-frames)),
 and the native-to-JS delivery (#43) is implemented here too: `Bridge.Emit` and
 `Bridge.CallAsync` (see [Native-to-JS delivery](#native-to-js-delivery)). The
 conformance suite (#45) runs here too (see [Conformance](#conformance)), and
-the WinUI 3 adapter (#182) builds on it.
+the WinUI 3 adapter (#182) builds on it. The [example
+app](../examples/windows/) shows the adapter at work.
 
 ## Origins and frames
 
