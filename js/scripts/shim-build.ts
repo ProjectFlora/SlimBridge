@@ -94,7 +94,11 @@ export async function buildShim(options: BuildShimOptions = {}): Promise<string>
     legalComments: 'none',
     charset: 'utf8',
     banner: { js: banner },
-    sourcemap: options.sourcemap ? 'inline' : undefined,
+    // The inline map marks the test-only build variant (#203); the shipped
+    // build has none. A conditional spread keeps esbuild's type inference
+    // for the options shape, which a plain `sourcemap: ... | undefined`
+    // property would widen.
+    ...(options.sourcemap ? { sourcemap: 'inline' as const } : {}),
     write: false,
     logLevel: 'silent',
   });
