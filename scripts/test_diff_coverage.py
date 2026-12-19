@@ -220,6 +220,14 @@ class NormalizeLcovPathTest(unittest.TestCase):
             "js/src/protocol.ts",
         )
 
+    def test_shim_prefix_gets_the_js_prefix(self):
+        # The shim tests' remapped coverage keys the shim relative to js/
+        # (SF:shim/entry.ts, #203); it must resolve like the src/ records.
+        self.assertEqual(
+            diff_coverage._normalize_lcov_path("shim/entry.ts"),
+            "js/shim/entry.ts",
+        )
+
     def test_absolute_key_becomes_working_directory_relative(self):
         absolute = os.path.join(os.getcwd(), "js", "src", "protocol.ts")
         self.assertEqual(
