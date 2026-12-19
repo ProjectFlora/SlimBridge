@@ -161,6 +161,18 @@ internal sealed class ExampleForm : Form
             _callButton.Enabled = true;
             Log("bridge attached; the page loads next");
         }
+        catch (WebView2RuntimeNotFoundException error)
+        {
+            // No Runtime is installed: the probe above (Bridge.IsSupported
+            // calls GetAvailableBrowserVersionString) and the control's
+            // initialization both surface this as the SDK's exception. This
+            // handler is async void, so an escaped exception would crash the
+            // app: show the same warning the check above shows.
+            Log($"the WebView2 Runtime is missing: {error.Message}");
+            MessageBox.Show(this,
+                "The WebView2 Runtime is missing, or lacks the interfaces the bridge needs. Update the WebView2 Runtime.",
+                "SlimBridge example", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
         catch (WebView2NotSupportedException error)
         {
             // The installed Runtime lacks an interface the bridge needs: the
