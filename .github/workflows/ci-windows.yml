@@ -7,6 +7,8 @@ on:
       - 'windows/**'
       - 'spec/**'
       - 'js/**'
+      # The publish dry-run reads the PDB verification script
+      - 'scripts/verify-sourcelink.cs'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-windows.yml'
   push:
@@ -15,6 +17,8 @@ on:
       - 'windows/**'
       - 'spec/**'
       - 'js/**'
+      # The publish dry-run reads the PDB verification script
+      - 'scripts/verify-sourcelink.cs'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-windows.yml'
 
@@ -80,9 +84,11 @@ jobs:
       # symbol package gets its own checks: the folder feed below never
       # consumes it, so this step is the only place its contents are
       # verified before a real publish. It must be a readable archive
-      # holding the assembly's portable PDB, and that PDB must carry the
-      # Source Link mapping for the built commit (Microsoft.SourceLink.GitHub
-      # embeds it as a URL under raw.githubusercontent.com).
+      # holding the assembly's portable PDB, and scripts/verify-sourcelink.cs
+      # opens that PDB as a portable PDB and checks its Source Link record —
+      # the documents mapping must carry the built commit's
+      # raw.githubusercontent.com URL — so a file that is not a PDB, or a PDB
+      # without the mapping, cannot pass.
       - name: Verify the packages
         env:
           PACKAGES: ${{ runner.temp }}/packages
@@ -129,7 +135,15 @@ jobs:
               echo "$symbols has no lib/<tfm>/$id.pdb symbols" >&2
               exit 1
             fi
-            if ! unzip -p "$symbols" "lib/*/$id.pdb" | grep -aqF "$source_link"; then
+            # The Source Link check reads the PDB as metadata, not as text
+            # (scripts/verify-sourcelink.cs): a ZIP entry that is not a
+            # portable PDB cannot carry the record the check looks for.
+            pdb="$RUNNER_TEMP/$id.pdb"
+            if ! unzip -p "$symbols" "lib/*/$id.pdb" > "$pdb"; then
+              echo "Could not extract the PDB from $symbols" >&2
+              exit 1
+            fi
+            if ! dotnet run "$GITHUB_WORKSPACE/scripts/verify-sourcelink.cs" -- "$pdb" "$source_link"; then
               echo "$symbols has no Source Link mapping for $commit" >&2
               exit 1
             fi
