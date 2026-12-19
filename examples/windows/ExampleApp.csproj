@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The Windows example app (#47, examples/windows/README.md): a WinForms
+    window hosting the WebView2 control, with the SlimBridge.WebView2 adapter
+    referenced from this repository as a project reference (the counterpart of
+    the Android example's composite build and the Apple example's local
+    package), so it always builds against the current sources. It is not part
+    of windows/dotnet/SlimBridge.slnx: CI builds it as its own step
+    (.github/workflows/ci-platform.yml), like the other examples.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>ProjectFlora.SlimBridge.Example</RootNamespace>
+    <!-- Lets the project compile on non-Windows machines (CI checkouts, code review); running it needs Windows. -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The same version the adapter requires (windows/README.md, "Minimums");
+         an app may use a newer one. The package also carries the WinForms
+         control (Microsoft.Web.WebView2.WinForms.WebView2) this app hosts. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <ProjectReference Include="../../windows/dotnet/src/SlimBridge.WebView2/SlimBridge.WebView2.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The demo page, served at https://app.example/index.html by the virtual host mapping in Program.cs. -->
+    <Content Include="web/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
