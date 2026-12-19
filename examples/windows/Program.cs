@@ -60,6 +60,7 @@ internal sealed class ExampleForm : Form
     };
 
     private Bridge? _bridge;
+    private bool _closing; // Set in OnFormClosing: stops the startup handler after its awaits.
     private int _tickCount;
 
     public ExampleForm()
@@ -114,6 +115,12 @@ internal sealed class ExampleForm : Form
             // The WebView2 control creates its CoreWebView2 here. The window
             // must have a handler by then; Load runs after the first paint.
             await _webView.EnsureCoreWebView2Async();
+            // The window may have closed while the control was initializing:
+            // the bridge does not exist yet, so OnFormClosing had nothing to
+            // detach, and this handler must stop before touching the control
+            // again (see OnFormClosing).
+            if (_closing)
+                return;
             CoreWebView2 core = _webView.CoreWebView2;
 
             // Serve the bundled web/ folder at https://app.example, so the
@@ -155,11 +162,26 @@ internal sealed class ExampleForm : Form
             // Attach before loading: pages that start loading after this call
             // get the JS shim and run the handshake.
             await _bridge.AttachAsync(core);
+            // The window may have closed while the shim was registering:
+            // OnFormClosing detached the bridge, AttachAsync unwound the
+            // registration and returned normally (Bridge.cs), so stop here —
+            // navigating now would run on the closing or disposed control.
+            if (_closing)
+                return;
             core.Navigate($"{PageOrigin}/index.html");
 
             _emitButton.Enabled = true;
             _callButton.Enabled = true;
             Log("bridge attached; the page loads next");
+        }
+        catch (Exception) when (_closing)
+        {
+            // The window closed while startup was pending: the control is
+            // being disposed, and the disposal can fault the await itself.
+            // This handler is async void, so an escaped exception would
+            // crash the app during shutdown. The window is going away, so
+            // there is nothing to warn about and no UI left to log to:
+            // stop quietly instead.
         }
         catch (WebView2RuntimeNotFoundException error)
         {
@@ -223,7 +245,21 @@ internal sealed class ExampleForm : Form
         }
     }
 
-    private void OnFormClosing(object? sender, FormClosingEventArgs e) => _bridge?.Detach();
+    /// <summary>
+    /// Marks the form as closing, then detaches the bridge. The flag is set
+    /// first so that the startup handler (OnLoadAsync), which may be parked
+    /// at one of its awaits, sees the window going away and stops before it
+    /// touches the control again. Detaching alone is not enough: when the
+    /// bridge is still null (the window closed before the bridge was
+    /// assigned) there is nothing to detach, and when AttachAsync is mid-
+    /// registration a detach unwinds it but returns normally, letting the
+    /// handler run on past the await.
+    /// </summary>
+    private void OnFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        _closing = true;
+        _bridge?.Detach();
+    }
 
     private void Log(string message)
     {

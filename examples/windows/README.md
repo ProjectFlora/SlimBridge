@@ -67,7 +67,10 @@ await _bridge.AttachAsync(_webView.CoreWebView2);   // before loading the page
 _webView.CoreWebView2.Navigate("https://app.example/index.html");
 ```
 
-- The form keeps the bridge in a field and detaches it when it closes.
+- The form keeps the bridge in a field and detaches it when it closes. A
+  window that closes while startup is still pending stops the startup
+  handler at its next checkpoint, so it never navigates on the closing
+  control.
 - The bridge injects the JS shim into the page (the default), so the page
   needs no build step or npm install: it uses `SlimBridge.bridge`, which the
   shim defines before the page's scripts run.
