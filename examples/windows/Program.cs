@@ -131,13 +131,15 @@ internal sealed class ExampleForm : Form
             // A page → app call: the page's demo.add and demo.status buttons.
             _bridge.Register("demo.add", parameters =>
             {
-                // The page checks that a and b are integers within ±(2^53 - 1);
-                // read them as long, so their sum cannot overflow either. A
-                // thrown BridgeException reaches the page as its error object
-                // (code outside the protocol's reserved range).
+                // The page checks that a and b are integers within ±(2^53 - 1)
+                // and checks the result with Number.isSafeInteger: read the
+                // operands as long, so their sum cannot overflow either, and
+                // answer with the sum as a plain number, like the Android and
+                // Apple examples. A thrown BridgeException reaches the page as
+                // its error object (code outside the protocol's reserved range).
                 if (!TryGetInt64(parameters, "a", out long a) || !TryGetInt64(parameters, "b", out long b))
                     throw new BridgeException(1, "a and b must be integers");
-                return Task.FromResult<object?>(new { sum = a + b });
+                return Task.FromResult<object?>(a + b);
             });
             _bridge.Register("demo.status", _ => Task.FromResult<object?>(new
             {
