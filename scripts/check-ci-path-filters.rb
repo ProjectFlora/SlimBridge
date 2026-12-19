@@ -47,6 +47,9 @@ FIXTURES = {
   'conformance/tools/validate_report.py' => %w[conformance],
   'conformance/schema/result.schema.json' => %w[conformance],
   'examples/apple/ExampleApp.xcodeproj/project.pbxproj' => %w[apple],
+  # The Windows example app builds the adapter through a project reference,
+  # so only the windows caller triggers on it.
+  'examples/windows/ExampleApp.csproj' => %w[windows],
   'scripts/run-android-conformance.sh' => %w[conformance],
   # The Windows publish dry-run reads the PDB verification script.
   'scripts/verify-sourcelink.cs' => %w[windows],

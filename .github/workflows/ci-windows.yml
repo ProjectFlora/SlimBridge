@@ -5,6 +5,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'windows/**'
+      # The example app builds the adapter through a project reference
+      # (examples/windows/README.md), like the Android example in ci-android.yml.
+      - 'examples/windows/**'
       - 'spec/**'
       - 'js/**'
       # The publish dry-run reads the PDB verification script
@@ -15,6 +18,7 @@ on:
     branches: [main]
     paths:
       - 'windows/**'
+      - 'examples/windows/**'
       - 'spec/**'
       - 'js/**'
       # The publish dry-run reads the PDB verification script
