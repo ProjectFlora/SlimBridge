@@ -63,6 +63,15 @@ export const MANGLED_PROPERTIES = /^(?:timer|detachAbort|entry|text|settingUp|li
 export interface BuildShimOptions {
   /** Overrides {@link SHIM_SIZE_BUDGET}. */
   sizeBudget?: number;
+  /**
+   * Embeds an inline source map in the build (#203). The shipped build has
+   * no map; the js tests build with one and run it in a vm context with a
+   * filename, so c8 can map the run's coverage back to the sources
+   * (`src/...`, `shim/entry.ts`) instead of the minified bundle. The mapped
+   * build is the production build plus the trailing source map comment; see
+   * js/test/shim.test.ts.
+   */
+  sourcemap?: boolean;
 }
 
 /** Builds the shim and returns its text. Rejects if it is over the size budget. */
@@ -85,6 +94,7 @@ export async function buildShim(options: BuildShimOptions = {}): Promise<string>
     legalComments: 'none',
     charset: 'utf8',
     banner: { js: banner },
+    sourcemap: options.sourcemap ? 'inline' : undefined,
     write: false,
     logLevel: 'silent',
   });
@@ -94,9 +104,15 @@ export async function buildShim(options: BuildShimOptions = {}): Promise<string>
     throw new Error(`Expected one output file, got ${result.outputFiles.length}`);
   }
   const shim = output.text;
-  const size = Buffer.byteLength(shim, 'utf8');
-  if (size > sizeBudget) {
-    throw new Error(`The shim is ${size} bytes, over its size budget of ${sizeBudget} bytes`);
+  if (!options.sourcemap) {
+    // The budget guards the shipped artifact. The mapped build carries the
+    // inline source map (with the sources) and is never shipped; the test
+    // that runs it asserts it is the production build plus the map comment,
+    // so the budget on the production build covers its code as well.
+    const size = Buffer.byteLength(shim, 'utf8');
+    if (size > sizeBudget) {
+      throw new Error(`The shim is ${size} bytes, over its size budget of ${sizeBudget} bytes`);
+    }
   }
   return shim;
 }

@@ -3,13 +3,25 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
-import { buildShim, findStaleCopies, SHIM_SIZE_BUDGET } from '../scripts/shim-build.ts';
+import { buildShim, findStaleCopies, JS_DIR, SHIM_SIZE_BUDGET } from '../scripts/shim-build.ts';
 import { flush } from './mock-transport.ts';
 
 const shim = await buildShim();
+
+/**
+ * The mapped build the behavior tests run (#203): the production build plus
+ * an inline source map. The tests write it to js/shim-coverage.js and run it
+ * with that filename, so c8 maps the vm coverage back to the sources
+ * (`src/...`, `shim/entry.ts`) instead of the minified bundle. The file must
+ * sit directly under js/: c8 resolves the map's sources relative to the
+ * script's directory, and js/ is where they resolve to the real sources.
+ */
+const coverageShim = await buildShim({ sourcemap: true });
+const SHIM_COVERAGE_PATH = fileURLToPath(new URL('shim-coverage.js', JS_DIR));
+await writeFile(SHIM_COVERAGE_PATH, coverageShim, 'utf8');
 
 /** The shim's API, as the page sees it (objects come from the context's realm). */
 interface ShimApi {
@@ -59,10 +71,18 @@ interface StubTransport {
  * page. A page provides the timer globals (a bare vm context does not), and
  * the bridge needs them for a call's timeout.
  */
+function runShim(context: vm.Context): void {
+  // The filename is what c8 maps the coverage back through (see
+  // coverageShim above); the artifact tests below assert on `shim`, the
+  // production build, which differs from the mapped build only by the
+  // trailing source map comment.
+  vm.runInContext(coverageShim, context, { filename: SHIM_COVERAGE_PATH });
+}
+
 function inject(
   context: vm.Context = vm.createContext({ setTimeout, clearTimeout }),
 ): { context: vm.Context; api: ShimApi } {
-  vm.runInContext(shim, context);
+  runShim(context);
   return { context, api: vm.runInContext('SlimBridge', context) as ShimApi };
 }
 
@@ -117,8 +137,12 @@ function messageChannel(): { object: object; sent: string[]; deliver: (message: 
  * the copies share the page but none of their module state.
  */
 function loadCopy(context: vm.Context, name: string): ShimApi {
-  const parts = shim.split('"SlimBridge"');
+  const parts = coverageShim.split('"SlimBridge"');
   assert.equal(parts.length, 3, 'Expected the shim to name its global twice');
+  // No filename here: the edited text no longer lines up with the source map,
+  // and a vm script without a filename gets no file URL, so c8 drops this
+  // copy's coverage. The copy runs the same code as the mapped build, whose
+  // coverage the injected shims already record.
   vm.runInContext(parts.join(JSON.stringify(name)), context);
   return vm.runInContext(name, context) as ShimApi;
 }
@@ -140,6 +164,14 @@ describe('shim artifact', () => {
 
   test('is within its size budget', () => {
     assert.ok(Buffer.byteLength(shim, 'utf8') <= SHIM_SIZE_BUDGET);
+  });
+
+  test('the mapped test build is the production build plus its source map', () => {
+    // The behavior tests run the mapped build; this keeps it from silently
+    // diverging from the shipped artifact. The inline source map must be the
+    // only difference: a trailing comment after the production text.
+    assert.ok(coverageShim.startsWith(shim), 'Expected the mapped build to start with the production build');
+    assert.match(coverageShim.slice(shim.length), /sourceMappingURL=data:/);
   });
 
   test('fails the build when over the size budget', async () => {
@@ -190,14 +222,14 @@ describe('globalThis.SlimBridge', () => {
 
   test('keeps the first shim when injected again', () => {
     const { context, api } = inject();
-    assert.doesNotThrow(() => vm.runInContext(shim, context));
+    assert.doesNotThrow(() => runShim(context));
     assert.equal(vm.runInContext('SlimBridge', context), api);
   });
 
   test('leaves an existing SlimBridge global alone', () => {
     const context = vm.createContext({});
     vm.runInContext('globalThis.SlimBridge = "page";', context);
-    vm.runInContext(shim, context);
+    runShim(context);
     assert.equal(vm.runInContext('SlimBridge', context), 'page');
   });
 
@@ -507,7 +539,7 @@ describe('the page bridge (SlimBridge.bridge)', () => {
     assert.equal(channel.sent.length, 1, 'The first hello');
 
     // A second injection is a no-op: same API, same bridge, no new hello.
-    assert.doesNotThrow(() => vm.runInContext(shim, page));
+    assert.doesNotThrow(() => runShim(page));
     assert.equal(vm.runInContext('SlimBridge', page), api);
     assert.equal(vm.runInContext('SlimBridge.bridge', page), bridge);
     assert.equal(channel.sent.length, 1, 'The second shim must not start a second bridge');
@@ -522,7 +554,7 @@ describe('the page bridge (SlimBridge.bridge)', () => {
     const copyBridge = copy.bridge;
     assert.ok(copyBridge, 'Expected the copy to create the page bridge');
 
-    assert.doesNotThrow(() => vm.runInContext(shim, context));
+    assert.doesNotThrow(() => runShim(context));
     const api = vm.runInContext('SlimBridge', context) as ShimApi;
     assert.equal(api.bridge, undefined, 'Expected no page bridge from the shim');
     assert.equal(typeof api.createBridge, 'function', 'The rest of the API is still there');

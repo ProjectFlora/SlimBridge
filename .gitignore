@@ -25,6 +25,9 @@ node_modules/
 **/dist/
 # c8 output of npm run test:coverage (js/coverage/lcov.info and friends)
 coverage/
+# Mapped shim build the js tests write so c8 can remap their coverage to the
+# sources (#203); rewritten on every test run
+js/shim-coverage.js
 # Copied from the root LICENSE when the npm package is packed (js/scripts/license.ts)
 js/LICENSE
 npm-debug.log*
