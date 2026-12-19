@@ -4,7 +4,7 @@
     The WebView2 transport of the Windows adapter (windows/README.md, "Hosts"):
     the protocol handling on the Microsoft.Web.WebView2 CoreWebView2, for WPF
     and WinForms. The WinUI 3 adapter (#182) is a third project on the same
-    core. The NuGet package ID is decided in #46.
+    core. Publishes to NuGet as SlimBridge.WebView2 (windows/README.md#publishing).
   -->
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
@@ -12,7 +12,25 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <!-- Lets the project build on non-Windows machines (CI checkouts, code review); the tests need Windows. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- NuGet package metadata (windows/README.md#publishing). -->
+    <PackageId>SlimBridge.WebView2</PackageId>
+    <Description>The SlimBridge WebView2 adapter: the protocol transport on the Microsoft.Web.WebView2 CoreWebView2, for WPF and WinForms.</Description>
+    <Authors>Project Flora</Authors>
+    <Company>Project Flora</Company>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/ProjectFlora/SlimBridge</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/ProjectFlora/SlimBridge.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>webview;bridge;webview2;wpf;winforms;slimbridge</PackageTags>
+    <!-- Symbols with Source Link, so nuget.org can serve sources (#46). -->
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Build-time only, not a runtime dependency (windows/README.md#publishing). -->
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.405" PrivateAssets="all" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- The minimum decided in #41 (windows/README.md, "Minimums"); an app may use a newer one. -->

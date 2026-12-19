@@ -303,8 +303,11 @@ windows/
 - The root namespaces are `ProjectFlora.SlimBridge` (core) and
   `ProjectFlora.SlimBridge.WebView2` (adapter), following the .NET
   Company.Product convention
-- The NuGet package IDs are decided in
-  [#46](https://github.com/ProjectFlora/SlimBridge/issues/46)
+- The NuGet package IDs are `SlimBridge.Core` and `SlimBridge.WebView2`
+  (decided in
+  [#46](https://github.com/ProjectFlora/SlimBridge/issues/46); see
+  [Publishing](#publishing)). The WinUI 3 adapter (#182) will add
+  `SlimBridge.WinUI` as a third package
 
 ## JS shim
 
@@ -315,3 +318,66 @@ it by hand. After changing `js/`, run `npm run build:shim` (or
 is stale. See [Injectable shim](../js/README.md#injectable-shim).
 The core embeds it as a resource, and the adapter injects it with
 `AddScriptToExecuteOnDocumentCreatedAsync`.
+
+## Publishing
+
+The two projects publish to NuGet as `SlimBridge.Core` and
+`SlimBridge.WebView2` (the package IDs were decided in
+[#46](https://github.com/ProjectFlora/SlimBridge/issues/46)): the core
+(`net10.0`, no dependencies) and the WebView2 transport
+(`net10.0-windows`). The WinUI 3 adapter (#182) will add `SlimBridge.WinUI`
+as a third package on the same core. Every release publishes both with the
+repository version, per
+[Versioning and releases](../CONTRIBUTING.md#versioning-and-releases). For
+this package:
+
+1. The release's version bump sets `Version` in
+   [`Directory.Build.props`](dotnet/Directory.Build.props), together with the
+   other packages' versions.
+2. The merge commit gets the tag `nuget-v{version}`, for example
+   `nuget-v0.5.0`, next to the tags of the other packages. The `nuget-`
+   prefix separates this package's tags from theirs.
+3. The
+   [`release-nuget.yml`](../.github/workflows/release-nuget.yml) workflow
+   verifies that the tag matches the recorded version, builds and tests the
+   solution, packs both projects into a `.nupkg` and a `.snupkg` symbol
+   package, pushes them to NuGet, and creates the GitHub Release
+   `slimbridge {version} (Windows)`.
+4. The [`ci-windows.yml`](../.github/workflows/ci-windows.yml) workflow
+   dry-runs the publish on every change: it packs both projects, verifies
+   the package contents, and pushes the packages to a local folder feed. No
+   credentials are involved.
+
+### Signing
+
+The packages carry no Authenticode or trusted-signing certificate for the
+first release (decision in
+[#46](https://github.com/ProjectFlora/SlimBridge/issues/46)). They ship
+symbol packages (`.snupkg`) with Source Link, so NuGet can serve sources for
+debugging, but the assemblies themselves are unsigned: tools that check an
+Authenticode signature, such as some application-control policies, see
+unsigned DLLs. Code signing is tracked in
+[#209](https://github.com/ProjectFlora/SlimBridge/issues/209); adding it
+later does not change the package IDs or the workflow shape.
+
+### Before the first publish
+
+The first `nuget-v*` tag needs, once:
+
+- A [nuget.org](https://www.nuget.org) account that owns the
+  `SlimBridge.Core` and `SlimBridge.WebView2` package IDs. A NuGet ID cannot
+  be reused or renamed after its first publish, which is why #46 decided the
+  IDs before shipping
+- The organization-level Actions secret `NUGET_API_KEY`: an
+  [API key](https://www.nuget.org/account/apikeys) for that account, scoped
+  to the two package IDs or to the account's packages. The release workflow
+  passes it to `dotnet nuget push`
+
+### If a publish fails
+
+NuGet does not overwrite a published package version. Re-run the failed
+workflow: the push uses `--skip-duplicate`, so the packages that already
+landed are skipped and the failed one is pushed again. A package published
+with the wrong contents cannot be replaced at the same version: unlist it on
+nuget.org and publish a corrected version. This is why the dry-run above
+verifies the package contents before any real publish.

@@ -2,6 +2,11 @@
 
   <!-- Shared settings of every project under windows/dotnet/ (windows/README.md, "Project layout"). -->
   <PropertyGroup>
+    <!-- The shared repository version (CONTRIBUTING.md, "Versioning and
+         releases"): a release bumps it in every package source together.
+         The nuget-v{version} tag must match it; the release workflow
+         verifies the match before anything is published. -->
+    <Version>0.4.0</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
