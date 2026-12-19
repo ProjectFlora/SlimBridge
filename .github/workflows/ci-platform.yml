@@ -399,11 +399,16 @@ jobs:
       # reports its available results, but it never fails the job itself:
       # fail_ci_if_error keeps CI green when the upload cannot happen (no
       # CODECOV_TOKEN on a main-branch upload, Codecov outage), and
-      # disable_search uploads exactly the intended files. PR builds upload
-      # tokenless (docs/test-analytics.md). The same conventions as the
-      # NativeOIDC Codecov trial (ProjectFlora/NativeOIDC#414/#416).
+      # continue-on-error keeps it green when the action's own setup fails
+      # first: the action runs setup steps (like "Check system dependencies")
+      # before the upload reads fail_ci_if_error, and a setup step exits 1
+      # when a required tool is missing. disable_search uploads exactly the
+      # intended files. PR builds upload tokenless (docs/test-analytics.md).
+      # The same conventions as the NativeOIDC Codecov trial
+      # (ProjectFlora/NativeOIDC#414/#416).
       - name: Upload the Android test results to Codecov
         if: inputs.platform == 'android' && !cancelled()
+        continue-on-error: true
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           report_type: test_results
