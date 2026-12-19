@@ -171,7 +171,7 @@ describe('shim artifact', () => {
     // diverging from the shipped artifact. The inline source map must be the
     // only difference: a trailing comment after the production text.
     assert.ok(coverageShim.startsWith(shim), 'Expected the mapped build to start with the production build');
-    assert.match(coverageShim.slice(shim.length), /sourceMappingURL=data:/);
+    assert.match(coverageShim.slice(shim.length), /^\/\/# sourceMappingURL=data:[^\r\n]+\r?\n?$/);
   });
 
   test('fails the build when over the size budget', async () => {
