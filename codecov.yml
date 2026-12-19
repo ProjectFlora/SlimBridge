@@ -30,12 +30,15 @@ comment:
 # them to repository paths so they match the files in the repository. Only
 # these bare prefixes are rewritten: uploads must otherwise use
 # repository-relative or absolute paths (docs/coverage.md, onboarding).
+# The shim tests' remapped coverage arrives in the same form (SF:shim/entry.ts,
+# #203); no other upload emits a bare shim/ prefix.
 # Kover's JaCoCo XML carries no sourcepath, so Codecov derives each file's
-# path from its package (net/projectflora/slimbridge/Bridge.kt); the third
+# path from its package (net/projectflora/slimbridge/Bridge.kt); the last
 # entry maps that to the real sources under android/ (#188).
 fixes:
   - "src/::js/src/"
   - "scripts/::js/scripts/"
+  - "shim/::js/shim/"
   - "net/projectflora/slimbridge/::android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/"
 
 # One flag per platform. CI path filters mean a commit uploads only the
