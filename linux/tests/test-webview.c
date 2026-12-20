@@ -432,43 +432,54 @@ release_on_drop (SlimBridgeBridge        *bridge,
 }
 
 static void
-on_load_finished (WebKitWebView  *web_view,
-                  WebKitLoadEvent load_event,
-                  gpointer        user_data)
+on_title_changed (WebKitWebView *web_view,
+                  GParamSpec    *pspec,
+                  gpointer       user_data)
 {
-  if (load_event == WEBKIT_LOAD_FINISHED)
+  if (g_strcmp0 (webkit_web_view_get_title (web_view), "ready") == 0)
     *(gboolean *) user_data = TRUE;
 }
 
 /* The app may release the bridge from a diagnostic that a commit raises
  * (a queued event dropped with its page). Run under ASan, this checks
- * that nothing touches the bridge afterwards. */
+ * that nothing touches the bridge afterwards, and that the bridge is
+ * finalized then. */
 static void
 test_release_from_diagnostic (Fixture      *f,
                               gconstpointer data)
 {
+  /* No shim: the first document never sends a hello, so the event stays
+   * queued. It shows in its title that slimbridge.ready reached it, which
+   * the bridge sends only after the relay's token check has finished. */
+  static const char first[] =
+    "<!doctype html><script>window.__slimbridgeReceive = (text) => {"
+    " if (text.includes('slimbridge.ready')) document.title = 'ready'; };</script>";
   GError *error = NULL;
-  gboolean loaded = FALSE;
+  gboolean ready = FALSE;
   gboolean timed_out = FALSE;
-  gulong handler = g_signal_connect (f->web_view, "load-changed", G_CALLBACK (on_load_finished), &loaded);
+  gpointer weak = f->bridge;
+  gulong handler = g_signal_connect (f->web_view, "notify::title", G_CALLBACK (on_title_changed), &ready);
   guint timer;
 
+  g_object_add_weak_pointer (G_OBJECT (f->bridge), &weak);
   g_signal_connect (f->bridge, "diagnostic", G_CALLBACK (release_on_drop), f);
-  /* A first document that never connects (no shim), with an event queued
-   * for it, then a second document that ends its page. */
-  webkit_web_view_load_html (f->web_view, "<!doctype html><p>First</p>", BASE_URI);
+  webkit_web_view_load_html (f->web_view, first, BASE_URI);
   g_assert_true (slim_bridge_bridge_emit (f->bridge, "app.ping", NULL, &error));
   g_assert_no_error (error);
   timer = g_timeout_add_seconds (TIMEOUT_SECONDS, on_timeout, &timed_out);
-  while (!loaded && !timed_out)
+  while (!ready && !timed_out)
     g_main_context_iteration (NULL, TRUE);
   g_assert_false (timed_out);
-  webkit_web_view_load_html (f->web_view, "<!doctype html><p>Second</p>", BASE_URI);
-  while (f->bridge != NULL && !timed_out)
-    g_main_context_iteration (NULL, TRUE);
-  g_assert_false (timed_out);
-  g_source_remove (timer);
   g_signal_handler_disconnect (f->web_view, handler);
+
+  /* The second document's commit drops the event; the diagnostic releases
+   * the last reference, and the bridge is finalized. */
+  webkit_web_view_load_html (f->web_view, "<!doctype html><p>Second</p>", BASE_URI);
+  while (weak != NULL && !timed_out)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_false (timed_out);
+  g_assert_null (f->bridge);
+  g_source_remove (timer);
 }
 
 /* A second view shares the attached view's user content manager: it gets the
