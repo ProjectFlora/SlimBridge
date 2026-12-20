@@ -55,7 +55,8 @@ jobs:
   # Dry-run of the NuGet publish (#46), modeled on android-publish-dry-run in
   # ci-android.yml: pack both projects, verify the package contents, and push
   # the packages to a local folder feed. No credentials are involved; the real
-  # publish needs the NUGET_API_KEY secret (windows/README.md#publishing).
+  # publish goes through nuget.org Trusted Publishing
+  # (windows/README.md#publishing).
   windows-publish-dry-run:
     name: windows-publish-dry-run
     runs-on: ubuntu-latest

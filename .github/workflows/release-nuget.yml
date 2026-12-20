@@ -8,12 +8,19 @@ name: Release - nuget
 # (CONTRIBUTING.md, "Versioning and releases").
 #
 # The build job runs dotnet build, test, and pack; the publish job only
-# downloads the packed artifacts and uploads them, so the job that holds the
-# NuGet API key runs no package code — the same split and reason as
-# release-android.yml.
+# downloads the packed artifacts and uploads them, so the job that can obtain
+# a NuGet API key runs no package code — the same split and reason as
+# release-android.yml and release-js.yml.
+#
+# The packages are pushed through nuget.org Trusted Publishing: the publish
+# job exchanges its GitHub OIDC token (id-token: write) for a temporary API
+# key, valid for one hour, so no long-lived NuGet key is stored anywhere. The
+# Trusted Publishing policy on nuget.org names this repository, this workflow
+# file, and the `nuget` environment (windows/README.md#publishing).
 #
 # Required secret, set at the organization level (windows/README.md#publishing):
-#   NUGET_API_KEY   the nuget.org API key the packages are pushed with
+#   NUGET_USER   the nuget.org profile name the Trusted Publishing policy
+#                belongs to (NuGet/login's `user` input)
 
 on:
   push:
@@ -89,20 +96,26 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
+      id-token: write # nuget.org Trusted Publishing (OIDC)
+    # The Trusted Publishing policy accepts only tokens from this environment.
+    # Its settings live in the repository's environment configuration: it
+    # deploys only from nuget-v* tags, and required reviewers approve before
+    # this job runs (the same settings as the npm environment).
+    environment: nuget
     steps:
-      - name: Check the NuGet secret
+      - name: Check the NuGet user secret
         env:
-          API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_USER: ${{ secrets.NUGET_USER }}
         run: |
-          if [ -z "$API_KEY" ]; then
-            echo "::error::The NUGET_API_KEY secret is not set (windows/README.md#publishing)" >&2
+          if [ -z "$NUGET_USER" ]; then
+            echo "::error::The NUGET_USER secret is not set (windows/README.md#publishing)" >&2
             exit 1
           fi
 
       # The job downloads the packed artifacts and uploads them: it runs no
-      # package code, so the job that holds the API key stays away from the
-      # build (the split the other release workflows use). No checkout: there
-      # is no repository script to run.
+      # package code, so the job that can obtain an API key stays away from
+      # the build (the split the other release workflows use). No checkout:
+      # there is no repository script to run.
       - name: Set up .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -114,6 +127,14 @@ jobs:
           name: nuget-packages
           path: artifacts
 
+      # The temporary key is valid for one hour, so it is requested right
+      # before the push, after the downloads. A re-run requests a new one.
+      - name: Get a temporary NuGet API key
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
       # Both packages push in one command; the shell expands the globs so
       # each package's .nupkg goes before its .snupkg. --skip-duplicate makes
       # a re-run after a partial failure skip the packages that already
@@ -121,7 +142,7 @@ jobs:
       # windows/README.md, "If a publish fails").
       - name: Push the packages to nuget.org
         env:
-          API_KEY: ${{ secrets.NUGET_API_KEY }}
+          API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
           set -euo pipefail
           dotnet nuget push artifacts/*.nupkg artifacts/*.snupkg \
