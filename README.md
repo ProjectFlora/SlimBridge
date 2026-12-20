@@ -19,8 +19,9 @@ Released packages:
 | [`slimbridge`](https://www.npmjs.com/package/slimbridge) ([`js/`](js/)) | Web content | `npm install slimbridge` |
 | `SlimBridge` ([`apple/`](apple/)) | iOS, iPadOS, macOS | Swift Package Manager, from `0.3.0` (see [Installation](apple/README.md#installation)) |
 | `slimbridge` ([`android/`](android/)) | Android | Maven Central, `net.project-flora:slimbridge`, from `0.4.0` (see [Publishing](android/README.md#publishing)) |
+| [`SlimBridge.WebView2`](https://www.nuget.org/packages/SlimBridge.WebView2) ([`windows/`](windows/)) | Windows (WPF, WinForms) | NuGet, `dotnet add package SlimBridge.WebView2` (brings `SlimBridge.Core`), from `0.5.0` (see [Publishing](windows/README.md#publishing)) |
 
-The Windows and Linux adapters are not released yet. See the
+The Linux adapter is not released yet. See the
 [milestones](https://github.com/ProjectFlora/SlimBridge/milestones) for the
 roadmap and the [releases](https://github.com/ProjectFlora/SlimBridge/releases)
 for each package's release notes.

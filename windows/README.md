@@ -19,7 +19,10 @@ and the native-to-JS delivery (#43) is implemented here too: `Bridge.Emit` and
 `Bridge.CallAsync` (see [Native-to-JS delivery](#native-to-js-delivery)). The
 conformance suite (#45) runs here too (see [Conformance](#conformance)), and
 the WinUI 3 adapter (#182) builds on it. The [example
-app](../examples/windows/) shows the adapter at work.
+app](../examples/windows/) shows the adapter at work. The packages are on
+NuGet as [`SlimBridge.Core`](https://www.nuget.org/packages/SlimBridge.Core)
+and [`SlimBridge.WebView2`](https://www.nuget.org/packages/SlimBridge.WebView2)
+from 0.5.0 ([Publishing](#publishing)).
 
 ## Origins and frames
 
@@ -327,8 +330,9 @@ The two projects publish to NuGet as `SlimBridge.Core` and
 [#46](https://github.com/ProjectFlora/SlimBridge/issues/46)): the core
 (`net10.0`, no dependencies) and the WebView2 transport
 (`net10.0-windows`). The WinUI 3 adapter (#182) will add `SlimBridge.WinUI`
-as a third package on the same core. Every release publishes both with the
-repository version, per
+as a third package on the same core. Both are on NuGet from 0.5.0
+(milestone M5), and every release publishes them with the repository
+version, per
 [Versioning and releases](../CONTRIBUTING.md#versioning-and-releases). For
 this package:
 
