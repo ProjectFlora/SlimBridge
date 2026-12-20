@@ -59,6 +59,8 @@ struct _SlimBridgeBridge {
   /* The token of the current page's document, from its relay; NULL until
    * the relay's presence notice arrives. */
   char                     *token;
+  /* Whether a main-frame document has committed since the attach. */
+  gboolean                  committed;
   GQueue                    suspended; /* SuspendedPage *, newest first */
   /* Tokens announced on the user content manager, which other web views
    * may share, and not yet confirmed to be the attached view's: token ->
@@ -426,11 +428,15 @@ on_load_changed (WebKitWebView  *web_view,
   /* A new main-frame document begins: a new JavaScript context, and a new
    * handshake (spec section 13.4). The commit is reported before the new
    * document's scripts run, so its relay's notice meets the fresh state.
-   * Until a document has announced itself, no page has gone away: what the
-   * app queued meanwhile (for example right after starting the first load)
-   * stays queued for the document that connects. */
-  if (load_event == WEBKIT_LOAD_COMMITTED && self->state == STATE_ATTACHED && self->token != NULL)
+   * The first commit after the attach ends no page: what the app queued
+   * before it (for example right after starting the first load) stays
+   * queued for that document. Every later commit ends the page of the
+   * document before it, whether or not that document announced itself. */
+  if (load_event != WEBKIT_LOAD_COMMITTED || self->state != STATE_ATTACHED)
+    return;
+  if (self->committed)
     suspend_page (self);
+  self->committed = TRUE;
 }
 
 /* Attach and detach */

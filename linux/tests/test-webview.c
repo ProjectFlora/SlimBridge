@@ -160,7 +160,9 @@ setup (Fixture      *f,
   gtk_widget_show_all (f->window);
 #endif
 
-  f->bridge = slim_bridge_bridge_new ();
+  /* data: TRUE for a bridge that does not inject the shim. */
+  f->bridge = data != NULL ? g_object_new (SLIM_BRIDGE_TYPE_BRIDGE, "injects-shim", FALSE, NULL)
+                           : slim_bridge_bridge_new ();
   g_signal_connect (f->bridge, "diagnostic", G_CALLBACK (on_diagnostic), f);
   g_assert_true (slim_bridge_bridge_register_method (f->bridge, "math.echo", echo_handler, NULL, NULL, &error));
   g_assert_true (slim_bridge_bridge_register_method (f->bridge, "math.fail", fail_handler, NULL, NULL, &error));
@@ -332,6 +334,91 @@ on_quiet_period (gpointer data)
   return G_SOURCE_REMOVE;
 }
 
+typedef struct {
+  Fixture    *fixture;
+  CallOutcome outcome;
+  gboolean    replaced;
+} Replacement;
+
+/* The test page with the shim in it, for a bridge that does not inject it.
+ * "</" is escaped so the shim cannot end its script element early. */
+static char *
+page_with_shim (void)
+{
+  GBytes *bytes = g_resources_lookup_data ("/net/project-flora/slimbridge/slimbridge.js", 0, NULL);
+  char **parts;
+  char *shim;
+  char *html;
+
+  g_assert_nonnull (bytes);
+  parts = g_strsplit (g_bytes_get_data (bytes, NULL), "</", -1);
+  shim = g_strjoinv ("<\\/", parts);
+  g_assert_true (g_str_has_prefix (page, "<!doctype html><html><body>"));
+  html = g_strconcat ("<!doctype html><html><body><script>", shim, "</script>",
+                      page + strlen ("<!doctype html><html><body>"), NULL);
+  g_strfreev (parts);
+  g_free (shim);
+  g_bytes_unref (bytes);
+  return html;
+}
+
+/* Runs after the bridge's own handler for the same commit: the committed
+ * document has not announced itself yet. */
+static void
+on_commit_then_replace (WebKitWebView  *web_view,
+                        WebKitLoadEvent load_event,
+                        gpointer        user_data)
+{
+  Replacement *replacement = user_data;
+  GError *error = NULL;
+
+  char *successor;
+
+  if (load_event != WEBKIT_LOAD_COMMITTED || replacement->replaced)
+    return;
+  replacement->replaced = TRUE;
+  g_assert_true (slim_bridge_bridge_emit (replacement->fixture->bridge, "app.ping", "{\"stale\":true}", &error));
+  g_assert_no_error (error);
+  slim_bridge_bridge_call (replacement->fixture->bridge, "page.double", "{\"n\":1}", -1, NULL, on_call_done,
+                           &replacement->outcome);
+  successor = page_with_shim ();
+  webkit_web_view_load_html (web_view, successor, "https://next.example/");
+  g_free (successor);
+}
+
+/* What the app queued for a document that is replaced before it connects
+ * is its page's: rejected and dropped, never sent to the successor. The
+ * first document has no shim (the bridge does not inject it), so it never
+ * connects; the successor carries its own copy. */
+static void
+test_queue_of_replaced_page (Fixture      *f,
+                             gconstpointer data)
+{
+  Replacement replacement = { f, { 0 }, FALSE };
+  gulong handler = g_signal_connect (f->web_view, "load-changed", G_CALLBACK (on_commit_then_replace), &replacement);
+  gboolean found = FALSE;
+  gboolean quiet = FALSE;
+
+  webkit_web_view_load_html (f->web_view, "<!doctype html><html><body>No shim</body></html>", BASE_URI);
+  wait_for_call (&replacement.outcome);
+  g_assert_error (replacement.outcome.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  g_clear_error (&replacement.outcome.error);
+  g_signal_handler_disconnect (f->web_view, handler);
+
+  /* The successor connects, and never gets the event. */
+  while (!found) {
+    for (guint i = 0; i < f->reports->len; i++)
+      found = found || strstr (report (f, i), "\"origin\":\"https://next.example\"") != NULL;
+    if (!found)
+      wait_for_reports (f, f->reports->len + 1);
+  }
+  g_timeout_add_seconds (1, on_quiet_period, &quiet);
+  while (!quiet)
+    g_main_context_iteration (NULL, TRUE);
+  for (guint i = 0; i < f->reports->len; i++)
+    g_assert_null (strstr (report (f, i), "\"stale\""));
+}
+
 /* A second view shares the attached view's user content manager: it gets the
  * scripts too, but the bridge serves only the attached view. */
 static void
@@ -427,6 +514,8 @@ main (int    argc,
   g_test_add ("/webview/round-trip", Fixture, NULL, setup, test_round_trip, teardown);
   g_test_add ("/webview/navigation", Fixture, NULL, setup, test_navigation, teardown);
   g_test_add ("/webview/queued-before-first-load", Fixture, NULL, setup, test_queued_before_first_load, teardown);
+  g_test_add ("/webview/queue-of-replaced-page", Fixture, GINT_TO_POINTER (TRUE), setup, test_queue_of_replaced_page,
+              teardown);
   g_test_add ("/webview/shared-manager", Fixture, NULL, setup, test_shared_manager, teardown);
   g_test_add_func ("/webview/attach-rules", test_attach_rules);
   return g_test_run ();

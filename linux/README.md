@@ -123,9 +123,10 @@ document start:
   failed event is reported (`SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ERROR`)
 - **Pages**: a committed main-frame load (`WEBKIT_LOAD_COMMITTED`) ends the
   current page: its calls are rejected with -32004 and its queued events are
-  dropped (spec section 13.6). A commit before any document has announced
-  itself ends no page: what the app sent right after starting the first load
-  stays queued for the document that connects. The new document's relay announces its token at
+  dropped (spec section 13.6). The first commit after the attach ends no
+  page: what the app sent right after starting the first load stays queued for
+  that document. Every later commit ends the page before it, even one whose
+  document never announced itself. The new document's relay announces its token at
   document start, and once the token is confirmed (see below), the bridge sends
   `slimbridge.ready` (spec section 13.4). A message with any other token is dropped and reported
   (`SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT`)
