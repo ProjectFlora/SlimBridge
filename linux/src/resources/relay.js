@@ -40,8 +40,11 @@
     dispatch('slimbridge:receive', text);
     return true;
   };
+  // The native side asks the attached view's relay for its token, to tell
+  // its documents from those of other views that share the handler.
+  window.__slimbridgeRelayToken = token;
   // The presence notice: the native side learns the document's token, and
-  // sends slimbridge.ready.
+  // sends slimbridge.ready once the token is confirmed.
   post({ token, origin: self.origin });
   dispatch('slimbridge:relay');
 })();

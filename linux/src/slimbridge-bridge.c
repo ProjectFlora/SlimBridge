@@ -25,6 +25,11 @@
  * back/forward cache. */
 #define SB_MAX_SUSPENDED 16
 
+/* Bounds on what waits while a document's token is checked: documents, and
+ * messages per document. */
+#define SB_MAX_UNVERIFIED 8
+#define SB_MAX_HELD_MESSAGES 64
+
 /* The minimum WebKitGTK release (decided in #48). */
 #define SB_MIN_MAJOR 2
 #define SB_MIN_MINOR 52
@@ -55,8 +60,27 @@ struct _SlimBridgeBridge {
    * the relay's presence notice arrives. */
   char                     *token;
   GQueue                    suspended; /* SuspendedPage *, newest first */
+  /* Tokens announced on the user content manager, which other web views
+   * may share, and not yet confirmed to be the attached view's: token ->
+   * GPtrArray of HeldMessage, the messages that arrived meanwhile. */
+  GHashTable               *unverified;
   GCancellable             *deliveries;
 };
+
+typedef struct {
+  GBytes *text; /* NULL when the message was not a string */
+  char   *origin;
+} HeldMessage;
+
+static void
+held_message_free (gpointer data)
+{
+  HeldMessage *held = data;
+
+  g_clear_pointer (&held->text, g_bytes_unref);
+  g_free (held->origin);
+  g_free (held);
+}
 
 enum {
   PROP_0,
@@ -215,34 +239,121 @@ suspend_page (SlimBridgeBridge *self)
   sb_core_page_started (self->core);
 }
 
-/* The relay of a document announced itself: at document start, or when the
- * document returns from the back/forward cache. */
+/* @token is the attached view's current document: it becomes the page.
+ * The caller sends slimbridge.ready. */
 static void
-on_notice (SlimBridgeBridge *self,
-           const char       *token)
+adopt_token (SlimBridgeBridge *self,
+             const char       *token)
 {
-  if (self->token != NULL && strcmp (self->token, token) != 0) {
+  if (self->token != NULL && strcmp (self->token, token) == 0)
+    return;
+  if (self->token != NULL) {
     /* A document other than the current one, without a commit in between:
      * the current page is gone. */
     suspend_page (self);
   }
-  if (self->token == NULL) {
-    self->token = g_strdup (token);
-    for (GList *link = self->suspended.head; link != NULL; link = link->next) {
-      SuspendedPage *page = link->data;
+  self->token = g_strdup (token);
+  for (GList *link = self->suspended.head; link != NULL; link = link->next) {
+    SuspendedPage *page = link->data;
 
-      if (strcmp (page->token, token) == 0) {
-        gint version = page->version;
+    if (strcmp (page->token, token) == 0) {
+      gint version = page->version;
 
-        g_queue_delete_link (&self->suspended, link);
-        suspended_page_free (page);
-        sb_core_restore_version (self->core, version);
-        break;
-      }
+      g_queue_delete_link (&self->suspended, link);
+      suspended_page_free (page);
+      sb_core_restore_version (self->core, version);
+      break;
     }
   }
-  /* The page can receive a hello now, and be sent to (spec section 13.4). */
-  sb_core_send_ready (self->core);
+}
+
+static void
+receive_text (SlimBridgeBridge *self,
+              GBytes           *text,
+              const char       *origin)
+{
+  if (text != NULL) {
+    gsize len;
+    const char *data = g_bytes_get_data (text, &len);
+
+    sb_core_receive (self->core, data != NULL ? data : "", len, origin != NULL ? origin : "null");
+  } else {
+    sb_core_receive (self->core, NULL, 0, origin);
+  }
+}
+
+typedef struct {
+  SlimBridgeBridge *bridge;
+  char             *token;
+} Verification;
+
+static void
+on_token_checked (GObject      *source,
+                  GAsyncResult *result,
+                  gpointer      user_data)
+{
+  Verification *verification = user_data;
+  SlimBridgeBridge *self = verification->bridge;
+  JSCValue *value = webkit_web_view_call_async_javascript_function_finish (WEBKIT_WEB_VIEW (source), result, NULL);
+  char *current = value != NULL && jsc_value_is_string (value) ? jsc_value_to_string (value) : NULL;
+  GPtrArray *held = NULL;
+
+  if (self->state == STATE_ATTACHED
+      && g_hash_table_steal_extended (self->unverified, verification->token, NULL, (gpointer *) &held)) {
+    if (current != NULL && strcmp (current, verification->token) == 0) {
+      adopt_token (self, verification->token);
+      /* The messages that arrived meanwhile, in order. */
+      for (guint i = 0; i < held->len && self->state == STATE_ATTACHED; i++) {
+        HeldMessage *message = g_ptr_array_index (held, i);
+
+        receive_text (self, message->text, message->origin);
+      }
+      /* The page can receive a hello now, and be sent to (spec section
+       * 13.4). After the held messages: a hello among them has been
+       * answered, and the connected page ignores the signal. */
+      if (self->state == STATE_ATTACHED)
+        sb_core_send_ready (self->core);
+    } else {
+      report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
+              "Dropped a document that is not the attached web view's current one");
+    }
+    g_ptr_array_unref (held);
+  }
+  g_free (current);
+  g_clear_object (&value);
+  g_free (verification->token);
+  g_object_unref (verification->bridge);
+  g_free (verification);
+}
+
+/*
+ * A relay announced its document: at document start, or when the document
+ * returns from the back/forward cache. The handler belongs to the user
+ * content manager, which other web views may share, so the token is
+ * adopted only once the attached view's relay confirms it is its own.
+ */
+static void
+on_notice (SlimBridgeBridge *self,
+           const char       *token)
+{
+  Verification *verification;
+
+  if (self->token != NULL && strcmp (self->token, token) == 0) {
+    sb_core_send_ready (self->core);
+    return;
+  }
+  if (g_hash_table_contains (self->unverified, token))
+    return;
+  if (g_hash_table_size (self->unverified) >= SB_MAX_UNVERIFIED || self->web_view == NULL) {
+    report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT, "Dropped a document announced while too many others wait");
+    return;
+  }
+  g_hash_table_insert (self->unverified, g_strdup (token), g_ptr_array_new_with_free_func (held_message_free));
+  verification = g_new0 (Verification, 1);
+  verification->bridge = g_object_ref (self);
+  verification->token = g_strdup (token);
+  webkit_web_view_call_async_javascript_function (self->web_view, "return __slimbridgeRelayToken;", -1, NULL,
+                                                  SB_WORLD, NULL, self->deliveries, on_token_checked, verification);
 }
 
 static void
@@ -268,22 +379,33 @@ on_script_message (WebKitUserContentManager *manager,
 
   if (text == NULL || jsc_value_is_undefined (text)) {
     on_notice (self, token);
-  } else if (self->token == NULL || strcmp (self->token, token) != 0) {
-    /* From a document that is not the current page's: the page it belonged
-     * to is gone, and nothing may answer it. */
-    report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
-            "Dropped a message from a document that is not the current page");
-  } else if (jsc_value_is_string (text)) {
+  } else {
     /* Read as bytes with their length: an embedded NUL must not shorten the
      * message into another, valid one. */
-    GBytes *bytes = jsc_value_to_string_as_bytes (text);
-    gsize len;
-    const char *data = g_bytes_get_data (bytes, &len);
+    GBytes *bytes = jsc_value_is_string (text) ? jsc_value_to_string_as_bytes (text) : NULL;
+    GPtrArray *held;
 
-    sb_core_receive (self->core, data != NULL ? data : "", len, origin != NULL ? origin : "null");
-    g_bytes_unref (bytes);
-  } else {
-    sb_core_receive (self->core, NULL, 0, origin);
+    if (self->token != NULL && strcmp (self->token, token) == 0) {
+      receive_text (self, bytes, origin);
+    } else if ((held = g_hash_table_lookup (self->unverified, token)) != NULL) {
+      /* Its document is being checked: the message waits for the result. */
+      if (held->len < SB_MAX_HELD_MESSAGES) {
+        HeldMessage *message = g_new0 (HeldMessage, 1);
+
+        message->text = bytes != NULL ? g_bytes_ref (bytes) : NULL;
+        message->origin = g_strdup (origin);
+        g_ptr_array_add (held, message);
+      } else {
+        report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
+                "Dropped a message from a document that is still being checked");
+      }
+    } else {
+      /* From a document that is not the current page's: the page it
+       * belonged to is gone, or it is in another web view. */
+      report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
+              "Dropped a message from a document that is not the current page");
+    }
+    g_clear_pointer (&bytes, g_bytes_unref);
   }
 
   g_object_unref (self);
@@ -373,6 +495,12 @@ remove_from_web_view (SlimBridgeBridge *self)
  * has already loaded does not get the scripts: attach before loading, or
  * reload.
  *
+ * The bridge serves @web_view only. When other web views share its user
+ * content manager (for example views created with a related view), they
+ * get the scripts too, but the bridge checks that each document belongs to
+ * @web_view before it answers, and drops the others' messages
+ * (%SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT): their pages stay unconnected.
+ *
  * Fails with %SLIM_BRIDGE_ERROR_NOT_SUPPORTED when WebKitGTK is older than
  * 2.52 (see slim_bridge_is_supported()), and with
  * %SLIM_BRIDGE_ERROR_INVALID_STATE when the bridge was attached before, or
@@ -460,6 +588,7 @@ slim_bridge_bridge_detach (SlimBridgeBridge *bridge)
   remove_from_web_view (bridge);
   g_clear_pointer (&bridge->token, g_free);
   g_queue_clear_full (&bridge->suspended, suspended_page_free);
+  g_hash_table_remove_all (bridge->unverified);
   sb_core_detach (bridge->core);
 }
 
@@ -490,6 +619,7 @@ slim_bridge_bridge_finalize (GObject *object)
 
   g_clear_pointer (&self->core, sb_core_unref);
   g_ptr_array_unref (self->scripts);
+  g_hash_table_unref (self->unverified);
   g_clear_object (&self->deliveries);
   G_OBJECT_CLASS (slim_bridge_bridge_parent_class)->finalize (object);
 }
@@ -589,6 +719,7 @@ slim_bridge_bridge_init (SlimBridgeBridge *self)
   self->injects_shim = TRUE;
   self->scripts = g_ptr_array_new_with_free_func ((GDestroyNotify) webkit_user_script_unref);
   g_queue_init (&self->suspended);
+  self->unverified = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, (GDestroyNotify) g_ptr_array_unref);
   self->deliveries = g_cancellable_new ();
 }
 

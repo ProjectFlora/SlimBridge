@@ -58,7 +58,6 @@ typedef struct {
 
 typedef struct {
   gint        version;      /* 0 until the handshake completes */
-  guint64     next_request;
   GHashTable *outstanding;  /* id -> PendingCall *, owned */
   GQueue     *queue;        /* Queued *, owned */
   gboolean    flushing;
@@ -78,6 +77,11 @@ struct _SbCore {
    * request remembers the generation it was received in, and its reply goes
    * out only while that generation is still the current one. */
   guint                generation;
+  /* The number of the last request this side sent. It is never reset: a
+   * page restored from the back/forward cache is the same JavaScript
+   * context, which may still answer requests sent before it left, so an id
+   * must stay unique across pages (spec section 7). */
+  guint64              next_request;
   gboolean             detached;
 };
 
@@ -1293,7 +1297,7 @@ sb_core_call (SbCore             *core,
   /* The id and the size check happen when the call is made, before the
    * request is queued (spec sections 7, 10.1). */
   call = g_new0 (PendingCall, 1);
-  call->id = g_strdup_printf (SB_REQUEST_ID_PREFIX "%" G_GUINT64_FORMAT, ++core->page->next_request);
+  call->id = g_strdup_printf (SB_REQUEST_ID_PREFIX "%" G_GUINT64_FORMAT, ++core->next_request);
   out = g_string_new ("{\"id\":");
   sb_json_append_quoted (out, call->id, strlen (call->id));
   g_string_append (out, ",\"method\":");

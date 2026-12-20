@@ -124,14 +124,21 @@ document start:
 - **Pages**: a committed main-frame load (`WEBKIT_LOAD_COMMITTED`) ends the
   current page: its calls are rejected with -32004 and its queued events are
   dropped (spec section 13.6). The new document's relay announces its token at
-  document start, and the bridge then sends `slimbridge.ready` (spec section
-  13.4). A message with any other token is dropped and reported
+  document start, and once the token is confirmed (see below), the bridge sends
+  `slimbridge.ready` (spec section 13.4). A message with any other token is dropped and reported
   (`SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT`)
 - **Back/forward cache**: a page restored from the cache keeps its JavaScript
   context and its connected shim. Its relay announces its old token again on
   `pageshow`, and the bridge gives the page back the protocol version of its
   handshake (it keeps those of the last 16 pages), so the page keeps working.
   Calls that were waiting when it left were rejected then
+- **Web views sharing a user content manager** (for example views created
+  with a related view): the scripts and the handler belong to the manager, so
+  every such view gets them. When a relay announces a token, the bridge asks
+  the attached view's relay for its token, and adopts it only if they match;
+  messages that arrive meanwhile wait (up to 64). The other views' messages are
+  dropped and reported (`SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT`), and their
+  pages never connect
 - **Frames**: an iframe has no facade, no relay, and no shim, and cannot reach
   the handler, whatever its origin. A same-origin iframe can script its parent,
   as it can on every platform; its messages then count as the top document's

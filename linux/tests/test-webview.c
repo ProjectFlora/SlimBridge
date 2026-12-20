@@ -299,6 +299,65 @@ test_navigation (Fixture      *f,
   }
 }
 
+static gboolean
+on_quiet_period (gpointer data)
+{
+  *(gboolean *) data = TRUE;
+  return G_SOURCE_REMOVE;
+}
+
+/* A second view shares the attached view's user content manager: it gets the
+ * scripts too, but the bridge serves only the attached view. */
+static void
+test_shared_manager (Fixture      *f,
+                     gconstpointer data)
+{
+  WebKitWebView *other = WEBKIT_WEB_VIEW (g_object_new (WEBKIT_TYPE_WEB_VIEW, "user-content-manager",
+                                                        webkit_web_view_get_user_content_manager (f->web_view),
+                                                        NULL));
+  GtkWidget *window;
+  CallOutcome outcome = { 0 };
+  gboolean quiet = FALSE;
+  gboolean stale = FALSE;
+
+#if SLIM_BRIDGE_WEBKIT_6
+  window = gtk_window_new ();
+  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (other));
+  gtk_window_present (GTK_WINDOW (window));
+#else
+  window = gtk_window_new (GTK_WINDOW_TOPLEVEL);
+  gtk_container_add (GTK_CONTAINER (window), GTK_WIDGET (other));
+  gtk_widget_show_all (window);
+#endif
+
+  /* The other view loads first, so its relay announces itself first. */
+  webkit_web_view_load_html (other, page, "https://other.example/");
+  webkit_web_view_load_html (f->web_view, page, BASE_URI);
+  wait_for_reports (f, 1);
+  assert_contains (report (f, 0), "\"origin\":\"https://app.example\"");
+  slim_bridge_bridge_call (f->bridge, "page.double", "{\"n\":2}", -1, NULL, on_call_done, &outcome);
+  wait_for_call (&outcome);
+  g_assert_no_error (outcome.error);
+  g_assert_cmpstr (outcome.result, ==, "{\"doubled\":4}");
+  g_free (outcome.result);
+
+  /* The other view's page never connects, so it never reports. */
+  g_timeout_add_seconds (2, on_quiet_period, &quiet);
+  while (!quiet)
+    g_main_context_iteration (NULL, TRUE);
+  for (guint i = 0; i < f->reports->len; i++)
+    g_assert_null (strstr (report (f, i), "other.example"));
+  for (guint i = 0; i < f->diagnostics->len; i++)
+    stale = stale || g_array_index (f->diagnostics, SlimBridgeDiagnosticKind, i) == SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT;
+  g_assert_true (stale);
+
+#if SLIM_BRIDGE_WEBKIT_6
+  gtk_window_destroy (GTK_WINDOW (window));
+#else
+  gtk_widget_destroy (window);
+#endif
+}
+
 static void
 test_attach_rules (void)
 {
@@ -341,6 +400,7 @@ main (int    argc,
 #endif
   g_test_add ("/webview/round-trip", Fixture, NULL, setup, test_round_trip, teardown);
   g_test_add ("/webview/navigation", Fixture, NULL, setup, test_navigation, teardown);
+  g_test_add ("/webview/shared-manager", Fixture, NULL, setup, test_shared_manager, teardown);
   g_test_add_func ("/webview/attach-rules", test_attach_rules);
   return g_test_run ();
 }

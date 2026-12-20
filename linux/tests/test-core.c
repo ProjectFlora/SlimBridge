@@ -711,6 +711,33 @@ test_restore_version (Fixture      *f,
   assert_sent (f, "{\"event\":\"page.back\"}");
 }
 
+/* A page restored from the back/forward cache may still answer a request
+ * sent before it left: that late response must not settle a newer call. */
+static void
+test_ids_across_restore (Fixture      *f,
+                         gconstpointer data)
+{
+  CallOutcome before = { 0 };
+  CallOutcome after = { 0 };
+
+  connect_page (f);
+  sb_core_call (f->core, "page.a", NULL, 0, NULL, on_call_done, &before);
+  assert_sent (f, "{\"id\":\"native-1\",\"method\":\"page.a\"}");
+  sb_core_page_started (f->core);
+  wait_for (&before);
+  g_assert_error (before.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  sb_core_restore_version (f->core, 1);
+  sb_core_call (f->core, "page.b", NULL, 0, NULL, on_call_done, &after);
+  assert_sent (f, "{\"id\":\"native-2\",\"method\":\"page.b\"}");
+  receive (f, "{\"id\":\"native-1\",\"result\":\"late\"}");
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_UNKNOWN_RESPONSE);
+  receive (f, "{\"id\":\"native-2\",\"result\":\"fresh\"}");
+  wait_for (&after);
+  g_assert_cmpstr (after.result, ==, "\"fresh\"");
+  outcome_clear (&before);
+  outcome_clear (&after);
+}
+
 static gpointer
 answer_in_thread (gpointer data)
 {
@@ -874,6 +901,7 @@ main (int    argc,
   ADD ("/core/call-invalid", test_call_invalid);
   ADD ("/core/answer-after-page-gone", test_answer_after_page_gone);
   ADD ("/core/restore-version", test_restore_version);
+  ADD ("/core/ids-across-restore", test_ids_across_restore);
   ADD ("/core/answer-from-thread", test_answer_from_thread);
   ADD ("/core/registration", test_registration);
   ADD ("/core/detach", test_detach);
