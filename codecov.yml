@@ -25,7 +25,7 @@ coverage:
 # also carries the Test Analytics failed-test report: comment: false
 # suppressed that too (verified on #191).
 comment:
-  layout: "condensed_header, diff, flags, components, files, condensed_footer"
+  layout: "condensed_header, diff, flags, components, condensed_files, condensed_footer"
 
 # c8 runs in js/ and writes SF paths relative to it (SF:src/bridge.ts). Map
 # them to repository paths so they match the files in the repository. Only
