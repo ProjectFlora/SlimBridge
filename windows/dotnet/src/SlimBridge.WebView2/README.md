@@ -19,7 +19,7 @@ side is the injected JS shim, or the
 using ProjectFlora.SlimBridge;
 using ProjectFlora.SlimBridge.WebView2;
 
-// Check the installed WebView2 Runtime before creating the web view.
+// Check that a WebView2 Runtime is installed before creating the web view.
 if (!Bridge.IsSupported)
     return;
 
@@ -52,8 +52,10 @@ Every bridge method runs on the thread that owns the web view.
 
 - .NET 10 (`net10.0-windows`)
 - Windows 10 22H2 or Windows 11
-- A WebView2 Runtime with the interfaces the bridge needs: `Bridge.IsSupported`
-  checks it, and `AttachAsync` refuses to attach without them
+- A WebView2 Runtime. `Bridge.IsSupported` checks only that one is installed;
+  it does not probe the interfaces the bridge needs. A Runtime that lacks one
+  of them makes `AttachAsync` throw `WebView2NotSupportedException` and attach
+  nothing, so handle that exception as well
 
 ## Documentation
 
