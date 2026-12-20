@@ -4,9 +4,150 @@ The Linux adapter, built on [WebKitGTK](https://webkitgtk.org/), in C.
 
 The language, the WebKitGTK APIs, the minimum, and the project layout below
 were decided in [#48](https://github.com/ProjectFlora/SlimBridge/issues/48).
-The adapter itself lands in
-[#49](https://github.com/ProjectFlora/SlimBridge/issues/49) and later issues
-of the Linux milestone.
+
+## Status
+
+The adapter is implemented here
+([#49](https://github.com/ProjectFlora/SlimBridge/issues/49)): requests from
+the page, events and calls to the page, the handshake, size and depth limits,
+and the handling of malformed messages, over a transport that knows the origin
+of the document that sent each message (see [Transport](#transport)). It is
+not released yet. Still to come in the Linux milestone: the per-module origin
+allowlist and the delivery allowlist
+([#50](https://github.com/ProjectFlora/SlimBridge/issues/50); see
+[Known gaps](#known-gaps)), the conformance suite
+([#51](https://github.com/ProjectFlora/SlimBridge/issues/51)), and an example
+app ([#52](https://github.com/ProjectFlora/SlimBridge/issues/52)).
+
+The adapter supports protocol version 1
+(`slim_bridge_get_protocol_versions()`).
+
+## Usage
+
+```c
+#include <slimbridge/slimbridge.h>
+#include <webkit/webkit.h>   /* or <webkit2/webkit2.h> for webkit2gtk-4.1 */
+
+static void
+take_photo (SlimBridgeBridge *bridge, SlimBridgeInvocation *invocation, gpointer user_data)
+{
+  /* slim_bridge_invocation_get_params (invocation) is the JSON text of params. */
+  slim_bridge_invocation_return_result (invocation, "{\"uri\":\"file:///tmp/photo.jpg\"}");
+}
+
+SlimBridgeBridge *bridge = slim_bridge_bridge_new ();
+slim_bridge_bridge_register_method (bridge, "camera.takePhoto", take_photo, NULL, NULL, &error);
+if (!slim_bridge_bridge_attach (bridge, web_view, &error))
+  g_warning ("No bridge: %s", error->message);
+webkit_web_view_load_uri (web_view, "https://app.example/");
+
+slim_bridge_bridge_emit (bridge, "network.statusChanged", "{\"online\":false}", &error);
+slim_bridge_bridge_call (bridge, "page.getScrollPosition", NULL, -1, NULL, on_scroll_position, NULL);
+```
+
+The page uses the injected shim (`SlimBridge.bridge`, see
+[`js/README.md`](../js/README.md#the-pages-bridge)).
+
+- **JSON text in and out**: params, results, error data, and event data are
+  JSON text, so an app uses whatever JSON library it already has
+  (json-glib, PyGObject's `json`, GJS's `JSON`). The bridge checks every text
+  with its own parser before it is sent: a text that is not valid JSON, is not
+  valid UTF-8, has duplicate member names, or nests too deep is refused
+- **`SlimBridgeBridge`**: `slim_bridge_bridge_new()`; construct-only
+  properties `max-message-size` (1 MiB, the default and the minimum) and
+  `injects-shim` (`TRUE`; set it to `FALSE` when the page bundles the
+  `slimbridge` package); the `diagnostic` signal (`SlimBridgeDiagnosticKind`,
+  message)
+- **`slim_bridge_bridge_attach()`** adds the bridge's scripts and handler to the
+  web view's user content manager. Attach before loading: a page that has
+  already loaded does not get the scripts until it reloads. A bridge attaches
+  once, and a user content manager serves one bridge at a time.
+  `slim_bridge_bridge_detach()` (also run by dispose) removes them; calls still
+  waiting are rejected with -32004
+- **Methods** (`slim_bridge_bridge_register_method()`): the handler receives a
+  `SlimBridgeInvocation` (transfer full) and answers it once, now or later,
+  with `slim_bridge_invocation_return_result()` (`NULL` is `null`) or
+  `slim_bridge_invocation_return_error()`. An invocation released without an
+  answer is answered with -32603 and reported. `get_params` is `{}` when the
+  request has no params; `get_origin` is the origin of the sending document
+- **Events** (`slim_bridge_bridge_emit()`): `NULL` data sends an event without
+  `data`, `"null"` an explicit null (spec section 6). Events emitted before the
+  page's handshake completes wait, and are sent in order right after it
+- **Calls** (`slim_bridge_bridge_call()` and `_finish()`): `timeout_ms` -1 is
+  the default of 30 seconds and 0 disables it; a `GCancellable` cancels the call
+  (-32002). A failure is a `GError` in `SLIM_BRIDGE_PROTOCOL_ERROR` whose code is
+  the page's error code or the spec's (-32001, -32002, -32003, -32004); the
+  error's `data`, if any, comes back as JSON text through `error_data`
+- **Errors**: `SLIM_BRIDGE_ERROR` for mistakes in using the API (invalid or
+  reserved names, a handler registered twice, invalid JSON, attaching twice, a
+  WebKitGTK below the minimum); `SLIM_BRIDGE_PROTOCOL_ERROR` for protocol
+  outcomes, with the spec's codes (`SlimBridgeProtocolErrorCode`)
+- **JS-to-native events** are dropped as events without a listener; as on
+  Windows, there is no API for them yet
+
+### Threads
+
+The bridge belongs to the thread whose thread-default main context was
+current when it was created (the GTK main thread). Use it there; its call
+callbacks run there. The only exception is the answer of an invocation:
+`slim_bridge_invocation_return_result()` and `_return_error()` may be called
+from any thread, and the answer is sent from the bridge's main context.
+
+## Transport
+
+WebKitGTK's script message API passes only the message's value: it does not
+say which frame sent it, or from which origin (WKWebView has
+`WKScriptMessage.frameInfo`, and WebView2 has the message's `Source`). A
+handler in the page's script world would let every frame, of any origin, post
+to it. The adapter therefore uses three scripts, all in the top frame only, at
+document start:
+
+| Script | World | Role |
+| --- | --- | --- |
+| Relay ([`src/resources/relay.js`](src/resources/relay.js)) | The isolated world `slimbridge` | Holds the only access to the script message handler `slimbridge`, which is registered in that world alone. It makes a random token for its document, and posts each message as `{token, origin, text}`, with the origin it reads in its own world (`self.origin`, which page scripts cannot redefine; `null` for an opaque origin) |
+| Facade ([`src/resources/facade.js`](src/resources/facade.js)) | The page's world | Defines `window.webkit.messageHandlers.slimbridge`, so the shim's `webkit` transport works unchanged, and passes messages to and from the relay |
+| Shim ([`src/resources/slimbridge.js`](src/resources/slimbridge.js)) | The page's world | The page's bridge, unless `injects-shim` is `FALSE` |
+
+- The facade and the relay exchange the JSON text of each message through
+  `CustomEvent`s on the document, which only scripts with access to the top
+  document can dispatch. `window.postMessage` is not used: any frame can post
+  to a window. Each side announces itself, so a message sent before the other
+  side listens waits instead of being lost
+- **Native to JS**: the bridge calls a fixed function in the relay's world with
+  `webkit_web_view_call_async_javascript_function()`, with the message's text
+  and the expected token as arguments, so no JavaScript source is built from
+  data. The relay delivers only when the token is its own: a message can never
+  reach a document it was not meant for, which closes the window spec section
+  12.1 describes for transports that cannot bind a delivery to a document. A
+  call whose request is refused or fails to arrive is rejected with -32004; a
+  failed event is reported (`SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ERROR`)
+- **Pages**: a committed main-frame load (`WEBKIT_LOAD_COMMITTED`) ends the
+  current page: its calls are rejected with -32004 and its queued events are
+  dropped (spec section 13.6). The new document's relay announces its token at
+  document start, and the bridge then sends `slimbridge.ready` (spec section
+  13.4). A message with any other token is dropped and reported
+  (`SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT`)
+- **Back/forward cache**: a page restored from the cache keeps its JavaScript
+  context and its connected shim. Its relay announces its old token again on
+  `pageshow`, and the bridge gives the page back the protocol version of its
+  handshake (it keeps those of the last 16 pages), so the page keeps working.
+  Calls that were waiting when it left were rejected then
+- **Frames**: an iframe has no facade, no relay, and no shim, and cannot reach
+  the handler, whatever its origin. A same-origin iframe can script its parent,
+  as it can on every platform; its messages then count as the top document's
+- The handler is registered without a reply: answers come back as messages,
+  like everything else the native side sends
+
+## Known gaps
+
+Until [#50](https://github.com/ProjectFlora/SlimBridge/issues/50):
+
+- **No per-module origin allowlist**: every origin can call every registered
+  method. The origin is already known for every request
+  (`slim_bridge_invocation_get_origin()`); #50 checks it against the allowlist
+  before the method lookup (spec section 9.2)
+- **No delivery allowlist** (spec section 12.1): events the app emits and calls
+  it makes reach whatever page completed the handshake, whatever its origin
 
 ## Language
 
@@ -53,7 +194,8 @@ The adapter supports both WebKitGTK APIs, built from one C source:
 One process cannot load both GTK 3 and GTK 4, so supporting only one API
 would exclude either every GTK 3 app or every GTK 4 app. The adapter uses
 only `WebKitWebView`, `WebKitUserContentManager`, `WebKitUserScript`, and the
-script message reply API, where the two APIs differ little. The differences
+script message API of an isolated script world, where the two APIs differ
+little. The differences
 stay in one internal compatibility header, and a Meson option picks the API
 at build time. Each API builds its own library, and the two install side by
 side (see [Installed names](#installed-names)).
@@ -65,11 +207,10 @@ the minimum below.
 
 The adapter requires **WebKitGTK 2.52** or later, with either API.
 
-- The APIs the adapter needs, a script message handler that can reply
-  (`webkit_user_content_manager_register_script_message_handler_with_reply`)
-  and calling a JavaScript function with arguments instead of a source string
-  (`webkit_web_view_call_async_javascript_function`), exist from 2.40. The API
-  floor does not decide the minimum
+- The APIs the adapter needs, a script message handler and user scripts in an
+  isolated script world, and calling a JavaScript function with arguments
+  instead of a source string (`webkit_web_view_call_async_javascript_function`),
+  exist from 2.40. The API floor does not decide the minimum
 - WebKitGTK fixes security issues only in its latest stable series (2.54 when
   this was decided). Distributions deliver new upstream series as security
   updates instead of backporting fixes: RHEL 8 and 9 shipped 2.52.4, Debian
@@ -94,7 +235,7 @@ WebKitGTK than the one it was built with:
   `webkit_get_minor_version()` and fails closed with a `GError` below 2.52. A
   `slim_bridge_is_supported()` function lets the app check first and pick a
   fallback, the same shape as Android's `Bridge.isSupported()` and Windows's
-  `IsSupported`. Both are implemented in #49
+  `IsSupported`
 
 These are minimums, not a security patch level. Keep WebKitGTK updated to
 the latest release your distribution ships.
@@ -116,14 +257,34 @@ linux/
 ├── README.md
 ├── meson.build
 ├── meson_options.txt          # webkit_api: '6.0' (default) or '4.1'
-├── include/slimbridge/        # public headers
-├── src/                       # C sources and the internal 4.1/6.0 compatibility header
-│   └── resources/slimbridge.js   # the shim copy, embedded as a GResource
-└── tests/
+├── ci/build-and-test.sh       # the CI build and test run
+├── include/slimbridge/        # the public header
+├── src/                       # the C sources and the internal 4.1/6.0 compatibility header
+│   └── resources/             # the shim copy, the relay, and the facade, embedded as a GResource
+└── tests/                     # unit tests, and the WebView integration test
 ```
 
-The build files, headers, and sources are added with the code in #49. Until
-then, only this README and the shim copy are here.
+The protocol core (`src/sb-core.c`, with the parser in `src/sb-json.c`)
+does not depend on WebKit; it follows the Windows core, so the adapters
+behave alike. `src/slimbridge-bridge.c` connects it to WebKitGTK.
+
+### Building and testing
+
+```sh
+cd linux
+meson setup build -Dwebkit_api=6.0     # or -Dwebkit_api=4.1
+meson compile -C build
+meson test -C build                    # the WebView test needs a display: xvfb-run -a meson test -C build
+```
+
+The options are `webkit_api`, `introspection` (`auto`), and `tests`
+(`true`). The tests are the JSON parser and the core (including the spec's
+example messages, read from `spec/examples/`), and a WebView test that loads a
+page in a real `WebKitWebView`. CI builds both APIs and runs the tests under
+AddressSanitizer and UndefinedBehaviorSanitizer, in a Debian 13 container
+([`ci/build-and-test.sh`](ci/build-and-test.sh)). The WebView test disables
+the web process sandbox, which needs user namespaces that CI containers do not
+provide; apps keep it.
 
 ### Installed names
 
