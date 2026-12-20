@@ -443,7 +443,7 @@ committed, and are listed in `SHIM_COPIES` in
 | apple | [`apple/Sources/SlimBridge/Resources/slimbridge.js`](../apple/Sources/SlimBridge/Resources/slimbridge.js) (a SwiftPM resource) |
 | android | [`android/slimbridge/src/main/assets/slimbridge/slimbridge.js`](../android/slimbridge/src/main/assets/slimbridge/slimbridge.js) (an Android asset) |
 | windows | [`windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js`](../windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js) (an embedded resource) |
-| linux | [`linux/src/resources/slimbridge.js`](../linux/src/resources/slimbridge.js) |
+| linux | [`linux/src/resources/slimbridge.js`](../linux/src/resources/slimbridge.js) (a GResource) |
 
 After changing `js/`, run `npm run build:shim` and commit the updated
 copies. `npm run check:shim` (run by CI, and also by a test) fails if any copy
@@ -468,7 +468,9 @@ WebViews:
 - WebView2 Runtime on Windows 10 22H2 / Windows 11 (decided in
   [#41](https://github.com/ProjectFlora/SlimBridge/issues/41)), that passes
   the adapter's feature check
-- WebKitGTK on Linux
+- WebKitGTK 2.52 or later on Linux (decided in
+  [#48](https://github.com/ProjectFlora/SlimBridge/issues/48)), with either
+  the `webkitgtk-6.0` or the `webkit2gtk-4.1` API
 
 An engine name does not fix a version floor, so the target is justified only
 against the decided minimums. Apple's WKWebView is the Safari 18 WebKit, which
@@ -495,8 +497,12 @@ feature-check floor of 86, so the shim uses
 `Object.prototype.hasOwnProperty.call` instead, with the same own-property
 semantics (#181). Every WebView or Runtime that passes a feature check can run
 the shim — 85 ≤ 101 on Android, 85 ≤ 86 on WebView2 — so no adapter needs a
-separate engine version floor. The minimums
-for Linux are not decided yet. When a minimum is decided, verify both the
+separate engine version floor. The Linux minimum is WebKitGTK 2.52 (see
+[Minimums](../linux/README.md#minimums)), which the adapter checks at build
+time and at run time. Its JavaScriptCore is built from a newer WebKit than the
+Safari 18 WebKit (WebKitGTK 2.52 was released in March 2026, Safari 18 in
+September 2024), so it supports all of ES2022, including `??=`, and needs no
+separate engine floor either. When a minimum changes, verify both the
 generated syntax and the built-ins used by the shim. Lower the build target for unsupported syntax. For a missing
 built-in, replace or polyfill it, or raise the WebView minimum.
 

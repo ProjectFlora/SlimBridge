@@ -42,7 +42,7 @@ for each package's release notes.
 | iOS, iPadOS, macOS | WKWebView | [`apple/`](apple/) (Swift) |
 | Android | WebView | [`android/`](android/) |
 | Windows | WebView2 | [`windows/`](windows/) (.NET) |
-| Linux | WebKitGTK | [`linux/`](linux/) |
+| Linux | WebKitGTK | [`linux/`](linux/) (C) |
 
 ### Supported platforms
 
@@ -52,6 +52,7 @@ for each package's release notes.
 | macOS | 15 |
 | Android | 10 (API level 29) |
 | Windows | Windows 10 22H2, Windows 11 (.NET 10) |
+| Linux | WebKitGTK 2.52 (`webkitgtk-6.0` for GTK 4, `webkit2gtk-4.1` for GTK 3) |
 
 The Apple minimums were decided in
 [#12](https://github.com/ProjectFlora/SlimBridge/issues/12) and are declared
@@ -97,7 +98,16 @@ features at run time and refuses to attach without them. See
 [Minimums](windows/README.md#minimums) in `windows/README.md` for the details,
 the supported hosts, and the rationale.
 
-The minimums for Linux are not decided yet.
+The Linux minimum was decided in
+[#48](https://github.com/ProjectFlora/SlimBridge/issues/48) by the same rule:
+WebKitGTK fixes security issues only in its latest stable series, and
+distributions deliver new series as security updates, so the adapter requires
+WebKitGTK 2.52, the oldest series that supported distributions still ship.
+The adapter is written in C and supports both WebKitGTK APIs, `webkitgtk-6.0`
+(GTK 4) and `webkit2gtk-4.1` (GTK 3). Like Android and Windows, it checks the
+WebKitGTK version at run time and refuses to attach below the minimum. See
+[Minimums](linux/README.md#minimums) in `linux/README.md` for the details and
+the rationale.
 
 ## Non-goals
 
