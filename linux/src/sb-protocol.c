@@ -38,6 +38,24 @@ sb_is_valid_name (const char *name,
 }
 
 gboolean
+sb_is_valid_module_name (const char *module)
+{
+  /* The segment rule of sb_is_valid_name(), and its length limit. */
+  gsize len;
+
+  if (module == NULL || !(module[0] >= 'a' && module[0] <= 'z'))
+    return FALSE;
+  len = strlen (module);
+  if (len > 128)
+    return FALSE;
+  for (gsize i = 1; i < len; i++) {
+    if (!g_ascii_isalnum (module[i]))
+      return FALSE;
+  }
+  return TRUE;
+}
+
+gboolean
 sb_is_valid_id (const char *id,
                 gsize       len)
 {

@@ -26,6 +26,10 @@ G_BEGIN_DECLS
 gboolean sb_is_valid_name (const char *name,
                            gsize       len);
 
+/* Whether @module is a valid module name: one lowerCamelCase segment, the
+ * first segment of a method or event name (spec section 8). */
+gboolean sb_is_valid_module_name (const char *module);
+
 /* Whether @id (@len bytes) is a valid id: 1 to 64 characters from U+0021 to
  * U+007E (spec section 7). */
 gboolean sb_is_valid_id (const char *id,

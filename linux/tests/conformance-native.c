@@ -375,29 +375,41 @@ on_slow_reply_request (SlimBridgeBridge     *bridge,
   g_timeout_add ((guint) delay_ms, on_slow_reply_fire, slow);
 }
 
-/* #50 adds the origin allowlists (and closes delivery by default): once
- * they land, this harness must allow the runner page's origin for the
- * conformance module and for delivery in here, as Windows's
- * ConformanceNative.Register does — the registration below is where the
- * adapter's allowlist APIs would be called. */
+/* The module every method of the native test API belongs to. */
+#define CONFORMANCE_MODULE "conformance"
+
+/* #50 gates each module and delivery by the page's origin: @origin (the
+ * runner page's origin) goes on both lists, so the page may call the
+ * conformance module and receive the app's events and calls, as Windows's
+ * ConformanceNative.Register allows it. */
 gboolean
 conformance_native_register (SlimBridgeBridge *bridge,
+                             const char       *origin,
                              GError          **error)
 {
   struct {
     const char             *method;
     SlimBridgeMethodHandler handler;
   } methods[] = {
-    { "conformance.echo", on_echo },
-    { "conformance.fail", on_fail },
-    { "conformance.emit", on_emit },
-    { "conformance.callJs", on_call_js },
-    { "conformance.slowReply", on_slow_reply_request },
+    { CONFORMANCE_MODULE ".echo", on_echo },
+    { CONFORMANCE_MODULE ".fail", on_fail },
+    { CONFORMANCE_MODULE ".emit", on_emit },
+    { CONFORMANCE_MODULE ".callJs", on_call_js },
+    { CONFORMANCE_MODULE ".slowReply", on_slow_reply_request },
   };
 
   g_return_val_if_fail (SLIM_BRIDGE_IS_BRIDGE (bridge), FALSE);
   g_return_val_if_fail (error == NULL || *error == NULL, FALSE);
+  g_return_val_if_fail (origin != NULL, FALSE);
 
+  {
+    const char *const origins[] = { origin, NULL };
+
+    if (!slim_bridge_bridge_set_allowed_origins (bridge, CONFORMANCE_MODULE, origins, error))
+      return FALSE;
+    if (!slim_bridge_bridge_set_delivery_allowed_origins (bridge, origins, error))
+      return FALSE;
+  }
   for (gsize i = 0; i < G_N_ELEMENTS (methods); i++) {
     if (!slim_bridge_bridge_register_method (bridge, methods[i].method, methods[i].handler,
                                              NULL, NULL, error))

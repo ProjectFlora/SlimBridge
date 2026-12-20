@@ -42,6 +42,10 @@ typedef struct _WebKitWebView WebKitWebView;
  *   valid UTF-8, has duplicate member names, or nests too deep.
  * @SLIM_BRIDGE_ERROR_INVALID_ARGUMENT: Another argument is not valid, such
  *   as call parameters that are not a JSON object.
+ * @SLIM_BRIDGE_ERROR_INVALID_MODULE: A module name is not one lowerCamelCase
+ *   segment (spec section 8).
+ * @SLIM_BRIDGE_ERROR_INVALID_ORIGIN: An origin allowlist entry is not an
+ *   origin of the form `scheme://host` or `scheme://host:port`.
  *
  * Errors in the %SLIM_BRIDGE_ERROR domain: mistakes in how the API is used.
  */
@@ -53,6 +57,8 @@ typedef enum {
   SLIM_BRIDGE_ERROR_ALREADY_REGISTERED,
   SLIM_BRIDGE_ERROR_INVALID_JSON,
   SLIM_BRIDGE_ERROR_INVALID_ARGUMENT,
+  SLIM_BRIDGE_ERROR_INVALID_MODULE,
+  SLIM_BRIDGE_ERROR_INVALID_ORIGIN,
 } SlimBridgeError;
 
 /**
@@ -124,6 +130,13 @@ typedef enum {
  *   its page went away or the bridge was detached.
  * @SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT: A message came from a document
  *   other than the page's current one, and was dropped.
+ * @SLIM_BRIDGE_DIAGNOSTIC_ORIGIN_NOT_ALLOWED: A request came from an origin
+ *   that is not on the allowlist of its method's module; the page received
+ *   -32000.
+ * @SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED: An event or a call of
+ *   the application was not delivered, because the page's origin is not on
+ *   the delivery allowlist; the event was dropped, the call failed with
+ *   -32004.
  *
  * What a #SlimBridgeBridge::diagnostic signal reports. New values are added
  * at the end.
@@ -144,6 +157,8 @@ typedef enum {
   SLIM_BRIDGE_DIAGNOSTIC_EVENT_TOO_LARGE,
   SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED,
   SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
+  SLIM_BRIDGE_DIAGNOSTIC_ORIGIN_NOT_ALLOWED,
+  SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED,
 } SlimBridgeDiagnosticKind;
 
 #define SLIM_BRIDGE_ERROR (slim_bridge_error_quark ())
@@ -253,6 +268,26 @@ gboolean slim_bridge_bridge_register_method (SlimBridgeBridge       *bridge,
 
 gboolean slim_bridge_bridge_unregister_method (SlimBridgeBridge *bridge,
                                                const char       *method);
+
+gboolean slim_bridge_bridge_set_allowed_origins (SlimBridgeBridge  *bridge,
+                                                 const char        *module,
+                                                 const char *const *origins,
+                                                 GError           **error);
+
+gboolean slim_bridge_bridge_allow_any_origin (SlimBridgeBridge *bridge,
+                                              const char       *module,
+                                              GError          **error);
+
+gboolean slim_bridge_bridge_remove_allowed_origins (SlimBridgeBridge *bridge,
+                                                    const char       *module);
+
+gboolean slim_bridge_bridge_set_delivery_allowed_origins (SlimBridgeBridge  *bridge,
+                                                          const char *const *origins,
+                                                          GError           **error);
+
+void slim_bridge_bridge_allow_delivery_to_any_origin (SlimBridgeBridge *bridge);
+
+void slim_bridge_bridge_remove_delivery_allowed_origins (SlimBridgeBridge *bridge);
 
 gboolean slim_bridge_bridge_emit (SlimBridgeBridge *bridge,
                                   const char       *event,

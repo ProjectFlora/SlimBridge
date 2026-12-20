@@ -40,7 +40,10 @@
  * it: the page keeps its query string and has a tuple origin. */
 #define SCHEME "slimbridge-test"
 #define SCHEME_HOST "conformance"
-#define RUNNER_URL SCHEME "://" SCHEME_HOST "/index.html"
+/* The runner page's origin: the relay reports it with the page's messages,
+ * and the adapter's allowlists (#50) are matched against it. */
+#define RUNNER_ORIGIN SCHEME "://" SCHEME_HOST
+#define RUNNER_URL RUNNER_ORIGIN "/index.html"
 
 #define DEFAULT_CASE_TIMEOUT_MS 15000
 #define DRAIN_MS 2000
@@ -238,7 +241,7 @@ on_uri_scheme_request (WebKitURISchemeRequest *request,
 {
   Harness *h = user_data;
   const char *uri = webkit_uri_scheme_request_get_uri (request);
-  const char *prefix = SCHEME "://" SCHEME_HOST;
+  const char *prefix = RUNNER_ORIGIN;
   char *owned;
   char *relative;
   char *path;
@@ -625,7 +628,7 @@ run_page (Harness     *h,
   } else {
     run.bridge = slim_bridge_bridge_new ();
     g_signal_connect (run.bridge, "diagnostic", G_CALLBACK (on_diagnostic), NULL);
-    if (!conformance_native_register (run.bridge, &error)) {
+    if (!conformance_native_register (run.bridge, RUNNER_ORIGIN, &error)) {
       outcome->message = g_strdup_printf ("The page could not be set up: %s", error->message);
       g_clear_error (&error);
       goto out;

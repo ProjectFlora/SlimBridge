@@ -52,6 +52,7 @@ src_inc = include_directories('src')
 core_lib = static_library('sbcore',
   'src/sb-json.c',
   'src/sb-protocol.c',
+  'src/sb-origin.c',
   'src/sb-core.c',
   'src/slimbridge-invocation.c',
   'src/slimbridge-types.c',

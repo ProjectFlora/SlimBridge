@@ -46,9 +46,9 @@ fixes:
 
 # One flag per platform. CI path filters mean a commit uploads only the
 # flags whose workflows ran; carryforward keeps each missing flag's last
-# report, so a single-platform PR does not drop the other platforms. js,
-# apple, and android upload today; windows and linux are defined for their
-# adapters' upload steps.
+# report, so a single-platform PR does not drop the other platforms. Every
+# platform uploads: js, apple (#187), android (#188), windows (#189), and
+# linux (#190).
 flag_management:
   default_rules:
     carryforward: true
@@ -110,5 +110,5 @@ component_management:
     - component_id: linux_adapter
       name: Linux adapter
       paths:
-        - linux/**
+        - linux/src/**
         - "!linux/src/resources/slimbridge.js"
