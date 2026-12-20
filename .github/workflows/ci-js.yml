@@ -10,7 +10,7 @@ on:
       - 'apple/Sources/SlimBridge/Resources/slimbridge.js'
       - 'android/slimbridge/src/main/assets/slimbridge/slimbridge.js'
       - 'windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js'
-      - 'linux/shim/slimbridge.js'
+      - 'linux/src/resources/slimbridge.js'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-js.yml'
       # Codecov applies codecov.yml to the uploads of the same commit, so a
@@ -25,7 +25,7 @@ on:
       - 'apple/Sources/SlimBridge/Resources/slimbridge.js'
       - 'android/slimbridge/src/main/assets/slimbridge/slimbridge.js'
       - 'windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js'
-      - 'linux/shim/slimbridge.js'
+      - 'linux/src/resources/slimbridge.js'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-js.yml'
       # Codecov applies codecov.yml to the uploads of the same commit, so a

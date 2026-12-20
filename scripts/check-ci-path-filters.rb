@@ -23,7 +23,7 @@ FIXTURES = {
   'apple/Sources/SlimBridge/Resources/slimbridge.js' => %w[apple apple-conformance conformance js],
   'android/slimbridge/src/main/assets/slimbridge/slimbridge.js' => %w[android conformance js],
   'windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js' => %w[conformance js windows],
-  'linux/shim/slimbridge.js' => %w[js linux],
+  'linux/src/resources/slimbridge.js' => %w[js linux],
   'Package.swift' => %w[apple apple-conformance conformance],
   # The Apple jobs read no spec/ file except the examples BridgeCoreTests
   # runs through the adapter (#160), so a protocol change triggers every
