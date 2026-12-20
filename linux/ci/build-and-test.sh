@@ -53,9 +53,12 @@ for api in 6.0 4.1; do
     report="$root/linux/coverage/lcov-$name.info"
     # Only the library's sources: the filter leaves out the tests and the
     # GResource code Meson generates in the build directory. gcovr reads a
-    # relative filter from the current directory, so it is absolute; the
-    # report's paths are relative to --root.
-    gcovr --root "$root" --filter "$root/linux/src/" --lcov "$report" "$build"
+    # relative filter from the current directory, so it is absolute. Its
+    # LCOV output has absolute paths, which are the container's (/src/...),
+    # not the checkout's: they are made repository-relative.
+    gcovr --root "$root" --filter "$root/linux/src/" --lcov "$report.tmp" "$build"
+    sed "s|^SF:$root/|SF:|" "$report.tmp" > "$report"
+    rm "$report.tmp"
     records="$(grep -c '^SF:' "$report" || true)"
     if [ "$records" -eq 0 ]; then
       echo "$report has no records" >&2
