@@ -111,4 +111,4 @@ component_management:
       name: Linux adapter
       paths:
         - linux/**
-        - "!linux/shim/slimbridge.js"
+        - "!linux/src/resources/slimbridge.js"
