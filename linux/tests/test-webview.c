@@ -331,6 +331,9 @@ main (int    argc,
       char **argv)
 {
   g_test_init (&argc, &argv, NULL);
+  /* GTK and WebKit warn about their environment (no accessibility bus, no
+   * GPU); only criticals fail the test. */
+  g_log_set_always_fatal (G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
 #if SLIM_BRIDGE_WEBKIT_6
   gtk_init ();
 #else

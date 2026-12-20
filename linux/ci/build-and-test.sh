@@ -12,7 +12,7 @@ apt-get install -y --no-install-recommends \
   libglib2.0-dev libgtk-4-dev libgtk-3-dev \
   libwebkitgtk-6.0-dev libwebkit2gtk-4.1-dev \
   gobject-introspection libgirepository1.0-dev gir1.2-webkit-6.0 gir1.2-webkit2-4.1 \
-  xvfb xauth
+  xvfb xauth dbus dbus-x11
 
 echo "webkitgtk-6.0: $(pkg-config --modversion webkitgtk-6.0)"
 echo "webkit2gtk-4.1: $(pkg-config --modversion webkit2gtk-4.1)"
@@ -29,5 +29,5 @@ for api in 6.0 4.1; do
   meson setup "$build" -Dwebkit_api="$api" -Dintrospection=enabled \
     -Db_sanitize=address,undefined -Db_lundef=false
   meson compile -C "$build"
-  xvfb-run -a meson test -C "$build" --print-errorlogs
+  dbus-run-session -- xvfb-run -a meson test -C "$build" --print-errorlogs
 done
