@@ -81,7 +81,7 @@ The page uses the injected shim (`SlimBridge.bridge`, see
 - **Errors**: `SLIM_BRIDGE_ERROR` for mistakes in using the API (invalid or
   reserved names, a handler registered twice, invalid JSON, attaching twice, a
   WebKitGTK below the minimum); `SLIM_BRIDGE_PROTOCOL_ERROR` for protocol
-  outcomes, with the spec's codes (`SlimBridgeProtocolErrorCode`)
+  outcomes, with the spec's codes (`SlimBridgeProtocolError`)
 - **JS-to-native events** are dropped as events without a listener; as on
   Windows, there is no API for them yet
 

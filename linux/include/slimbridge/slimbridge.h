@@ -56,7 +56,7 @@ typedef enum {
 } SlimBridgeError;
 
 /**
- * SlimBridgeProtocolErrorCode:
+ * SlimBridgeProtocolError:
  * @SLIM_BRIDGE_PROTOCOL_ERROR_PARSE_ERROR: -32700, the message is not valid JSON.
  * @SLIM_BRIDGE_PROTOCOL_ERROR_INVALID_MESSAGE: -32600, not a valid request.
  * @SLIM_BRIDGE_PROTOCOL_ERROR_METHOD_NOT_FOUND: -32601, no such method.
@@ -89,7 +89,7 @@ typedef enum {
   SLIM_BRIDGE_PROTOCOL_ERROR_MESSAGE_TOO_LARGE = -32003,
   SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED = -32004,
   SLIM_BRIDGE_PROTOCOL_ERROR_UNSUPPORTED_PROTOCOL_VERSION = -32005,
-} SlimBridgeProtocolErrorCode;
+} SlimBridgeProtocolError;
 
 /**
  * SlimBridgeDiagnosticKind:
@@ -155,8 +155,8 @@ GQuark slim_bridge_protocol_error_quark (void);
 #define SLIM_BRIDGE_TYPE_ERROR (slim_bridge_error_get_type ())
 GType slim_bridge_error_get_type (void) G_GNUC_CONST;
 
-#define SLIM_BRIDGE_TYPE_PROTOCOL_ERROR_CODE (slim_bridge_protocol_error_code_get_type ())
-GType slim_bridge_protocol_error_code_get_type (void) G_GNUC_CONST;
+#define SLIM_BRIDGE_TYPE_PROTOCOL_ERROR (slim_bridge_protocol_error_get_type ())
+GType slim_bridge_protocol_error_get_type (void) G_GNUC_CONST;
 
 #define SLIM_BRIDGE_TYPE_DIAGNOSTIC_KIND (slim_bridge_diagnostic_kind_get_type ())
 GType slim_bridge_diagnostic_kind_get_type (void) G_GNUC_CONST;

@@ -362,7 +362,7 @@ remove_from_web_view (SlimBridgeBridge *self)
 /**
  * slim_bridge_bridge_attach:
  * @bridge: a #SlimBridgeBridge
- * @web_view: (type WebKit.WebView): the web view to serve
+ * @web_view: the web view to serve
  * @error: return location for a #GError
  *
  * Attaches the bridge to @web_view: registers its script message handler in

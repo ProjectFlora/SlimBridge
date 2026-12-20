@@ -42,7 +42,7 @@ slim_bridge_error_get_type (void)
 }
 
 GType
-slim_bridge_protocol_error_code_get_type (void)
+slim_bridge_protocol_error_get_type (void)
 {
   static gsize type = 0;
   static const GEnumValue values[] = {
@@ -63,7 +63,7 @@ slim_bridge_protocol_error_code_get_type (void)
     { 0, NULL, NULL },
   };
 
-  return register_enum (&type, "SlimBridgeProtocolErrorCode", values);
+  return register_enum (&type, "SlimBridgeProtocolError", values);
 }
 
 GType
