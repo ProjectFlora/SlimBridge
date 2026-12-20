@@ -2,8 +2,8 @@
 
 SlimBridge reports test coverage in two ways from one coverage run per suite:
 
-- **The changed-line table** (#151): `scripts/diff_coverage.py` combines the suite's LCOV report with the PR diff into a Markdown table of coverage on the changed lines. It is posted as one PR comment that re-runs update in place, and it is always in the job summary. It needs no external service, no token, and no baseline. This is the standard PR coverage summary, decided in ProjectFlora/NativeOIDC#414.
-- **Codecov** (#186): the same LCOV report is uploaded to [Codecov](https://codecov.io), which adds the `main` baseline, history, per-flag and per-component totals, the `codecov/project` and `codecov/patch` status checks, and coverage annotations on the PR diff. Coverage there is informational: no status fails a PR, and there are no merge thresholds.
+- **Codecov** (#186): the LCOV report is uploaded to [Codecov](https://codecov.io), which adds the `main` baseline, history, per-flag and per-component totals, the `codecov/project` and `codecov/patch` status checks, and coverage annotations on the PR diff. Codecov's PR comment is the standard PR coverage report (#206, following ProjectFlora/NativeOIDC#455): it carries the changed-line (diff) and per-file detail, plus the per-flag and per-component impact. Coverage there is informational: no status fails a PR, and there are no merge thresholds.
+- **The changed-line table** (#151): `scripts/diff_coverage.py` combines the suite's LCOV report with the PR diff into a Markdown table of coverage on the changed lines. It is in the job summary only, as the fallback for fork PRs and Codecov outages (#206). It needs no external service, no token, and no baseline.
 
 Test results (JUnit XML) go to Codecov Test Analytics, which is a separate integration: see [test-analytics.md](test-analytics.md).
 
@@ -17,9 +17,9 @@ Test results (JUnit XML) go to Codecov Test Analytics, which is a separate integ
 | `windows` | coverlet over the two `dotnet test` runs (#189) | `CI - windows` → `placeholder` (`.github/workflows/ci-windows.yml`, shared job in `.github/workflows/ci-platform.yml`, windows caller with the `coverage` input) | `windows/coverage/lcov-core.info`, `windows/coverage/lcov-webview2.info` |
 | `linux` | Not uploaded yet | — | — |
 
-The `js coverage` job runs on pull requests and on pushes to `main`, for the paths in `ci-js.yml`'s filters. It runs the suite once. The upload and the changed-line table both read that one `lcov.info`, and only pull requests get the PR comment.
+The `js coverage` job runs on pull requests and on pushes to `main`, for the paths in `ci-js.yml`'s filters. It runs the suite once. The upload and the changed-line table both read that one `lcov.info`; the table is produced on pull requests only, because it needs the PR diff.
 
-The apple upload runs inside the `apple` job of `CI - apple` (#187): the same test run the job performs is instrumented with `--enable-code-coverage`, exported to `apple/coverage/lcov.info`, and uploaded with the `apple` flag. A `coverage` input on `ci-platform.yml` gates it; only the xcode-27 lane sets it, so the Xcode matrix does not duplicate the flag and `apple-minimum` stays a plain build-and-test run. Apple gets no changed-line table and no PR comment: the table's line classifier is a TypeScript parser (`scripts/code_lines.mjs`), and extending it to Swift is left open (see "Onboarding an adapter").
+The apple upload runs inside the `apple` job of `CI - apple` (#187): the same test run the job performs is instrumented with `--enable-code-coverage`, exported to `apple/coverage/lcov.info`, and uploaded with the `apple` flag. A `coverage` input on `ci-platform.yml` gates it; only the xcode-27 lane sets it, so the Xcode matrix does not duplicate the flag and `apple-minimum` stays a plain build-and-test run. Apple gets no changed-line table: the table's line classifier is a TypeScript parser (`scripts/code_lines.mjs`), and extending it to Swift is left open (see "Onboarding an adapter").
 
 The android upload runs inside the `placeholder` job of `CI - android` (#188): the Kover Gradle plugin instruments the JVM unit tests, and the caller's `coverage` input adds Kover's debug-variant report task (`:slimbridge:koverXmlReportDebug`) to the job's own `./gradlew build` invocation. The report task depends on `testDebugUnitTest`, which `build` has already run in the same invocation, so the suite runs once and the JaCoCo-compatible XML report comes from that run. The caller passes `CODECOV_TOKEN` by name, as it already did for the Test Analytics upload (#166), which stays a separate step.
 
@@ -97,11 +97,11 @@ Outside the measurement:
 
 ## Comments, statuses, and annotations
 
-- **No duplicated per-file detail**: the `<!-- slimbridge-diff-coverage -->` table is the per-file changed-line report. Codecov's comment uses `layout: "condensed_header, condensed_footer"`: only the project and patch totals against the base commit, without Codecov's files table.
+- **Codecov's comment is the standard report** (#206): `layout: "condensed_header, diff, flags, components, files, condensed_footer"` — the condensed header shows the project and patch totals against the base commit, `diff` the changed-line (patch) coverage, `flags` and `components` the per-flag and per-component impact, and `files` the per-file detail of the PR's files. The token is `files`, not `condensed_files`: on #217, `condensed_files` never rendered the per-file table across three renders, while `files` listed the changed file with its patch coverage. The local changed-line table is no longer posted as a PR comment.
 - **Why Codecov's comment is not off**: the same Codecov comment carries the Test Analytics failed-test report ([test-analytics.md](test-analytics.md)). On #191, a temporary failing Android unit test got no Codecov comment with `comment: false`, and got the failed-test comment once `comment: false` was removed and with the condensed layout. Do not set `comment: false` while Test Analytics is in use.
 - **When CI fails**: Codecov holds its coverage statuses and coverage section until CI passes (`require_ci_to_pass`), but it still posts the failed-test report.
 - **Statuses**: `codecov/project` and `codecov/patch` are `informational: true`. They show the numbers but always pass.
-- **Forks and unavailable uploads**: the changed-line table always goes to the job summary. On same-repository PRs it is also the PR comment, whether or not the Codecov upload worked. Fork PRs get a read-only GitHub token, so they rely on the summary (and on Codecov, which accepts their tokenless upload).
+- **Forks and unavailable uploads**: the changed-line table always goes to the job summary, as the fallback for fork PRs and Codecov outages (#206). Fork PRs get a read-only GitHub token, so they rely on the summary (and on Codecov, which accepts their tokenless upload).
 
 ## Security and failure behavior
 
@@ -181,7 +181,7 @@ Codecov compares a PR with the coverage of its base commit, so patch coverage ne
    - Expect the same changed files.
    - The counts can differ: `diff_coverage.py` scores only lines that can carry an instruction (`executable_lines`), while Codecov scores every line c8 marks.
    - Record the comparison on #186.
-3. **Comments**: check that the PR has the changed-line comment, and that Codecov's comment shows only the condensed header and footer (no files table).
+3. **Comments**: check that the PR has the changed-line comment, and that Codecov's comment shows only the condensed header and footer (no files table). (Superseded by #206: Codecov's comment is the standard report with the per-file detail, and the changed-line table is in the job summary only.)
 4. **Missing base**: a `main` commit without a `js` upload (a push outside `ci-js.yml`'s paths) has no report of its own. Check that Codecov uses the nearest ancestor with a report for a PR based on such a commit, and note it on #186 if it does not.
 
 ## After merging #187: main-branch upload
