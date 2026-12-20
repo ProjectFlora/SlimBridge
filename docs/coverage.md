@@ -15,7 +15,7 @@ Test results (JUnit XML) go to Codecov Test Analytics, which is a separate integ
 | `apple` | `swift test --enable-code-coverage` + `xcrun llvm-cov export` (#187) | `CI - apple` → `apple` (`.github/workflows/ci-apple.yml`, shared job in `.github/workflows/ci-platform.yml`, xcode-27 lane) | `apple/coverage/lcov.info` |
 | `android` | Kover over the existing Gradle unit-test run (#188) | `CI - android` → `placeholder` (`.github/workflows/ci-android.yml`, shared job in `.github/workflows/ci-platform.yml`, android caller with the `coverage` input) | `android/slimbridge/build/reports/kover/xml/report-debug.xml` |
 | `windows` | coverlet over the two `dotnet test` runs (#189) | `CI - windows` → `placeholder` (`.github/workflows/ci-windows.yml`, shared job in `.github/workflows/ci-platform.yml`, windows caller with the `coverage` input) | `windows/coverage/lcov-core.info`, `windows/coverage/lcov-webview2.info` |
-| `linux` | Not uploaded yet | — | — |
+| `linux` | gcov over the existing `meson test` runs, exported with gcovr (#190) | `CI - linux` → `placeholder` (`.github/workflows/ci-linux.yml`, shared job in `.github/workflows/ci-platform.yml`, linux caller with the `coverage` input) | `linux/coverage/lcov-webkitgtk-6.0.info`, `linux/coverage/lcov-webkit2gtk-4.1.info` |
 
 The `js coverage` job runs on pull requests and on pushes to `main`, for the paths in `ci-js.yml`'s filters. It runs the suite once. The upload and the changed-line table both read that one `lcov.info`; the table is produced on pull requests only, because it needs the PR diff.
 
@@ -25,7 +25,9 @@ The android upload runs inside the `placeholder` job of `CI - android` (#188): t
 
 The windows upload runs inside the `placeholder` job of `CI - windows` (#189): the caller's `coverage` input makes the job's own two `dotnet test` invocations (`SlimBridge.Core.Tests`, `SlimBridge.WebView2.Tests`) collect coverage with coverlet's `XPlat Code Coverage` collector in LCOV format (`--collect:"XPlat Code Coverage;Format=lcov"`), so the suite runs once. The export step normalizes each report's Windows backslash paths to forward slashes, verifies the report, and saves it as `windows/coverage/lcov-core.info` or `lcov-webview2.info`; one upload step sends both with the `windows` flag and Codecov merges them. Windows gets no changed-line table either, for the same classifier reason as apple.
 
-c8 runs in `js/` and writes paths relative to it (`SF:src/bridge.ts`). The `fixes` in [`codecov.yml`](../codecov.yml) map `src/`, `scripts/`, and `shim/` to `js/src/`, `js/scripts/`, and `js/shim/`, so Codecov shows repository paths. `diff_coverage.py` does the same mapping on its side. The `shim/` records come from the shim tests' remapped coverage (#203): the tests run a source-mapped build of the bundle with a `filename`, and c8 maps the vm coverage back through the inline map to `shim/entry.ts` and the bundled `src/` sources. The apple report needs no such mapping: llvm-cov writes absolute checkout paths (`SF:/Users/runner/work/SlimBridge/SlimBridge/apple/Sources/...`), which Codecov maps itself, and the `fixes` above only rewrite js's bare prefixes. The android report needs a mapping too: Kover's JaCoCo XML carries no `sourcepath`, so Codecov derives each file's path from its package (`net/projectflora/slimbridge/Bridge.kt`); the `fixes` entry maps that prefix to `android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/`. The windows report needs no mapping either: coverlet also writes absolute checkout paths, and the export step's backslash normalization keeps them in the forward-slash form Codecov maps.
+The linux upload runs inside the `placeholder` job of `CI - linux` (#190): the caller's `coverage` input sets `SLIMBRIDGE_COVERAGE=1` for `linux/ci/build-and-test.sh`, which runs in a Debian 13 container and adds `-Db_coverage=true` (gcc's gcov) to the job's own sanitizer builds of both WebKitGTK APIs, so the suite runs once per API, as before. After each API's `meson test`, gcovr exports that build's report with a filter on `linux/src/`, and the script strips the container's checkout path (`/src/`) from its absolute paths, so the records are repository-relative (`SF:linux/src/sb-core.c`); the script verifies each report and fails on a missing or empty report, any record outside `linux/src/`, or any JavaScript record. One upload step sends both reports with the `linux` flag, and Codecov merges them. Linux gets no changed-line table either, for the same classifier reason.
+
+c8 runs in `js/` and writes paths relative to it (`SF:src/bridge.ts`). The `fixes` in [`codecov.yml`](../codecov.yml) map `src/`, `scripts/`, and `shim/` to `js/src/`, `js/scripts/`, and `js/shim/`, so Codecov shows repository paths. `diff_coverage.py` does the same mapping on its side. The `shim/` records come from the shim tests' remapped coverage (#203): the tests run a source-mapped build of the bundle with a `filename`, and c8 maps the vm coverage back through the inline map to `shim/entry.ts` and the bundled `src/` sources. The apple report needs no such mapping: llvm-cov writes absolute checkout paths (`SF:/Users/runner/work/SlimBridge/SlimBridge/apple/Sources/...`), which Codecov maps itself, and the `fixes` above only rewrite js's bare prefixes. The android report needs a mapping too: Kover's JaCoCo XML carries no `sourcepath`, so Codecov derives each file's path from its package (`net/projectflora/slimbridge/Bridge.kt`); the `fixes` entry maps that prefix to `android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/`. The windows report needs no mapping either: coverlet also writes absolute checkout paths, and the export step's backslash normalization keeps them in the forward-slash form Codecov maps. The linux report needs none either: gcovr writes absolute paths inside the container (`/src/linux/src/...`), which match no checkout, so the script rewrites them to repository-relative ones (`linux/src/...`), never a bare `src/` that the `js` fixes would rewrite.
 
 ## Flags and path-filtered runs
 
@@ -35,7 +37,7 @@ Each CI workflow runs only for its own paths, so a commit uploads only the flags
 
 - **A flag with no upload on a commit is carried forward**: Codecov reuses that flag's last report from the parent commit. A single-platform PR therefore changes only its own flag. The other platforms keep their earlier numbers and are not shown as uncovered or dropped. Codecov marks carried-forward flags as such in its UI.
 - **A commit with no coverage upload at all** (for example a docs-only PR, or a linux-only PR) gets no Codecov coverage report and no coverage statuses. The changed-line table is also absent, because the `js coverage` job does not run. Nothing is misreported, because nothing is reported.
-- **Only `js`, `apple`, `android`, and `windows` upload today.** The other flags exist so that each adapter only adds an upload step (see "Onboarding an adapter").
+- **Every platform uploads**: `js`, `apple`, `android`, `windows`, and `linux` (#190).
 - **A `codecov.yml` change runs the `js` and `apple` uploads.** Codecov applies the `codecov.yml` of the commit an upload belongs to, so `ci-js.yml` and `ci-apple.yml` also trigger on `codecov.yml` (#201). A PR that changes only the Codecov configuration then gets its own report, and its effect can be checked before the merge.
 
 ## Components
@@ -53,10 +55,10 @@ Flags and components answer different questions, and both are kept:
 | Apple adapter (`apple_adapter`) | `apple/Sources/SlimBridge/**`, except `apple/Sources/SlimBridge/Resources/slimbridge.js` | Yes (`apple` flag) |
 | Android adapter (`android_adapter`) | `android/slimbridge/src/main/**`, except `android/slimbridge/src/main/assets/slimbridge/slimbridge.js` | Yes (`android` flag) |
 | Windows adapter (`windows_adapter`) | `windows/dotnet/src/**`, except `windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js` | Yes (`windows` flag) |
-| Linux adapter (`linux_adapter`) | `linux/**`, except `linux/src/resources/slimbridge.js` | No: Linux coverage is not uploaded yet (#190) |
+| Linux adapter (`linux_adapter`) | `linux/src/**`, except `linux/src/resources/slimbridge.js` | Yes (`linux` flag, #190). Narrowed from `linux/**` to the source directory, like the other adapters, so test files never count toward it |
 
 - **Repository paths**: component paths match the paths Codecov stores, after the `fixes` (`js/src/...`, `js/scripts/...`, `js/shim/...`) and after Codecov maps apple's absolute checkout paths (`apple/Sources/...`).
-- **Exactly one component per path**: every file in the uploaded reports (`js/src/*`, `js/scripts/shim-build.ts`, `js/shim/entry.ts`, `apple/Sources/SlimBridge/*.swift`, `android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/*.kt`, `windows/dotnet/src/SlimBridge.Core/*.cs`, `windows/dotnet/src/SlimBridge.WebView2/*.cs`) falls in exactly one component, and the component paths do not overlap. The generated shim copies in the adapters (the same files `ci-js.yml` checks with `check:shim`) are excluded from the adapter components, because their source is `js/shim/`. The apple export step drops its copy anyway (see "What the apple measurement covers"); the exclusions keep the other adapters' copies out once those adapters upload.
+- **Exactly one component per path**: every file in the uploaded reports (`js/src/*`, `js/scripts/shim-build.ts`, `js/shim/entry.ts`, `apple/Sources/SlimBridge/*.swift`, `android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/*.kt`, `windows/dotnet/src/SlimBridge.Core/*.cs`, `windows/dotnet/src/SlimBridge.WebView2/*.cs`, `linux/src/*.c`) falls in exactly one component, and the component paths do not overlap. The generated shim copies in the adapters (the same files `ci-js.yml` checks with `check:shim`) are excluded from the adapter components, because their source is `js/shim/`. The apple export step drops its copy anyway (see "What the apple measurement covers"); the exclusions keep the other adapters' copies out once those adapters upload.
 - **No component statuses**: components add views on Codecov (the Components tab, and per-component totals on the PR page) and no check runs, so they cannot fail a PR. The informational `codecov/project` and `codecov/patch` statuses stay as they are.
 - **Empty components** stay defined so that an adapter's first upload shows up in its component without a `codecov.yml` change.
 
@@ -94,6 +96,29 @@ Outside the measurement:
 - **The injected JS shim** (`windows/dotnet/src/SlimBridge.Core/Resources/slimbridge.js`): a generated JavaScript resource, embedded and never compiled, so it never appears in a report; its source coverage belongs to the `js` flag, and the component excludes the copy.
 - **The conformance suite** (`SlimBridge.Conformance.Tests`): it runs in the `ci-conformance.yml` windows job, which does not instrument coverage, as on the other platforms.
 - **The WinUI 3 adapter** (#182): not in the solution yet; when it lands, its tests join the coverage run with their own `dotnet test` invocation and report.
+
+## What the linux measurement covers
+
+The `linux` flag measures the C adapter code that the `CI - linux` job's test runs exercise, once per WebKitGTK API (`webkitgtk-6.0`, `webkit2gtk-4.1`), under ASan and UBSan (#190):
+
+- **`test-json` and `test-core`**: the JSON parser (`linux/src/sb-json.c`), the protocol rules (`sb-protocol.c`), the core (`sb-core.c`), the invocation (`slimbridge-invocation.c`), and the types (`slimbridge-types.c`), without WebKit, including the spec's example messages
+- **`test-webview`**: the WebKitGTK transport (`slimbridge-bridge.c`) in a real `WebKitWebView` under Xvfb: attaching, the relay's messages, deliveries, the token check, page changes, and the core through it. No test drives a return from the back/forward cache, so that path shows as uncovered. Each API's build measures its own branches of the 4.1/6.0 compatibility code; Codecov merges the two reports
+
+The reports hold only `linux/src/*.c` (the script checks it). Outside the measurement:
+
+- **WebKit and its web process**: the WebView test drives a real `WebKitWebView`, but WebKit runs out of process and is not this repository's code
+- **The relay and facade scripts** (`linux/src/resources/relay.js`, `facade.js`): JavaScript that runs in the page's web process; no coverage tool runs there. The WebView test exercises them end to end
+- **The generated shim copy** (`linux/src/resources/slimbridge.js`) and the GResource C file Meson generates: the first is the `js` flag's, the second is in the build directory and outside the filter
+- **The conformance suite** (#51): when it lands, it runs uninstrumented, as on the other platforms
+- **Distributed builds**: Meson's default is `b_coverage=false`; only the CI script turns it on
+
+**Reproduce the report locally** (Linux, with Docker, from the repository root):
+
+```sh
+docker run --rm -e SLIMBRIDGE_COVERAGE=1 -v "$PWD:/src" -w /src debian:trixie bash linux/ci/build-and-test.sh
+```
+
+It writes `linux/coverage/lcov-webkitgtk-6.0.info` and `lcov-webkit2gtk-4.1.info`. Without Docker: `meson setup build -Db_coverage=true`, `meson test -C build`, then `gcovr --root .. --filter "$PWD/src/" --lcov coverage.info build` from `linux/`.
 
 ## Comments, statuses, and annotations
 
@@ -171,6 +196,17 @@ The windows lane (#189): the `placeholder` job of `CI - windows`, measured from 
 | --- | --- |
 | Before coverage | 89–128 s over the 4 latest successful `main` runs, median 98 s (e.g. [run 50161862462](https://github.com/ProjectFlora/SlimBridge/actions/runs/50161862462): 128 s) |
 | With coverage | 88 s in [run 50267052317](https://github.com/ProjectFlora/SlimBridge/actions/runs/50267052317/job/155039607963) (10 s below the baseline median) |
+
+The linux lane (#190): the `placeholder / linux` job of `CI - linux`, measured from the job's start to its completion:
+
+| What | Time |
+| --- | --- |
+| Before coverage | 70–92 s over the 6 latest successful runs on #229 (e.g. [run 50679681396](https://github.com/ProjectFlora/SlimBridge/actions/runs/50679681396): 80 s) |
+| With coverage | 87 s in [run 50682342566](https://github.com/ProjectFlora/SlimBridge/actions/runs/50682342566/job/156390573237), within the baseline range; the upload step took 2 s |
+
+gcov's instrumentation and the two gcovr exports run inside the existing build-and-test step and add seconds; the sanitizers dominate the test time either way.
+
+The first linux upload (#230): Codecov's report for the PR showed the `linux` flag at 81.14% over the seven files under `linux/src/` (the C sources and the compatibility header), with the other flags carried forward, and the Linux adapter component at 81.14% with data for the first time. The project total moved from 92.30% to 90.18%: a structural drop from the new surface, which the informational statuses do not act on.
 
 ## After merging #186: baseline and patch-coverage check
 

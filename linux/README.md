@@ -292,7 +292,11 @@ The options are `webkit_api`, `introspection` (`auto`), and `tests`
 example messages, read from `spec/examples/`), and a WebView test that loads a
 page in a real `WebKitWebView`. CI builds both APIs and runs the tests under
 AddressSanitizer and UndefinedBehaviorSanitizer, in a Debian 13 container
-([`ci/build-and-test.sh`](ci/build-and-test.sh)). The WebView test disables
+([`ci/build-and-test.sh`](ci/build-and-test.sh)). The same run is the coverage
+run: CI sets `SLIMBRIDGE_COVERAGE=1`, which adds `-Db_coverage=true` and
+exports one LCOV report per API with gcovr (see
+[`docs/coverage.md`](../docs/coverage.md#what-the-linux-measurement-covers)).
+The WebView test disables
 the web process sandbox, which needs user namespaces that CI containers do not
 provide; apps keep it.
 
