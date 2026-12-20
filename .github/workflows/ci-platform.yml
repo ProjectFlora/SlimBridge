@@ -50,8 +50,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Placeholder for ${{ inputs.platform }}
-        if: inputs.platform != 'js' && inputs.platform != 'apple' && inputs.platform != 'android' && inputs.platform != 'spec' && inputs.platform != 'conformance' && inputs.platform != 'windows'
+        if: inputs.platform != 'js' && inputs.platform != 'apple' && inputs.platform != 'android' && inputs.platform != 'spec' && inputs.platform != 'conformance' && inputs.platform != 'windows' && inputs.platform != 'linux'
         run: echo "No build or test commands for ${{ inputs.platform }} yet; see the platform README."
+
+      # The Linux adapter (#49): built for both WebKitGTK APIs and tested
+      # under ASan and UBSan, with the WebView tests under Xvfb. The job runs
+      # in a Debian 13 container, which ships WebKitGTK 2.54 (the minimum is
+      # 2.52, decided in #48); see linux/ci/build-and-test.sh.
+      - name: Build and test the Linux adapter
+        if: inputs.platform == 'linux'
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src debian:trixie bash linux/ci/build-and-test.sh
 
       # The spec area has no build, but its schemas and examples must stay in
       # sync: this runs the validator that checks every file in spec/examples/

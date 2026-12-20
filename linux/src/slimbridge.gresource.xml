@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/net/project-flora/slimbridge">
+    <file alias="slimbridge.js">resources/slimbridge.js</file>
+    <file alias="facade.js">resources/facade.js</file>
+    <file alias="relay.js">resources/relay.js</file>
+  </gresource>
+</gresources>
