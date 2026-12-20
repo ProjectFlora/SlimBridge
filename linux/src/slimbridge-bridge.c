@@ -434,9 +434,13 @@ on_load_changed (WebKitWebView  *web_view,
    * document before it, whether or not that document announced itself. */
   if (load_event != WEBKIT_LOAD_COMMITTED || self->state != STATE_ATTACHED)
     return;
+  /* Ending the page reports what it drops, and the app may release the
+   * bridge from that diagnostic: keep it alive until the last access. */
+  g_object_ref (self);
   if (self->committed)
     suspend_page (self);
   self->committed = TRUE;
+  g_object_unref (self);
 }
 
 /* Attach and detach */

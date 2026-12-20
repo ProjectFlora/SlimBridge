@@ -419,6 +419,58 @@ test_queue_of_replaced_page (Fixture      *f,
     g_assert_null (strstr (report (f, i), "\"stale\""));
 }
 
+static void
+release_on_drop (SlimBridgeBridge        *bridge,
+                 SlimBridgeDiagnosticKind kind,
+                 const char              *message,
+                 gpointer                 user_data)
+{
+  Fixture *f = user_data;
+
+  if (kind == SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED && f->bridge != NULL)
+    g_clear_object (&f->bridge); /* the last reference */
+}
+
+static void
+on_load_finished (WebKitWebView  *web_view,
+                  WebKitLoadEvent load_event,
+                  gpointer        user_data)
+{
+  if (load_event == WEBKIT_LOAD_FINISHED)
+    *(gboolean *) user_data = TRUE;
+}
+
+/* The app may release the bridge from a diagnostic that a commit raises
+ * (a queued event dropped with its page). Run under ASan, this checks
+ * that nothing touches the bridge afterwards. */
+static void
+test_release_from_diagnostic (Fixture      *f,
+                              gconstpointer data)
+{
+  GError *error = NULL;
+  gboolean loaded = FALSE;
+  gboolean timed_out = FALSE;
+  gulong handler = g_signal_connect (f->web_view, "load-changed", G_CALLBACK (on_load_finished), &loaded);
+  guint timer;
+
+  g_signal_connect (f->bridge, "diagnostic", G_CALLBACK (release_on_drop), f);
+  /* A first document that never connects (no shim), with an event queued
+   * for it, then a second document that ends its page. */
+  webkit_web_view_load_html (f->web_view, "<!doctype html><p>First</p>", BASE_URI);
+  g_assert_true (slim_bridge_bridge_emit (f->bridge, "app.ping", NULL, &error));
+  g_assert_no_error (error);
+  timer = g_timeout_add_seconds (TIMEOUT_SECONDS, on_timeout, &timed_out);
+  while (!loaded && !timed_out)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_false (timed_out);
+  webkit_web_view_load_html (f->web_view, "<!doctype html><p>Second</p>", BASE_URI);
+  while (f->bridge != NULL && !timed_out)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_false (timed_out);
+  g_source_remove (timer);
+  g_signal_handler_disconnect (f->web_view, handler);
+}
+
 /* A second view shares the attached view's user content manager: it gets the
  * scripts too, but the bridge serves only the attached view. */
 static void
@@ -516,6 +568,8 @@ main (int    argc,
   g_test_add ("/webview/queued-before-first-load", Fixture, NULL, setup, test_queued_before_first_load, teardown);
   g_test_add ("/webview/queue-of-replaced-page", Fixture, GINT_TO_POINTER (TRUE), setup, test_queue_of_replaced_page,
               teardown);
+  g_test_add ("/webview/release-from-diagnostic", Fixture, GINT_TO_POINTER (TRUE), setup,
+              test_release_from_diagnostic, teardown);
   g_test_add ("/webview/shared-manager", Fixture, NULL, setup, test_shared_manager, teardown);
   g_test_add_func ("/webview/attach-rules", test_attach_rules);
   return g_test_run ();
