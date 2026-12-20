@@ -37,7 +37,8 @@ const INT32_MAX = 2147483647;
 
 /** Whether `value` is a valid error code: an integer in the 32-bit signed range. */
 export function isErrorCode(value: unknown): value is number {
-  return Number.isInteger(value) && (value as number) >= INT32_MIN && (value as number) <= INT32_MAX;
+  const numeric = Number.isInteger(value);
+  return numeric && (value as number) >= INT32_MIN && (value as number) <= INT32_MAX;
 }
 
 /** Options for {@link BridgeError}. */
