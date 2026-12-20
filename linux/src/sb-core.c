@@ -11,6 +11,7 @@
 #include "sb-core.h"
 
 #include "sb-json.h"
+#include "sb-origin.h"
 #include "sb-protocol.h"
 
 #include <string.h>
@@ -51,7 +52,7 @@ struct _PendingCall {
 
 typedef struct {
   PendingCall *call;  /* a call, or NULL for an event */
-  char        *event; /* the event's name */
+  char        *event; /* the event's name, or the method of the call */
   char        *text;
   gsize        len;
 } Queued;
@@ -61,6 +62,9 @@ typedef struct {
   GHashTable *outstanding;  /* id -> PendingCall *, owned */
   GQueue     *queue;        /* Queued *, owned */
   gboolean    flushing;
+  /* The origin of the page's document, in normal form, for the delivery
+   * allowlist; NULL while unknown or opaque. */
+  char       *origin;
 } PageState;
 
 struct _SbCore {
@@ -72,6 +76,12 @@ struct _SbCore {
   SbCoreDiagnosticFunc diagnostic;
   gpointer             user_data;
   GHashTable          *handlers; /* method -> Handler *, owned */
+  /* The per-module origin allowlists (spec section 9.2): module ->
+   * SbOriginRule *, owned. A module without one is callable from no
+   * origin. */
+  GHashTable          *allowed_origins;
+  /* The delivery allowlist (spec section 12.1); NULL delivers nothing. */
+  SbOriginRule        *delivery;
   PageState           *page;
   /* The document generation: moved on every time a new page begins. A
    * request remembers the generation it was received in, and its reply goes
@@ -363,6 +373,7 @@ settle_page_gone (SbCore     *core,
   }
   g_hash_table_unref (page->outstanding);
   g_queue_free (page->queue);
+  g_free (page->origin);
   g_free (page);
 }
 
@@ -399,6 +410,8 @@ sb_core_new (guint                max_message_size,
   core->diagnostic = diagnostic;
   core->user_data = user_data;
   core->handlers = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, handler_free);
+  core->allowed_origins = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                                 (GDestroyNotify) sb_origin_rule_free);
   core->page = page_state_new ();
   return core;
 }
@@ -418,6 +431,8 @@ sb_core_unref (SbCore *core)
   sb_core_detach (core);
   settle_page_gone (core, core->page, "the bridge was detached");
   g_hash_table_unref (core->handlers);
+  g_hash_table_unref (core->allowed_origins);
+  sb_origin_rule_free (core->delivery);
   g_main_context_unref (core->context);
   g_free (core);
 }
@@ -504,6 +519,42 @@ send_string (SbCore  *core,
   send_text (core, text->str, text->len, NULL);
 }
 
+/* Whether the application's events and calls may go to the current page:
+ * its origin is on the delivery allowlist (spec section 12.1). The
+ * handshake and the answers to the page's own requests are not subject to
+ * it. */
+static gboolean
+delivery_allowed (SbCore *core)
+{
+  return sb_origin_rule_allows (core->delivery, core->page->origin);
+}
+
+static const char *
+page_origin_text (SbCore *core)
+{
+  return core->page->origin != NULL ? core->page->origin : "null";
+}
+
+static void
+refuse_event (SbCore     *core,
+              const char *event)
+{
+  report (core, SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED,
+          "Did not deliver the event %s: the page's origin %s is not on the delivery allowlist", event,
+          page_origin_text (core));
+}
+
+static void
+refuse_call (SbCore      *core,
+             PendingCall *call,
+             const char  *method)
+{
+  report (core, SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED,
+          "Did not deliver the call %s: the page's origin %s is not on the delivery allowlist", method,
+          page_origin_text (core));
+  settle_error (call, not_connected ("the page's origin is not allowed for delivery"), NULL);
+}
+
 /* Sends the whole queue, in order (spec section 13.6). */
 static void
 flush_queue (SbCore *core)
@@ -515,23 +566,35 @@ flush_queue (SbCore *core)
     PendingCall *call = queued->call;
 
     if (call == NULL) {
-      send_text (core, queued->text, queued->len, NULL);
+      /* A queued message is checked when it is sent, so the allowlist in
+       * force then applies, and the page's origin is known. */
+      if (delivery_allowed (core))
+        send_text (core, queued->text, queued->len, NULL);
+      else
+        refuse_event (core, queued->event);
       queued_free (queued);
       continue;
     }
     queued->call = NULL;
-    queued_free (queued);
     /* A queued call is rechecked before it is sent (spec section 9.3): the
      * caller may have cancelled it, or its deadline may have passed, while
      * it waited for the handshake. */
     if (cancelled (call)) {
+      queued_free (queued);
       settle_error (call, cancelled_error (), NULL);
       continue;
     }
     if (expired (call)) {
+      queued_free (queued);
       settle_error (call, timeout_error (call), NULL);
       continue;
     }
+    if (!delivery_allowed (core)) {
+      refuse_call (core, call, queued->event);
+      queued_free (queued);
+      continue;
+    }
+    queued_free (queued);
     g_hash_table_insert (page->outstanding, call->id, call);
     send_text (core, call->text, call->len, call->id);
   }
@@ -946,8 +1009,25 @@ process_request (SbCore           *core,
     send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED, "Not connected: the handshake is not complete");
     return;
   }
-  /* The per-module origin allowlist goes here, before the method lookup
-   * (spec section 9.2; #50). */
+  /* The origin check comes before the method lookup (spec section 9.2), so
+   * that a disallowed origin cannot learn which methods exist. The
+   * slimbridge module is not subject to the allowlist (spec section 13.3);
+   * its names other than hello are answered with -32601 below. */
+  if (!sb_is_reserved_name (method)) {
+    g_autofree char *module = g_strndup (method, strcspn (method, "."));
+    g_autofree char *normal = sb_origin_normalize (origin);
+
+    if (!sb_origin_rule_allows (g_hash_table_lookup (core->allowed_origins, module), normal)) {
+      const char *origin_text = normal != NULL ? normal : "null";
+      g_autofree char *error = g_strdup_printf ("Origin not allowed: %s", origin_text);
+
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_ORIGIN_NOT_ALLOWED,
+              "Answered a request for %s from %s with -32000: the origin is not allowed for the module %s", method,
+              origin_text, module);
+      send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_ORIGIN_NOT_ALLOWED, error);
+      return;
+    }
+  }
   handler = sb_is_reserved_name (method) ? NULL : g_hash_table_lookup (core->handlers, method);
   if (handler == NULL) {
     char *error = g_strdup_printf ("Method not found: %s", method);
@@ -1160,6 +1240,95 @@ sb_core_unregister (SbCore     *core,
   return method != NULL && g_hash_table_remove (core->handlers, method);
 }
 
+/* Origin allowlists */
+
+static gboolean
+check_module (const char *module,
+              GError    **error)
+{
+  if (!sb_is_valid_module_name (module)) {
+    g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_MODULE, "Not a valid module name: %s",
+                 module != NULL ? module : "(null)");
+    return FALSE;
+  }
+  if (strcmp (module, "slimbridge") == 0) {
+    g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_RESERVED_NAME, "The slimbridge module is reserved: %s",
+                 module);
+    return FALSE;
+  }
+  return TRUE;
+}
+
+gboolean
+sb_core_set_allowed_origins (SbCore            *core,
+                             const char        *module,
+                             const char *const *origins,
+                             GError           **error)
+{
+  SbOriginRule *rule;
+
+  if (!check_module (module, error))
+    return FALSE;
+  rule = sb_origin_rule_new (origins, error);
+  if (rule == NULL)
+    return FALSE;
+  g_hash_table_insert (core->allowed_origins, g_strdup (module), rule);
+  return TRUE;
+}
+
+gboolean
+sb_core_allow_any_origin (SbCore     *core,
+                          const char *module,
+                          GError    **error)
+{
+  if (!check_module (module, error))
+    return FALSE;
+  g_hash_table_insert (core->allowed_origins, g_strdup (module), sb_origin_rule_new_any ());
+  return TRUE;
+}
+
+gboolean
+sb_core_remove_allowed_origins (SbCore     *core,
+                                const char *module)
+{
+  return module != NULL && g_hash_table_remove (core->allowed_origins, module);
+}
+
+gboolean
+sb_core_set_delivery_allowed_origins (SbCore            *core,
+                                      const char *const *origins,
+                                      GError           **error)
+{
+  SbOriginRule *rule = sb_origin_rule_new (origins, error);
+
+  if (rule == NULL)
+    return FALSE;
+  sb_origin_rule_free (core->delivery);
+  core->delivery = rule;
+  return TRUE;
+}
+
+void
+sb_core_allow_delivery_to_any_origin (SbCore *core)
+{
+  sb_origin_rule_free (core->delivery);
+  core->delivery = sb_origin_rule_new_any ();
+}
+
+void
+sb_core_remove_delivery_allowed_origins (SbCore *core)
+{
+  g_clear_pointer (&core->delivery, sb_origin_rule_free);
+}
+
+void
+sb_core_set_page_origin (SbCore     *core,
+                         const char *origin)
+{
+  g_free (core->page->origin);
+  core->page->origin = sb_origin_normalize (origin);
+}
+
 /* Validates an application JSON text that goes into a message at one level
  * below the top. Returns FALSE with @error set: SLIM_BRIDGE_ERROR_INVALID_JSON
  * for text that is not valid JSON, or -32003 for text over the depth limit.
@@ -1245,7 +1414,10 @@ sb_core_emit (SbCore     *core,
     return FALSE;
   }
   if (core->page->version != 0 && !core->page->flushing) {
-    send_string (core, out);
+    if (delivery_allowed (core))
+      send_string (core, out);
+    else
+      refuse_event (core, event);
     g_string_free (out, TRUE);
   } else {
     Queued *queued = g_new0 (Queued, 1);
@@ -1337,12 +1509,17 @@ sb_core_call (SbCore             *core,
   }
 
   if (core->page->version != 0 && !core->page->flushing) {
+    if (!delivery_allowed (core)) {
+      refuse_call (core, call, method);
+      return;
+    }
     g_hash_table_insert (core->page->outstanding, call->id, call);
     send_text (core, call->text, call->len, call->id);
   } else {
     Queued *queued = g_new0 (Queued, 1);
 
     queued->call = call;
+    queued->event = g_strdup (method);
     g_queue_push_tail (core->page->queue, queued);
   }
 }
