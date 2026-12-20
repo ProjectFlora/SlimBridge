@@ -13,8 +13,10 @@ carry an instruction — see `executable_lines`.
 
 This is the SlimBridge port of the changed-line summary decided in
 ProjectFlora/NativeOIDC#414: the script alternative, with no external service
-and no baseline. It posts nothing itself; the workflow step calls it and posts
-its stdout, and appends it to the job summary.
+and no baseline. It posts nothing itself; the workflow step calls it and
+appends its stdout to the job summary. Since #206, Codecov's comment is the
+standard PR coverage report, so the table stays a fallback for fork PRs and
+Codecov outages.
 
   diff_coverage.py --lcov js/coverage/lcov.info --base origin/main [--head HEAD]
 

@@ -49,26 +49,20 @@ jobs:
   # Coverage for the js suite. The test suite runs once under c8
   # (npm run test:coverage), which writes js/coverage/lcov.info, and that one
   # report feeds two outputs (docs/coverage.md):
-  # - Codecov (#186): the report is uploaded with the js flag on pull
-  #   requests and on pushes to main, which give Codecov its main baseline.
-  #   Coverage there is informational; codecov.yml holds the flags and
-  #   statuses.
-  # - The changed-line table (#151, applying the decision of
-  #   ProjectFlora/NativeOIDC#414): scripts/diff_coverage.py turns the report
-  #   and the PR diff into a Markdown table of coverage on the changed lines,
-  #   posted as one PR comment that re-runs update in place. It always lands
-  #   in the job summary: fork PRs have a read-only token, so the comment is
-  #   skipped for them and the summary is what those reviewers get. It needs
-  #   no upload, so it stays available when Codecov is not.
+  # - Codecov (#186, the standard PR view since #206): the report is uploaded
+  #   with the js flag on pull requests and on pushes to main, which give
+  #   Codecov its main baseline. Codecov's PR comment carries the changed-line
+  #   and per-file detail (the layout in codecov.yml), and its statuses are
+  #   informational.
+  # - The changed-line table (#151, the fallback since #206):
+  #   scripts/diff_coverage.py turns the report and the PR diff into a
+  #   Markdown table of coverage on the changed lines, in the job summary. It
+  #   is the fallback for fork PRs (whose tokenless Codecov upload may be
+  #   rejected) and Codecov outages, and it needs no upload, so it stays
+  #   available when Codecov is not.
   coverage:
     name: js coverage
     runs-on: ubuntu-latest
-    # Posting the PR comment needs write access to pull requests; everything
-    # else in the job keeps the workflow default of contents: read. The
-    # Codecov upload authenticates with its token, not the GitHub token.
-    permissions:
-      contents: read
-      pull-requests: write
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -133,38 +127,17 @@ jobs:
             echo "**Codecov upload failed**: see the \`Upload the js coverage to Codecov\` step log. The changed-line table below does not depend on it."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Post the changed-line coverage table
+      # The changed-line table is the job-summary fallback for fork PRs and
+      # Codecov outages (#206): Codecov's comment is the standard PR view.
+      # The table needs the PR diff, so it runs on pull requests only.
+      - name: Write the changed-line coverage table to the job summary
         if: github.event_name == 'pull_request'
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
-          marker='<!-- slimbridge-diff-coverage -->'
           python3 scripts/diff_coverage.py \
             --lcov js/coverage/lcov.info \
             --base "origin/${BASE_REF}" \
             --head "${GITHUB_SHA}" > diff-coverage-table.md
-          # The table always lands in the job summary: a fork PR has a
-          # read-only token, so the comment path below is same-repository
-          # only.
           cat diff-coverage-table.md >> "$GITHUB_STEP_SUMMARY"
-          if [ "$HEAD_REPO" != "$GH_REPO" ]; then
-            echo "Fork PR: skipping the PR comment (read-only token); the table is in the job summary."
-            exit 0
-          fi
-          { echo "$marker"; cat diff-coverage-table.md; } > diff-coverage-comment.md
-          # Collect every matching id first: piping --paginate into head can
-          # kill gh with SIGPIPE under pipefail once head exits.
-          ids=$(gh api --paginate "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" \
-            --jq ".[] | select(.body | startswith(\"${marker}\")) | .id")
-          existing=$(printf '%s\n' "$ids" | sed -n '1p')
-          if [ -n "$existing" ]; then
-            gh api --method PATCH "repos/${GH_REPO}/issues/comments/${existing}" \
-              -F body=@diff-coverage-comment.md
-          else
-            gh pr comment "${PR_NUMBER}" --body-file diff-coverage-comment.md
-          fi
