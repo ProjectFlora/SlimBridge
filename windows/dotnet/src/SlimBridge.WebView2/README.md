@@ -1,0 +1,64 @@
+# SlimBridge.WebView2
+
+The [SlimBridge](https://github.com/ProjectFlora/SlimBridge) adapter for
+[WebView2](https://learn.microsoft.com/microsoft-edge/webview2/) in WPF and
+WinForms apps. A small, dependency-free bridge between web content and native
+code: the page calls methods that the app registers in C#, and the app sends
+events and calls to the page, following
+[the SlimBridge protocol](https://github.com/ProjectFlora/SlimBridge/blob/main/spec/protocol.md).
+
+This package brings `SlimBridge.Core` (the protocol core) with it. The page
+side is the injected JS shim, or the
+[`slimbridge`](https://www.npmjs.com/package/slimbridge) npm package.
+
+## Quick start
+
+```csharp
+using ProjectFlora.SlimBridge;
+using ProjectFlora.SlimBridge.WebView2;
+
+// Check the installed WebView2 Runtime before creating the web view.
+if (!Bridge.IsSupported)
+    return;
+
+await webView.EnsureCoreWebView2Async();
+
+var bridge = new Bridge();
+bridge.Register("demo.add", parameters =>
+{
+    long a = parameters.GetProperty("a").GetInt64();
+    long b = parameters.GetProperty("b").GetInt64();
+    return Task.FromResult<object?>(a + b);
+});
+
+// The bridge is closed by default: a module is callable only from the
+// origins on its allowlist.
+bridge.SetAllowedOrigins("demo", AllowedOrigins.Origins("https://app.example"));
+
+// Attach before navigating: pages that load after this call get the shim.
+await bridge.AttachAsync(webView.CoreWebView2);
+webView.CoreWebView2.Navigate("https://app.example/");
+```
+
+The page then calls `await SlimBridge.bridge.call("demo.add", { a: 1, b: 2 })`
+(the injected shim's global; see the
+[`slimbridge` package](https://github.com/ProjectFlora/SlimBridge/blob/main/js/README.md)). The app
+sends events with `bridge.Emit` and calls the page with `bridge.CallAsync`.
+Every bridge method runs on the thread that owns the web view.
+
+## Requirements
+
+- .NET 10 (`net10.0-windows`)
+- Windows 10 22H2 or Windows 11
+- A WebView2 Runtime with the interfaces the bridge needs: `Bridge.IsSupported`
+  checks it, and `AttachAsync` refuses to attach without them
+
+## Documentation
+
+- [Windows adapter guide](https://github.com/ProjectFlora/SlimBridge/blob/main/windows/README.md):
+  origins and frames, native-to-JS delivery, minimums, hosts
+- [Example app](https://github.com/ProjectFlora/SlimBridge/tree/main/examples/windows)
+- [Release notes](https://github.com/ProjectFlora/SlimBridge/releases)
+
+Pre-1.0: the protocol and the API may change between minor versions.
+Licensed under the Apache License 2.0.
