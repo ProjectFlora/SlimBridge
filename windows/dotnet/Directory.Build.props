@@ -6,7 +6,7 @@
          releases"): a release bumps it in every package source together.
          The nuget-v{version} tag must match it; the release workflow
          verifies the match before anything is published. -->
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
