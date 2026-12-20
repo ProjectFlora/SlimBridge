@@ -31,3 +31,15 @@ jobs:
     with:
       platform: linux
       runner: ubuntu-latest
+      # The test run of this job is also the coverage run (#190,
+      # docs/coverage.md): gcov instruments the same sanitizer builds, and
+      # one LCOV report per WebKitGTK API is uploaded to Codecov with the
+      # linux flag. No second test run.
+      coverage: true
+    # Passed by name, not inherited: the placeholder job uploads the coverage
+    # reports to Codecov (#190) and nothing else needs a secret. PR builds
+    # upload tokenless; without CODECOV_TOKEN the main-branch upload cannot
+    # authorize, but fail_ci_if_error keeps the job green
+    # (docs/coverage.md).
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}

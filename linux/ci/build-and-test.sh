@@ -3,7 +3,15 @@
 # AddressSanitizer and UndefinedBehaviorSanitizer (#49). CI runs it in a
 # Debian 13 container, which ships WebKitGTK 2.54 (the minimum is 2.52, #48):
 #   docker run --rm -v "$PWD:/src" -w /src debian:trixie bash linux/ci/build-and-test.sh
+#
+# With SLIMBRIDGE_COVERAGE=1 (#190), the same test run is instrumented with
+# gcov, and one LCOV report per API is written to linux/coverage/
+# (lcov-webkitgtk-6.0.info, lcov-webkit2gtk-4.1.info), with
+# repository-relative paths (SF:linux/src/...). Only CI sets it: the default
+# build is never instrumented.
 set -euo pipefail
+
+coverage="${SLIMBRIDGE_COVERAGE:-}"
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -12,7 +20,8 @@ apt-get install -y --no-install-recommends \
   libglib2.0-dev libgtk-4-dev libgtk-3-dev \
   libwebkitgtk-6.0-dev libwebkit2gtk-4.1-dev \
   gobject-introspection libgirepository1.0-dev gir1.2-webkit-6.0 gir1.2-webkit2-4.1 \
-  xvfb xauth dbus dbus-x11
+  xvfb xauth dbus dbus-x11 \
+  ${coverage:+gcovr}
 
 echo "webkitgtk-6.0: $(pkg-config --modversion webkitgtk-6.0)"
 echo "webkit2gtk-4.1: $(pkg-config --modversion webkit2gtk-4.1)"
@@ -23,11 +32,46 @@ export ASAN_OPTIONS=detect_leaks=1:abort_on_error=0
 # No accessibility bus in the container.
 export NO_AT_BRIDGE=1
 
+# The repository root: the reports' paths are relative to it.
+root="$(pwd)"
+if [ -n "$coverage" ]; then
+  rm -rf linux/coverage
+  mkdir -p linux/coverage
+fi
+
 cd linux
 for api in 6.0 4.1; do
   build="/tmp/build-$api"
   meson setup "$build" -Dwebkit_api="$api" -Dintrospection=enabled \
-    -Db_sanitize=address,undefined -Db_lundef=false
+    -Db_sanitize=address,undefined -Db_lundef=false \
+    ${coverage:+-Db_coverage=true}
   meson compile -C "$build"
   dbus-run-session -- xvfb-run -a meson test -C "$build" --print-errorlogs
+
+  if [ -n "$coverage" ]; then
+    if [ "$api" = 6.0 ]; then name=webkitgtk-6.0; else name=webkit2gtk-4.1; fi
+    report="$root/linux/coverage/lcov-$name.info"
+    # Only the library's sources: the filter leaves out the tests and the
+    # GResource code Meson generates in the build directory.
+    gcovr --root "$root" --filter 'linux/src/' --lcov "$report" "$build"
+    records="$(grep -c '^SF:' "$report" || true)"
+    if [ "$records" -eq 0 ]; then
+      echo "$report has no records" >&2
+      exit 1
+    fi
+    unexpected="$(grep '^SF:' "$report" | grep -v '^SF:linux/src/' || true)"
+    if [ -n "$unexpected" ]; then
+      echo "$report holds files outside linux/src:" >&2
+      printf '%s\n' "$unexpected" >&2
+      exit 1
+    fi
+    js="$(grep '^SF:' "$report" | grep '\.js$' || true)"
+    if [ -n "$js" ]; then
+      echo "$report holds JavaScript:" >&2
+      printf '%s\n' "$js" >&2
+      exit 1
+    fi
+    echo "$report covers $records files under linux/src:"
+    grep '^SF:' "$report" | sed 's/^SF:/  /'
+  fi
 done

@@ -15,7 +15,7 @@ on:
         type: string
         default: ubuntu-latest
       # Platform coverage for Codecov (#187 apple, #188 android,
-      # #189 windows, docs/coverage.md): the caller that sets it runs the
+      # #189 windows, #190 linux, docs/coverage.md): the caller that sets it runs the
       # platform tests with coverage instrumentation (or, for Gradle, adds
       # the coverage report task to the same invocation) and uploads the
       # reports. Only the lane that measures uploads, so a platform's flag
@@ -30,7 +30,8 @@ on:
       # Codecov upload token, passed by name from the callers that need it:
       # the android caller for the Test Analytics upload (#166) and the
       # coverage upload (#188), the apple caller for its coverage upload
-      # (#187), and the windows caller for its coverage upload (#189).
+      # (#187), the windows caller for its coverage upload (#189), and the
+      # linux caller for its coverage upload (#190).
       # Optional: PR builds upload tokenless (public repo, unprotected
       # branch names); the token authorizes the main-branch uploads.
       # Without it those fail softly and fail_ci_if_error keeps the job
@@ -56,10 +57,48 @@ jobs:
       # The Linux adapter (#49): built for both WebKitGTK APIs and tested
       # under ASan and UBSan, with the WebView tests under Xvfb. The job runs
       # in a Debian 13 container, which ships WebKitGTK 2.54 (the minimum is
-      # 2.52, decided in #48); see linux/ci/build-and-test.sh.
+      # 2.52, decided in #48); see linux/ci/build-and-test.sh. With the
+      # coverage input set (#190), this one run is also the coverage run:
+      # SLIMBRIDGE_COVERAGE=1 builds with gcov, and the script exports one
+      # LCOV report per API to linux/coverage/ with repository-relative
+      # paths, and verifies them (docs/coverage.md). The variable is empty
+      # for every other caller, so their run is unchanged.
       - name: Build and test the Linux adapter
         if: inputs.platform == 'linux'
-        run: docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src debian:trixie bash linux/ci/build-and-test.sh
+        env:
+          SLIMBRIDGE_COVERAGE: ${{ inputs.coverage && '1' || '' }}
+        run: docker run --rm -e SLIMBRIDGE_COVERAGE -v "$GITHUB_WORKSPACE:/src" -w /src debian:trixie bash linux/ci/build-and-test.sh
+
+      # The Codecov upload (#190), copying the windows upload below: the two
+      # LCOV reports and nothing else from the workspace, the linux flag
+      # defined in codecov.yml, and no plugin-generated reports. Codecov
+      # merges the two reports into the commit's linux report. The token goes
+      # only to trusted contexts (pushes to main and same-repository PRs);
+      # fork PRs upload tokenless. An upload failure fails this step but not
+      # the job: the warning step below surfaces it, and coverage stays
+      # informational (docs/coverage.md). It runs only after the build and
+      # test step succeeded, so a failing test uploads no partial report.
+      - name: Upload the linux coverage to Codecov
+        if: inputs.platform == 'linux' && inputs.coverage
+        id: codecov_linux
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: linux/coverage/lcov-webkitgtk-6.0.info,linux/coverage/lcov-webkit2gtk-4.1.info
+          disable_search: true
+          plugins: noop
+          flags: linux
+          fail_ci_if_error: true
+          token: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.CODECOV_TOKEN || '' }}
+
+      - name: Report a failed linux Codecov upload
+        if: inputs.platform == 'linux' && inputs.coverage && steps.codecov_linux.outcome == 'failure'
+        run: |
+          echo "::warning title=Codecov upload failed::The linux coverage upload to Codecov failed; see the upload step log. Coverage stays informational, so the job continues."
+          {
+            echo
+            echo "**Codecov upload failed**: see the \`Upload the linux coverage to Codecov\` step log. The coverage numbers stay informational."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # The spec area has no build, but its schemas and examples must stay in
       # sync: this runs the validator that checks every file in spec/examples/
