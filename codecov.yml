@@ -18,14 +18,16 @@ coverage:
         informational: true
 
 # PR comment: Codecov's comment is the standard PR coverage report (#206), so
-# it carries the changed-line (diff) and per-file detail (condensed_files),
-# plus the per-flag and per-component impact. The local changed-line table
+# it carries the changed-line (diff) and per-file detail (files), plus the
+# per-flag and per-component impact. The local changed-line table
 # (scripts/diff_coverage.py, #151) is only in the job summary now, as the
 # fallback for fork PRs and Codecov outages. The comment stays on because it
 # also carries the Test Analytics failed-test report: comment: false
-# suppressed that too (verified on #191).
+# suppressed that too (verified on #191). The per-file section is `files`,
+# not `condensed_files`: the condensed token did not render the table on
+# #217, while `files` listed the changed file (verified on #217).
 comment:
-  layout: "condensed_header, diff, flags, components, condensed_files, condensed_footer"
+  layout: "condensed_header, diff, flags, components, files, condensed_footer"
 
 # c8 runs in js/ and writes SF paths relative to it (SF:src/bridge.ts). Map
 # them to repository paths so they match the files in the repository. Only
