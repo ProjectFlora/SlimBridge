@@ -353,6 +353,13 @@ this package:
    the package contents, and pushes the packages to a local folder feed. No
    credentials are involved.
 
+Each package carries its own readme, which nuget.org shows on the package
+page: [`SlimBridge.Core/README.md`](dotnet/src/SlimBridge.Core/README.md) and
+[`SlimBridge.WebView2/README.md`](dotnet/src/SlimBridge.WebView2/README.md),
+packed through `PackageReadmeFile`. They are written for app developers, not
+contributors, and use absolute links only, because nuget.org does not resolve
+relative ones. The dry-run checks that both packages contain their readme.
+
 ### Signing
 
 The packages carry no Authenticode or trusted-signing certificate for the

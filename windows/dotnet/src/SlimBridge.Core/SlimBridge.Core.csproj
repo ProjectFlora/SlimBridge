@@ -23,7 +23,13 @@
     <!-- Symbols with Source Link, so nuget.org can serve sources (#46). -->
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <!-- The readme nuget.org shows on the package page (#223). Absolute links only: nuget.org does not resolve relative ones. -->
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- Build-time only, not a runtime dependency (windows/README.md#publishing). -->

@@ -84,7 +84,7 @@ jobs:
       # version in Directory.Build.props — the same property the release
       # workflow checks the nuget-v{version} tag against. The nuspec carries
       # the metadata the publish needs, and the package its library under
-      # lib/. The Target Framework Monitors are not hardcoded: the check
+      # lib/ and its readme at the root. The Target Framework Monitors are not hardcoded: the check
       # matches any lib/<tfm>/ path holding the package's assembly. The
       # symbol package gets its own checks: the folder feed below never
       # consumes it, so this step is the only place its contents are
@@ -130,6 +130,16 @@ jobs:
             fi
             if ! unzip -l "$pkg" | grep -q "lib/.*/$id.dll"; then
               echo "$pkg has no lib/<tfm>/$id.dll library" >&2
+              exit 1
+            fi
+            # The readme nuget.org shows on the package page (#223): the
+            # nuspec must name it, and the package must hold it at its root.
+            if ! printf '%s' "$nuspec" | grep -q '<readme>README.md</readme>'; then
+              echo "$pkg has no <readme>README.md</readme> element" >&2
+              exit 1
+            fi
+            if ! unzip -l "$pkg" | awk '{ print $NF }' | grep -qx 'README.md'; then
+              echo "$pkg has no README.md at its root" >&2
               exit 1
             fi
             if ! unzip -t "$symbols" >/dev/null; then
