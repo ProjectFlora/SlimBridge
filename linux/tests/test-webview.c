@@ -15,6 +15,10 @@
 #define BASE_URI "https://app.example/"
 #define TIMEOUT_SECONDS 60
 
+/* The origins of the test pages; others are refused by both allowlists. */
+static const char *const test_origins[] = { "https://app.example", "https://other.example", "https://next.example",
+                                            NULL };
+
 typedef struct {
   GtkWidget        *window;
   WebKitWebView    *web_view;
@@ -167,6 +171,12 @@ setup (Fixture      *f,
   g_assert_true (slim_bridge_bridge_register_method (f->bridge, "math.echo", echo_handler, NULL, NULL, &error));
   g_assert_true (slim_bridge_bridge_register_method (f->bridge, "math.fail", fail_handler, NULL, NULL, &error));
   g_assert_true (slim_bridge_bridge_register_method (f->bridge, "test.report", report_handler, f, NULL, &error));
+  g_assert_no_error (error);
+  /* The test pages' origins may use math and receive the app's messages;
+   * the reports of every page reach the test. */
+  g_assert_true (slim_bridge_bridge_set_allowed_origins (f->bridge, "math", test_origins, &error));
+  g_assert_true (slim_bridge_bridge_allow_any_origin (f->bridge, "test", &error));
+  g_assert_true (slim_bridge_bridge_set_delivery_allowed_origins (f->bridge, test_origins, &error));
   g_assert_no_error (error);
   g_assert_true (slim_bridge_bridge_attach (f->bridge, f->web_view, &error));
   g_assert_no_error (error);
@@ -534,6 +544,77 @@ test_shared_manager (Fixture      *f,
 #endif
 }
 
+/* A page from an origin on neither allowlist: it connects, but its calls
+ * to math get -32000, registered or not, and the app's events and calls do
+ * not reach it. */
+static const char refused_page[] =
+  "<!doctype html><html><body><script>
+"
+  "(async () => {
+"
+  "  const bridge = SlimBridge.bridge;
+"
+  "  const report = (value) => bridge.call('test.report', value);
+"
+  "  bridge.handle('page.double', (params) => ({ doubled: params.n * 2 }));
+"
+  "  bridge.on('app.ping', (data) => { report({ ping: true }); });
+"
+  "  await bridge.whenConnected();
+"
+  "  const codes = [];
+"
+  "  for (const method of ['math.echo', 'math.missing']) {
+"
+  "    try { await bridge.call(method); codes.push('ok'); } catch (error) { codes.push(error.code); }
+"
+  "  }
+"
+  "  await report({ codes, origin: location.origin });
+"
+  "})();
+"
+  "</script></body></html>";
+
+static gboolean
+has_diagnostic (Fixture                 *f,
+                SlimBridgeDiagnosticKind kind)
+{
+  for (guint i = 0; i < f->diagnostics->len; i++) {
+    if (g_array_index (f->diagnostics, SlimBridgeDiagnosticKind, i) == kind)
+      return TRUE;
+  }
+  return FALSE;
+}
+
+static void
+test_origin_not_allowed (Fixture      *f,
+                         gconstpointer data)
+{
+  GError *error = NULL;
+  CallOutcome outcome = { 0 };
+  gboolean quiet = FALSE;
+
+  webkit_web_view_load_html (f->web_view, refused_page, "https://evil.example/");
+  wait_for_reports (f, 1);
+  assert_contains (report (f, 0), "\"codes\":[-32000,-32000]");
+  g_assert_cmpstr (g_ptr_array_index (f->origins, 0), ==, "https://evil.example");
+  g_assert_true (has_diagnostic (f, SLIM_BRIDGE_DIAGNOSTIC_ORIGIN_NOT_ALLOWED));
+
+  /* Not on the delivery allowlist: the event is dropped, the call fails. */
+  g_assert_true (slim_bridge_bridge_emit (f->bridge, "app.ping", NULL, &error));
+  g_assert_no_error (error);
+  g_assert_true (has_diagnostic (f, SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED));
+  slim_bridge_bridge_call (f->bridge, "page.double", "{\"n\":1}", -1, NULL, on_call_done, &outcome);
+  wait_for_call (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  g_clear_error (&outcome.error);
+  g_timeout_add_seconds (1, on_quiet_period, &quiet);
+  while (!quiet)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_cmpuint (f->reports->len, ==, 1);
+}
+
 static void
 test_attach_rules (void)
 {
@@ -582,6 +663,7 @@ main (int    argc,
   g_test_add ("/webview/release-from-diagnostic", Fixture, GINT_TO_POINTER (TRUE), setup,
               test_release_from_diagnostic, teardown);
   g_test_add ("/webview/shared-manager", Fixture, NULL, setup, test_shared_manager, teardown);
+  g_test_add ("/webview/origin-not-allowed", Fixture, NULL, setup, test_origin_not_allowed, teardown);
   g_test_add_func ("/webview/attach-rules", test_attach_rules);
   return g_test_run ();
 }
