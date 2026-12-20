@@ -53,8 +53,8 @@ on_diagnostic (SlimBridgeDiagnosticKind kind,
 }
 
 static void
-setup (Fixture      *f,
-       gconstpointer data)
+setup_core (Fixture *f,
+            gboolean open_delivery)
 {
   f->sent = g_ptr_array_new_with_free_func (g_free);
   f->call_ids = g_ptr_array_new_with_free_func (g_free);
@@ -67,8 +67,24 @@ setup (Fixture      *f,
    * them, so they keep testing what they did before (#50). */
   for (gsize i = 0; i < G_N_ELEMENTS (test_modules); i++)
     g_assert_true (sb_core_set_allowed_origins (f->core, test_modules[i], test_origins, NULL));
-  sb_core_allow_delivery_to_any_origin (f->core);
+  if (open_delivery)
+    sb_core_allow_delivery_to_any_origin (f->core);
   sb_core_set_page_origin (f->core, ORIGIN);
+}
+
+static void
+setup (Fixture      *f,
+       gconstpointer data)
+{
+  setup_core (f, TRUE);
+}
+
+/* Leaves the delivery allowlist as sb_core_new() made it. */
+static void
+setup_default_delivery (Fixture      *f,
+                        gconstpointer data)
+{
+  setup_core (f, FALSE);
 }
 
 static void
@@ -1047,7 +1063,6 @@ test_delivery_closed_by_default (Fixture      *f,
   GError *error = NULL;
   guint count;
 
-  sb_core_remove_delivery_allowed_origins (f->core);
   connect_page (f);
   count = f->sent->len;
 
@@ -1178,6 +1193,8 @@ test_delivery_queued (Fixture      *f,
 }
 
 #define ADD(path, func) g_test_add (path, Fixture, NULL, setup, func, teardown)
+#define ADD_DEFAULT_DELIVERY(path, func) \
+  g_test_add (path, Fixture, NULL, setup_default_delivery, func, teardown)
 
 int
 main (int    argc,
@@ -1211,7 +1228,7 @@ main (int    argc,
   ADD ("/core/origin-allowlist", test_origin_allowlist);
   ADD ("/core/origin-before-handshake", test_origin_before_handshake);
   ADD ("/core/origin-registration", test_origin_registration);
-  ADD ("/core/delivery-closed-by-default", test_delivery_closed_by_default);
+  ADD_DEFAULT_DELIVERY ("/core/delivery-closed-by-default", test_delivery_closed_by_default);
   ADD ("/core/delivery-allowlist", test_delivery_allowlist);
   ADD ("/core/delivery-queued", test_delivery_queued);
   return g_test_run ();
