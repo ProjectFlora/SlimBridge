@@ -375,6 +375,11 @@ on_slow_reply_request (SlimBridgeBridge     *bridge,
   g_timeout_add ((guint) delay_ms, on_slow_reply_fire, slow);
 }
 
+/* #50 adds the origin allowlists (and closes delivery by default): once
+ * they land, this harness must allow the runner page's origin for the
+ * conformance module and for delivery in here, as Windows's
+ * ConformanceNative.Register does — the registration below is where the
+ * adapter's allowlist APIs would be called. */
 gboolean
 conformance_native_register (SlimBridgeBridge *bridge,
                              GError          **error)
