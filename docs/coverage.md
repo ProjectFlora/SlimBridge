@@ -197,6 +197,17 @@ The windows lane (#189): the `placeholder` job of `CI - windows`, measured from 
 | Before coverage | 89–128 s over the 4 latest successful `main` runs, median 98 s (e.g. [run 50161862462](https://github.com/ProjectFlora/SlimBridge/actions/runs/50161862462): 128 s) |
 | With coverage | 88 s in [run 50267052317](https://github.com/ProjectFlora/SlimBridge/actions/runs/50267052317/job/155039607963) (10 s below the baseline median) |
 
+The linux lane (#190): the `placeholder / linux` job of `CI - linux`, measured from the job's start to its completion:
+
+| What | Time |
+| --- | --- |
+| Before coverage | 70–92 s over the 6 latest successful runs on #229 (e.g. [run 50679681396](https://github.com/ProjectFlora/SlimBridge/actions/runs/50679681396): 80 s) |
+| With coverage | 87 s in [run 50682342566](https://github.com/ProjectFlora/SlimBridge/actions/runs/50682342566/job/156390573237), within the baseline range; the upload step took 2 s |
+
+gcov's instrumentation and the two gcovr exports run inside the existing build-and-test step and add seconds; the sanitizers dominate the test time either way.
+
+The first linux upload (#230): Codecov's report for the PR showed the `linux` flag at 81.14% over the seven files under `linux/src/` (the C sources and the compatibility header), with the other flags carried forward, and the Linux adapter component at 81.14% with data for the first time. The project total moved from 92.30% to 90.18%: a structural drop from the new surface, which the informational statuses do not act on.
+
 ## After merging #186: baseline and patch-coverage check
 
 Codecov compares a PR with the coverage of its base commit, so patch coverage needs a report on `main` first. That can exist only after the upload step merges. ProjectFlora/NativeOIDC#416 showed this: with no baseline, Codecov posted no diff coverage. Issue #186 stays open until these checks are done:
