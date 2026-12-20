@@ -52,8 +52,10 @@ for api in 6.0 4.1; do
     if [ "$api" = 6.0 ]; then name=webkitgtk-6.0; else name=webkit2gtk-4.1; fi
     report="$root/linux/coverage/lcov-$name.info"
     # Only the library's sources: the filter leaves out the tests and the
-    # GResource code Meson generates in the build directory.
-    gcovr --root "$root" --filter 'linux/src/' --lcov "$report" "$build"
+    # GResource code Meson generates in the build directory. gcovr reads a
+    # relative filter from the current directory, so it is absolute; the
+    # report's paths are relative to --root.
+    gcovr --root "$root" --filter "$root/linux/src/" --lcov "$report" "$build"
     records="$(grep -c '^SF:' "$report" || true)"
     if [ "$records" -eq 0 ]; then
       echo "$report has no records" >&2
