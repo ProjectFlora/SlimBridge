@@ -62,9 +62,9 @@ typedef struct _Harness Harness;
 struct _Harness {
   char *runner_dir; /* the repository's conformance/runner/ */
   char *cases_dir;  /* the repository's conformance/cases/ */
-  /* Reads of the page state in flight, owned here until the run ends; a read
-   * the poll abandons is freed then. Their callbacks only write to these
-   * structs, so nothing outlives the list. */
+  /* Reads of the page state in flight, owned here until read_state takes the
+   * answer; a read the poll abandons is freed by its callback, which is its
+   * last user. Their callbacks only write to these structs. */
   GList *evaluations;
 };
 
@@ -118,7 +118,8 @@ typedef struct _Evaluation {
   Harness      *harness;
   GList        *link;
   gboolean      done;
-  char         *text; /* the JSON text the page answered, or NULL */
+  gboolean      abandoned; /* the poll gave up: the callback frees the read */
+  char         *text;      /* the JSON text the page answered, or NULL */
   GError       *error;
   GCancellable *cancellable;
 } Evaluation;
@@ -238,6 +239,7 @@ on_uri_scheme_request (WebKitURISchemeRequest *request,
   Harness *h = user_data;
   const char *uri = webkit_uri_scheme_request_get_uri (request);
   const char *prefix = SCHEME "://" SCHEME_HOST;
+  char *owned;
   char *relative;
   char *path;
   char *contents = NULL;
@@ -249,27 +251,30 @@ on_uri_scheme_request (WebKitURISchemeRequest *request,
     g_warning ("Conformance: unexpected scheme URI: %s", uri != NULL ? uri : "(null)");
     goto missing;
   }
-  relative = g_strdup (uri + strlen (prefix));
+  owned = g_strdup (uri + strlen (prefix));
   /* The query string and the fragment are not part of the file name. */
   {
-    char *cut = strpbrk (relative, "?#");
+    char *cut = strpbrk (owned, "?#");
 
     if (cut != NULL)
       *cut = '\0';
   }
+  /* A borrowed cursor past the leading slashes; owned keeps the base for the
+   * free, which must get the allocation's start. */
+  relative = owned;
   while (*relative == '/')
     relative++;
   /* The handler serves the runner directory only. */
   if (*relative == '\0' || strstr (relative, "..") != NULL) {
     g_warning ("Conformance: refused path: %s", relative);
-    g_free (relative);
+    g_free (owned);
     goto missing;
   }
   path = g_build_filename (h->runner_dir, relative, NULL);
   if (!g_file_get_contents (path, &contents, &length, &error)) {
     g_clear_error (&error);
     g_free (path);
-    g_free (relative);
+    g_free (owned);
     goto missing;
   }
   g_free (path);
@@ -278,7 +283,7 @@ on_uri_scheme_request (WebKitURISchemeRequest *request,
    * string is not part of it. */
   webkit_uri_scheme_request_finish (request, stream, (gint64) length, content_type_for (relative));
   g_object_unref (stream);
-  g_free (relative);
+  g_free (owned);
   return;
 
 missing:
@@ -361,14 +366,20 @@ on_evaluation_done (GObject      *source,
     g_object_unref (value);
   }
   evaluation->done = TRUE;
+  if (evaluation->abandoned) {
+    /* The poll gave up on this read and left it on the harness's list: this
+     * callback is its last user, so it frees it. */
+    evaluation->harness->evaluations =
+      g_list_delete_link (evaluation->harness->evaluations, evaluation->link);
+    evaluation_free (evaluation);
+  }
 }
 
 /* One read of the page state. Returns the JSON text (which the caller frees),
  * or NULL: the page has no state yet, the read did not answer in time, or it
  * failed (@out_error says which). A read that does not answer in time is
- * abandoned on the harness's list and freed when the run ends; its callback
- * only writes to that list-owned struct, so it never touches this stack
- * again. */
+ * abandoned: its callback frees it when it runs, so it never touches this
+ * stack again. */
 static char *
 read_state (Harness       *h,
             WebKitWebView *web_view,
@@ -388,15 +399,21 @@ read_state (Harness       *h,
   timer = g_timeout_add (EVALUATE_TIMEOUT_MS, on_flag_timeout, &timed_out);
   while (!evaluation->done && !timed_out)
     g_main_context_iteration (NULL, TRUE);
+  /* The read answered as the deadline hit: the answer is here after all. */
+  if (timed_out && evaluation->done)
+    timed_out = FALSE;
   if (!timed_out)
     g_source_remove (timer);
   if (timed_out) {
-    /* Abandon the read: cancel it, and free it when the run ends. */
+    /* Abandon the read: cancel it, and its callback frees it when it runs. */
+    evaluation->abandoned = TRUE;
     g_cancellable_cancel (evaluation->cancellable);
     return NULL;
   }
   if (evaluation->error != NULL) {
-    g_propagate_error (out_error, evaluation->error);
+    /* g_propagate_error takes the error over; stealing it keeps
+     * evaluation_free from freeing it a second time. */
+    g_propagate_error (out_error, g_steal_pointer (&evaluation->error));
   } else {
     text = evaluation->text;
     evaluation->text = NULL;
@@ -564,7 +581,8 @@ inject_shim (WebKitUserContentManager *manager)
                                    WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
   g_assert_nonnull (script);
   webkit_user_content_manager_add_script (manager, script);
-  g_object_unref (script);
+  /* WebKitUserScript is a boxed type: it is released with its own unref. */
+  webkit_user_script_unref (script);
   g_bytes_unref (bytes);
 }
 
@@ -899,7 +917,7 @@ build_report (const char *started_at,
   g_string_append (out, ",\"results\":[");
   for (guint i = 0; i < results->len; i++)
     g_string_append_printf (out, "%s%s", i > 0 ? "," : "", (const char *) g_ptr_array_index (results, i));
-  g_string_append_c (out, ']}');
+  g_string_append (out, "]}");
   g_free (quoted_platform);
   g_free (quoted_name);
   g_free (quoted_started);
@@ -1044,7 +1062,7 @@ run_suite (Harness   *h,
           page_outcome_free (page);
         }
       }
-      page_state_free (state);
+      /* The state stays owned by the outcome: page_outcome_free frees it. */
     }
     page_outcome_free (shared);
   }
@@ -1164,15 +1182,18 @@ main (int argc,
   } else if (exit_code == 0) {
     g_print ("All %u results passed or skipped.\n", result_ids->len);
   }
-  /* Free the reads the poll abandoned: their callbacks run on the main
-   * context, so give it a moment, then free what is left. */
+  /* The reads the poll abandoned free themselves: their callbacks own them.
+   * Give the main context a moment to run them, with a timed wakeup so the
+   * wait cannot run past its deadline, and leave what is still pending to
+   * the process exit: freeing it there would race its callback. */
   {
-    gint64 deadline = g_get_monotonic_time () + 2 * G_TIME_SPAN_SECOND;
+    gboolean woke = FALSE;
+    guint wakeup;
 
-    while (h.evaluations != NULL && g_get_monotonic_time () < deadline)
+    wakeup = g_timeout_add (2000, on_flag_timeout, &woke);
+    while (h.evaluations != NULL && !woke)
       g_main_context_iteration (NULL, TRUE);
-    g_list_free_full (h.evaluations, evaluation_free);
-    h.evaluations = NULL;
+    g_source_remove (wakeup);
   }
   g_list_free_full (cases, case_info_free);
   g_free (h.runner_dir);
