@@ -1,0 +1,6 @@
+option('webkit_api', type: 'combo', choices: ['6.0', '4.1'], value: '6.0',
+       description: 'The WebKitGTK API to build for: 6.0 (webkitgtk-6.0, GTK 4) or 4.1 (webkit2gtk-4.1, GTK 3)')
+option('introspection', type: 'feature', value: 'auto',
+       description: 'Build the GObject Introspection data')
+option('tests', type: 'boolean', value: true,
+       description: 'Build the tests')

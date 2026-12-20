@@ -1,0 +1,910 @@
+/*
+ * Tests of the protocol core, without a WebView: the handshake, requests in
+ * both directions, events, size limits, and the rows of spec section 11.
+ *
+ * Copyright 2026 ProjectFlora
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include "sb-core.h"
+#include "sb-json.h"
+
+#include <string.h>
+
+#define ORIGIN "https://app.example"
+
+typedef struct {
+  SbCore    *core;
+  GPtrArray *sent;     /* char * */
+  GPtrArray *call_ids; /* char *, "" for none */
+  GArray    *diagnostics;
+  guint      last_generation;
+} Fixture;
+
+static void
+on_send (const char *text,
+         gsize       len,
+         const char *call_id,
+         guint       generation,
+         gpointer    user_data)
+{
+  Fixture *f = user_data;
+
+  g_ptr_array_add (f->sent, g_strndup (text, len));
+  g_ptr_array_add (f->call_ids, g_strdup (call_id != NULL ? call_id : ""));
+  f->last_generation = generation;
+}
+
+static void
+on_diagnostic (SlimBridgeDiagnosticKind kind,
+               const char              *message,
+               gpointer                 user_data)
+{
+  Fixture *f = user_data;
+
+  g_test_message ("diagnostic %d: %s", kind, message);
+  g_array_append_val (f->diagnostics, kind);
+}
+
+static void
+setup (Fixture      *f,
+       gconstpointer data)
+{
+  f->sent = g_ptr_array_new_with_free_func (g_free);
+  f->call_ids = g_ptr_array_new_with_free_func (g_free);
+  f->diagnostics = g_array_new (FALSE, FALSE, sizeof (SlimBridgeDiagnosticKind));
+  /* The test thread owns the main context, as the GTK main thread does while
+   * it dispatches a message, so a handler's answer goes out at once. */
+  g_assert_true (g_main_context_acquire (NULL));
+  f->core = sb_core_new (SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE, NULL, NULL, on_send, on_diagnostic, f);
+}
+
+static void
+teardown (Fixture      *f,
+          gconstpointer data)
+{
+  sb_core_unref (f->core);
+  /* Let deferred task callbacks and idles run before the fixture goes. */
+  while (g_main_context_iteration (NULL, FALSE))
+    ;
+  g_main_context_release (NULL);
+  g_ptr_array_unref (f->sent);
+  g_ptr_array_unref (f->call_ids);
+  g_array_unref (f->diagnostics);
+}
+
+static void
+receive (Fixture    *f,
+         const char *text)
+{
+  sb_core_receive (f->core, text, strlen (text), ORIGIN);
+}
+
+static const char *
+last (Fixture *f)
+{
+  g_assert_cmpuint (f->sent->len, >, 0);
+  return g_ptr_array_index (f->sent, f->sent->len - 1);
+}
+
+static void
+assert_sent (Fixture    *f,
+             const char *expected)
+{
+  g_assert_cmpstr (last (f), ==, expected);
+}
+
+static void
+assert_nothing_sent (Fixture *f,
+                     guint    count)
+{
+  g_assert_cmpuint (f->sent->len, ==, count);
+}
+
+static SlimBridgeDiagnosticKind
+last_diagnostic (Fixture *f)
+{
+  g_assert_cmpuint (f->diagnostics->len, >, 0);
+  return g_array_index (f->diagnostics, SlimBridgeDiagnosticKind, f->diagnostics->len - 1);
+}
+
+static void
+connect_page (Fixture *f)
+{
+  receive (f, "{\"id\":\"js-1\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}");
+  g_assert_cmpstr (g_ptr_array_index (f->sent, 0), ==, "{\"id\":\"js-1\",\"result\":{\"version\":1}}");
+  g_assert_cmpint (sb_core_get_version (f->core), ==, 1);
+}
+
+/* Handlers */
+
+static void
+echo_handler (SlimBridgeBridge     *bridge,
+              SlimBridgeInvocation *invocation,
+              gpointer              user_data)
+{
+  g_assert_cmpstr (slim_bridge_invocation_get_origin (invocation), ==, ORIGIN);
+  slim_bridge_invocation_return_result (invocation, slim_bridge_invocation_get_params (invocation));
+}
+
+static void
+result_handler (SlimBridgeBridge     *bridge,
+                SlimBridgeInvocation *invocation,
+                gpointer              user_data)
+{
+  slim_bridge_invocation_return_result (invocation, user_data);
+}
+
+static void
+error_handler (SlimBridgeBridge     *bridge,
+               SlimBridgeInvocation *invocation,
+               gpointer              user_data)
+{
+  slim_bridge_invocation_return_error (invocation, 1001, "Camera permission denied", user_data);
+}
+
+static void
+silent_handler (SlimBridgeBridge     *bridge,
+                SlimBridgeInvocation *invocation,
+                gpointer              user_data)
+{
+  g_object_unref (invocation);
+}
+
+static void
+keep_handler (SlimBridgeBridge     *bridge,
+              SlimBridgeInvocation *invocation,
+              gpointer              user_data)
+{
+  *(SlimBridgeInvocation **) user_data = invocation;
+}
+
+static void
+register_or_fail (Fixture                *f,
+                  const char             *method,
+                  SlimBridgeMethodHandler handler,
+                  gpointer                data)
+{
+  GError *error = NULL;
+
+  g_assert_true (sb_core_register (f->core, method, handler, data, NULL, &error));
+  g_assert_no_error (error);
+}
+
+/* Calls */
+
+typedef struct {
+  gboolean done;
+  char    *result;
+  char    *error_data;
+  GError  *error;
+} CallOutcome;
+
+static void
+on_call_done (GObject      *source,
+              GAsyncResult *result,
+              gpointer      user_data)
+{
+  CallOutcome *outcome = user_data;
+
+  outcome->result = sb_core_call_finish (NULL, result, &outcome->error_data, &outcome->error);
+  outcome->done = TRUE;
+}
+
+static void
+wait_for (CallOutcome *outcome)
+{
+  while (!outcome->done)
+    g_main_context_iteration (NULL, TRUE);
+}
+
+static void
+outcome_clear (CallOutcome *outcome)
+{
+  g_free (outcome->result);
+  g_free (outcome->error_data);
+  g_clear_error (&outcome->error);
+}
+
+/* Tests: handshake */
+
+static void
+test_handshake (Fixture      *f,
+                gconstpointer data)
+{
+  connect_page (f);
+  /* A later hello gets the fixed version. */
+  receive (f, "{\"id\":\"b-1\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1,2]}}");
+  assert_sent (f, "{\"id\":\"b-1\",\"result\":{\"version\":1}}");
+  /* A later hello without it gets a mismatch with only the fixed version. */
+  receive (f, "{\"id\":\"b-2\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[2]}}");
+  assert_sent (f, "{\"id\":\"b-2\",\"error\":{\"code\":-32005,\"message\":\"Unsupported protocol version: no version "
+               "in common\",\"data\":{\"versions\":[1]}}}");
+  g_assert_cmpint (sb_core_get_version (f->core), ==, 1);
+}
+
+static void
+test_version_mismatch (Fixture      *f,
+                       gconstpointer data)
+{
+  receive (f, "{\"id\":\"js-1\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[2,3]}}");
+  assert_sent (f, "{\"id\":\"js-1\",\"error\":{\"code\":-32005,\"message\":\"Unsupported protocol version: no version "
+               "in common\",\"data\":{\"versions\":[1]}}}");
+  g_assert_cmpint (sb_core_get_version (f->core), ==, 0);
+  /* The handshake is not complete. */
+  register_or_fail (f, "math.echo", echo_handler, NULL);
+  receive (f, "{\"id\":\"js-2\",\"method\":\"math.echo\"}");
+  assert_sent (f, "{\"id\":\"js-2\",\"error\":{\"code\":-32004,\"message\":\"Not connected: the handshake is not "
+               "complete\"}}");
+}
+
+static void
+test_hello_invalid (Fixture      *f,
+                    gconstpointer data)
+{
+  const char *params[] = {
+    "", ",\"params\":{}", ",\"params\":{\"versions\":[]}", ",\"params\":{\"versions\":[0]}",
+    ",\"params\":{\"versions\":[1,1]}", ",\"params\":{\"versions\":\"1\"}", ",\"params\":{\"versions\":[1.5]}",
+    ",\"params\":{\"versions\":[2147483648]}", ",\"params\":{\"versions\":[-1]}",
+  };
+
+  for (gsize i = 0; i < G_N_ELEMENTS (params); i++) {
+    char *text = g_strdup_printf ("{\"id\":\"h\",\"method\":\"slimbridge.hello\"%s}", params[i]);
+
+    receive (f, text);
+    assert_sent (f, "{\"id\":\"h\",\"error\":{\"code\":-32602,\"message\":\"Invalid params: versions must be a "
+                 "non-empty array of unique positive integers\"}}");
+    g_free (text);
+  }
+  g_assert_cmpint (sb_core_get_version (f->core), ==, 0);
+  /* 1.0 is the integer 1. */
+  receive (f, "{\"id\":\"h2\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1.0, 7]}}");
+  assert_sent (f, "{\"id\":\"h2\",\"result\":{\"version\":1}}");
+}
+
+/* Tests: requests from the page */
+
+static void
+test_request (Fixture      *f,
+              gconstpointer data)
+{
+  connect_page (f);
+  register_or_fail (f, "math.echo", echo_handler, NULL);
+  receive (f, "{\"id\":\"js-2\",\"method\":\"math.echo\",\"params\": {\"b\" : [1, 2.5e3, \"\\u00e9\"]}}");
+  assert_sent (f, "{\"id\":\"js-2\",\"result\":{\"b\" : [1, 2.5e3, \"\\u00e9\"]}}");
+  receive (f, "{\"id\":\"js-3\",\"method\":\"math.echo\"}");
+  assert_sent (f, "{\"id\":\"js-3\",\"result\":{}}");
+  /* Unknown top-level members are ignored. */
+  receive (f, "{\"id\":\"js-4\",\"method\":\"math.echo\",\"extra\":true}");
+  assert_sent (f, "{\"id\":\"js-4\",\"result\":{}}");
+}
+
+static void
+test_request_errors (Fixture      *f,
+                     gconstpointer data)
+{
+  connect_page (f);
+  register_or_fail (f, "math.echo", echo_handler, NULL);
+
+  receive (f, "{\"id\":\"e1\",\"method\":\"camera.zoom\"}");
+  assert_sent (f, "{\"id\":\"e1\",\"error\":{\"code\":-32601,\"message\":\"Method not found: camera.zoom\"}}");
+  receive (f, "{\"id\":\"e2\",\"method\":\"slimbridge.other\"}");
+  assert_sent (f, "{\"id\":\"e2\",\"error\":{\"code\":-32601,\"message\":\"Method not found: slimbridge.other\"}}");
+  receive (f, "{\"id\":\"e3\",\"method\":\"getInfo\"}");
+  assert_sent (f, "{\"id\":\"e3\",\"error\":{\"code\":-32600,\"message\":\"Invalid message: method is not a valid "
+               "name\"}}");
+  receive (f, "{\"id\":\"e4\",\"method\":42}");
+  assert_sent (f, "{\"id\":\"e4\",\"error\":{\"code\":-32600,\"message\":\"Invalid message: method is not a valid "
+               "name\"}}");
+  /* Several kinds come before invalid params (spec section 11 example). */
+  receive (f, "{\"id\":\"js-1\",\"method\":\"device.getInfo\",\"params\":[],\"event\":\"device.changed\"}");
+  assert_sent (f, "{\"id\":\"js-1\",\"error\":{\"code\":-32600,\"message\":\"Invalid message: members of several "
+               "kinds\"}}");
+  receive (f, "{\"id\":\"e5\",\"method\":\"math.echo\",\"params\":[0.8]}");
+  assert_sent (f, "{\"id\":\"e5\",\"error\":{\"code\":-32602,\"message\":\"Invalid params: params must be an "
+               "object\"}}");
+  receive (f, "{\"id\":\"e6\",\"method\":\"math.echo\",\"params\":null}");
+  assert_sent (f, "{\"id\":\"e6\",\"error\":{\"code\":-32602,\"message\":\"Invalid params: params must be an "
+               "object\"}}");
+
+  /* No valid id: dropped. */
+  {
+    guint count = f->sent->len;
+
+    receive (f, "{\"id\":1,\"method\":\"math.echo\"}");
+    g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_MISSING_ID);
+    receive (f, "{\"method\":\"math.echo\"}");
+    receive (f, "{\"id\":\"\",\"method\":\"math.echo\"}");
+    receive (f, "{\"id\":\"a b\",\"method\":\"math.echo\"}");
+    receive (f, "{\"id\":\"0123456789012345678901234567890123456789012345678901234567890123x\",\"method\":\"m.e\"}");
+    g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_MISSING_ID);
+    assert_nothing_sent (f, count);
+  }
+}
+
+static void
+test_handler_answers (Fixture      *f,
+                      gconstpointer data)
+{
+  connect_page (f);
+  register_or_fail (f, "camera.error", error_handler, "{\"permission\":\"camera\"}");
+  register_or_fail (f, "camera.badData", error_handler, "{bad");
+  register_or_fail (f, "camera.badResult", result_handler, "[1,");
+  register_or_fail (f, "camera.null", result_handler, NULL);
+  register_or_fail (f, "camera.silent", silent_handler, NULL);
+
+  receive (f, "{\"id\":\"js-1\",\"method\":\"camera.error\"}");
+  assert_sent (f, "{\"id\":\"js-1\",\"error\":{\"code\":1001,\"message\":\"Camera permission denied\",\"data\":"
+               "{\"permission\":\"camera\"}}}");
+  receive (f, "{\"id\":\"js-2\",\"method\":\"camera.badData\"}");
+  assert_sent (f, "{\"id\":\"js-2\",\"error\":{\"code\":1001,\"message\":\"Camera permission denied\"}}");
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_HANDLER_ERROR);
+  receive (f, "{\"id\":\"js-3\",\"method\":\"camera.badResult\"}");
+  assert_sent (f, "{\"id\":\"js-3\",\"error\":{\"code\":-32603,\"message\":\"Internal error\"}}");
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_HANDLER_ERROR);
+  receive (f, "{\"id\":\"js-4\",\"method\":\"camera.null\"}");
+  assert_sent (f, "{\"id\":\"js-4\",\"result\":null}");
+  receive (f, "{\"id\":\"js-5\",\"method\":\"camera.silent\"}");
+  assert_sent (f, "{\"id\":\"js-5\",\"error\":{\"code\":-32603,\"message\":\"Internal error\"}}");
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_HANDLER_ERROR);
+}
+
+static char *
+nested_arrays (guint levels)
+{
+  GString *text = g_string_new (NULL);
+
+  for (guint i = 0; i < levels; i++)
+    g_string_append_c (text, '[');
+  for (guint i = 0; i < levels; i++)
+    g_string_append_c (text, ']');
+  return g_string_free (text, FALSE);
+}
+
+static void
+test_response_limits (Fixture      *f,
+                      gconstpointer data)
+{
+  char *big = g_strnfill (SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE, 'x');
+  char *big_string = g_strdup_printf ("\"%s\"", big);
+  char *deep_ok = nested_arrays (SB_JSON_MAX_DEPTH - 1);
+  char *deep = nested_arrays (SB_JSON_MAX_DEPTH);
+
+  connect_page (f);
+  register_or_fail (f, "big.result", result_handler, big_string);
+  register_or_fail (f, "deep.ok", result_handler, deep_ok);
+  register_or_fail (f, "deep.result", result_handler, deep);
+
+  receive (f, "{\"id\":\"js-1\",\"method\":\"big.result\"}");
+  assert_sent (f, "{\"id\":\"js-1\",\"error\":{\"code\":-32003,\"message\":\"Message too large: the result exceeds "
+               "1048576 bytes\"}}");
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_RESPONSE_TOO_LARGE);
+  receive (f, "{\"id\":\"js-2\",\"method\":\"deep.ok\"}");
+  g_assert_true (g_str_has_prefix (last (f), "{\"id\":\"js-2\",\"result\":[[["));
+  receive (f, "{\"id\":\"js-3\",\"method\":\"deep.result\"}");
+  assert_sent (f, "{\"id\":\"js-3\",\"error\":{\"code\":-32003,\"message\":\"Message too large: the result nests "
+               "deeper than 512 levels\"}}");
+
+  g_free (big);
+  g_free (big_string);
+  g_free (deep_ok);
+  g_free (deep);
+}
+
+static void
+test_malformed (Fixture      *f,
+                gconstpointer data)
+{
+  struct {
+    const char              *text;
+    SlimBridgeDiagnosticKind kind;
+  } cases[] = {
+    { "{", SLIM_BRIDGE_DIAGNOSTIC_PARSE_ERROR },
+    { "{\"id\":\"a\",\"method\":\"m.e\",\"id\":\"b\"}", SLIM_BRIDGE_DIAGNOSTIC_DUPLICATE_MEMBER },
+    { "[1]", SLIM_BRIDGE_DIAGNOSTIC_NOT_AN_OBJECT },
+    { "\"text\"", SLIM_BRIDGE_DIAGNOSTIC_NOT_AN_OBJECT },
+    { "{\"x\":1}", SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE },
+    { "{\"event\":\"bad\"}", SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE },
+    { "{\"id\":\"native-1\",\"event\":\"network.statusChanged\"}", SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE },
+    { "{\"event\":\"a.b\",\"result\":1}", SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE },
+    { "{\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}", SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE },
+    { "{\"id\":\"js-1\",\"result\":1,\"error\":{\"code\":1,\"message\":\"x\"}}", SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE },
+    { "{\"id\":\"native-9\",\"error\":{\"code\":1.5,\"message\":\"x\"}}", SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE },
+    { "{\"id\":\"native-9\",\"error\":{\"code\":1}}", SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE },
+    { "{\"id\":\"native-9\",\"error\":\"x\"}", SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE },
+    { "{\"id\":\"native-9\",\"result\":1}", SLIM_BRIDGE_DIAGNOSTIC_UNKNOWN_RESPONSE },
+    { "{\"event\":\"page.changed\"}", SLIM_BRIDGE_DIAGNOSTIC_RECEIVED_BEFORE_HANDSHAKE },
+  };
+  char *deep = nested_arrays (SB_JSON_MAX_DEPTH + 1);
+  char *deep_message = g_strdup_printf ("{\"id\":\"x\",\"method\":\"m.e\",\"params\":{\"a\":%s}}", deep);
+  char *big = g_strnfill (SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE + 1, ' ');
+
+  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++) {
+    guint before = f->diagnostics->len;
+
+    g_test_message ("%s", cases[i].text);
+    receive (f, cases[i].text);
+    g_assert_cmpuint (f->diagnostics->len, ==, before + 1);
+    g_assert_cmpint (last_diagnostic (f), ==, cases[i].kind);
+  }
+  receive (f, deep_message);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_TOO_DEEP);
+  sb_core_receive (f->core, big, strlen (big), ORIGIN);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_MESSAGE_TOO_LARGE);
+  sb_core_receive (f->core, NULL, 0, ORIGIN);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE);
+  /* An embedded NUL makes the text invalid, not shorter. */
+  sb_core_receive (f->core, "{\"id\":\"a\",\"method\":\"m.e\"}\0x", 28, ORIGIN);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_PARSE_ERROR);
+  /* None of these is answered. */
+  assert_nothing_sent (f, 0);
+
+  /* Events: the ready signal is dropped silently, and so are application
+   * events once connected (there are no native listeners). */
+  connect_page (f);
+  {
+    guint before = f->diagnostics->len;
+
+    receive (f, "{\"event\":\"slimbridge.ready\"}");
+    receive (f, "{\"event\":\"page.visibilityChanged\",\"data\":{\"visible\":true}}");
+    g_assert_cmpuint (f->diagnostics->len, ==, before);
+  }
+  g_free (deep);
+  g_free (deep_message);
+  g_free (big);
+}
+
+/* Tests: events to the page */
+
+static void
+test_emit (Fixture      *f,
+           gconstpointer data)
+{
+  GError *error = NULL;
+  char *big = g_strnfill (SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE, 'x');
+  char *big_string = g_strdup_printf ("\"%s\"", big);
+  char *deep = nested_arrays (SB_JSON_MAX_DEPTH);
+
+  /* Queued until the handshake, then sent right after the hello result. */
+  g_assert_true (sb_core_emit (f->core, "network.statusChanged", "{\"online\":false}", &error));
+  g_assert_true (sb_core_emit (f->core, "app.didBecomeActive", NULL, &error));
+  g_assert_no_error (error);
+  assert_nothing_sent (f, 0);
+  connect_page (f);
+  g_assert_cmpuint (f->sent->len, ==, 3);
+  g_assert_cmpstr (g_ptr_array_index (f->sent, 1), ==, "{\"event\":\"network.statusChanged\",\"data\":{\"online\":false}}");
+  g_assert_cmpstr (g_ptr_array_index (f->sent, 2), ==, "{\"event\":\"app.didBecomeActive\"}");
+
+  g_assert_true (sb_core_emit (f->core, "a.b", "null", &error));
+  assert_sent (f, "{\"event\":\"a.b\",\"data\":null}");
+
+  g_assert_false (sb_core_emit (f->core, "bad", NULL, &error));
+  g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_NAME);
+  g_clear_error (&error);
+  g_assert_false (sb_core_emit (f->core, "slimbridge.ready", NULL, &error));
+  g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_RESERVED_NAME);
+  g_clear_error (&error);
+  g_assert_false (sb_core_emit (f->core, "a.b", "{\"x\":1,\"x\":2}", &error));
+  g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_JSON);
+  g_clear_error (&error);
+  g_assert_false (sb_core_emit (f->core, "a.b", big_string, &error));
+  g_assert_error (error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_MESSAGE_TOO_LARGE);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_EVENT_TOO_LARGE);
+  g_clear_error (&error);
+  g_assert_false (sb_core_emit (f->core, "a.b", deep, &error));
+  g_assert_error (error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_MESSAGE_TOO_LARGE);
+  g_clear_error (&error);
+
+  g_free (big);
+  g_free (big_string);
+  g_free (deep);
+}
+
+static void
+test_events_dropped_with_page (Fixture      *f,
+                               gconstpointer data)
+{
+  GError *error = NULL;
+
+  g_assert_true (sb_core_emit (f->core, "a.b", NULL, &error));
+  sb_core_page_started (f->core);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED);
+  connect_page (f);
+  assert_nothing_sent (f, 1);
+}
+
+/* Tests: calls to the page */
+
+static void
+test_call (Fixture      *f,
+           gconstpointer data)
+{
+  CallOutcome outcome = { 0 };
+
+  connect_page (f);
+  sb_core_call (f->core, "page.getScrollPosition", NULL, -1, NULL, on_call_done, &outcome);
+  assert_sent (f, "{\"id\":\"native-1\",\"method\":\"page.getScrollPosition\"}");
+  g_assert_cmpstr (g_ptr_array_index (f->call_ids, f->call_ids->len - 1), ==, "native-1");
+  receive (f, "{\"id\":\"native-1\",\"result\":{\"x\":0,\"y\":480}}");
+  wait_for (&outcome);
+  g_assert_no_error (outcome.error);
+  g_assert_cmpstr (outcome.result, ==, "{\"x\":0,\"y\":480}");
+  outcome_clear (&outcome);
+
+  memset (&outcome, 0, sizeof outcome);
+  sb_core_call (f->core, "page.fail", "{\"a\":1}", -1, NULL, on_call_done, &outcome);
+  assert_sent (f, "{\"id\":\"native-2\",\"method\":\"page.fail\",\"params\":{\"a\":1}}");
+  receive (f, "{\"id\":\"native-2\",\"error\":{\"code\":7,\"message\":\"No \\u00e9\",\"data\":[1, 2]}}");
+  wait_for (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_PROTOCOL_ERROR, 7);
+  g_assert_cmpstr (outcome.error->message, ==, "No \xc3\xa9");
+  g_assert_cmpstr (outcome.error_data, ==, "[1, 2]");
+  outcome_clear (&outcome);
+
+  /* The late response of a settled call matches nothing. */
+  receive (f, "{\"id\":\"native-2\",\"result\":1}");
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_UNKNOWN_RESPONSE);
+}
+
+static void
+test_call_queued (Fixture      *f,
+                  gconstpointer data)
+{
+  CallOutcome outcome = { 0 };
+  GError *error = NULL;
+
+  sb_core_call (f->core, "page.a", NULL, -1, NULL, on_call_done, &outcome);
+  g_assert_true (sb_core_emit (f->core, "page.b", NULL, &error));
+  assert_nothing_sent (f, 0);
+  connect_page (f);
+  g_assert_cmpuint (f->sent->len, ==, 3);
+  g_assert_cmpstr (g_ptr_array_index (f->sent, 1), ==, "{\"id\":\"native-1\",\"method\":\"page.a\"}");
+  g_assert_cmpstr (g_ptr_array_index (f->sent, 2), ==, "{\"event\":\"page.b\"}");
+  receive (f, "{\"id\":\"native-1\",\"result\":true}");
+  wait_for (&outcome);
+  g_assert_cmpstr (outcome.result, ==, "true");
+  outcome_clear (&outcome);
+}
+
+static void
+test_call_timeout (Fixture      *f,
+                   gconstpointer data)
+{
+  CallOutcome sent = { 0 };
+  CallOutcome queued = { 0 };
+
+  /* While queued, and once sent. */
+  sb_core_call (f->core, "page.queued", NULL, 20, NULL, on_call_done, &queued);
+  wait_for (&queued);
+  g_assert_error (queued.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_TIMEOUT);
+  connect_page (f);
+  /* The timed-out call left the queue and is never sent. */
+  assert_nothing_sent (f, 1);
+  sb_core_call (f->core, "page.slow", NULL, 20, NULL, on_call_done, &sent);
+  wait_for (&sent);
+  g_assert_error (sent.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_TIMEOUT);
+  receive (f, "{\"id\":\"native-2\",\"result\":1}");
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_UNKNOWN_RESPONSE);
+  outcome_clear (&sent);
+  outcome_clear (&queued);
+}
+
+static void
+test_call_cancel (Fixture      *f,
+                  gconstpointer data)
+{
+  CallOutcome before = { 0 };
+  CallOutcome after = { 0 };
+  GCancellable *cancellable = g_cancellable_new ();
+  GCancellable *already = g_cancellable_new ();
+
+  g_cancellable_cancel (already);
+  connect_page (f);
+  sb_core_call (f->core, "page.x", NULL, 0, already, on_call_done, &before);
+  wait_for (&before);
+  g_assert_error (before.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_CANCELLED);
+  /* A call cancelled before it was made is never sent. */
+  assert_nothing_sent (f, 1);
+
+  sb_core_call (f->core, "page.y", NULL, 0, cancellable, on_call_done, &after);
+  assert_nothing_sent (f, 2);
+  g_cancellable_cancel (cancellable);
+  wait_for (&after);
+  g_assert_error (after.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_CANCELLED);
+
+  outcome_clear (&before);
+  outcome_clear (&after);
+  g_object_unref (cancellable);
+  g_object_unref (already);
+}
+
+static void
+test_call_page_gone (Fixture      *f,
+                     gconstpointer data)
+{
+  CallOutcome outstanding = { 0 };
+  CallOutcome queued = { 0 };
+
+  connect_page (f);
+  sb_core_call (f->core, "page.x", NULL, 0, NULL, on_call_done, &outstanding);
+  sb_core_page_started (f->core);
+  sb_core_call (f->core, "page.y", NULL, 0, NULL, on_call_done, &queued);
+  wait_for (&outstanding);
+  g_assert_error (outstanding.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  sb_core_detach (f->core);
+  wait_for (&queued);
+  g_assert_error (queued.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  outcome_clear (&outstanding);
+  outcome_clear (&queued);
+}
+
+static void
+test_call_not_delivered (Fixture      *f,
+                         gconstpointer data)
+{
+  CallOutcome outcome = { 0 };
+
+  connect_page (f);
+  sb_core_call (f->core, "page.x", NULL, 0, NULL, on_call_done, &outcome);
+  sb_core_delivery_failed (f->core, "native-1", f->last_generation, "test");
+  wait_for (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ERROR);
+  outcome_clear (&outcome);
+}
+
+static void
+test_call_invalid (Fixture      *f,
+                   gconstpointer data)
+{
+  CallOutcome outcome = { 0 };
+
+  sb_core_call (f->core, "page.x", "[1]", -1, NULL, on_call_done, &outcome);
+  wait_for (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_ARGUMENT);
+  outcome_clear (&outcome);
+
+  memset (&outcome, 0, sizeof outcome);
+  sb_core_call (f->core, "slimbridge.hello", NULL, -1, NULL, on_call_done, &outcome);
+  wait_for (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_RESERVED_NAME);
+  outcome_clear (&outcome);
+
+  memset (&outcome, 0, sizeof outcome);
+  sb_core_call (f->core, "page.x", NULL, -5, NULL, on_call_done, &outcome);
+  wait_for (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_ARGUMENT);
+  outcome_clear (&outcome);
+  assert_nothing_sent (f, 0);
+}
+
+/* Tests: pages, generations, threads */
+
+static void
+test_answer_after_page_gone (Fixture      *f,
+                             gconstpointer data)
+{
+  SlimBridgeInvocation *invocation = NULL;
+
+  connect_page (f);
+  register_or_fail (f, "slow.op", keep_handler, &invocation);
+  receive (f, "{\"id\":\"js-2\",\"method\":\"slow.op\"}");
+  g_assert_nonnull (invocation);
+  sb_core_page_started (f->core);
+  slim_bridge_invocation_return_result (invocation, "1");
+  /* The answer belonged to the page that went away. */
+  assert_nothing_sent (f, 1);
+}
+
+static void
+test_restore_version (Fixture      *f,
+                      gconstpointer data)
+{
+  GError *error = NULL;
+
+  connect_page (f);
+  sb_core_page_started (f->core);
+  g_assert_true (sb_core_emit (f->core, "page.back", NULL, &error));
+  assert_nothing_sent (f, 1);
+  sb_core_restore_version (f->core, 1);
+  g_assert_cmpint (sb_core_get_version (f->core), ==, 1);
+  assert_sent (f, "{\"event\":\"page.back\"}");
+}
+
+/* A page restored from the back/forward cache may still answer a request
+ * sent before it left: that late response must not settle a newer call. */
+static void
+test_ids_across_restore (Fixture      *f,
+                         gconstpointer data)
+{
+  CallOutcome before = { 0 };
+  CallOutcome after = { 0 };
+
+  connect_page (f);
+  sb_core_call (f->core, "page.a", NULL, 0, NULL, on_call_done, &before);
+  assert_sent (f, "{\"id\":\"native-1\",\"method\":\"page.a\"}");
+  sb_core_page_started (f->core);
+  wait_for (&before);
+  g_assert_error (before.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  sb_core_restore_version (f->core, 1);
+  sb_core_call (f->core, "page.b", NULL, 0, NULL, on_call_done, &after);
+  assert_sent (f, "{\"id\":\"native-2\",\"method\":\"page.b\"}");
+  receive (f, "{\"id\":\"native-1\",\"result\":\"late\"}");
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_UNKNOWN_RESPONSE);
+  receive (f, "{\"id\":\"native-2\",\"result\":\"fresh\"}");
+  wait_for (&after);
+  g_assert_cmpstr (after.result, ==, "\"fresh\"");
+  outcome_clear (&before);
+  outcome_clear (&after);
+}
+
+static gpointer
+answer_in_thread (gpointer data)
+{
+  slim_bridge_invocation_return_result (data, "\"from a thread\"");
+  return NULL;
+}
+
+static void
+thread_handler (SlimBridgeBridge     *bridge,
+                SlimBridgeInvocation *invocation,
+                gpointer              user_data)
+{
+  g_thread_unref (g_thread_new ("answer", answer_in_thread, invocation));
+}
+
+static void
+test_answer_from_thread (Fixture      *f,
+                         gconstpointer data)
+{
+  connect_page (f);
+  register_or_fail (f, "thread.op", thread_handler, NULL);
+  receive (f, "{\"id\":\"js-2\",\"method\":\"thread.op\"}");
+  while (f->sent->len < 2)
+    g_main_context_iteration (NULL, TRUE);
+  assert_sent (f, "{\"id\":\"js-2\",\"result\":\"from a thread\"}");
+}
+
+static void
+test_registration (Fixture      *f,
+                   gconstpointer data)
+{
+  GError *error = NULL;
+
+  g_assert_false (sb_core_register (f->core, "nope", echo_handler, NULL, NULL, &error));
+  g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_NAME);
+  g_clear_error (&error);
+  g_assert_false (sb_core_register (f->core, "slimbridge.hello", echo_handler, NULL, NULL, &error));
+  g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_RESERVED_NAME);
+  g_clear_error (&error);
+  register_or_fail (f, "a.b", echo_handler, NULL);
+  g_assert_false (sb_core_register (f->core, "a.b", echo_handler, NULL, NULL, &error));
+  g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_ALREADY_REGISTERED);
+  g_clear_error (&error);
+  g_assert_true (sb_core_unregister (f->core, "a.b"));
+  g_assert_false (sb_core_unregister (f->core, "a.b"));
+
+  connect_page (f);
+  receive (f, "{\"id\":\"js-2\",\"method\":\"a.b\"}");
+  assert_sent (f, "{\"id\":\"js-2\",\"error\":{\"code\":-32601,\"message\":\"Method not found: a.b\"}}");
+}
+
+static void
+test_detach (Fixture      *f,
+             gconstpointer data)
+{
+  GError *error = NULL;
+
+  connect_page (f);
+  sb_core_detach (f->core);
+  receive (f, "{\"id\":\"js-2\",\"method\":\"a.b\"}");
+  g_assert_true (sb_core_emit (f->core, "a.b", NULL, &error));
+  assert_nothing_sent (f, 1);
+}
+
+/* The spec's example messages: valid ones parse, and no message, valid or
+ * not, upsets the core. */
+static void
+feed_directory (Fixture    *f,
+                const char *directory,
+                gboolean    valid)
+{
+  GDir *dir = g_dir_open (directory, 0, NULL);
+  const char *name;
+  guint count = 0;
+
+  if (dir == NULL)
+    return;
+  while ((name = g_dir_read_name (dir)) != NULL) {
+    char *path;
+    char *contents;
+    gsize len;
+
+    if (!g_str_has_suffix (name, ".json"))
+      continue;
+    path = g_build_filename (directory, name, NULL);
+    g_assert_true (g_file_get_contents (path, &contents, &len, NULL));
+    if (valid) {
+      SbJsonError problem;
+
+      sb_json_parse (contents, len, SB_JSON_MAX_DEPTH, 0, &problem, NULL);
+      g_assert_cmpint (problem, ==, SB_JSON_ERROR_NONE);
+    }
+    sb_core_receive (f->core, contents, len, ORIGIN);
+    g_free (contents);
+    g_free (path);
+    count++;
+  }
+  g_dir_close (dir);
+  g_assert_cmpuint (count, >, 0);
+}
+
+static void
+test_spec_examples (Fixture      *f,
+                    gconstpointer data)
+{
+  const char *root = g_getenv ("SLIMBRIDGE_SPEC_EXAMPLES");
+  char *valid, *invalid, *handshake_valid, *handshake_invalid;
+
+  if (root == NULL) {
+    g_test_skip ("SLIMBRIDGE_SPEC_EXAMPLES is not set");
+    return;
+  }
+  register_or_fail (f, "camera.takePhoto", echo_handler, NULL);
+  register_or_fail (f, "device.getInfo", echo_handler, NULL);
+  connect_page (f);
+  valid = g_build_filename (root, "valid", NULL);
+  invalid = g_build_filename (root, "invalid", NULL);
+  handshake_valid = g_build_filename (root, "handshake", "valid", NULL);
+  handshake_invalid = g_build_filename (root, "handshake", "invalid", NULL);
+  feed_directory (f, valid, TRUE);
+  feed_directory (f, invalid, FALSE);
+  feed_directory (f, handshake_valid, TRUE);
+  feed_directory (f, handshake_invalid, FALSE);
+  /* Every answer is a valid message. */
+  for (guint i = 0; i < f->sent->len; i++) {
+    const char *text = g_ptr_array_index (f->sent, i);
+    SbJsonError problem;
+
+    sb_json_parse (text, strlen (text), SB_JSON_MAX_DEPTH, 0, &problem, NULL);
+    g_assert_cmpint (problem, ==, SB_JSON_ERROR_NONE);
+  }
+  g_free (valid);
+  g_free (invalid);
+  g_free (handshake_valid);
+  g_free (handshake_invalid);
+}
+
+#define ADD(path, func) g_test_add (path, Fixture, NULL, setup, func, teardown)
+
+int
+main (int    argc,
+      char **argv)
+{
+  g_test_init (&argc, &argv, NULL);
+  ADD ("/core/handshake", test_handshake);
+  ADD ("/core/version-mismatch", test_version_mismatch);
+  ADD ("/core/hello-invalid", test_hello_invalid);
+  ADD ("/core/request", test_request);
+  ADD ("/core/request-errors", test_request_errors);
+  ADD ("/core/handler-answers", test_handler_answers);
+  ADD ("/core/response-limits", test_response_limits);
+  ADD ("/core/malformed", test_malformed);
+  ADD ("/core/emit", test_emit);
+  ADD ("/core/events-dropped-with-page", test_events_dropped_with_page);
+  ADD ("/core/call", test_call);
+  ADD ("/core/call-queued", test_call_queued);
+  ADD ("/core/call-timeout", test_call_timeout);
+  ADD ("/core/call-cancel", test_call_cancel);
+  ADD ("/core/call-page-gone", test_call_page_gone);
+  ADD ("/core/call-not-delivered", test_call_not_delivered);
+  ADD ("/core/call-invalid", test_call_invalid);
+  ADD ("/core/answer-after-page-gone", test_answer_after_page_gone);
+  ADD ("/core/restore-version", test_restore_version);
+  ADD ("/core/ids-across-restore", test_ids_across_restore);
+  ADD ("/core/answer-from-thread", test_answer_from_thread);
+  ADD ("/core/registration", test_registration);
+  ADD ("/core/detach", test_detach);
+  ADD ("/core/spec-examples", test_spec_examples);
+  return g_test_run ();
+}

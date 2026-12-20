@@ -52,7 +52,7 @@ for each package's release notes.
 | macOS | 15 |
 | Android | 10 (API level 29) |
 | Windows | Windows 10 22H2, Windows 11 (.NET 10) |
-| Linux (planned, [#49](https://github.com/ProjectFlora/SlimBridge/issues/49)) | WebKitGTK 2.52 (`webkitgtk-6.0` for GTK 4, `webkit2gtk-4.1` for GTK 3) |
+| Linux (not released yet) | WebKitGTK 2.52 (`webkitgtk-6.0` for GTK 4, `webkit2gtk-4.1` for GTK 3) |
 
 The Apple minimums were decided in
 [#12](https://github.com/ProjectFlora/SlimBridge/issues/12) and are declared
@@ -103,11 +103,11 @@ The Linux minimum was decided in
 WebKitGTK fixes security issues only in its latest stable series, and
 distributions deliver new series as security updates, so the adapter requires
 WebKitGTK 2.52, the oldest series that supported distributions still ship.
-The adapter, which lands in
-[#49](https://github.com/ProjectFlora/SlimBridge/issues/49), will be written
-in C and support both WebKitGTK APIs, `webkitgtk-6.0` (GTK 4) and
-`webkit2gtk-4.1` (GTK 3). Like Android and Windows, it will check the
-WebKitGTK version at run time and refuse to attach below the minimum. See
+The adapter
+([#49](https://github.com/ProjectFlora/SlimBridge/issues/49)) is written in
+C and supports both WebKitGTK APIs, `webkitgtk-6.0` (GTK 4) and
+`webkit2gtk-4.1` (GTK 3). Like Android and Windows, it checks the WebKitGTK
+version at run time and refuses to attach below the minimum. See
 [Minimums](linux/README.md#minimums) in `linux/README.md` for the details and
 the rationale.
 
