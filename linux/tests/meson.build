@@ -29,3 +29,15 @@ test('webview', test_webview, protocol: 'tap', args: ['--tap'], timeout: 180,
     # the unit tests check the library's own leaks.
     'ASAN_OPTIONS=detect_leaks=0',
   ])
+
+# The conformance suite harness (conformance/README.md): built for both APIs
+# like every test, but not a meson test: like the other platforms' conformance
+# runs, it is too long for the regular test run, and the ci-conformance
+# workflow's linux job runs it (linux/ci/run-conformance.sh). It needs the
+# repository's conformance/runner/ and conformance/cases/ at run time
+# (SLIMBRIDGE_CONFORMANCE_REPO).
+test_conformance = executable('test-conformance',
+  ['test-conformance.c', 'conformance-native.c'],
+  include_directories: [public_inc, src_inc],
+  dependencies: [slimbridge_dep, jsc_dep, gtk_dep],
+  c_args: ['-DSLIM_BRIDGE_WEBKIT_6=@0@'.format(webkit_6 ? 1 : 0)])
