@@ -369,16 +369,32 @@ The first `nuget-v*` tag needs, once:
   `SlimBridge.Core` and `SlimBridge.WebView2` package IDs. A NuGet ID cannot
   be reused or renamed after its first publish, which is why #46 decided the
   IDs before shipping
-- The organization-level Actions secret `NUGET_API_KEY`: an
-  [API key](https://www.nuget.org/account/apikeys) for that account, scoped
-  to the two package IDs or to the account's packages. The release workflow
-  passes it to `dotnet nuget push`
+- A [Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
+  policy on nuget.org, so that no long-lived API key is stored: the release
+  workflow exchanges its GitHub OIDC token for a temporary API key, valid
+  for one hour, through the `NuGet/login` action. The policy is owned by
+  the account that owns the package IDs (the `ProjectFlora` organization),
+  covers `SlimBridge.*` with the scope "Push new packages and package
+  versions", and names the repository owner `ProjectFlora`, the repository
+  `SlimBridge`, the workflow file `release-nuget.yml`, and the environment
+  `nuget`. The policy stays active only while the member who created it
+  belongs to the organization
+- The `nuget` environment in this repository's settings: deployable only
+  from `nuget-v*` tags, with a required reviewer who approves the publish
+  job before it runs (the same settings as the `npm` environment of the JS
+  package). The Trusted Publishing policy accepts only tokens from this
+  environment
+- The organization-level Actions secret `NUGET_USER`: the nuget.org profile
+  name of the member who created the policy (not the organization name).
+  The release workflow passes it to `NuGet/login` as `user`
 
 ### If a publish fails
 
 NuGet does not overwrite a published package version. Re-run the failed
 workflow: the push uses `--skip-duplicate`, so the packages that already
-landed are skipped and the failed one is pushed again. A package published
+landed are skipped and the failed one is pushed again. The re-run requests
+a new temporary API key, so the one-hour limit of the earlier key does not
+matter. A package published
 with the wrong contents cannot be replaced at the same version: unlist it on
 nuget.org and publish a corrected version. This is why the dry-run above
 verifies the package contents before any real publish.
