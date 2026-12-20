@@ -216,6 +216,34 @@ gboolean slim_bridge_bridge_attach (SlimBridgeBridge *bridge,
 
 void slim_bridge_bridge_detach (SlimBridgeBridge *bridge);
 
+/**
+ * slim_bridge_bridge_hold_ready_for_conformance:
+ * @bridge: a #SlimBridgeBridge
+ *
+ * Conformance testing only (conformance/README.md, "Late attachment"):
+ * arms the ready hold, like the test-only hooks the other platforms'
+ * adapters carry. While it is held, the bridge sends no
+ * slimbridge.ready, and messages from the page are dropped unprocessed,
+ * so the page's first hello goes unanswered. Arm it before the page
+ * loads; slim_bridge_bridge_send_ready_for_conformance() releases the
+ * hold. Not part of the app-facing API.
+ */
+void slim_bridge_bridge_hold_ready_for_conformance (SlimBridgeBridge *bridge);
+
+/**
+ * slim_bridge_bridge_send_ready_for_conformance:
+ * @bridge: a #SlimBridgeBridge
+ *
+ * Conformance testing only: releases the hold set by
+ * slim_bridge_bridge_hold_ready_for_conformance(), and sends
+ * slimbridge.ready to the page once. When the page's token is adopted
+ * already, the ready goes out now; when it is not yet, the request is
+ * remembered, and the ready goes out when the token is adopted. Calling
+ * it without a hold, or again after the release, does nothing. Not part
+ * of the app-facing API.
+ */
+void slim_bridge_bridge_send_ready_for_conformance (SlimBridgeBridge *bridge);
+
 gboolean slim_bridge_bridge_register_method (SlimBridgeBridge       *bridge,
                                              const char             *method,
                                              SlimBridgeMethodHandler handler,
