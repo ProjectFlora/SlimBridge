@@ -2,12 +2,14 @@
 
 The [SlimBridge](https://github.com/ProjectFlora/SlimBridge) adapter for
 [WebView2](https://learn.microsoft.com/microsoft-edge/webview2/) in WPF and
-WinForms apps. A small, dependency-free bridge between web content and native
-code: the page calls methods that the app registers in C#, and the app sends
-events and calls to the page, following
+WinForms apps. A small bridge between web content and native code: the page
+calls methods that the app registers in C#, and the app sends events and calls
+to the page, following
 [the SlimBridge protocol](https://github.com/ProjectFlora/SlimBridge/blob/main/spec/protocol.md).
 
-This package brings `SlimBridge.Core` (the protocol core) with it. The page
+This package depends on `SlimBridge.Core` (the protocol core, which has no
+dependencies) and on `Microsoft.Web.WebView2` 1.0.4370.26 or later (the
+WebView2 SDK your app already uses). The page
 side is the injected JS shim, or the
 [`slimbridge`](https://www.npmjs.com/package/slimbridge) npm package.
 
