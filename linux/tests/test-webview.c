@@ -32,6 +32,9 @@ static const char page[] =
   "(async () => {\n"
   "  const bridge = SlimBridge.bridge;\n"
   "  const report = (value) => bridge.call('test.report', value);\n"
+  "  bridge.handle('page.double', (params) => ({ doubled: params.n * 2 }));\n"
+  "  bridge.handle('page.never', () => new Promise(() => {}));\n"
+  "  bridge.on('app.ping', (data) => { report({ ping: data === undefined ? 'none' : data }); });\n"
   "  try {\n"
   "    await bridge.whenConnected();\n"
   "    const echo = await bridge.call('math.echo', { a: 1, s: '\\u00e9' });\n"
@@ -41,9 +44,6 @@ static const char page[] =
   "    }\n"
   "    let missing = null;\n"
   "    try { await bridge.call('math.missing'); } catch (error) { missing = error.code; }\n"
-  "    bridge.handle('page.double', (params) => ({ doubled: params.n * 2 }));\n"
-  "    bridge.handle('page.never', () => new Promise(() => {}));\n"
-  "    bridge.on('app.ping', (data) => { report({ ping: data === undefined ? 'none' : data }); });\n"
   "    window.addEventListener('message', (event) => { report({ iframe: event.data }); });\n"
   "    await report({ echo, failure, missing, origin: location.origin });\n"
   "    const frame = document.createElement('iframe');\n"
@@ -299,6 +299,32 @@ test_navigation (Fixture      *f,
   }
 }
 
+/* What the app sends right after starting the first load waits for the
+ * page's handshake, across the load's commit, and then reaches the page. */
+static void
+test_queued_before_first_load (Fixture      *f,
+                               gconstpointer data)
+{
+  GError *error = NULL;
+  CallOutcome outcome = { 0 };
+  gboolean found = FALSE;
+
+  webkit_web_view_load_html (f->web_view, page, BASE_URI);
+  g_assert_true (slim_bridge_bridge_emit (f->bridge, "app.ping", "{\"early\":true}", &error));
+  g_assert_no_error (error);
+  slim_bridge_bridge_call (f->bridge, "page.double", "{\"n\":5}", -1, NULL, on_call_done, &outcome);
+  wait_for_call (&outcome);
+  g_assert_no_error (outcome.error);
+  g_assert_cmpstr (outcome.result, ==, "{\"doubled\":10}");
+  g_free (outcome.result);
+  while (!found) {
+    for (guint i = 0; i < f->reports->len; i++)
+      found = found || strstr (report (f, i), "\"ping\":{\"early\":true}") != NULL;
+    if (!found)
+      wait_for_reports (f, f->reports->len + 1);
+  }
+}
+
 static gboolean
 on_quiet_period (gpointer data)
 {
@@ -400,6 +426,7 @@ main (int    argc,
 #endif
   g_test_add ("/webview/round-trip", Fixture, NULL, setup, test_round_trip, teardown);
   g_test_add ("/webview/navigation", Fixture, NULL, setup, test_navigation, teardown);
+  g_test_add ("/webview/queued-before-first-load", Fixture, NULL, setup, test_queued_before_first_load, teardown);
   g_test_add ("/webview/shared-manager", Fixture, NULL, setup, test_shared_manager, teardown);
   g_test_add_func ("/webview/attach-rules", test_attach_rules);
   return g_test_run ();

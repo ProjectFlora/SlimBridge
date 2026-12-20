@@ -297,9 +297,10 @@ on_token_checked (GObject      *source,
   JSCValue *value = webkit_web_view_call_async_javascript_function_finish (WEBKIT_WEB_VIEW (source), result, NULL);
   char *current = value != NULL && jsc_value_is_string (value) ? jsc_value_to_string (value) : NULL;
   GPtrArray *held = NULL;
+  char *key = NULL;
 
   if (self->state == STATE_ATTACHED
-      && g_hash_table_steal_extended (self->unverified, verification->token, NULL, (gpointer *) &held)) {
+      && g_hash_table_steal_extended (self->unverified, verification->token, (gpointer *) &key, (gpointer *) &held)) {
     if (current != NULL && strcmp (current, verification->token) == 0) {
       adopt_token (self, verification->token);
       /* The messages that arrived meanwhile, in order. */
@@ -318,6 +319,7 @@ on_token_checked (GObject      *source,
               "Dropped a document that is not the attached web view's current one");
     }
     g_ptr_array_unref (held);
+    g_free (key);
   }
   g_free (current);
   g_clear_object (&value);
@@ -423,8 +425,11 @@ on_load_changed (WebKitWebView  *web_view,
 
   /* A new main-frame document begins: a new JavaScript context, and a new
    * handshake (spec section 13.4). The commit is reported before the new
-   * document's scripts run, so its relay's notice meets the fresh state. */
-  if (load_event == WEBKIT_LOAD_COMMITTED && self->state == STATE_ATTACHED)
+   * document's scripts run, so its relay's notice meets the fresh state.
+   * Until a document has announced itself, no page has gone away: what the
+   * app queued meanwhile (for example right after starting the first load)
+   * stays queued for the document that connects. */
+  if (load_event == WEBKIT_LOAD_COMMITTED && self->state == STATE_ATTACHED && self->token != NULL)
     suspend_page (self);
 }
 
