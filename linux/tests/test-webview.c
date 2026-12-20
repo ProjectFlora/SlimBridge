@@ -548,32 +548,19 @@ test_shared_manager (Fixture      *f,
  * to math get -32000, registered or not, and the app's events and calls do
  * not reach it. */
 static const char refused_page[] =
-  "<!doctype html><html><body><script>
-"
-  "(async () => {
-"
-  "  const bridge = SlimBridge.bridge;
-"
-  "  const report = (value) => bridge.call('test.report', value);
-"
-  "  bridge.handle('page.double', (params) => ({ doubled: params.n * 2 }));
-"
-  "  bridge.on('app.ping', (data) => { report({ ping: true }); });
-"
-  "  await bridge.whenConnected();
-"
-  "  const codes = [];
-"
-  "  for (const method of ['math.echo', 'math.missing']) {
-"
-  "    try { await bridge.call(method); codes.push('ok'); } catch (error) { codes.push(error.code); }
-"
-  "  }
-"
-  "  await report({ codes, origin: location.origin });
-"
-  "})();
-"
+  "<!doctype html><html><body><script>\n"
+  "(async () => {\n"
+  "  const bridge = SlimBridge.bridge;\n"
+  "  const report = (value) => bridge.call('test.report', value);\n"
+  "  bridge.handle('page.double', (params) => ({ doubled: params.n * 2 }));\n"
+  "  bridge.on('app.ping', (data) => { report({ ping: true }); });\n"
+  "  await bridge.whenConnected();\n"
+  "  const codes = [];\n"
+  "  for (const method of ['math.echo', 'math.missing']) {\n"
+  "    try { await bridge.call(method); codes.push('ok'); } catch (error) { codes.push(error.code); }\n"
+  "  }\n"
+  "  await report({ codes, origin: location.origin });\n"
+  "})();\n"
   "</script></body></html>";
 
 static gboolean
