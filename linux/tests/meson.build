@@ -6,6 +6,12 @@ test_json = executable('test-json', 'test-json.c',
   dependencies: glib_deps)
 test('json', test_json, protocol: 'tap', args: ['--tap'])
 
+test_origin = executable('test-origin', 'test-origin.c',
+  include_directories: [public_inc, src_inc],
+  link_with: core_lib,
+  dependencies: glib_deps)
+test('origin', test_origin, protocol: 'tap', args: ['--tap'])
+
 test_core = executable('test-core', 'test-core.c',
   include_directories: [public_inc, src_inc],
   link_with: core_lib,

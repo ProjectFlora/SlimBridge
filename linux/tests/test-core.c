@@ -1,6 +1,7 @@
 /*
  * Tests of the protocol core, without a WebView: the handshake, requests in
- * both directions, events, size limits, and the rows of spec section 11.
+ * both directions, events, size limits, the rows of spec section 11, and the
+ * origin allowlists (spec sections 9.2 and 12.1).
  *
  * Copyright 2026 ProjectFlora
  * SPDX-License-Identifier: Apache-2.0
@@ -12,6 +13,11 @@
 #include <string.h>
 
 #define ORIGIN "https://app.example"
+#define OTHER_ORIGIN "https://other.example"
+
+/* The modules the tests call, which the fixture opens to ORIGIN. */
+static const char *const test_modules[] = { "math", "camera", "device", "big", "deep", "slow", "thread", "a" };
+static const char *const test_origins[] = { ORIGIN, NULL };
 
 typedef struct {
   SbCore    *core;
@@ -47,8 +53,8 @@ on_diagnostic (SlimBridgeDiagnosticKind kind,
 }
 
 static void
-setup (Fixture      *f,
-       gconstpointer data)
+setup_core (Fixture *f,
+            gboolean open_delivery)
 {
   f->sent = g_ptr_array_new_with_free_func (g_free);
   f->call_ids = g_ptr_array_new_with_free_func (g_free);
@@ -57,6 +63,28 @@ setup (Fixture      *f,
    * it dispatches a message, so a handler's answer goes out at once. */
   g_assert_true (g_main_context_acquire (NULL));
   f->core = sb_core_new (SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE, NULL, NULL, on_send, on_diagnostic, f);
+  /* Both allowlists fail closed; the tests that are not about them open
+   * them, so they keep testing what they did before (#50). */
+  for (gsize i = 0; i < G_N_ELEMENTS (test_modules); i++)
+    g_assert_true (sb_core_set_allowed_origins (f->core, test_modules[i], test_origins, NULL));
+  if (open_delivery)
+    sb_core_allow_delivery_to_any_origin (f->core);
+  sb_core_set_page_origin (f->core, ORIGIN);
+}
+
+static void
+setup (Fixture      *f,
+       gconstpointer data)
+{
+  setup_core (f, TRUE);
+}
+
+/* Leaves the delivery allowlist as sb_core_new() made it. */
+static void
+setup_default_delivery (Fixture      *f,
+                        gconstpointer data)
+{
+  setup_core (f, FALSE);
 }
 
 static void
@@ -114,6 +142,30 @@ connect_page (Fixture *f)
   receive (f, "{\"id\":\"js-1\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}");
   g_assert_cmpstr (g_ptr_array_index (f->sent, 0), ==, "{\"id\":\"js-1\",\"result\":{\"version\":1}}");
   g_assert_cmpint (sb_core_get_version (f->core), ==, 1);
+}
+
+/* Completes the handshake of a page after the first, from @origin; returns
+ * the index of the hello result in f->sent. */
+static guint
+connect_from (Fixture    *f,
+              const char *origin)
+{
+  const char *hello = "{\"id\":\"js-1\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}";
+  guint index = f->sent->len;
+
+  sb_core_receive (f->core, hello, strlen (hello), origin);
+  g_assert_cmpuint (f->sent->len, >, index);
+  g_assert_cmpstr (g_ptr_array_index (f->sent, index), ==, "{\"id\":\"js-1\",\"result\":{\"version\":1}}");
+  g_assert_cmpint (sb_core_get_version (f->core), ==, 1);
+  return index;
+}
+
+static void
+receive_from (Fixture    *f,
+              const char *text,
+              const char *origin)
+{
+  sb_core_receive (f->core, text, strlen (text), origin);
 }
 
 /* Handlers */
@@ -875,7 +927,274 @@ test_spec_examples (Fixture      *f,
   g_free (handshake_invalid);
 }
 
+/* Tests: the per-module origin allowlist (spec section 9.2) */
+
+static void
+test_origin_allowlist (Fixture      *f,
+                       gconstpointer data)
+{
+  static const char *const none[] = { NULL };
+
+  connect_page (f);
+  register_or_fail (f, "math.echo", echo_handler, NULL);
+  register_or_fail (f, "math.answer", result_handler, "42");
+  register_or_fail (f, "other.answer", result_handler, "42");
+
+  /* An allowed origin reaches the handler, in any spelling of it. */
+  receive (f, "{\"id\":\"o1\",\"method\":\"math.echo\"}");
+  assert_sent (f, "{\"id\":\"o1\",\"result\":{}}");
+  receive_from (f, "{\"id\":\"o2\",\"method\":\"math.answer\"}", "HTTPS://App.example:443");
+  assert_sent (f, "{\"id\":\"o2\",\"result\":42}");
+
+  /* Another origin gets -32000, whether or not the method exists, so it
+   * cannot learn which methods do. */
+  receive_from (f, "{\"id\":\"o3\",\"method\":\"math.echo\"}", OTHER_ORIGIN);
+  assert_sent (f, "{\"id\":\"o3\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: https://other.example\"}}");
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_ORIGIN_NOT_ALLOWED);
+  receive_from (f, "{\"id\":\"o4\",\"method\":\"math.missing\"}", OTHER_ORIGIN);
+  assert_sent (f, "{\"id\":\"o4\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: https://other.example\"}}");
+  /* Not the same origin: another scheme, subdomain, or port. */
+  receive_from (f, "{\"id\":\"o5\",\"method\":\"math.answer\"}", "http://app.example");
+  assert_sent (f, "{\"id\":\"o5\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: http://app.example\"}}");
+  receive_from (f, "{\"id\":\"o6\",\"method\":\"math.answer\"}", "https://www.app.example");
+  assert_sent (f, "{\"id\":\"o6\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: "
+               "https://www.app.example\"}}");
+  receive_from (f, "{\"id\":\"o7\",\"method\":\"math.answer\"}", "https://app.example:8443");
+  assert_sent (f, "{\"id\":\"o7\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: "
+               "https://app.example:8443\"}}");
+  /* An opaque origin matches no entry. */
+  receive_from (f, "{\"id\":\"o8\",\"method\":\"math.answer\"}", "null");
+  assert_sent (f, "{\"id\":\"o8\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: null\"}}");
+
+  /* A module without an allowlist is callable from no origin, even with a
+   * registered handler. */
+  receive (f, "{\"id\":\"o9\",\"method\":\"other.answer\"}");
+  assert_sent (f, "{\"id\":\"o9\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: https://app.example\"}}");
+  receive (f, "{\"id\":\"o10\",\"method\":\"nothing.here\"}");
+  assert_sent (f, "{\"id\":\"o10\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: "
+               "https://app.example\"}}");
+
+  /* The slimbridge module is not subject to it. */
+  receive_from (f, "{\"id\":\"o11\",\"method\":\"slimbridge.other\"}", OTHER_ORIGIN);
+  assert_sent (f, "{\"id\":\"o11\",\"error\":{\"code\":-32601,\"message\":\"Method not found: slimbridge.other\"}}");
+  receive_from (f, "{\"id\":\"o12\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}", OTHER_ORIGIN);
+  assert_sent (f, "{\"id\":\"o12\",\"result\":{\"version\":1}}");
+
+  /* Any origin, opaque ones included. */
+  g_assert_true (sb_core_allow_any_origin (f->core, "other", NULL));
+  receive_from (f, "{\"id\":\"o13\",\"method\":\"other.answer\"}", "null");
+  assert_sent (f, "{\"id\":\"o13\",\"result\":42}");
+  receive_from (f, "{\"id\":\"o14\",\"method\":\"other.answer\"}", OTHER_ORIGIN);
+  assert_sent (f, "{\"id\":\"o14\",\"result\":42}");
+
+  /* An empty allowlist allows no origin. */
+  g_assert_true (sb_core_set_allowed_origins (f->core, "other", none, NULL));
+  receive (f, "{\"id\":\"o15\",\"method\":\"other.answer\"}");
+  assert_sent (f, "{\"id\":\"o15\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: "
+               "https://app.example\"}}");
+
+  /* Removed: no origin again. */
+  g_assert_true (sb_core_remove_allowed_origins (f->core, "math"));
+  g_assert_false (sb_core_remove_allowed_origins (f->core, "math"));
+  receive (f, "{\"id\":\"o16\",\"method\":\"math.answer\"}");
+  assert_sent (f, "{\"id\":\"o16\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: "
+               "https://app.example\"}}");
+}
+
+static void
+test_origin_before_handshake (Fixture      *f,
+                              gconstpointer data)
+{
+  /* Before the handshake, -32004 whatever the origin. */
+  receive_from (f, "{\"id\":\"b1\",\"method\":\"math.echo\"}", OTHER_ORIGIN);
+  assert_sent (f, "{\"id\":\"b1\",\"error\":{\"code\":-32004,\"message\":\"Not connected: the handshake is not "
+               "complete\"}}");
+  /* The handshake itself is open to every origin. */
+  connect_from (f, OTHER_ORIGIN);
+  receive_from (f, "{\"id\":\"b2\",\"method\":\"math.echo\"}", OTHER_ORIGIN);
+  assert_sent (f, "{\"id\":\"b2\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: https://other.example\"}}");
+}
+
+static void
+test_origin_registration (Fixture      *f,
+                          gconstpointer data)
+{
+  static const char *const bad[] = { ORIGIN, "https://*.app.example", NULL };
+  static const char *const other[] = { OTHER_ORIGIN, NULL };
+  static const char *const modules[] = { "", "Math", "math.echo", "9lives", "ma-th" };
+  GError *error = NULL;
+
+  for (gsize i = 0; i < G_N_ELEMENTS (modules); i++) {
+    g_assert_false (sb_core_set_allowed_origins (f->core, modules[i], other, &error));
+    g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_MODULE);
+    g_clear_error (&error);
+    g_assert_false (sb_core_allow_any_origin (f->core, modules[i], &error));
+    g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_MODULE);
+    g_clear_error (&error);
+  }
+  g_assert_false (sb_core_set_allowed_origins (f->core, NULL, other, &error));
+  g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_MODULE);
+  g_clear_error (&error);
+  g_assert_false (sb_core_set_allowed_origins (f->core, "slimbridge", other, &error));
+  g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_RESERVED_NAME);
+  g_clear_error (&error);
+  g_assert_false (sb_core_allow_any_origin (f->core, "slimbridge", &error));
+  g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_RESERVED_NAME);
+  g_clear_error (&error);
+  g_assert_false (sb_core_remove_allowed_origins (f->core, NULL));
+
+  /* A list with an invalid entry changes nothing. */
+  g_assert_false (sb_core_set_allowed_origins (f->core, "math", bad, &error));
+  g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_ORIGIN);
+  g_clear_error (&error);
+  connect_page (f);
+  register_or_fail (f, "math.echo", echo_handler, NULL);
+  receive (f, "{\"id\":\"r1\",\"method\":\"math.echo\"}");
+  assert_sent (f, "{\"id\":\"r1\",\"result\":{}}");
+}
+
+/* Tests: the delivery allowlist (spec section 12.1) */
+
+static void
+test_delivery_closed_by_default (Fixture      *f,
+                                 gconstpointer data)
+{
+  CallOutcome outcome = { 0 };
+  GError *error = NULL;
+  guint count;
+
+  connect_page (f);
+  count = f->sent->len;
+
+  /* A refused event is dropped and reported; a refused call is never sent,
+   * and fails with -32004. */
+  g_assert_true (sb_core_emit (f->core, "network.statusChanged", NULL, &error));
+  g_assert_no_error (error);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED);
+  sb_core_call (f->core, "page.get", NULL, -1, NULL, on_call_done, &outcome);
+  wait_for (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED);
+  outcome_clear (&outcome);
+  assert_nothing_sent (f, count);
+
+  /* Answers to the page's requests are not subject to it. */
+  register_or_fail (f, "math.echo", echo_handler, NULL);
+  receive (f, "{\"id\":\"d1\",\"method\":\"math.echo\"}");
+  assert_sent (f, "{\"id\":\"d1\",\"result\":{}}");
+  /* Nor is slimbridge.ready. */
+  sb_core_send_ready (f->core);
+  assert_sent (f, "{\"event\":\"slimbridge.ready\"}");
+}
+
+static void
+test_delivery_allowlist (Fixture      *f,
+                         gconstpointer data)
+{
+  static const char *const allowed[] = { "HTTPS://APP.example:443/", NULL };
+  static const char *const other[] = { OTHER_ORIGIN, NULL };
+  static const char *const bad[] = { OTHER_ORIGIN, "https://app.example/path", NULL };
+  CallOutcome outcome = { 0 };
+  GError *error = NULL;
+  guint count;
+
+  g_assert_true (sb_core_set_delivery_allowed_origins (f->core, allowed, &error));
+  g_assert_no_error (error);
+  connect_page (f);
+  g_assert_true (sb_core_emit (f->core, "a.b", NULL, &error));
+  assert_sent (f, "{\"event\":\"a.b\"}");
+  sb_core_call (f->core, "page.get", NULL, -1, NULL, on_call_done, &outcome);
+  assert_sent (f, "{\"id\":\"native-1\",\"method\":\"page.get\"}");
+  receive (f, "{\"id\":\"native-1\",\"result\":1}");
+  wait_for (&outcome);
+  g_assert_cmpstr (outcome.result, ==, "1");
+  outcome_clear (&outcome);
+
+  /* An invalid entry changes nothing. */
+  g_assert_false (sb_core_set_delivery_allowed_origins (f->core, bad, &error));
+  g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_ORIGIN);
+  g_clear_error (&error);
+  g_assert_true (sb_core_emit (f->core, "a.c", NULL, &error));
+  assert_sent (f, "{\"event\":\"a.c\"}");
+
+  /* Another origin's list: refused. */
+  g_assert_true (sb_core_set_delivery_allowed_origins (f->core, other, &error));
+  count = f->sent->len;
+  g_assert_true (sb_core_emit (f->core, "a.d", NULL, &error));
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED);
+  memset (&outcome, 0, sizeof outcome);
+  sb_core_call (f->core, "page.get", NULL, -1, NULL, on_call_done, &outcome);
+  wait_for (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  outcome_clear (&outcome);
+  assert_nothing_sent (f, count);
+
+  /* An opaque page: only "any" delivers to it. */
+  sb_core_set_page_origin (f->core, "null");
+  g_assert_true (sb_core_emit (f->core, "a.e", NULL, &error));
+  assert_nothing_sent (f, count);
+  sb_core_allow_delivery_to_any_origin (f->core);
+  g_assert_true (sb_core_emit (f->core, "a.f", NULL, &error));
+  assert_sent (f, "{\"event\":\"a.f\"}");
+
+  /* Removed: closed again. */
+  sb_core_remove_delivery_allowed_origins (f->core);
+  count = f->sent->len;
+  g_assert_true (sb_core_emit (f->core, "a.g", NULL, &error));
+  assert_nothing_sent (f, count);
+}
+
+static void
+test_delivery_queued (Fixture      *f,
+                      gconstpointer data)
+{
+  static const char *const allowed[] = { ORIGIN, NULL };
+  static const char *const other[] = { OTHER_ORIGIN, NULL };
+  CallOutcome outcome = { 0 };
+  GError *error = NULL;
+  guint index;
+
+  /* Queued before the handshake, and checked when the queue is sent, with
+   * the allowlist in force then. */
+  sb_core_remove_delivery_allowed_origins (f->core);
+  g_assert_true (sb_core_emit (f->core, "a.queued", NULL, &error));
+  sb_core_call (f->core, "page.queued", NULL, -1, NULL, on_call_done, &outcome);
+  g_assert_true (sb_core_set_delivery_allowed_origins (f->core, allowed, &error));
+  connect_page (f);
+  g_assert_cmpuint (f->sent->len, ==, 3);
+  g_assert_cmpstr (g_ptr_array_index (f->sent, 1), ==, "{\"event\":\"a.queued\"}");
+  g_assert_cmpstr (g_ptr_array_index (f->sent, 2), ==, "{\"id\":\"native-1\",\"method\":\"page.queued\"}");
+  receive (f, "{\"id\":\"native-1\",\"result\":true}");
+  wait_for (&outcome);
+  outcome_clear (&outcome);
+
+  /* The next page is not on the list: its queue is refused. */
+  sb_core_page_started (f->core);
+  g_assert_true (sb_core_emit (f->core, "a.next", NULL, &error));
+  memset (&outcome, 0, sizeof outcome);
+  sb_core_call (f->core, "page.next", NULL, -1, NULL, on_call_done, &outcome);
+  sb_core_set_page_origin (f->core, OTHER_ORIGIN);
+  index = connect_from (f, OTHER_ORIGIN);
+  g_assert_cmpuint (f->sent->len, ==, index + 1);
+  wait_for (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED);
+  outcome_clear (&outcome);
+
+  /* A new page has no origin until it is set: nothing is delivered. */
+  sb_core_page_started (f->core);
+  g_assert_true (sb_core_set_delivery_allowed_origins (f->core, other, &error));
+  index = connect_from (f, OTHER_ORIGIN);
+  g_assert_true (sb_core_emit (f->core, "a.unknown", NULL, &error));
+  g_assert_cmpuint (f->sent->len, ==, index + 1);
+  sb_core_set_page_origin (f->core, OTHER_ORIGIN);
+  g_assert_true (sb_core_emit (f->core, "a.known", NULL, &error));
+  assert_sent (f, "{\"event\":\"a.known\"}");
+}
+
 #define ADD(path, func) g_test_add (path, Fixture, NULL, setup, func, teardown)
+#define ADD_DEFAULT_DELIVERY(path, func) \
+  g_test_add (path, Fixture, NULL, setup_default_delivery, func, teardown)
 
 int
 main (int    argc,
@@ -906,5 +1225,11 @@ main (int    argc,
   ADD ("/core/registration", test_registration);
   ADD ("/core/detach", test_detach);
   ADD ("/core/spec-examples", test_spec_examples);
+  ADD ("/core/origin-allowlist", test_origin_allowlist);
+  ADD ("/core/origin-before-handshake", test_origin_before_handshake);
+  ADD ("/core/origin-registration", test_origin_registration);
+  ADD_DEFAULT_DELIVERY ("/core/delivery-closed-by-default", test_delivery_closed_by_default);
+  ADD ("/core/delivery-allowlist", test_delivery_allowlist);
+  ADD ("/core/delivery-queued", test_delivery_queued);
   return g_test_run ();
 }

@@ -241,11 +241,12 @@ suspend_page (SlimBridgeBridge *self)
   sb_core_page_started (self->core);
 }
 
-/* @token is the attached view's current document: it becomes the page.
- * The caller sends slimbridge.ready. */
+/* @token is the attached view's current document, whose relay reported
+ * @origin: it becomes the page. The caller sends slimbridge.ready. */
 static void
 adopt_token (SlimBridgeBridge *self,
-             const char       *token)
+             const char       *token,
+             const char       *origin)
 {
   if (self->token != NULL && strcmp (self->token, token) == 0)
     return;
@@ -255,6 +256,9 @@ adopt_token (SlimBridgeBridge *self,
     suspend_page (self);
   }
   self->token = g_strdup (token);
+  /* The delivery allowlist is checked against it (spec section 12.1),
+   * before a restored page's queue is sent below. */
+  sb_core_set_page_origin (self->core, origin != NULL ? origin : "null");
   for (GList *link = self->suspended.head; link != NULL; link = link->next) {
     SuspendedPage *page = link->data;
 
@@ -287,6 +291,7 @@ receive_text (SlimBridgeBridge *self,
 typedef struct {
   SlimBridgeBridge *bridge;
   char             *token;
+  char             *origin; /* the origin its relay reported */
 } Verification;
 
 static void
@@ -304,7 +309,7 @@ on_token_checked (GObject      *source,
   if (self->state == STATE_ATTACHED
       && g_hash_table_steal_extended (self->unverified, verification->token, (gpointer *) &key, (gpointer *) &held)) {
     if (current != NULL && strcmp (current, verification->token) == 0) {
-      adopt_token (self, verification->token);
+      adopt_token (self, verification->token, verification->origin);
       /* The messages that arrived meanwhile, in order. */
       for (guint i = 0; i < held->len && self->state == STATE_ATTACHED; i++) {
         HeldMessage *message = g_ptr_array_index (held, i);
@@ -326,6 +331,7 @@ on_token_checked (GObject      *source,
   g_free (current);
   g_clear_object (&value);
   g_free (verification->token);
+  g_free (verification->origin);
   g_object_unref (verification->bridge);
   g_free (verification);
 }
@@ -335,10 +341,12 @@ on_token_checked (GObject      *source,
  * returns from the back/forward cache. The handler belongs to the user
  * content manager, which other web views may share, so the token is
  * adopted only once the attached view's relay confirms it is its own.
+ * @origin is the document's origin, which the relay reads in its own world.
  */
 static void
 on_notice (SlimBridgeBridge *self,
-           const char       *token)
+           const char       *token,
+           const char       *origin)
 {
   Verification *verification;
 
@@ -356,6 +364,7 @@ on_notice (SlimBridgeBridge *self,
   verification = g_new0 (Verification, 1);
   verification->bridge = g_object_ref (self);
   verification->token = g_strdup (token);
+  verification->origin = g_strdup (origin);
   webkit_web_view_call_async_javascript_function (self->web_view, "return __slimbridgeRelayToken;", -1, NULL,
                                                   SB_WORLD, NULL, self->deliveries, on_token_checked, verification);
 }
@@ -382,7 +391,7 @@ on_script_message (WebKitUserContentManager *manager,
   g_object_ref (self);
 
   if (text == NULL || jsc_value_is_undefined (text)) {
-    on_notice (self, token);
+    on_notice (self, token, origin);
   } else {
     /* Read as bytes with their length: an embedded NUL must not shorten the
      * message into another, valid one. */
@@ -825,6 +834,139 @@ slim_bridge_bridge_unregister_method (SlimBridgeBridge *bridge,
 {
   g_return_val_if_fail (SLIM_BRIDGE_IS_BRIDGE (bridge), FALSE);
   return sb_core_unregister (bridge->core, method);
+}
+
+/**
+ * slim_bridge_bridge_set_allowed_origins:
+ * @bridge: a #SlimBridgeBridge
+ * @module: the module: the first segment of its method names, such as
+ *   `camera` for `camera.takePhoto`
+ * @origins: (array zero-terminated=1) (nullable): the origins that may call
+ *   the module's methods, each `scheme://host` or `scheme://host:port`, such
+ *   as `https://app.example`; %NULL or an empty array allows no origin
+ * @error: return location for a #GError
+ *
+ * Replaces the origin allowlist of @module (spec section 9.2). A request
+ * for one of its methods reaches its handler only when the origin of the
+ * page's document is on the list; any other is answered with -32000
+ * (Origin not allowed), before the method is looked up. A module without
+ * an allowlist is callable from no origin.
+ *
+ * Entries are exact origins, without wildcards. Scheme and host are
+ * compared in lowercase, the scheme's default port may be written or left
+ * out, and IP addresses are compared in their URL Standard form. Opaque
+ * origins (`null`) match no entry.
+ *
+ * Returns: %FALSE with %SLIM_BRIDGE_ERROR_INVALID_MODULE,
+ *   %SLIM_BRIDGE_ERROR_RESERVED_NAME (for `slimbridge`), or
+ *   %SLIM_BRIDGE_ERROR_INVALID_ORIGIN (for the first entry that is not an
+ *   origin); the allowlist does not change then
+ */
+gboolean
+slim_bridge_bridge_set_allowed_origins (SlimBridgeBridge  *bridge,
+                                        const char        *module,
+                                        const char *const *origins,
+                                        GError           **error)
+{
+  g_return_val_if_fail (SLIM_BRIDGE_IS_BRIDGE (bridge), FALSE);
+  return sb_core_set_allowed_origins (bridge->core, module, origins, error);
+}
+
+/**
+ * slim_bridge_bridge_allow_any_origin:
+ * @bridge: a #SlimBridgeBridge
+ * @module: the module
+ * @error: return location for a #GError
+ *
+ * Lets every origin call the methods of @module, opaque origins included,
+ * replacing its allowlist. Use it only for modules that are safe to expose
+ * to any web content.
+ *
+ * Returns: %FALSE with %SLIM_BRIDGE_ERROR_INVALID_MODULE or
+ *   %SLIM_BRIDGE_ERROR_RESERVED_NAME; the allowlist does not change then
+ */
+gboolean
+slim_bridge_bridge_allow_any_origin (SlimBridgeBridge *bridge,
+                                     const char       *module,
+                                     GError          **error)
+{
+  g_return_val_if_fail (SLIM_BRIDGE_IS_BRIDGE (bridge), FALSE);
+  return sb_core_allow_any_origin (bridge->core, module, error);
+}
+
+/**
+ * slim_bridge_bridge_remove_allowed_origins:
+ * @bridge: a #SlimBridgeBridge
+ * @module: the module
+ *
+ * Removes the origin allowlist of @module, so that no origin may call it.
+ *
+ * Returns: whether @module had one
+ */
+gboolean
+slim_bridge_bridge_remove_allowed_origins (SlimBridgeBridge *bridge,
+                                           const char       *module)
+{
+  g_return_val_if_fail (SLIM_BRIDGE_IS_BRIDGE (bridge), FALSE);
+  return sb_core_remove_allowed_origins (bridge->core, module);
+}
+
+/**
+ * slim_bridge_bridge_set_delivery_allowed_origins:
+ * @bridge: a #SlimBridgeBridge
+ * @origins: (array zero-terminated=1) (nullable): the origins that events
+ *   and calls are delivered to, written as for
+ *   slim_bridge_bridge_set_allowed_origins(); %NULL or an empty array
+ *   delivers to none
+ * @error: return location for a #GError
+ *
+ * Replaces the delivery allowlist (spec section 12.1). Events and calls of
+ * the application reach the page only while the origin of its document is
+ * on the list: a refused event is dropped, a refused call fails with -32004
+ * (Not connected), and both are reported
+ * (%SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED). Until an allowlist
+ * is set, nothing is delivered. The handshake and the answers to the page's
+ * requests are not subject to it. A message queued before the handshake is
+ * checked when it is sent.
+ *
+ * Returns: %FALSE with %SLIM_BRIDGE_ERROR_INVALID_ORIGIN for the first entry
+ *   that is not an origin; the allowlist does not change then
+ */
+gboolean
+slim_bridge_bridge_set_delivery_allowed_origins (SlimBridgeBridge  *bridge,
+                                                 const char *const *origins,
+                                                 GError           **error)
+{
+  g_return_val_if_fail (SLIM_BRIDGE_IS_BRIDGE (bridge), FALSE);
+  return sb_core_set_delivery_allowed_origins (bridge->core, origins, error);
+}
+
+/**
+ * slim_bridge_bridge_allow_delivery_to_any_origin:
+ * @bridge: a #SlimBridgeBridge
+ *
+ * Delivers events and calls to a page of any origin, opaque origins
+ * included, replacing the delivery allowlist.
+ */
+void
+slim_bridge_bridge_allow_delivery_to_any_origin (SlimBridgeBridge *bridge)
+{
+  g_return_if_fail (SLIM_BRIDGE_IS_BRIDGE (bridge));
+  sb_core_allow_delivery_to_any_origin (bridge->core);
+}
+
+/**
+ * slim_bridge_bridge_remove_delivery_allowed_origins:
+ * @bridge: a #SlimBridgeBridge
+ *
+ * Removes the delivery allowlist, so that no event or call is delivered
+ * until one is set again.
+ */
+void
+slim_bridge_bridge_remove_delivery_allowed_origins (SlimBridgeBridge *bridge)
+{
+  g_return_if_fail (SLIM_BRIDGE_IS_BRIDGE (bridge));
+  sb_core_remove_delivery_allowed_origins (bridge->core);
 }
 
 /**

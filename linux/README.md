@@ -11,11 +11,11 @@ The adapter is implemented here
 ([#49](https://github.com/ProjectFlora/SlimBridge/issues/49)): requests from
 the page, events and calls to the page, the handshake, size and depth limits,
 and the handling of malformed messages, over a transport that knows the origin
-of the document that sent each message (see [Transport](#transport)). It is
-not released yet. Still to come in the Linux milestone: the per-module origin
-allowlist and the delivery allowlist
+of the document that sent each message (see [Transport](#transport)), with
+the per-module origin allowlist and the delivery allowlist
 ([#50](https://github.com/ProjectFlora/SlimBridge/issues/50); see
-[Known gaps](#known-gaps)), the conformance suite
+[Origins and frames](#origins-and-frames)). It is not released yet. Still to
+come in the Linux milestone: the conformance suite
 ([#51](https://github.com/ProjectFlora/SlimBridge/issues/51)), and an example
 app ([#52](https://github.com/ProjectFlora/SlimBridge/issues/52)).
 
@@ -35,8 +35,14 @@ take_photo (SlimBridgeBridge *bridge, SlimBridgeInvocation *invocation, gpointer
   slim_bridge_invocation_return_result (invocation, "{\"uri\":\"file:///tmp/photo.jpg\"}");
 }
 
+static const char *const app_origins[] = { "https://app.example", NULL };
+
 SlimBridgeBridge *bridge = slim_bridge_bridge_new ();
 slim_bridge_bridge_register_method (bridge, "camera.takePhoto", take_photo, NULL, NULL, &error);
+/* Closed by default: which origins may call camera, and which pages the
+ * app's events and calls reach. */
+slim_bridge_bridge_set_allowed_origins (bridge, "camera", app_origins, &error);
+slim_bridge_bridge_set_delivery_allowed_origins (bridge, app_origins, &error);
 if (!slim_bridge_bridge_attach (bridge, web_view, &error))
   g_warning ("No bridge: %s", error->message);
 webkit_web_view_load_uri (web_view, "https://app.example/");
@@ -70,6 +76,17 @@ The page uses the injected shim (`SlimBridge.bridge`, see
   `slim_bridge_invocation_return_error()`. An invocation released without an
   answer is answered with -32603 and reported. `get_params` is `{}` when the
   request has no params; `get_origin` is the origin of the sending document
+- **Origin allowlists** (see [Origins and frames](#origins-and-frames)):
+  `slim_bridge_bridge_set_allowed_origins()` (a `NULL`-terminated array of
+  origins; `NULL` or empty allows none), `_allow_any_origin()`, and
+  `_remove_allowed_origins()` decide which origins may call a module's
+  methods. `slim_bridge_bridge_set_delivery_allowed_origins()`,
+  `_allow_delivery_to_any_origin()`, and `_remove_delivery_allowed_origins()`
+  decide which pages the app's events and calls reach. A module name that is
+  not one lowerCamelCase segment fails with `SLIM_BRIDGE_ERROR_INVALID_MODULE`,
+  `slimbridge` with `SLIM_BRIDGE_ERROR_RESERVED_NAME`, and an entry that is not
+  an origin with `SLIM_BRIDGE_ERROR_INVALID_ORIGIN`; the allowlist does not
+  change then
 - **Events** (`slim_bridge_bridge_emit()`): `NULL` data sends an event without
   `data`, `"null"` an explicit null (spec section 6). Events emitted before the
   page's handshake completes wait, and are sent in order right after it
@@ -144,20 +161,76 @@ document start:
   pages never connect
 - **Frames**: an iframe has no facade, no relay, and no shim, and cannot reach
   the handler, whatever its origin. A same-origin iframe can script its parent,
-  as it can on every platform; its messages then count as the top document's
+  as it can on every platform; its messages then count as the top document's,
+  with the top document's origin
 - The handler is registered without a reply: answers come back as messages,
   like everything else the native side sends
 
-## Known gaps
+## Origins and frames
 
-Until [#50](https://github.com/ProjectFlora/SlimBridge/issues/50):
+The bridge is closed by default. A request reaches a handler only when both
+of the following hold:
 
-- **No per-module origin allowlist**: every origin can call every registered
-  method. The origin is already known for every request
-  (`slim_bridge_invocation_get_origin()`); #50 checks it against the allowlist
-  before the method lookup (spec section 9.2)
-- **No delivery allowlist** (spec section 12.1): events the app emits and calls
-  it makes reach whatever page completed the handshake, whatever its origin
+- It comes from the **top frame**. Subframes cannot reach the handler at all
+  (see [Transport](#transport)), so there is no subframe request to refuse
+- The origin of the document that sent it, as its relay reads it, is on the
+  allowlist of the method's **module**, the first segment of its name
+  (`camera` for `camera.takePhoto`)
+  - A module without an allowlist, or with an empty one, is not callable from
+    any origin
+  - Entries are exact origins, written `scheme://host` or
+    `scheme://host:port` (a trailing `/` is accepted). There are no
+    wildcards: `https://app.example` does not allow `http://app.example`,
+    `https://www.app.example`, or `https://app.example:8443`. Scheme and host
+    are compared in lowercase, and the scheme's default port (80 for `http`
+    and `ws`, 443 for `https` and `wss`) may be written or left out. Custom
+    schemes (such as `app://local`, registered with
+    `webkit_web_context_register_uri_scheme()`) work the same way: WebKit
+    reports their hosts in lowercase too. Give internationalized host names in
+    their ASCII (`xn--`) form. IP addresses are compared in the form the URL
+    Standard serializes them, so `http://127.1` matches `http://127.0.0.1` and
+    `http://[0:0:0:0:0:0:0:1]` matches `http://[::1]`
+  - Opaque origins (a page loaded with `webkit_web_view_load_html()` without
+    a base URI, `about:blank`, `data:`, `file:`, sandboxed documents) match no
+    entry. They are reported as `null`
+  - `slim_bridge_bridge_allow_any_origin()` opts a module out of the check:
+    any origin, opaque ones included, may call it. Use it only for modules
+    that are safe to expose to any web content, never for modules that handle
+    credentials or tokens
+
+A refused request is answered with -32000 (`Origin not allowed: <origin>`)
+and reported (`SLIM_BRIDGE_DIAGNOSTIC_ORIGIN_NOT_ALLOWED`). The handler never
+runs. The check comes before the method lookup, so a refused page gets -32000
+for methods that do not exist too, and cannot learn which ones do.
+
+The handshake (`slimbridge.hello`) is not subject to allowlists: a page of
+any origin connects, and then gets -32000 for each module that does not allow
+it. A request before the handshake completes gets -32004, whatever its
+origin.
+
+### Delivery to the page
+
+Delivery is closed by default too (spec section 12.1): `emit` and `call`
+deliver to the page only while the origin of its document is on the
+**delivery allowlist** (`slim_bridge_bridge_set_delivery_allowed_origins()`,
+with the same entry rules, or `_allow_delivery_to_any_origin()`). A web view
+can navigate to any origin, and a page it lands on can listen and handle like
+any other page, so without this the app's events and calls would reach a page
+the app does not control:
+
+- A refused call fails with -32004 (`Not connected`): the request is never
+  sent to the page
+- A refused event is dropped
+- Both are reported (`SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED`)
+
+The page's origin is the one its relay announced with its token. The check
+applies where a message is sent: a message queued before the page's handshake
+completes is checked when the queue is sent, so an allowlist set later still
+covers it, and a change to the allowlist applies to the next message. The
+handshake (`slimbridge.ready` and the hello result) and the answers to the
+page's own requests are not subject to it. Every delivery is bound to the
+document's token (see [Transport](#transport)), so a message checked against
+one page can never reach its successor.
 
 ## Language
 

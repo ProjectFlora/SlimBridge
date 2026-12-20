@@ -98,6 +98,31 @@ gboolean sb_core_register (SbCore                 *core,
 gboolean sb_core_unregister (SbCore     *core,
                              const char *method);
 
+/* The per-module origin allowlists (spec section 9.2). A module without
+ * one is callable from no origin. */
+gboolean sb_core_set_allowed_origins (SbCore            *core,
+                                      const char        *module,
+                                      const char *const *origins,
+                                      GError           **error);
+gboolean sb_core_allow_any_origin (SbCore     *core,
+                                   const char *module,
+                                   GError    **error);
+gboolean sb_core_remove_allowed_origins (SbCore     *core,
+                                         const char *module);
+
+/* The delivery allowlist (spec section 12.1): closed until one is set. */
+gboolean sb_core_set_delivery_allowed_origins (SbCore            *core,
+                                               const char *const *origins,
+                                               GError           **error);
+void sb_core_allow_delivery_to_any_origin (SbCore *core);
+void sb_core_remove_delivery_allowed_origins (SbCore *core);
+
+/* The serialized origin of the current page's document ("null" when it is
+ * opaque), which the delivery allowlist is checked against. A new page
+ * (sb_core_page_started()) has none until it is set. */
+void sb_core_set_page_origin (SbCore     *core,
+                              const char *origin);
+
 gboolean sb_core_emit (SbCore     *core,
                        const char *event,
                        const char *data_json,
