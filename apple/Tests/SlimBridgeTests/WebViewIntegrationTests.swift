@@ -517,6 +517,25 @@ final class WebViewIntegrationTests: XCTestCase {
 
     @MainActor
     func testANewPageRunsANewHandshake() async throws {
+        do {
+            try await runANewPageHandshakeCycle()
+        } catch {
+            // A web content process that became unresponsive on CI can make
+            // WebKit fail an operation with its internal `InvalidTransition`
+            // error (#233), which no SlimBridge or XCTest error produces: log
+            // it and retry the whole cycle once, in a fresh web view. Any
+            // other error, or a second failure, propagates, so real failures
+            // are not masked.
+            guard Self.isWebKitInternalFailure(error) else { throw error }
+            print("testANewPageRunsANewHandshake: retrying after the WebKit-internal failure: \(error)")
+            try await runANewPageHandshakeCycle()
+        }
+    }
+
+    /// One full cycle of `testANewPageRunsANewHandshake`: a fresh bridge and
+    /// web view, then one call on each of three consecutive pages.
+    @MainActor
+    private func runANewPageHandshakeCycle() async throws {
         let bridge = try makeBridge()
         let configuration = WKWebViewConfiguration()
         bridge.attach(to: configuration)
@@ -532,6 +551,19 @@ final class WebViewIntegrationTests: XCTestCase {
         try await load(webView)
         let afterLoad = try await callFromPage("math.add", "{ a: 3, b: 2 }", in: webView)
         XCTAssertEqual(afterLoad, ["result": 5])
+    }
+
+    /// Whether `error` is the WebKit-internal failure behind the intermittent
+    /// failure of `testANewPageRunsANewHandshake` (#233): WebKit reports
+    /// `InvalidTransition { phase: idle, targetPhase: failed(deinit) }` when
+    /// an operation fails against a page whose web content process became
+    /// unresponsive or was deallocated. The conformance harness documents the
+    /// same WebKit unresponsiveness on CI and replaces web views for it
+    /// (`ConformanceHarness.loadRetrying`). The match is on the error type
+    /// name: the phases in the message can differ, and nothing else this test
+    /// can throw produces that name.
+    private static func isWebKitInternalFailure(_ error: any Error) -> Bool {
+        String(describing: error).contains("InvalidTransition")
     }
 
     // MARK: - Back/forward cache

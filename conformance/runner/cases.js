@@ -6996,12 +6996,18 @@ globalThis.__slimbridgeConformanceCases = [
   {
     "id": "timeout/js-call-timeout",
     "title": "A call from the page that times out fails with -32001, and its late response is dropped",
-    "description": "The page calls conformance.slowReply (1000 ms) with a 200 ms timeout. The call fails locally with -32001 and nothing is sent about it; the response that arrives later settles nothing and is not answered.",
+    "description": "Once the bridge is connected, the page calls conformance.slowReply (1000 ms) with a 200 ms timeout, so the timeout covers the response wait and not the handshake. The call fails locally with -32001 and nothing is sent about it; the response that arrives later settles nothing and is not answered.",
     "spec": [
       "§9.3",
       "§11"
     ],
     "steps": [
+      {
+        "op": "expectState",
+        "state": "connected",
+        "withinMs": 2000,
+        "note": "The call below times out after 200 ms. A call that times out while queued is never sent (§13.6), so on a loaded machine the handshake must be complete first, or the steps below would wait for wire messages that never arrive (#233)."
+      },
       {
         "op": "call",
         "method": "conformance.slowReply",
@@ -7062,12 +7068,18 @@ globalThis.__slimbridgeConformanceCases = [
   {
     "id": "timeout/js-id-not-reused-after-timeout",
     "title": "The page does not reuse the id of a call that timed out",
-    "description": "The page calls conformance.slowReply (1000 ms) with a 200 ms timeout, then calls conformance.slowReply (1500 ms) again while the first response is still due. The late response to the first call arrives while the second is outstanding; it must not settle the second call, which ends with its own result. A caller that reused the timed-out id would settle the second call with the first result.",
+    "description": "Once the bridge is connected, the page calls conformance.slowReply (1000 ms) with a 200 ms timeout, then calls conformance.slowReply (1500 ms) again while the first response is still due. The late response to the first call arrives while the second is outstanding; it must not settle the second call, which ends with its own result. A caller that reused the timed-out id would settle the second call with the first result.",
     "spec": [
       "§7",
       "§9.3"
     ],
     "steps": [
+      {
+        "op": "expectState",
+        "state": "connected",
+        "withinMs": 2000,
+        "note": "The first call below times out after 200 ms. A call that times out while queued is never sent (§13.6), so on a loaded machine the handshake must be complete first, or the steps below would wait for wire messages that never arrive (#233)."
+      },
       {
         "op": "call",
         "method": "conformance.slowReply",
