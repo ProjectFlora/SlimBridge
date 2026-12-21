@@ -103,6 +103,21 @@ dependencies {
 //   SLIMBRIDGE_SIGNING_PASSWORD    its passphrase (empty if none)
 val slimbridgeSigningKey = System.getenv("SLIMBRIDGE_SIGNING_KEY")?.takeIf { it.isNotEmpty() }
 
+// Apache-2.0 Section 4(a): every published archive carries the license text
+// (#241). The root LICENSE is the single source, packed under META-INF/ into
+// the AAR, the sources jar, and the javadoc jar; the publish dry-run in
+// ci-android.yml and the release workflow check each archive for it. AGP
+// registers these tasks after this script runs, so they are matched lazily.
+val rootLicense = rootProject.file("../LICENSE")
+val licensedArchiveTasks = setOf("bundleReleaseAar", "sourceReleaseJar", "javaDocReleaseJar")
+tasks.withType<AbstractArchiveTask>()
+    .matching { it.name in licensedArchiveTasks }
+    .configureEach {
+        from(rootLicense) {
+            into("META-INF")
+        }
+    }
+
 afterEvaluate {
     publishing {
         publications {
