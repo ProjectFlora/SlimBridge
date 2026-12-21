@@ -50,6 +50,14 @@ final class ConformanceHarnessTests: XCTestCase {
         XCTAssertEqual(parsed["results"]?.arrayValue?.count, ids.count)
     }
 
+    /// XCTest prints a thrown error's `localizedDescription`: a page load
+    /// failure must carry its description there, not "error 1." (#242).
+    @MainActor
+    func testAPageLoadFailureDescribesItself() {
+        let error: any Error = ConformanceHarness.PageLoadFailed(description: "/warm-up.html did not load: attempt 1: timed out")
+        XCTAssertEqual(error.localizedDescription, "/warm-up.html did not load: attempt 1: timed out")
+    }
+
     func testReadsAReportedState() throws {
         let text = #"""
             {"done":true,"transport":"found","error":null,"startedAt":"2026-01-01T00:00:00Z",
