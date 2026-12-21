@@ -38,7 +38,8 @@ import json
 import sys
 
 # The matrix languages of .github/workflows/codeql.yml, in canonical order.
-LANGUAGES = ["actions", "javascript-typescript", "python", "ruby", "swift"]
+LANGUAGES = ["actions", "c-cpp", "javascript-typescript", "python", "ruby",
+             "swift"]
 
 # Paths that must never be skipped: a change to the analysis workflow itself,
 # or to the selection logic, has to rescan everything.
@@ -79,6 +80,13 @@ RULES = (
     (("apple/**", "examples/apple/**", "Package.swift"),
      ("**/*.js", "**/*.ts"),
      ("swift",)),
+    # The Linux adapter is C (#48), built with Meson for both WebKitGTK APIs,
+    # so everything under linux/ is a build input of that analysis except the
+    # JavaScript resources: the generated shim copy and the hand-written
+    # facade/relay are embedded as GResource data, never compiled, and select
+    # javascript-typescript alone (#227). The include stays broad on purpose:
+    # a missed scan is worse than one extra Linux run for, say, linux/ci/.
+    (("linux/**",), ("**/*.js",), ("c-cpp",)),
 )
 
 

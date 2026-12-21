@@ -7,6 +7,10 @@ languages, renamed and deleted files select their language, generated shim
 copies select javascript-typescript without the Swift build, and changes to
 the analysis workflow or to the selection logic itself select everything.
 
+Issue #227 adds the C/C++ selection: everything under linux/ except the
+JavaScript resources selects c-cpp, and the generated shim copy alone does
+not.
+
 Run with: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
 import importlib.util
@@ -125,6 +129,41 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(
             select("conformance/runner/cases.js", "conformance/runner/runner.js"),
             ["javascript-typescript"])
+
+    def test_linux_build_inputs_select_c_cpp(self):
+        # The CodeQL job builds linux/ with Meson for both WebKitGTK APIs
+        # (#227), so every build input it compiles selects c-cpp; Markdown
+        # stays on the ignore list, which is checked before the rules.
+        self.assertEqual(select("linux/src/sb-core.c"), ["c-cpp"])
+        self.assertEqual(
+            select("linux/include/slimbridge/slimbridge.h"), ["c-cpp"])
+        self.assertEqual(select("linux/meson.build"), ["c-cpp"])
+        self.assertEqual(select("linux/meson_options.txt"), ["c-cpp"])
+        self.assertEqual(select("linux/tests/test-core.c"), ["c-cpp"])
+        self.assertEqual(
+            select("linux/src/slimbridge.gresource.xml"), ["c-cpp"])
+        # The include stays broad: a CI script or a fuzz target costs one
+        # extra run, a missed scan is worse (#227).
+        self.assertEqual(select("linux/ci/build-and-test.sh"), ["c-cpp"])
+        self.assertEqual(select("linux/README.md"), [])
+
+    def test_linux_shim_copy_does_not_select_c_cpp(self):
+        # The acceptance criterion of #227: the generated shim copy and the
+        # hand-written resources are embedded as GResource data, never
+        # compiled, so changing them alone selects javascript-typescript
+        # and no c-cpp.
+        self.assertEqual(
+            select("linux/src/resources/slimbridge.js"),
+            ["javascript-typescript"])
+        self.assertEqual(
+            select("linux/src/resources/facade.js",
+                   "linux/src/resources/relay.js"),
+            ["javascript-typescript"])
+
+    def test_mixed_c_and_js_change_selects_both_in_canonical_order(self):
+        self.assertEqual(
+            select("linux/src/sb-core.c", "js/src/index.ts"),
+            ["c-cpp", "javascript-typescript"])
 
     def test_paths_no_language_analyzes_select_nothing(self):
         self.assertEqual(
