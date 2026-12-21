@@ -360,6 +360,12 @@ packed through `PackageReadmeFile`. They are written for app developers, not
 contributors, and use absolute links only, because nuget.org does not resolve
 relative ones. The dry-run checks that both packages contain their readme.
 
+Each package also carries the repository's root [`LICENSE`](../LICENSE) at
+the package root, as Apache-2.0 Section 4(a) asks (#241), next to the
+`Apache-2.0` license expression nuget.org shows. The projects pack the root
+file, so there is no copy to keep in sync; the dry-run and the release
+workflow fail if a package lacks it or carries a different text.
+
 ### Signing
 
 The packages carry no Authenticode or trusted-signing certificate for the

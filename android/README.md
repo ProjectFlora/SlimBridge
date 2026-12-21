@@ -586,6 +586,12 @@ this package:
    ([`scripts/test_publish_maven_central.py`](../scripts/test_publish_maven_central.py),
    in the "Shell scripts and CI paths" check).
 
+The AAR, the sources jar, and the javadoc jar each carry the repository's
+root [`LICENSE`](../LICENSE) under `META-INF/`, as Apache-2.0 Section 4(a)
+asks (#241). The build packs the root file, so there is no copy to keep in
+sync; the dry-run and the release workflow fail if an archive lacks it or
+carries a different text.
+
 ### Before the first publish
 
 The first `maven-v*` tag needs, once:
