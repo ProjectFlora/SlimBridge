@@ -29,6 +29,8 @@
 
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="/" />
+    <!-- Apache-2.0 Section 4(a) (#241): the root LICENSE, packed at the package root; the expression above stays. -->
+    <None Include="../../../../LICENSE" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>
 
   <ItemGroup>
