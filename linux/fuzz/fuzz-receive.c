@@ -4,10 +4,14 @@
  * -fsanitize=fuzzer,address,undefined; the Meson build does not build it, so
  * the library build stays untouched.
  *
- * Every input goes to a fresh core, so no state carries over between inputs.
- * The target covers the size limit (the corpus holds one message over the
- * 1 MiB limit), the JSON parse with its depth limit, and the validation of
- * each message kind: ids, method and event names, origins, and the hello
+ * Every input goes to two fresh cores, so no state carries over between
+ * inputs: once to a page that has not sent hello, and once to a page
+ * connected by a known-good hello. The second pass is what exercises the
+ * validation that comes after the handshake: a non-hello request otherwise
+ * returns at the handshake guard before the origin check and the method
+ * lookup. The target covers the size limit (the corpus holds one message over
+ * the 1 MiB limit), the JSON parse with its depth limit, and the validation
+ * of each message kind: ids, method and event names, origins, and the hello
  * handshake. No handler is registered: the fuzzed path is the message
  * handling that comes before a handler runs.
  *
@@ -19,9 +23,16 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* The origin of the sending document; the core normalizes it. */
 static const char page_origin[] = "https://app.example";
+
+/* The known-good hello of the unit tests (tests/test-core.c): versions [1]
+ * is supported, so the core answers with the hello result and the page is
+ * connected. */
+static const char hello[] =
+    "{\"id\":\"fuzz-hello\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}";
 
 static void
 on_send (const char *text,
@@ -40,9 +51,10 @@ on_diagnostic (SlimBridgeDiagnosticKind kind,
 {
 }
 
-int
-LLVMFuzzerTestOneInput (const uint8_t *data,
-                        size_t          size)
+static void
+feed (const uint8_t *data,
+      size_t          size,
+      gboolean        after_handshake)
 {
   SbCore *core;
 
@@ -52,12 +64,34 @@ LLVMFuzzerTestOneInput (const uint8_t *data,
   core = sb_core_new (SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE,
                       NULL, NULL, on_send, on_diagnostic, NULL);
   if (core != NULL) {
-    sb_core_receive (core, (const char *) data, size, page_origin);
+    if (after_handshake) {
+      /* Connect the page first, so the input reaches the code past the
+       * handshake guard of process_request(): the origin normalization and
+       * the method lookup of a request, the event path after the handshake.
+       * The hello is fixed and valid, so the handshake always completes;
+       * the check keeps a future change from calling a pre-handshake feed
+       * post-handshake coverage. */
+      sb_core_receive (core, hello, strlen (hello), page_origin);
+      if (sb_core_get_version (core) != 0)
+        sb_core_receive (core, (const char *) data, size, page_origin);
+    } else {
+      sb_core_receive (core, (const char *) data, size, page_origin);
+    }
     sb_core_unref (core);
     /* Let deferred task callbacks and idles run before the core goes. */
     while (g_main_context_iteration (NULL, FALSE))
       ;
   }
   g_main_context_release (NULL);
+}
+
+int
+LLVMFuzzerTestOneInput (const uint8_t *data,
+                        size_t          size)
+{
+  /* The initial state: the input meets a page that has not sent hello. */
+  feed (data, size, FALSE);
+  /* After the handshake: the input meets a connected page. */
+  feed (data, size, TRUE);
   return 0;
 }
