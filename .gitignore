@@ -43,3 +43,7 @@ Thumbs.db
 # Python (spec tools)
 .venv/
 __pycache__/
+
+# Fuzzing
+# Crash artifacts of the Linux fuzz run (linux/ci/fuzz.sh, #226)
+fuzz-artifacts/

@@ -344,6 +344,8 @@ linux/
 ├── meson_options.txt          # webkit_api: '6.0' (default) or '4.1'
 ├── ci/build-and-test.sh       # the CI build and test run
 ├── ci/run-conformance.sh      # the conformance suite run (ci-conformance)
+├── ci/fuzz.sh                 # the fuzz build and bounded run (#226)
+├── fuzz/                      # the libFuzzer targets (#226)
 ├── include/slimbridge/        # the public header
 ├── src/                       # the C sources and the internal 4.1/6.0 compatibility header
 │   └── resources/             # the shim copy, the relay, and the facade, embedded as a GResource
@@ -375,6 +377,38 @@ exports one LCOV report per API with gcovr (see
 The WebView test disables
 the web process sandbox, which needs user namespaces that CI containers do not
 provide; apps keep it.
+
+### Fuzzing
+
+The JSON parser and the inbound message path are fuzzed with
+[libFuzzer](https://llvm.org/docs/LibFuzzer.html) under AddressSanitizer and
+UndefinedBehaviorSanitizer
+([#226](https://github.com/ProjectFlora/SlimBridge/issues/226)):
+`fuzz/fuzz-json.c` parses each input at the protocol's nesting limit and at
+the materialization levels the core uses, and `fuzz/fuzz-receive.c` hands each
+input to a fresh core, covering the size limit, the depth limit, and the
+validation of each message kind. The seed corpus is generated at run time from
+`spec/examples/` and the conformance cases' `send` steps, plus one message
+over the size limit, so it cannot drift from its sources.
+
+The targets are built with clang directly
+(`-fsanitize=fuzzer,address,undefined`), not with Meson, so the library build
+is untouched. [`ci/fuzz.sh`](ci/fuzz.sh) builds them, generates the corpus,
+and runs each target for `SLIMBRIDGE_FUZZ_SECONDS` seconds (default 120); a
+crash or a sanitizer report fails the run. The `fuzz` job of the
+`CI - linux` workflow runs it and uploads the artifacts when it fails. The
+script installs its build dependencies only when they are missing, so it also
+runs on a prepared machine (from the repository root):
+
+```sh
+SLIMBRIDGE_FUZZ_SECONDS=30 bash linux/ci/fuzz.sh
+```
+
+CI runs it in the same Debian 13 container as the test run:
+
+```sh
+docker run --rm -v "$PWD:/src" -w /src debian:trixie bash linux/ci/fuzz.sh
+```
 
 ### Conformance suite
 
