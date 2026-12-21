@@ -212,7 +212,7 @@ final class ConformanceHarness {
         }
         page.webView.load(URLRequest(url: url))
         if let failure = await page.waitForLoad(until: loadDeadline) {
-            return .failed(page.navigationFailure == nil
+            return .failed(page.navigationFailure == nil && !page.contentProcessTerminated
                 ? "The runner page did not load within \(Self.loadTimeoutMs) ms" : failure)
         }
         let loaded = clock.now
@@ -266,8 +266,12 @@ final class ConformanceHarness {
     // MARK: - Loading with retries
 
     /// A page could not be loaded, even in new web views.
-    struct PageLoadFailed: Error, CustomStringConvertible {
+    ///
+    /// It is a `LocalizedError`, so that XCTest prints the description
+    /// (one line per attempt) instead of `PageLoadFailed error 1.`
+    struct PageLoadFailed: LocalizedError, CustomStringConvertible {
         var description: String
+        var errorDescription: String? { description }
     }
 
     /// How long one web view may take to load a page in ``loadRetrying(path:)``
@@ -284,23 +288,31 @@ final class ConformanceHarness {
     /// WebKit's processes to launch, which has taken over 20 s, and its web
     /// content process has been seen to become unresponsive and never finish
     /// the load, while later web views in the same process load normally. So
-    /// a web view that has not loaded the page after ``loadAttemptLimit`` is
-    /// closed and the page is loaded in a new one, within ``loadRetryLimit``
-    /// in all. A navigation failure is not retried: it is not a slow launch.
+    /// a web view that has not loaded the page after ``loadAttemptLimit``, or
+    /// whose web content process terminated, is closed and the page is
+    /// loaded in a new one, within ``loadRetryLimit`` in all. A navigation
+    /// failure is not retried: it is not a slow launch.
+    ///
+    /// Every attempt after the first gets its own non-persistent website
+    /// data store (`isolated`), so that WebKit starts a new web content
+    /// process for it. With the default store, a CI run whose retries all
+    /// failed logged only the first, stalled web content process (#242).
+    /// The error lists every attempt.
     func loadRetrying(path: String) async throws -> Page {
         let deadline = clock.now.advanced(by: Self.loadRetryLimit)
-        var attempt = 0
+        var attempts: [String] = []
         while true {
-            attempt += 1
-            let page = makePage(bridge: Bridge(), attachBeforeLoad: false)
+            let started = clock.now
+            let page = makePage(bridge: Bridge(), attachBeforeLoad: false, isolated: !attempts.isEmpty)
             page.webView.load(URLRequest(url: URL(string: "\(Self.origin)\(path)")!))
-            let attemptDeadline = min(clock.now.advanced(by: Self.loadAttemptLimit), deadline)
+            let attemptDeadline = min(started.advanced(by: Self.loadAttemptLimit), deadline)
             guard let failure = await page.waitForLoad(until: attemptDeadline) else {
                 return page
             }
+            attempts.append("attempt \(attempts.count + 1): \(page.loadState(since: started)): \(failure)")
             page.close()
             guard page.navigationFailure == nil, clock.now < deadline else {
-                throw PageLoadFailed(description: "\(failure) (attempt \(attempt))")
+                throw PageLoadFailed(description: "\(path) did not load: " + attempts.joined(separator: "; "))
             }
         }
     }
@@ -328,9 +340,14 @@ final class ConformanceHarness {
     /// `attachBeforeLoad`, the bridge is attached to the configuration;
     /// otherwise the page gets the adapter's own shim as a document-start
     /// script that the harness adds itself, and the bridge stays detached
-    /// until ``Page/attach(sendsReady:)``.
-    func makePage(bridge: Bridge, attachBeforeLoad: Bool) -> Page {
+    /// until ``Page/attach(sendsReady:)``. With `isolated`, the web view gets
+    /// a new non-persistent website data store, which WebKit never shares a
+    /// web content process with another store's pages.
+    func makePage(bridge: Bridge, attachBeforeLoad: Bool, isolated: Bool = false) -> Page {
         let configuration = WKWebViewConfiguration()
+        if isolated {
+            configuration.websiteDataStore = .nonPersistent()
+        }
         configuration.setURLSchemeHandler(schemeHandler, forURLScheme: Self.scheme)
         if attachBeforeLoad {
             bridge.attach(to: configuration)
@@ -350,6 +367,10 @@ final class ConformanceHarness {
         private(set) var isAttached: Bool
         private(set) var isLoaded = false
         private(set) var navigationFailure: (any Error)?
+        /// Whether the page's web content process terminated. WebKit reports
+        /// no navigation failure for it, so without this a load would only
+        /// time out.
+        private(set) var contentProcessTerminated = false
         private let clock = ContinuousClock()
         #if os(iOS)
         /// The window that shows the web view on iOS.
@@ -388,9 +409,19 @@ final class ConformanceHarness {
         }
 
         /// Waits until the page has loaded; returns why it did not, if it
-        /// did not by `deadline`.
+        /// did not by `deadline` or its web content process terminated.
+        ///
+        /// Termination is checked before the load: WebKit can report
+        /// `didFinish` and then the termination during one polling sleep,
+        /// and a page whose process is gone is not a loaded page.
         func waitForLoad(until deadline: ContinuousClock.Instant) async -> String? {
-            while !isLoaded {
+            while true {
+                if contentProcessTerminated {
+                    return "The runner page did not load: its web content process terminated"
+                }
+                if isLoaded {
+                    return nil
+                }
                 if let navigationFailure {
                     return "The runner page did not load: \(navigationFailure)"
                 }
@@ -399,7 +430,15 @@ final class ConformanceHarness {
                 }
                 try? await Task.sleep(for: .milliseconds(10))
             }
-            return nil
+        }
+
+        /// What the web view showed of a load that started at `started`,
+        /// for the error of a page that did not load.
+        func loadState(since started: ContinuousClock.Instant) -> String {
+            let waited = String(format: "%.1f", Double(ConformanceHarness.milliseconds(clock.now - started)) / 1000)
+            let progress = String(format: "%.2f", webView.estimatedProgress)
+            return "waited \(waited) s, isLoading \(webView.isLoading), estimatedProgress \(progress), "
+                + "content process terminated \(contentProcessTerminated)"
         }
 
         func close() {
@@ -422,6 +461,10 @@ final class ConformanceHarness {
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
             navigationFailure = error
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            contentProcessTerminated = true
         }
     }
 

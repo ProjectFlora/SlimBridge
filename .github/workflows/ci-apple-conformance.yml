@@ -85,10 +85,12 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The first available iPhone simulator of the runner image. The test
-      # runner passes TEST_RUNNER_-prefixed variables to the tests without
-      # the prefix; the simulator shares the host's file system.
-      - name: Run the conformance suite on an iOS simulator
+      # The first available iPhone simulator of the runner image, booted
+      # before the build (#242). Left to `xcodebuild test`, the boot ran
+      # right before the first test, and WebKit's processes took 12-14 s to
+      # launch on the still settling simulator and stalled the first page.
+      # Booted here, it settles while the package builds.
+      - name: Boot the iOS simulator
         run: |
           ID=$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
@@ -100,9 +102,24 @@ jobs:
             echo "No available iPhone simulator" >&2
             exit 1
           fi
-          TEST_RUNNER_SLIMBRIDGE_CONFORMANCE_REPORT="$REPORT" xcodebuild test \
+          echo "SIMULATOR_ID=$ID" >> "$GITHUB_ENV"
+          # `bootstatus -b` boots the device if needed and waits until the
+          # boot has finished.
+          xcrun simctl bootstatus "$ID" -b
+
+      - name: Build the tests for the iOS simulator
+        run: |
+          xcodebuild build-for-testing \
             -scheme SlimBridge \
-            -destination "platform=iOS Simulator,id=$ID" \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID"
+
+      # The test runner passes TEST_RUNNER_-prefixed variables to the tests
+      # without the prefix; the simulator shares the host's file system.
+      - name: Run the conformance suite on an iOS simulator
+        run: |
+          TEST_RUNNER_SLIMBRIDGE_CONFORMANCE_REPORT="$REPORT" xcodebuild test-without-building \
+            -scheme SlimBridge \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
             -only-testing:SlimBridgeTests/ConformanceTests \
             -only-testing:SlimBridgeTests/ConformanceHarnessVisibilityTests
 
