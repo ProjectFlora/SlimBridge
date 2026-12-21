@@ -410,20 +410,26 @@ final class ConformanceHarness {
 
         /// Waits until the page has loaded; returns why it did not, if it
         /// did not by `deadline` or its web content process terminated.
+        ///
+        /// Termination is checked before the load: WebKit can report
+        /// `didFinish` and then the termination during one polling sleep,
+        /// and a page whose process is gone is not a loaded page.
         func waitForLoad(until deadline: ContinuousClock.Instant) async -> String? {
-            while !isLoaded {
-                if let navigationFailure {
-                    return "The runner page did not load: \(navigationFailure)"
-                }
+            while true {
                 if contentProcessTerminated {
                     return "The runner page did not load: its web content process terminated"
+                }
+                if isLoaded {
+                    return nil
+                }
+                if let navigationFailure {
+                    return "The runner page did not load: \(navigationFailure)"
                 }
                 guard clock.now < deadline else {
                     return "The runner page did not load in time"
                 }
                 try? await Task.sleep(for: .milliseconds(10))
             }
-            return nil
         }
 
         /// What the web view showed of a load that started at `started`,

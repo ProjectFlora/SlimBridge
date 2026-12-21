@@ -58,6 +58,18 @@ final class ConformanceHarnessTests: XCTestCase {
         XCTAssertEqual(error.localizedDescription, "/warm-up.html did not load: attempt 1: timed out")
     }
 
+    /// WebKit can report `didFinish` and then the web content process's
+    /// termination before the harness polls again: the page is not loaded.
+    @MainActor
+    func testAPageWhoseProcessTerminatedAfterLoadingIsNotLoaded() async {
+        let page = ConformanceHarness().makePage(bridge: Bridge(), attachBeforeLoad: false)
+        defer { page.close() }
+        page.webView(page.webView, didFinish: nil)
+        page.webViewWebContentProcessDidTerminate(page.webView)
+        let failure = await page.waitForLoad(until: ContinuousClock().now.advanced(by: .seconds(5)))
+        XCTAssertEqual(failure, "The runner page did not load: its web content process terminated")
+    }
+
     func testReadsAReportedState() throws {
         let text = #"""
             {"done":true,"transport":"found","error":null,"startedAt":"2026-01-01T00:00:00Z",
