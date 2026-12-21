@@ -174,8 +174,11 @@ page_state_free (gpointer data)
   g_free (state->transport);
   g_free (state->error);
   g_free (state->started_at);
-  g_ptr_array_unref (state->results);
-  g_ptr_array_unref (state->fresh);
+  /* The poll frees a state the page has not finished with, and such a state
+   * carries neither array; g_clear_pointer skips the NULL ones instead of
+   * letting g_ptr_array_unref raise a critical on every read. */
+  g_clear_pointer (&state->results, g_ptr_array_unref);
+  g_clear_pointer (&state->fresh, g_ptr_array_unref);
   g_free (state);
 }
 
@@ -398,16 +401,23 @@ read_state (Harness       *h,
   evaluation->cancellable = g_cancellable_new ();
   webkit_web_view_call_async_javascript_function (web_view, read_state_source, -1, NULL, NULL, NULL,
                                                   evaluation->cancellable, on_evaluation_done, evaluation);
-  evaluation->link = g_list_append (h->evaluations, evaluation);
+  /* Prepend and keep the new head: g_list_append would return the head of a
+   * list that still holds an abandoned read, and the new read would then
+   * delete the older read's node instead of its own. */
+  h->evaluations = g_list_prepend (h->evaluations, evaluation);
+  evaluation->link = h->evaluations;
   timer = g_timeout_add (EVALUATE_TIMEOUT_MS, on_flag_timeout, &timed_out);
   while (!evaluation->done && !timed_out)
     g_main_context_iteration (NULL, TRUE);
-  /* The read answered as the deadline hit: the answer is here after all. */
-  if (timed_out && evaluation->done)
-    timed_out = FALSE;
+  /* The timeout removes itself when it fires (on_flag_timeout returns
+   * G_SOURCE_REMOVE), so g_source_remove is only safe while it is pending. */
   if (!timed_out)
     g_source_remove (timer);
-  if (timed_out) {
+  /* The read is abandoned only when it never answered; an answer that
+   * arrived as the deadline hit is here after all and is used like any
+   * other. Deciding on done, not on timed_out, also covers the callback and
+   * the timeout running in the same context iteration. */
+  if (!evaluation->done) {
     /* Abandon the read: cancel it, and its callback frees it when it runs. */
     evaluation->abandoned = TRUE;
     g_cancellable_cancel (evaluation->cancellable);
@@ -1196,7 +1206,11 @@ main (int argc,
     wakeup = g_timeout_add (2000, on_flag_timeout, &woke);
     while (h.evaluations != NULL && !woke)
       g_main_context_iteration (NULL, TRUE);
-    g_source_remove (wakeup);
+    /* The wakeup removes itself when it fires, so it is only removed here
+     * while it is still pending; removing a fired source is a GLib
+     * critical, fatal under G_DEBUG=fatal-criticals. */
+    if (!woke)
+      g_source_remove (wakeup);
   }
   g_list_free_full (cases, case_info_free);
   g_free (h.runner_dir);
