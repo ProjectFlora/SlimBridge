@@ -43,3 +43,28 @@ jobs:
     # (docs/coverage.md).
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  # The fuzz run of #226: the JSON parser and the inbound message path under
+  # libFuzzer, AddressSanitizer, and UndefinedBehaviorSanitizer, for a bounded
+  # time. The targets need only clang and GLib, no WebKitGTK, so the job runs
+  # in the same Debian 13 container as the test run but builds them itself
+  # (linux/ci/fuzz.sh). A crash or a sanitizer report fails the job, and the
+  # artifacts below carry the reproducer.
+  fuzz:
+    name: Fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Fuzz the JSON parser and the inbound message path
+        run: docker run --rm -e SLIMBRIDGE_FUZZ_SECONDS -v "$GITHUB_WORKSPACE:/src" -w /src debian:trixie bash linux/ci/fuzz.sh
+
+      - name: Upload the fuzz artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: fuzz-artifacts
+          if-no-files-found: ignore
