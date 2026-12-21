@@ -7,7 +7,8 @@
 # container, like the test run:
 #   docker run --rm -v "$PWD:/src" -w /src debian:trixie bash linux/ci/fuzz.sh
 # On a machine that has clang, pkg-config, GLib, and python3 already, the
-# script runs without installing anything.
+# script runs without installing anything, except the compiler-rt runtimes
+# the link test below finds missing (Debian's clang package carries none).
 #
 # The targets are built with clang directly, not with Meson: libFuzzer needs
 # -fsanitize=fuzzer at compile and link time, and the fuzz build stays out of
@@ -42,6 +43,33 @@ corpus="$build/corpus"
 artifacts="$root/fuzz-artifacts"
 rm -rf "$artifacts"
 mkdir -p "$corpus" "$artifacts"
+
+# Debian's clang package does not carry the compiler-rt runtimes that
+# -fsanitize=fuzzer,address,undefined link against (libclang_rt.fuzzer.a,
+# libclang_rt.asan.a and friends live in libclang-rt-<major>-dev, which
+# --no-install-recommends does not pull in), and a machine prepared with
+# clang but without the runtimes fails the same way. The link test below
+# finds a missing runtime on any machine; on Debian, the package matching
+# the clang major version fixes it.
+link_test () {
+  printf 'int main (void) { return 0; }\n' |
+    clang -fsanitize=fuzzer,address,undefined -x c - -o "$1" >/dev/null 2>&1
+}
+if ! link_test "$build/link-test"; then
+  if ! command -v apt-get >/dev/null 2>&1; then
+    echo "fuzz.sh: clang cannot link with -fsanitize=fuzzer,address,undefined; install the compiler-rt runtimes for this clang (on Debian: libclang-rt-<major>-dev)" >&2
+    exit 1
+  fi
+  clang_major="$(clang -dumpversion | cut -d. -f1)"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update
+  apt-get install -y --no-install-recommends "libclang-rt-${clang_major}-dev"
+  if ! link_test "$build/link-test"; then
+    echo "fuzz.sh: clang still cannot link with -fsanitize=fuzzer,address,undefined after installing libclang-rt-${clang_major}-dev" >&2
+    exit 1
+  fi
+fi
+rm -f "$build/link-test"
 
 # The seed corpus, generated at run time so it cannot drift from its sources.
 # The spec's example messages are protocol messages themselves.
