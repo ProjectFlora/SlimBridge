@@ -70,6 +70,34 @@ model:
 - One logical change per commit; keep the diff free of unrelated changes
 - Reference the issue in the commit body: `Refs #13` or `Closes #13`
 
+## Code style
+
+Each language gets the style its ecosystem already uses; one style for every
+language is not a goal. Brace placement alone differs by ecosystem (Swift,
+Kotlin, and TypeScript put `{` at the end of the line, and C# puts it on its
+own line), and forcing one style would fight each ecosystem's tools. Choose
+each language's style in this order:
+
+1. **The language's official style or standard tool default**, if it has one.
+2. **Otherwise, the style of the framework the code is built on.**
+3. **Otherwise, a style chosen for this repository.**
+
+The root [.editorconfig](.editorconfig) encodes the result — the indentation
+per language, plus final newline, charset, and trailing whitespace — and
+editors pick it up automatically. It does not check ecosystem conventions such
+as brace placement.
+
+| Language | Style | Indentation | Rule |
+| --- | --- | --- | --- |
+| Swift | Xcode defaults | 4 spaces | 1 (Xcode; `swift-format` defaults to 2, but contributors use Xcode) |
+| Kotlin | Kotlin coding conventions / Android Kotlin style | 4 spaces | 1 |
+| C# | .NET conventions (Allman braces) | 4 spaces | 1 |
+| Python | PEP 8 | 4 spaces | 1 |
+| C (`linux/`) | GLib/GTK coding style | 2 spaces | 2: the adapter is a GObject library. WebKitGTK's public C headers use the GTK style too. Its C++ implementation uses the WebKit style, which does not apply to C |
+| TypeScript / JavaScript | Current style | 2 spaces | 3 |
+| Shell, YAML, JSON, XML / `.csproj` | Current style | 2 spaces | 3 |
+| `project.pbxproj` | Written by Xcode | tabs | Generated, never hand-formatted |
+
 ## Pull requests
 
 - One issue per PR, with `Closes #{number}` in the description

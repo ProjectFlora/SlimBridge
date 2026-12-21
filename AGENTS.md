@@ -21,6 +21,8 @@ Design rules that are easy to break:
 
 Conventions (branches, commits, PRs, license): [CONTRIBUTING.md](CONTRIBUTING.md).
 
+Code style: [CONTRIBUTING.md](CONTRIBUTING.md#code-style) — one style per language; the root `.editorconfig` encodes indentation.
+
 ## Checks
 
 Run what matches the files you changed. CI runs the full set per platform.
