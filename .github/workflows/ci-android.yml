@@ -8,6 +8,8 @@ on:
       - 'examples/android/**'
       - 'spec/**'
       - 'js/**'
+      # The publish dry-run compares the packed license with it (#241)
+      - 'LICENSE'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-android.yml'
   push:
@@ -17,6 +19,8 @@ on:
       - 'examples/android/**'
       - 'spec/**'
       - 'js/**'
+      # The publish dry-run compares the packed license with it (#241)
+      - 'LICENSE'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-android.yml'
 
@@ -172,6 +176,14 @@ jobs:
           for element in name description url license developer scm; do
             if ! grep -q "<$element" "$dir/$base.pom"; then
               echo "The POM has no <$element> element" >&2
+              exit 1
+            fi
+          done
+          # Every archive carries the root LICENSE under META-INF/, byte for
+          # byte (Apache-2.0 Section 4(a), #241).
+          for archive in "$base.aar" "$base-sources.jar" "$base-javadoc.jar"; do
+            if ! unzip -p "$dir/$archive" META-INF/LICENSE | cmp -s - LICENSE; then
+              echo "$archive has no META-INF/LICENSE matching the root LICENSE" >&2
               exit 1
             fi
           done

@@ -12,6 +12,8 @@ on:
       - 'js/**'
       # The publish dry-run reads the PDB verification script
       - 'scripts/verify-sourcelink.cs'
+      # The publish dry-run compares the packed license with it (#241)
+      - 'LICENSE'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-windows.yml'
   push:
@@ -23,6 +25,8 @@ on:
       - 'js/**'
       # The publish dry-run reads the PDB verification script
       - 'scripts/verify-sourcelink.cs'
+      # The publish dry-run compares the packed license with it (#241)
+      - 'LICENSE'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-windows.yml'
 
@@ -140,6 +144,12 @@ jobs:
             fi
             if ! unzip -l "$pkg" | awk '{ print $NF }' | grep -qx 'README.md'; then
               echo "$pkg has no README.md at its root" >&2
+              exit 1
+            fi
+            # The root LICENSE, byte for byte, at the package root
+            # (Apache-2.0 Section 4(a), #241).
+            if ! unzip -p "$pkg" LICENSE | cmp -s - LICENSE; then
+              echo "$pkg has no LICENSE at its root matching the root LICENSE" >&2
               exit 1
             fi
             if ! unzip -t "$symbols" >/dev/null; then

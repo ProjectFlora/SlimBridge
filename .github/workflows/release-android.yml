@@ -89,6 +89,29 @@ jobs:
           SLIMBRIDGE_SIGNING_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
         run: ./gradlew build :slimbridge:publishAllPublicationsToStagingRepository
 
+      # Apache-2.0 Section 4(a) (#241): every published archive carries the
+      # root LICENSE under META-INF/, byte for byte. The same check as
+      # android-publish-dry-run in ci-android.yml, run here on the artifacts
+      # that are uploaded.
+      - name: Check the staged archives carry the LICENSE
+        run: |
+          set -euo pipefail
+          version="$(grep '^slimbridge\.version=' android/gradle.properties | cut -d= -f2 | tr -d '[:space:]')"
+          group_path="$(sed -n 's/.*groupId = "\([^"]*\)".*/\1/p' android/slimbridge/build.gradle.kts | head -1 | tr '.' '/')"
+          if [ -z "$group_path" ]; then
+            echo "::error::Could not read the groupId from android/slimbridge/build.gradle.kts" >&2
+            exit 1
+          fi
+          dir="android/slimbridge/build/staging-repo/$group_path/slimbridge/$version"
+          base="slimbridge-$version"
+          for archive in "$base.aar" "$base-sources.jar" "$base-javadoc.jar"; do
+            if ! unzip -p "$dir/$archive" META-INF/LICENSE | cmp -s - LICENSE; then
+              echo "::error::$archive has no META-INF/LICENSE matching the root LICENSE" >&2
+              exit 1
+            fi
+          done
+          echo "Every staged archive carries the LICENSE"
+
       - name: Upload the staged artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
