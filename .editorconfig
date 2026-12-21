@@ -17,6 +17,7 @@ indent_size = 4
 # project.pbxproj is written by Xcode: tabs, never hand-formatted
 [*.pbxproj]
 indent_style = tab
+indent_size = tab
 tab_width = 4
 
 # Markdown: a trailing double space is a hard line break, so do not trim
