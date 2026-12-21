@@ -83,6 +83,29 @@ jobs:
           dotnet pack src/SlimBridge.Core --configuration Release --no-build -o "$GITHUB_WORKSPACE/artifacts"
           dotnet pack src/SlimBridge.WebView2 --configuration Release --no-build -o "$GITHUB_WORKSPACE/artifacts"
 
+      # Apache-2.0 Section 4(a) (#241): both packages carry the root LICENSE
+      # at the package root, byte for byte. The same check as
+      # windows-publish-dry-run in ci-windows.yml, run here on the packages
+      # that are uploaded. Every .nupkg is checked; .snupkg symbol packages
+      # are not, since nuget.org never shows them as packages.
+      - name: Check the packages carry the LICENSE
+        shell: bash
+        run: |
+          set -euo pipefail
+          count=0
+          for pkg in artifacts/*.nupkg; do
+            if ! unzip -p "$pkg" LICENSE | cmp -s - LICENSE; then
+              echo "::error::$pkg has no LICENSE at its root matching the root LICENSE" >&2
+              exit 1
+            fi
+            count=$((count + 1))
+          done
+          if [ "$count" -ne 2 ]; then
+            echo "::error::Expected 2 packages in artifacts/, found $count" >&2
+            exit 1
+          fi
+          echo "Both packages carry the LICENSE"
+
       - name: Upload the packed packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
