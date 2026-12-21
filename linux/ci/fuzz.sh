@@ -51,11 +51,15 @@ mkdir -p "$corpus" "$artifacts"
 # clang but without the runtimes fails the same way. The link test below
 # finds a missing runtime on any machine; on Debian, the package matching
 # the clang major version fixes it.
+#
+# The probe uses the libFuzzer entry point, not main: clang links libFuzzer
+# with --whole-archive, and libFuzzer brings its own main (FuzzerMain.cpp),
+# so a probe that defines main fails to link even with every runtime present.
 link_test () {
-  printf 'int main (void) { return 0; }\n' |
-    clang -fsanitize=fuzzer,address,undefined -x c - -o "$1" >/dev/null 2>&1
+  printf '#include <stddef.h>\nint LLVMFuzzerTestOneInput (const unsigned char *data, size_t size) { (void) data; (void) size; return 0; }\n' |
+    clang -fsanitize=fuzzer,address,undefined -x c - -o "$1"
 }
-if ! link_test "$build/link-test"; then
+if ! link_test "$build/link-test" >/dev/null 2>&1; then
   if ! command -v apt-get >/dev/null 2>&1; then
     echo "fuzz.sh: clang cannot link with -fsanitize=fuzzer,address,undefined; install the compiler-rt runtimes for this clang (on Debian: libclang-rt-<major>-dev)" >&2
     exit 1
@@ -65,7 +69,7 @@ if ! link_test "$build/link-test"; then
   apt-get update
   apt-get install -y --no-install-recommends "libclang-rt-${clang_major}-dev"
   if ! link_test "$build/link-test"; then
-    echo "fuzz.sh: clang still cannot link with -fsanitize=fuzzer,address,undefined after installing libclang-rt-${clang_major}-dev" >&2
+    echo "fuzz.sh: clang still cannot link with -fsanitize=fuzzer,address,undefined after installing libclang-rt-${clang_major}-dev (linker output above)" >&2
     exit 1
   fi
 fi
