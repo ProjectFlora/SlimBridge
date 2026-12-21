@@ -15,9 +15,9 @@ running them against a reference native side in Node in CI
 ([Running the suite](#running-the-suite)) and a [Coverage](#coverage) table
 mapping each rule of the spec to its cases. The platform runners —
 Apple (`apple-macos` and `apple-ios-simulator`) in a real WKWebView,
-Android (`android`) in a real WebView on an emulator, and Windows (`windows`)
-in a real WebView2 — run the page against their adapters
-([Platform runners](#platform-runners)).
+Android (`android`) in a real WebView on an emulator, Windows (`windows`)
+in a real WebView2, and Linux (`linux`) in a real WebKitWebView — run the
+page against their adapters ([Platform runners](#platform-runners)).
 
 | Path | Contents |
 | --- | --- |
@@ -629,6 +629,7 @@ They run in the js CI job (`npm test`) and in the conformance job.
 | `apple-macos`, `apple-ios-simulator` | [`ConformanceTests`](../apple/Tests/SlimBridgeTests/ConformanceTests.swift) (see [apple/README.md](../apple/README.md#conformance-suite)) | none |
 | `android` | [`ConformanceTests`](../android/slimbridge/src/androidTest/kotlin/net/projectflora/slimbridge/ConformanceTests.kt) (see [android/README.md](../android/README.md#conformance)) | none |
 | `windows` | [`ConformanceTests`](../windows/dotnet/tests/SlimBridge.Conformance.Tests/ConformanceTests.cs) (see [windows/README.md](../windows/README.md#conformance)) | none |
+| `linux` | [`test-conformance.c`](../linux/tests/test-conformance.c) (see [linux/README.md](../linux/README.md#conformance-suite)) | none |
 
 The Apple harness serves this directory's `runner/` to a WKWebView through a
 `slimbridge-test://conformance` scheme handler, so the page has a tuple
@@ -661,6 +662,23 @@ of the Apple adapter's `sendReady()` hold. The `ci-conformance` workflow runs
 it on `windows-latest`, reads the report the test writes to
 `SLIMBRIDGE_CONFORMANCE_REPORT`, validates it, uploads it as
 `conformance-report-windows.json`, and fails on any failed case.
+
+The Linux harness serves this directory's `runner/` to a WebKitWebView
+through a `slimbridge-test://conformance` scheme handler over the
+repository's own `runner/` directory, so the page has a tuple origin to
+allow and keeps its query string. On WebKitGTK the platform channel and the
+page's scripts only exist for a page that loads after the native side
+attached, so an `afterLoad` case attaches the adapter before the load with
+its `slimbridge.ready` held back (the bridge's test-only
+`slim_bridge_bridge_hold_ready_for_conformance()` and
+`slim_bridge_bridge_send_ready_for_conformance()`), waits for the case
+transport to find the channel, and then releases the ready signal — the
+WebKitGTK analogue of the Android adapter's hold. A `never` case injects the
+adapter's own shim and attaches nothing. The `ci-conformance` workflow runs
+it in a Debian 13 container under Xvfb
+([`linux/ci/run-conformance.sh`](../linux/ci/run-conformance.sh)),
+validates the report, uploads it as `conformance-report-linux.json`, and
+fails on any failed case.
 
 The `ci-conformance` workflow also runs the report validator's tests
 (`test_validate_report.py`) on Ubuntu on every run: they check the

@@ -67,6 +67,13 @@ struct _SlimBridgeBridge {
    * GPtrArray of HeldMessage, the messages that arrived meanwhile. */
   GHashTable               *unverified;
   GCancellable             *deliveries;
+  /* The conformance ready hold (test only, see
+   * slim_bridge_bridge_hold_ready_for_conformance): while it is held,
+   * page messages are dropped unprocessed and no slimbridge.ready goes
+   * out; ready_requested remembers a release that arrived before the
+   * page's token was adopted. */
+  gboolean                  ready_held;
+  gboolean                  ready_requested;
 };
 
 typedef struct {
@@ -129,6 +136,23 @@ report (SlimBridgeBridge        *self,
 {
   if (self->state == STATE_ATTACHED)
     g_signal_emit (self, signals[SIGNAL_DIAGNOSTIC], 0, kind, message);
+}
+
+/* The ready signal (spec section 13.4), respecting the conformance hold
+ * (test only): while the hold is armed and not yet released, nothing goes
+ * out; a release that arrived before the page's token was adopted is
+ * remembered in ready_requested, and the signal then goes out when the
+ * token is adopted (see on_token_checked). */
+static void
+send_ready_maybe (SlimBridgeBridge *self)
+{
+  if (!self->ready_held) {
+    sb_core_send_ready (self->core);
+  } else if (self->ready_requested) {
+    self->ready_held = FALSE;
+    self->ready_requested = FALSE;
+    sb_core_send_ready (self->core);
+  }
 }
 
 /* Delivery (native to JS) */
@@ -310,17 +334,20 @@ on_token_checked (GObject      *source,
       && g_hash_table_steal_extended (self->unverified, verification->token, (gpointer *) &key, (gpointer *) &held)) {
     if (current != NULL && strcmp (current, verification->token) == 0) {
       adopt_token (self, verification->token, verification->origin);
-      /* The messages that arrived meanwhile, in order. */
+      /* The messages that arrived meanwhile, in order. Under the
+       * conformance hold they are dropped unprocessed, like every other
+       * message the page sends while it is held. */
       for (guint i = 0; i < held->len && self->state == STATE_ATTACHED; i++) {
         HeldMessage *message = g_ptr_array_index (held, i);
 
-        receive_text (self, message->text, message->origin);
+        if (!self->ready_held)
+          receive_text (self, message->text, message->origin);
       }
       /* The page can receive a hello now, and be sent to (spec section
        * 13.4). After the held messages: a hello among them has been
        * answered, and the connected page ignores the signal. */
       if (self->state == STATE_ATTACHED)
-        sb_core_send_ready (self->core);
+        send_ready_maybe (self);
     } else {
       report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
               "Dropped a document that is not the attached web view's current one");
@@ -351,7 +378,7 @@ on_notice (SlimBridgeBridge *self,
   Verification *verification;
 
   if (self->token != NULL && strcmp (self->token, token) == 0) {
-    sb_core_send_ready (self->core);
+    send_ready_maybe (self);
     return;
   }
   if (g_hash_table_contains (self->unverified, token))
@@ -399,7 +426,11 @@ on_script_message (WebKitUserContentManager *manager,
     GPtrArray *held;
 
     if (self->token != NULL && strcmp (self->token, token) == 0) {
-      receive_text (self, bytes, origin);
+      /* Under the conformance hold (test only) the message is dropped
+       * unprocessed, like Android's hold drops it: the page's first hello
+       * stays unanswered until the harness releases the ready. */
+      if (!self->ready_held)
+        receive_text (self, bytes, origin);
     } else if ((held = g_hash_table_lookup (self->unverified, token)) != NULL) {
       /* Its document is being checked: the message waits for the result. */
       if (held->len < SB_MAX_HELD_MESSAGES) {
@@ -614,6 +645,30 @@ slim_bridge_bridge_detach (SlimBridgeBridge *bridge)
   g_queue_clear_full (&bridge->suspended, suspended_page_free);
   g_hash_table_remove_all (bridge->unverified);
   sb_core_detach (bridge->core);
+}
+
+void
+slim_bridge_bridge_hold_ready_for_conformance (SlimBridgeBridge *bridge)
+{
+  g_return_if_fail (SLIM_BRIDGE_IS_BRIDGE (bridge));
+
+  bridge->ready_held = TRUE;
+  bridge->ready_requested = FALSE;
+}
+
+void
+slim_bridge_bridge_send_ready_for_conformance (SlimBridgeBridge *bridge)
+{
+  g_return_if_fail (SLIM_BRIDGE_IS_BRIDGE (bridge));
+
+  if (!bridge->ready_held)
+    return;
+  bridge->ready_requested = TRUE;
+  /* Delivered now when the page's token is adopted already; when it is
+   * not, the hold stays armed (held messages keep being dropped) and
+   * on_token_checked delivers the ready once the token is adopted. */
+  if (bridge->token != NULL)
+    send_ready_maybe (bridge);
 }
 
 /* GObject */

@@ -14,10 +14,12 @@ and the handling of malformed messages, over a transport that knows the origin
 of the document that sent each message (see [Transport](#transport)), with
 the per-module origin allowlist and the delivery allowlist
 ([#50](https://github.com/ProjectFlora/SlimBridge/issues/50); see
-[Origins and frames](#origins-and-frames)). It is not released yet. Still to
-come in the Linux milestone: the conformance suite
-([#51](https://github.com/ProjectFlora/SlimBridge/issues/51)), and an example
-app ([#52](https://github.com/ProjectFlora/SlimBridge/issues/52)).
+[Origins and frames](#origins-and-frames)). It is not released yet. The
+shared conformance suite runs against it in a real `WebKitWebView` in CI
+([#51](https://github.com/ProjectFlora/SlimBridge/issues/51); see
+[Conformance suite](#conformance-suite)). Still to come in the Linux
+milestone: an example app
+([#52](https://github.com/ProjectFlora/SlimBridge/issues/52)).
 
 The adapter supports protocol version 1
 (`slim_bridge_get_protocol_versions()`).
@@ -341,10 +343,11 @@ linux/
 ├── meson.build
 ├── meson_options.txt          # webkit_api: '6.0' (default) or '4.1'
 ├── ci/build-and-test.sh       # the CI build and test run
+├── ci/run-conformance.sh      # the conformance suite run (ci-conformance)
 ├── include/slimbridge/        # the public header
 ├── src/                       # the C sources and the internal 4.1/6.0 compatibility header
 │   └── resources/             # the shim copy, the relay, and the facade, embedded as a GResource
-└── tests/                     # unit tests, and the WebView integration test
+└── tests/                     # unit tests, the WebView integration test, and the conformance harness
 ```
 
 The protocol core (`src/sb-core.c`, with the parser in `src/sb-json.c`)
@@ -372,6 +375,43 @@ exports one LCOV report per API with gcovr (see
 The WebView test disables
 the web process sandbox, which needs user namespaces that CI containers do not
 provide; apps keep it.
+
+### Conformance suite
+
+The shared conformance suite
+([`conformance/README.md`](../conformance/README.md)) runs in a real
+`WebKitWebView` against the adapter, in the `ci-conformance` workflow's
+`linux` job ([#51](https://github.com/ProjectFlora/SlimBridge/issues/51)).
+The harness ([`tests/test-conformance.c`](tests/test-conformance.c), with the
+native test API in [`tests/conformance-native.c`](tests/conformance-native.c))
+is the Android harness's shape: WebKitGTK only gives a page the channel and
+its scripts when it loads after the attach, so an `afterLoad` case attaches
+the bridge before the load with its `slimbridge.ready` held back
+(`slim_bridge_bridge_hold_ready_for_conformance()`, released by
+`slim_bridge_bridge_send_ready_for_conformance()` once the case transport has
+found the channel), and a `never` case injects the shim and attaches nothing.
+The runner page is served through a `slimbridge-test://conformance` scheme
+handler over the repository's own `conformance/runner/`.
+
+To run it locally, on any system with WebKitGTK 2.52+, Meson, and Xvfb (the
+CI uses the Debian 13 container, `linux/ci/run-conformance.sh`):
+
+```sh
+cd linux
+meson setup build -Dwebkit_api=6.0 -Dintrospection=disabled
+meson compile -C build
+SLIMBRIDGE_CONFORMANCE_REPO=.. \
+SLIMBRIDGE_CONFORMANCE_REPORT=../conformance-report-linux.json \
+  WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 NO_AT_BRIDGE=1 \
+  xvfb-run -a ./build/tests/test-conformance
+```
+
+It is built for both WebKitGTK APIs like every test, but it is not a
+`meson test`: like the other platforms' conformance runs, it is too long for
+the regular test run, and the `ci-conformance` workflow runs it. The runner
+offers neither capability (the adapter has no native event listener yet, and
+the version list is fixed), so the cases that need one report `skipped` in
+the report, as on the other platforms without them.
 
 ### Installed names
 
