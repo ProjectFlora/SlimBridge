@@ -30,6 +30,9 @@
     await run('fail', () => bridge.call('app.fail'));
     await run('crash', () => bridge.call('app.crash'));
     await run('missing', () => bridge.call('app.missing'));
+    // Echoes back the text of a call from the native side, like native.html
+    // does, so the hook test can verify the native-to-page direction.
+    bridge.handle('page.echo', (params) => ({ echoed: params['text'] }));
     report(results);
   })();
 </script>

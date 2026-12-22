@@ -144,6 +144,27 @@ class WebViewBridgeTest {
         return JsonValue.parse(text!!) as JsonObject
     }
 
+    /**
+     * Calls a method the page registered with `bridge.handle` from the native
+     * side, on the main thread, and returns its result. Fails the test if the
+     * call does not settle within the timeout.
+     */
+    private fun callPageMethod(method: String, params: JsonObject): JsonValue {
+        val settled = LinkedBlockingQueue<Result<JsonValue>>()
+        instrumentation.runOnMainSync {
+            suspend { bridge.call(method, params) }
+                .startCoroutine(object : Continuation<JsonValue> {
+                    override val context = EmptyCoroutineContext
+                    override fun resumeWith(result: Result<JsonValue>) {
+                        settled.add(result)
+                    }
+                })
+        }
+        val outcome = settled.poll(30, TimeUnit.SECONDS)
+        assertNotNull("The call did not settle", outcome)
+        return outcome!!.getOrThrow()
+    }
+
     @Test
     fun pageCallsReachTheHandlers() {
         load("index.html")
@@ -293,14 +314,19 @@ class WebViewBridgeTest {
     fun navigationAndReloadWithTheHookKeepTheBridgeWorking() {
         // The host wires the hook for every main-frame load, as the README
         // documents: each page - the first, the navigated-to, and the reloaded
-        // one - connects and answers a native call, and its own hook call does
-        // not retire it. The order of a page's first message and
-        // onPageStarted is the platform's; the JVM tests cover the order where
-        // the message comes first.
+        // one - connects, its own calls reach the handlers, and it answers a
+        // call from the native side, so both directions of the channel are
+        // verified for every page. Its own hook call does not retire it. The
+        // order of a page's first message and onPageStarted is the platform's;
+        // the JVM tests cover the order where the message comes first.
         load("index.html", notifyPageStart = true)
         val first = nextResult()
         assertEquals(JsonBool.TRUE, first["connected"])
         assertEquals(JsonObject("result" to JsonNumber("3")), first["add"])
+        assertEquals(
+            JsonObject("echoed" to JsonString("first page")),
+            callPageMethod("page.echo", JsonObject("text" to JsonString("first page"))),
+        )
         instrumentation.runOnMainSync {
             webView.loadUrl("https://$ALLOWED_DOMAIN/assets/web/nav-target.html")
         }
@@ -308,11 +334,19 @@ class WebViewBridgeTest {
         assertEquals(JsonBool.TRUE, second["connected"])
         assertEquals(JsonObject("result" to JsonNumber("6")), second["add"])
         assertEquals(JsonObject("result" to JsonString("second page")), second["echo"])
+        assertEquals(
+            JsonObject("echoed" to JsonString("navigated page")),
+            callPageMethod("page.echo", JsonObject("text" to JsonString("navigated page"))),
+        )
         instrumentation.runOnMainSync { webView.reload() }
         val third = nextResult()
         assertEquals(JsonBool.TRUE, third["connected"])
         assertEquals(JsonObject("result" to JsonNumber("6")), third["add"])
         assertEquals(JsonObject("result" to JsonString("second page")), third["echo"])
+        assertEquals(
+            JsonObject("echoed" to JsonString("reloaded page")),
+            callPageMethod("page.echo", JsonObject("text" to JsonString("reloaded page"))),
+        )
     }
 
     @Test
