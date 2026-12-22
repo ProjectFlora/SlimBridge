@@ -402,7 +402,12 @@ on_activate (GtkApplication *application, gpointer user_data)
   g_signal_connect (app.emit_button, "clicked", G_CALLBACK (on_emit_clicked), &app);
   g_signal_connect (app.call_button, "clicked", G_CALLBACK (on_call_clicked), &app);
 
+#if SLIM_BRIDGE_WEBKIT_6
   scrolled = gtk_scrolled_window_new ();
+#else
+  /* GTK 3 takes the two adjustment arguments; NULL lets it create them. */
+  scrolled = gtk_scrolled_window_new (NULL, NULL);
+#endif
   gtk_widget_set_vexpand (scrolled, TRUE);
 
 #if SLIM_BRIDGE_WEBKIT_6
@@ -414,6 +419,7 @@ on_activate (GtkApplication *application, gpointer user_data)
   gtk_box_append (GTK_BOX (outer), web_view);
   gtk_widget_set_vexpand (web_view, TRUE);
   gtk_box_append (GTK_BOX (outer), bottom);
+  gtk_box_append (GTK_BOX (outer), scrolled);
 #else
   /* GTK 3: gtk_container_add, gtk_box_pack_start. */
   gtk_container_add (GTK_CONTAINER (window), outer);
@@ -422,6 +428,10 @@ on_activate (GtkApplication *application, gpointer user_data)
   gtk_container_add (GTK_CONTAINER (scrolled), log_view);
   gtk_box_pack_start (GTK_BOX (outer), web_view, TRUE, TRUE, 0);
   gtk_box_pack_start (GTK_BOX (outer), bottom, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (outer), scrolled, TRUE, TRUE, 0);
+  /* GTK 3 widgets start hidden, so the window shows them all before it
+   * presents, as the conformance harness does. */
+  gtk_widget_show_all (GTK_WIDGET (window));
 #endif
 
   /* 6. Attach the bridge before loading: a page that has already loaded does
