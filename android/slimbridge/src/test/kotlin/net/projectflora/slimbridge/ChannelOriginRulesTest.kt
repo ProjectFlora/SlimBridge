@@ -90,9 +90,30 @@ class ChannelOriginRulesTest {
         assertFalse(rules.allows("data:text/html,x"))
         assertFalse(rules.allows("file:///android_asset/x"))
         assertFalse(rules.allows("https:///x"))
-        assertFalse(rules.allows("https://user:pass@app.example/"))
         assertFalse(rules.allows(""))
         assertFalse(rules.allows(null))
+    }
+
+    @Test
+    fun userInfoIsNotPartOfTheOrigin() {
+        val rules = ChannelOriginRules(setOf("https://app.example"))
+        // The URL Standard derives the origin from the scheme, the host, and
+        // the port: a page at a URL with user info has the origin without it,
+        // and the platform's message listener admits it by that origin, so the
+        // hook admits it too.
+        assertTrue(rules.allows("https://user:pass@app.example/"))
+        assertTrue(rules.allows("https://user@app.example/assets/x?q=1#f"))
+        assertTrue(rules.allows("https://@app.example/"))
+        // The user info may itself hold "@": the host is what follows the
+        // authority's last "@", where the platform's URL parser splits it.
+        assertTrue(rules.allows("https://a@b@app.example/"))
+        assertTrue(rules.allows("https://user:pa@ss@app.example/"))
+        // The host after the "@" is the page's host: user info cannot make a
+        // page look like it comes from an allowed origin.
+        assertFalse(rules.allows("https://app.example@evil.example/"))
+        assertFalse(rules.allows("https://user:pass@evil.example/"))
+        val v6 = ChannelOriginRules(setOf("https://[::1]:99"))
+        assertTrue(v6.allows("https://user@[::1]:99/"))
     }
 
     @Test

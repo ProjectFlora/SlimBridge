@@ -84,8 +84,13 @@ internal class ChannelOriginRules(rules: Set<String>) {
 
     /**
      * The origin of a page URL: the scheme and the authority up to the first
-     * `/`, `?`, or `#`, parsed as [WebOrigin] does. `null` when the URL has no
-     * origin: no `://`, an empty or userinfo-bearing authority, or a scheme or
+     * `/`, `?`, or `#`, parsed as [WebOrigin] does. The URL Standard derives
+     * the origin from the scheme, the host, and the port only, so user info
+     * (`user:pass@`) is not part of a page URL's origin: it is dropped before
+     * parsing, at the authority's last `@`, where the platform's URL parser
+     * splits it (`https://a@b@app.example/` has the origin
+     * `https://app.example`). `null` when the URL has no origin: no `://`, an
+     * authority that is empty once the user info is dropped, or a scheme or
      * host the parser refuses.
      */
     private fun originOf(url: String): WebOrigin? {
@@ -94,7 +99,11 @@ internal class ChannelOriginRules(rules: Set<String>) {
         var authority = url.substring(separator + 3)
         val end = authority.indexOfFirst { it == '/' || it == '?' || it == '#' }
         if (end >= 0) authority = authority.substring(0, end)
-        if (authority.isEmpty() || '@' in authority) return null
+        // The user info before the authority's last "@" is not part of the
+        // origin: https://user@app.example/ has the origin https://app.example.
+        val userInfoEnd = authority.lastIndexOf('@')
+        if (userInfoEnd >= 0) authority = authority.substring(userInfoEnd + 1)
+        if (authority.isEmpty()) return null
         return WebOrigin.parse("${url.substring(0, separator)}://$authority")
     }
 

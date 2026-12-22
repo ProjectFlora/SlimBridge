@@ -1099,6 +1099,27 @@ class BridgeCoreTest {
     }
 
     @Test
+    fun pageStartedSettlesOutstandingCallsOfAPageInsideTheRulesWithUserInfo() {
+        // A page inside the rules whose URL carries user info has the origin
+        // without it (the URL Standard), so the hook admits it like any page
+        // inside the rules: the next hook, before the successor posts, retires
+        // it in the normal order, and its outstanding calls settle with
+        // -32004 instead of waiting for their timeout.
+        core.pageStarted(USER_INFO_PAGE_URL) // the hook for the page with user info
+        val first = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", first)
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), first.sent)
+        first.sent.clear()
+        val call = startCall("page.echo") // outstanding on the page
+        assertNull(call.result)
+        // The successor's hook: the previous page posted since the previous
+        // call and announced a page inside the rules, so it is retired.
+        core.pageStarted(TEST_PAGE_URL)
+        val error = call.result!!.exceptionOrNull() as BridgeError
+        assertEquals(ErrorCode.NOT_CONNECTED, error.code)
+    }
+
+    @Test
     fun stopsServingAfterDetach() {
         connect()
         core.detach()
@@ -1127,5 +1148,8 @@ class BridgeCoreTest {
 
         /** A page URL outside the channel origin rules: its page gets no shim and never posts. */
         const val OTHER_PAGE_URL = "https://other.example/index.html"
+
+        /** A test page URL with user info: inside the channel origin rules by its origin. */
+        const val USER_INFO_PAGE_URL = "https://user:pass@app.example/index.html"
     }
 }
