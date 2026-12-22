@@ -57,11 +57,15 @@ class BridgeCoreTest {
     /**
      * The modules the tests use, allowed for the test page's origin: a module
      * without an allowlist is not callable from any origin, so the tests that
-     * reach a handler allow it first, as the Apple adapter's tests do.
+     * reach a handler allow it first, as the Apple adapter's tests do. The
+     * channel origin rules admit the test page's origin too, as
+     * `Bridge.attach` gives them: the hook tests hook pages inside and
+     * outside them.
      */
     @Before
     fun allowTestModules() {
         allowTestOrigin(core, "app", "camera", "device", "math")
+        core.setChannelOriginRules(setOf(TEST_ORIGIN))
     }
 
     /** Allows the test page's origin for [modules] of [core]. */
@@ -918,14 +922,17 @@ class BridgeCoreTest {
 
     @Test
     fun pageStartedSettlesOutstandingCallsAndDropsQueuedEvents() {
+        // The host reports the first page's start: no page has posted, so the
+        // first call settles nothing.
+        core.pageStarted(TEST_PAGE_URL)
         // A page seen (its first main-frame message), the handshake not
         // complete: the call and the event wait in its queue.
         receive("""{"id":"js-1","method":"device.getInfo"}""")
         core.emit("app.tick", JsonNumber.of(1)) // queued
         val call = startCall("page.echo") // queued
         assertNull(call.result)
-        // The host reports the new page's start: the old page is gone.
-        core.pageStarted()
+        // The host reports the next page's start: the old page is gone.
+        core.pageStarted(TEST_PAGE_URL)
         val error = call.result!!.exceptionOrNull() as BridgeError
         assertEquals(ErrorCode.NOT_CONNECTED, error.code)
         assertTrue(kinds().contains(Diagnostic.Kind.EVENT_DROPPED))
@@ -933,9 +940,10 @@ class BridgeCoreTest {
 
     @Test
     fun pageStartedGivesTheNextPageAFreshHandshake() {
+        core.pageStarted(TEST_PAGE_URL) // the host reports the first page's start
         connect()
         val call = startCall("page.slow") // outstanding on the connected page
-        core.pageStarted()
+        core.pageStarted(TEST_PAGE_URL) // the host reports the next page's start: the page is gone
         val error = call.result!!.exceptionOrNull() as BridgeError
         assertEquals(ErrorCode.NOT_CONNECTED, error.code)
         // A page that starts after the hook runs its own handshake, and the
@@ -950,7 +958,7 @@ class BridgeCoreTest {
         core.emit("app.tick", JsonNumber.of(1)) // queued: no page yet
         // The hook fires for the first page too: nothing is seen yet, so it
         // settles nothing and the queue still waits for the first page.
-        core.pageStarted()
+        core.pageStarted(TEST_PAGE_URL)
         val sent = mutableListOf<String>()
         val reply = BridgeCore.Reply { sent.add(it) }
         core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, Any(), reply)
@@ -967,8 +975,9 @@ class BridgeCoreTest {
 
     @Test
     fun pageStartedIgnoresLateMessagesFromTheOldPage() {
+        core.pageStarted(TEST_PAGE_URL) // the host reports the first page's start
         connect()
-        core.pageStarted()
+        core.pageStarted(TEST_PAGE_URL) // the host reports the next page's start: the page is gone
         // A call made after the hook waits in the placeholder for the next
         // page.
         val call = startCall("page.echo") // queued
@@ -996,6 +1005,121 @@ class BridgeCoreTest {
     }
 
     @Test
+    fun pageStartedKeepsTheFirstPageThatPostedBeforeItsHook() {
+        // The platform does not document the order between a page's first
+        // message and the host's onPageStarted: the shim's hello can reach the
+        // core before the hook fires. The first page is the page the hook is
+        // about, so the first call retires nothing (the issue's repro).
+        val first = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", first)
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), first.sent)
+        first.sent.clear()
+        // The host reports the page's start after its first message: nothing
+        // is retired, and nothing is sent or dropped for the page.
+        core.pageStarted(TEST_PAGE_URL)
+        assertTrue(first.sent.isEmpty())
+        // The page keeps its channel: its messages are still answered, and the
+        // app's calls and events reach it.
+        receive("""{"id":"js-2","method":"slimbridge.hello","params":{"versions":[1]}}""", first)
+        assertEquals(listOf("""{"id":"js-2","result":{"version":1}}"""), first.sent)
+        first.sent.clear()
+        val call = startCall("page.echo")
+        assertEquals(listOf("""{"id":"native-1","method":"page.echo"}"""), first.sent)
+        receive("""{"id":"native-1","result":"ok"}""", first)
+        assertEquals(JsonString("ok"), call.result!!.getOrThrow())
+        core.emit("app.tick", JsonNumber.of(1))
+        assertEquals(listOf("""{"id":"native-1","method":"page.echo"}""", """{"event":"app.tick","data":1}"""), first.sent)
+    }
+
+    @Test
+    fun pageStartedKeepsAPageThatPostedAfterTheLastHook() {
+        core.pageStarted(TEST_PAGE_URL) // the host reports the first page's start
+        val first = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", first)
+        // The next page posts before the host reports its start: it becomes
+        // the current page, and the first page is gone by the successor's
+        // first message.
+        val second = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", second)
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), second.sent)
+        second.sent.clear()
+        // The host reports the second page's start after its first message:
+        // two pages posted since the previous call, and the newest is the page
+        // the hook is about, so nothing is retired.
+        core.pageStarted(TEST_PAGE_URL)
+        assertTrue(second.sent.isEmpty())
+        // The page keeps its channel, and the app's calls and events reach it.
+        val call = startCall("page.echo")
+        assertEquals(listOf("""{"id":"native-1","method":"page.echo"}"""), second.sent)
+        receive("""{"id":"native-1","result":"ok"}""", second)
+        assertEquals(JsonString("ok"), call.result!!.getOrThrow())
+        core.emit("app.tick", JsonNumber.of(1))
+        assertEquals(listOf("""{"id":"native-1","method":"page.echo"}""", """{"event":"app.tick","data":1}"""), second.sent)
+    }
+
+    @Test
+    fun pageStartedStillRetiresAfterARacedHook() {
+        core.pageStarted(TEST_PAGE_URL) // the host reports the first page's start
+        val first = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", first)
+        val second = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", second)
+        core.pageStarted(TEST_PAGE_URL) // the raced hook: retires nothing, the second page stays
+        val call = startCall("page.echo") // outstanding on the second page
+        assertNull(call.result)
+        // The next navigation's hook: no page posted since the raced call, so
+        // the second page is the previous page and is retired.
+        core.pageStarted(TEST_PAGE_URL)
+        val error = call.result!!.exceptionOrNull() as BridgeError
+        assertEquals(ErrorCode.NOT_CONNECTED, error.code)
+    }
+
+    @Test
+    fun pageStartedKeepsTheRacedPageAfterAPageOutsideTheOriginRules() {
+        // The host calls the hook for every load. The page outside the origin
+        // rules gets neither the shim nor the channel: it never posts. The
+        // next page (inside the rules) posts its hello before its own hook
+        // fires. At that hook the core cannot tell the posted page from one
+        // that posted after the previous hook - but the previous hook
+        // announced a page that cannot post at all, so the posted page is the
+        // page this hook announces, and the hook keeps it: its calls complete
+        // instead of being retired (issue #243).
+        core.pageStarted(OTHER_PAGE_URL) // the hook for the page outside the rules
+        val raced = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", raced)
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), raced.sent)
+        raced.sent.clear()
+        core.pageStarted(TEST_PAGE_URL) // the raced page's hook: it stays
+        assertTrue(raced.sent.isEmpty())
+        // The page keeps its channel: the app's call completes on it.
+        val call = startCall("page.echo")
+        assertEquals(listOf("""{"id":"native-1","method":"page.echo"}"""), raced.sent)
+        receive("""{"id":"native-1","result":"ok"}""", raced)
+        assertEquals(JsonString("ok"), call.result!!.getOrThrow())
+    }
+
+    @Test
+    fun pageStartedSettlesOutstandingCallsOfAPageInsideTheRulesWithUserInfo() {
+        // A page inside the rules whose URL carries user info has the origin
+        // without it (the URL Standard), so the hook admits it like any page
+        // inside the rules: the next hook, before the successor posts, retires
+        // it in the normal order, and its outstanding calls settle with
+        // -32004 instead of waiting for their timeout.
+        core.pageStarted(USER_INFO_PAGE_URL) // the hook for the page with user info
+        val first = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", first)
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), first.sent)
+        first.sent.clear()
+        val call = startCall("page.echo") // outstanding on the page
+        assertNull(call.result)
+        // The successor's hook: the previous page posted since the previous
+        // call and announced a page inside the rules, so it is retired.
+        core.pageStarted(TEST_PAGE_URL)
+        val error = call.result!!.exceptionOrNull() as BridgeError
+        assertEquals(ErrorCode.NOT_CONNECTED, error.code)
+    }
+
+    @Test
     fun stopsServingAfterDetach() {
         connect()
         core.detach()
@@ -1018,5 +1142,14 @@ class BridgeCoreTest {
 
         /** The origin of the test page; [allowTestModules] allows it for the test modules. */
         const val TEST_ORIGIN = "https://app.example"
+
+        /** The test page's URL: inside the channel origin rules, so its page can use the channel. */
+        const val TEST_PAGE_URL = "$TEST_ORIGIN/index.html"
+
+        /** A page URL outside the channel origin rules: its page gets no shim and never posts. */
+        const val OTHER_PAGE_URL = "https://other.example/index.html"
+
+        /** A test page URL with user info: inside the channel origin rules by its origin. */
+        const val USER_INFO_PAGE_URL = "https://user:pass@app.example/index.html"
     }
 }

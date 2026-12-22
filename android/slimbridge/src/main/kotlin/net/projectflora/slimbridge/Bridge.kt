@@ -251,6 +251,7 @@ public class Bridge(options: Options = Options()) {
             WebViewCompat.removeWebMessageListener(webView, CHANNEL_NAME)
             throw error
         }
+        core.setChannelOriginRules(allowedOriginRules)
         this.webView = webView
         state = State.ATTACHED
     }
@@ -302,10 +303,33 @@ public class Bridge(options: Options = Options()) {
      *
      * Calling it before any page has posted, or after [detach], does nothing:
      * messages queued for the first page still wait for it.
+     *
+     * The platform does not document the order between a page's first message
+     * and `onPageStarted`, so the page the call announces may have posted
+     * already. To tell that page from the previous one, the call reads the
+     * web view's current URL (`WebView.getUrl()`) and matches it against the
+     * origin rules of [attach]: a page outside them gets neither the shim nor
+     * the channel, so it never posts. The call then retires nothing when
+     * retiring would cut off the page being announced: on its first call,
+     * when two or more pages posted since the previous call, and when the
+     * previous call announced a page outside the [attach] rules and a page
+     * posted since - the posted page is the page this call announces, and it
+     * keeps its channel.
+     *
+     * A page inside the rules that never posted (one without the shim, an
+     * error page) stays ambiguous: the call cannot tell it from the page
+     * being announced, and retires the page that posted. Calls made before
+     * such a hook then fail with -32004 (Not connected), calls made after it
+     * wait for their timeout, and the page's own messages stay unanswered
+     * until the page reloads.
+     *
+     * In the normal order (the previous page posted since the previous call,
+     * and the announced page has not posted yet), the call retires the
+     * previous page.
      */
     public fun pageStarted() {
         checkMainThread()
-        core.pageStarted()
+        core.pageStarted(webView?.url)
     }
 
     /**

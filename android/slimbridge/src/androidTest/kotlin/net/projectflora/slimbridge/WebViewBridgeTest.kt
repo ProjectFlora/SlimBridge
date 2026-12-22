@@ -66,7 +66,9 @@ class WebViewBridgeTest {
      * page without the shim, so it can talk the protocol itself.
      * [notifyPageStart] mirrors the host integration the README documents: the
      * test host calls [Bridge.pageStarted] from `WebViewClient.onPageStarted`
-     * for every main-frame document.
+     * for every main-frame document. [announcedPage] is called with the URL
+     * `onPageStarted` announces, for a test that checks what the web view's
+     * state is at that point.
      */
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
     private fun load(
@@ -76,6 +78,7 @@ class WebViewBridgeTest {
         deniedModules: Set<String> = emptySet(),
         injectsShim: Boolean = true,
         notifyPageStart: Boolean = false,
+        announcedPage: ((String?) -> Unit)? = null,
     ) {
         instrumentation.runOnMainSync {
             webView = WebView(context)
@@ -102,6 +105,7 @@ class WebViewBridgeTest {
                 override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     if (notifyPageStart) bridge.pageStarted()
+                    announcedPage?.invoke(url)
                 }
             }
             WebViewCompat.addWebMessageListener(webView, "testResults", setOf("*")) { _, message, _, _, _ ->
@@ -138,6 +142,27 @@ class WebViewBridgeTest {
         val text = results.poll(30, TimeUnit.SECONDS)
         assertNotNull("The page did not report", text)
         return JsonValue.parse(text!!) as JsonObject
+    }
+
+    /**
+     * Calls a method the page registered with `bridge.handle` from the native
+     * side, on the main thread, and returns its result. Fails the test if the
+     * call does not settle within the timeout.
+     */
+    private fun callPageMethod(method: String, params: JsonObject): JsonValue {
+        val settled = LinkedBlockingQueue<Result<JsonValue>>()
+        instrumentation.runOnMainSync {
+            suspend { bridge.call(method, params) }
+                .startCoroutine(object : Continuation<JsonValue> {
+                    override val context = EmptyCoroutineContext
+                    override fun resumeWith(result: Result<JsonValue>) {
+                        settled.add(result)
+                    }
+                })
+        }
+        val outcome = settled.poll(30, TimeUnit.SECONDS)
+        assertNotNull("The call did not settle", outcome)
+        return outcome!!.getOrThrow()
     }
 
     @Test
@@ -283,6 +308,73 @@ class WebViewBridgeTest {
         assertNotNull("The call did not settle", outcome)
         val error = outcome!!.exceptionOrNull() as BridgeError
         assertEquals(ErrorCode.NOT_CONNECTED, error.code)
+    }
+
+    @Test
+    fun navigationAndReloadWithTheHookKeepTheBridgeWorking() {
+        // The host wires the hook for every main-frame load, as the README
+        // documents: each page - the first, the navigated-to, and the reloaded
+        // one - connects, its own calls reach the handlers, and it answers a
+        // call from the native side, so both directions of the channel are
+        // verified for every page. Its own hook call does not retire it. The
+        // order of a page's first message and onPageStarted is the platform's;
+        // the JVM tests cover the order where the message comes first.
+        load("index.html", notifyPageStart = true)
+        val first = nextResult()
+        assertEquals(JsonBool.TRUE, first["connected"])
+        assertEquals(JsonObject("result" to JsonNumber("3")), first["add"])
+        assertEquals(
+            JsonObject("echoed" to JsonString("first page")),
+            callPageMethod("page.echo", JsonObject("text" to JsonString("first page"))),
+        )
+        instrumentation.runOnMainSync {
+            webView.loadUrl("https://$ALLOWED_DOMAIN/assets/web/nav-target.html")
+        }
+        val second = nextResult()
+        assertEquals(JsonBool.TRUE, second["connected"])
+        assertEquals(JsonObject("result" to JsonNumber("6")), second["add"])
+        assertEquals(JsonObject("result" to JsonString("second page")), second["echo"])
+        assertEquals(
+            JsonObject("echoed" to JsonString("navigated page")),
+            callPageMethod("page.echo", JsonObject("text" to JsonString("navigated page"))),
+        )
+        instrumentation.runOnMainSync { webView.reload() }
+        val third = nextResult()
+        assertEquals(JsonBool.TRUE, third["connected"])
+        assertEquals(JsonObject("result" to JsonNumber("6")), third["add"])
+        assertEquals(JsonObject("result" to JsonString("second page")), third["echo"])
+        assertEquals(
+            JsonObject("echoed" to JsonString("reloaded page")),
+            callPageMethod("page.echo", JsonObject("text" to JsonString("reloaded page"))),
+        )
+    }
+
+    @Test
+    fun webViewUrlAtPageStartIsTheAnnouncedPageUrl() {
+        // Bridge.pageStarted reads the web view's URL to tell whether the page
+        // it announces can use the channel. This test verifies that at
+        // onPageStarted the web view's URL is the URL of the page being
+        // announced - not the previous page's - for the first load and for a
+        // navigation, so the hook sees the announced page's origin.
+        val seen = LinkedBlockingQueue<Pair<String?, String?>>()
+        load(
+            "index.html",
+            notifyPageStart = true,
+            announcedPage = { url -> seen.add(url to webView.url) },
+        )
+        assertEquals(JsonBool.TRUE, nextResult()["connected"])
+        instrumentation.runOnMainSync {
+            webView.loadUrl("https://$ALLOWED_DOMAIN/assets/web/nav-target.html")
+        }
+        assertEquals(JsonBool.TRUE, nextResult()["connected"])
+        val first = seen.poll(30, TimeUnit.SECONDS)
+        val second = seen.poll(30, TimeUnit.SECONDS)
+        assertNotNull("No onPageStarted for the first page", first)
+        assertNotNull("No onPageStarted for the second page", second)
+        assertEquals("https://$ALLOWED_DOMAIN/assets/web/index.html", first!!.first)
+        assertEquals(first.first, first.second)
+        assertEquals("https://$ALLOWED_DOMAIN/assets/web/nav-target.html", second!!.first)
+        assertEquals(second.first, second.second)
     }
 
     @Test
