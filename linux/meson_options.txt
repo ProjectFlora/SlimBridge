@@ -4,3 +4,5 @@ option('introspection', type: 'feature', value: 'auto',
        description: 'Build the GObject Introspection data')
 option('tests', type: 'boolean', value: true,
        description: 'Build the tests')
+option('examples', type: 'boolean', value: true,
+       description: 'Build the example app (examples/linux/)')

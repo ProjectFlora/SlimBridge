@@ -17,9 +17,10 @@ the per-module origin allowlist and the delivery allowlist
 [Origins and frames](#origins-and-frames)). It is not released yet. The
 shared conformance suite runs against it in a real `WebKitWebView` in CI
 ([#51](https://github.com/ProjectFlora/SlimBridge/issues/51); see
-[Conformance suite](#conformance-suite)). Still to come in the Linux
-milestone: an example app
-([#52](https://github.com/ProjectFlora/SlimBridge/issues/52)).
+[Conformance suite](#conformance-suite)). The example app
+([#52](https://github.com/ProjectFlora/SlimBridge/issues/52)) lives under
+[`examples/linux/`](../examples/linux/) and builds as a target of this
+project (see [Building and testing](#building-and-testing)).
 
 The adapter supports protocol version 1
 (`slim_bridge_get_protocol_versions()`).
@@ -365,8 +366,11 @@ meson compile -C build
 meson test -C build                    # the WebView test needs a display: xvfb-run -a meson test -C build
 ```
 
-The options are `webkit_api`, `introspection` (`auto`), and `tests`
-(`true`). The tests are the JSON parser and the core (including the spec's
+The options are `webkit_api`, `introspection` (`auto`), `tests`
+(`true`), and `examples` (`true`). The `examples` option builds the example
+app under [`examples/linux/`](../examples/linux/) as `slimbridge-example`,
+linking the library of this build; CI builds it for both APIs and does not run
+it. The tests are the JSON parser and the core (including the spec's
 example messages, read from `spec/examples/`), and a WebView test that loads a
 page in a real `WebKitWebView`. CI builds both APIs and runs the tests under
 AddressSanitizer and UndefinedBehaviorSanitizer, in a Debian 13 container

@@ -98,8 +98,8 @@ jobs:
   # runner's own filesystem. noble's apt ships both WebKitGTK APIs at 2.52.6
   # (amd64), above the 2.52 minimum (#48), and meson 1.3.2 (the project
   # needs 0.63 or newer), so both APIs build in turn and merge into one
-  # database. Tests and introspection stay off: the analysis covers the
-  # adapter's library code, and the job stays short.
+  # database. Tests, the example app, and introspection stay off: the analysis
+  # covers the adapter's library code, and the job stays short.
   analyze-c-cpp:
     name: Analyze (c-cpp)
     needs: changes
@@ -133,7 +133,7 @@ jobs:
           cd linux
           for api in 6.0 4.1; do
             meson setup "build-$api" -Dwebkit_api="$api" \
-              -Dtests=false -Dintrospection=disabled
+              -Dtests=false -Dexamples=false -Dintrospection=disabled
             meson compile -C "build-$api"
           done
 
