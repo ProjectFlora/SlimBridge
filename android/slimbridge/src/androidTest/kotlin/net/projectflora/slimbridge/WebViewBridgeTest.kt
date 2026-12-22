@@ -286,6 +286,32 @@ class WebViewBridgeTest {
     }
 
     @Test
+    fun navigationAndReloadWithTheHookKeepTheBridgeWorking() {
+        // The host wires the hook for every main-frame load, as the README
+        // documents: each page - the first, the navigated-to, and the reloaded
+        // one - connects and answers a native call, and its own hook call does
+        // not retire it. The order of a page's first message and
+        // onPageStarted is the platform's; the JVM tests cover the order where
+        // the message comes first.
+        load("index.html", notifyPageStart = true)
+        val first = nextResult()
+        assertEquals(JsonBool.TRUE, first["connected"])
+        assertEquals(JsonObject("result" to JsonNumber("3")), first["add"])
+        instrumentation.runOnMainSync {
+            webView.loadUrl("https://$ALLOWED_DOMAIN/assets/web/nav-target.html")
+        }
+        val second = nextResult()
+        assertEquals(JsonBool.TRUE, second["connected"])
+        assertEquals(JsonObject("result" to JsonNumber("6")), second["add"])
+        assertEquals(JsonObject("result" to JsonString("second page")), second["echo"])
+        instrumentation.runOnMainSync { webView.reload() }
+        val third = nextResult()
+        assertEquals(JsonBool.TRUE, third["connected"])
+        assertEquals(JsonObject("result" to JsonNumber("6")), third["add"])
+        assertEquals(JsonObject("result" to JsonString("second page")), third["echo"])
+    }
+
+    @Test
     fun aReloadedDocumentStartsWithAnIncompleteHandshake() {
         // The handshake-gate fixture carries no shim and controls when hello
         // goes out: its first call must be refused with -32004, and the same
