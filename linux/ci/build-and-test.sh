@@ -17,7 +17,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
   ca-certificates gcc meson ninja-build pkg-config \
-  libglib2.0-dev libgtk-4-dev libgtk-3-dev \
+  libglib2.0-dev libgtk-4-dev libgtk-3-dev libjson-glib-dev \
   libwebkitgtk-6.0-dev libwebkit2gtk-4.1-dev \
   gobject-introspection libgirepository1.0-dev gir1.2-webkit-6.0 gir1.2-webkit2-4.1 \
   xvfb xauth dbus dbus-x11 \

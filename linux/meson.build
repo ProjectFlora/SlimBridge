@@ -16,13 +16,13 @@ if webkit_6
   api_name = 'webkitgtk-6.0'
   webkit_dep = dependency('webkitgtk-6.0', version: webkit_minimum)
   jsc_dep = dependency('javascriptcoregtk-6.0', version: webkit_minimum)
-  gtk_dep = dependency('gtk4', required: get_option('tests'))
+  gtk_dep = dependency('gtk4', required: get_option('tests') or get_option('examples'))
   webkit_gir = 'WebKit-6.0'
 else
   api_name = 'webkit2gtk-4.1'
   webkit_dep = dependency('webkit2gtk-4.1', version: webkit_minimum)
   jsc_dep = dependency('javascriptcoregtk-4.1', version: webkit_minimum)
-  gtk_dep = dependency('gtk+-3.0', required: get_option('tests'))
+  gtk_dep = dependency('gtk+-3.0', required: get_option('tests') or get_option('examples'))
   webkit_gir = 'WebKit2-4.1'
 endif
 
@@ -113,4 +113,21 @@ endif
 
 if get_option('tests')
   subdir('tests')
+endif
+
+# The example app (examples/linux/README.md), a target of this project like
+# the tests: it links the library of this build, so it builds against the
+# current sources for the selected WebKitGTK API, and CI builds it with the
+# library for both. The source lives under the repository's examples/
+# directory, next to the other platforms' example apps. It is not installed
+# and not a meson test: CI builds it, it does not run it.
+if get_option('examples')
+  json_glib_dep = dependency('json-glib-1.0')
+  executable('slimbridge-example',
+    '../examples/linux/main.c',
+    include_directories: public_inc,
+    dependencies: [slimbridge_dep, gtk_dep, json_glib_dep],
+    c_args: ['-DSLIM_BRIDGE_WEBKIT_6=@0@'.format(webkit_6 ? 1 : 0),
+             '-DEXAMPLE_WEB_DIR=@0@'.format(meson.project_source_root() / '..' / 'examples' / 'linux' / 'web')],
+    install: false)
 endif
