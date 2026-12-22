@@ -301,7 +301,15 @@ public class Bridge(options: Options = Options()) {
      * `timeout` remains the backstop.
      *
      * Calling it before any page has posted, or after [detach], does nothing:
-     * messages queued for the first page still wait for it.
+     * messages queued for the first page still wait for it. The call also
+     * does nothing when it cannot tell the previous page from the page it
+     * announces: the platform does not document the order between a page's
+     * first message and `onPageStarted`, so a page (including the first one)
+     * may post before this call announces it, and the first call cannot tell
+     * the two apart either. Retiring the current page then would retire the
+     * page being announced, so the bridge does nothing. In the normal order
+     * (the previous page posted since the previous call, and the announced
+     * page has not posted yet), the call retires the previous page.
      */
     public fun pageStarted() {
         checkMainThread()

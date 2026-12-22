@@ -193,7 +193,13 @@ Every method must be called on the main thread; the others throw
   one (an origin outside the `attach` rules, a page that does not use the
   shim, an error page) would leave the previous page's calls waiting for
   their timeout; without this call, the call's `timeout` remains the backstop.
-  Calling it before any page has posted, or after `detach()`, does nothing.
+  Calling it before any page has posted, or after `detach()`, does nothing. It
+  also does nothing when it cannot tell the previous page from the page it
+  announces: `onPageStarted` and a page's first channel message have no
+  documented order, so a page (including the first one) may post before this
+  call announces it, and retiring the current page then would retire the page
+  being announced, so the bridge leaves it alone. In the normal order, the
+  call retires the previous page.
 - `Bridge.isSupported()`: whether the installed WebView has every required
   feature. Check it before attaching to choose a fallback.
 - `Bridge.protocolVersions`: the protocol versions the package supports.
