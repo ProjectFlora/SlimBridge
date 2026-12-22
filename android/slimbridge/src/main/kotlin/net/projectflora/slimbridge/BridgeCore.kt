@@ -139,6 +139,21 @@ internal class BridgeCore(
     private var pagesPostedSincePageStart = 0
     private var pageStartSeen = false
 
+    /**
+     * The origin rules of the channel ([setChannelOriginRules]), which decide
+     * whether the page a [pageStarted] call announces can use the channel.
+     */
+    private var channelOriginRules = ChannelOriginRules(emptySet())
+
+    /**
+     * Whether the page the last [pageStarted] call announced can use the
+     * channel. A page that cannot use the channel never posts, so when the
+     * last call announced one and a page posted since, the page that posted
+     * is the page the next call announces, and the next call keeps it: see
+     * [pageStarted].
+     */
+    private var lastAnnouncedPageCanUseChannel = false
+
     private var detached = false
 
     /**
@@ -241,6 +256,16 @@ internal class BridgeCore(
     }
 
     /**
+     * Sets the origin rules of the channel: the rules [Bridge.attach] passes
+     * to `WebViewCompat.addWebMessageListener`. [pageStarted] matches the URL
+     * it is given against them, to tell whether the page it announces can use
+     * the channel. A rule in no form of the syntax matches no page.
+     */
+    fun setChannelOriginRules(rules: Set<String>) {
+        channelOriginRules = ChannelOriginRules(rules)
+    }
+
+    /**
      * Tells the core that a new main-frame page began ([Bridge.pageStarted]):
      * the previous page is gone as far as the protocol is concerned, so its
      * outstanding and queued calls are rejected with -32004 and its queued
@@ -251,25 +276,41 @@ internal class BridgeCore(
      *
      * The platform does not document the order between a page's first message
      * and this call, so the page the hook is about may have posted already.
-     * The core then cannot tell that page from the previous one, and retires
-     * nothing rather than retire the page the hook is about: the queue of the
-     * state that waits for the first page belongs to the page about to arrive,
-     * and retiring a page that posted after the previous call would cut off a
-     * page that is live. It retires nothing when no page was seen yet, on its
-     * first call, or when two or more pages posted since the previous call.
-     * In the normal order (the previous page posted since the previous call
-     * and the hook's page has not posted yet), it retires the previous page.
-     * A no-op after a detach, like every other entry point.
+     * Retiring then would retire the page the hook is about, so the call
+     * retires nothing when it cannot tell the announced page from a page that
+     * posted since the previous call: on its first call, and when no page was
+     * seen yet (the queue of the state that waits for the first page belongs
+     * to the page about to arrive); when two or more pages posted since the
+     * previous call; and when the previous call announced a page that cannot
+     * use the channel ([url] matched none of the rules of
+     * [setChannelOriginRules]) and a page posted since. Such a page never
+     * posts, so the page that posted is the page this call announces, and it
+     * stays with its calls and messages. A page that can use the channel but
+     * never posted (one without the shim, an error page) keeps the
+     * ambiguity: the call cannot tell it from the announced page, and retires
+     * the page that posted (see [Bridge.pageStarted] for what a host then
+     * sees). In the normal order (the previous page posted since the previous
+     * call and the hook's page has not posted yet), it retires the previous
+     * page. A no-op after a detach, like every other entry point.
+     *
+     * @param url the web view's URL at the hook, which [Bridge.pageStarted]
+     *   reads from the web view, or `null` when there is no page yet.
      */
-    fun pageStarted() {
+    fun pageStarted(url: String?) {
         if (detached) return
         val firstCall = !pageStartSeen
         pageStartSeen = true
         val postedSinceLastCall = pagesPostedSincePageStart
         pagesPostedSincePageStart = 0
+        val previousAnnouncedCanUseChannel = lastAnnouncedPageCanUseChannel
+        lastAnnouncedPageCanUseChannel = channelOriginRules.allows(url)
         val gone = currentPage
         if (gone.identity == null) return
         if (firstCall || postedSinceLastCall >= 2) return
+        // The previous hook announced a page that cannot use the channel: it
+        // cannot have posted, so the page that posted since that call is the
+        // page this call announces. Keep it, so its calls and messages work.
+        if (!previousAnnouncedCanUseChannel && postedSinceLastCall >= 1) return
         // The new placeholder is in place before the old page is settled, as
         // in [receive] and [detach]: a call or event made from a diagnostic
         // callback during the settling belongs to the new placeholder, where
