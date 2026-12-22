@@ -26,7 +26,9 @@ export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
 export NO_AT_BRIDGE=1
 
 cd linux
-meson setup build -Dwebkit_api=6.0 -Dintrospection=disabled
+# The example app needs json-glib, which this job does not install: it tests
+# the adapter, it does not build the example (linux/ci/build-and-test.sh does).
+meson setup build -Dwebkit_api=6.0 -Dintrospection=disabled -Dexamples=false
 meson compile -C build
 
 SLIMBRIDGE_CONFORMANCE_REPO=/src \

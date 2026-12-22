@@ -128,6 +128,6 @@ if get_option('examples')
     include_directories: public_inc,
     dependencies: [slimbridge_dep, gtk_dep, json_glib_dep],
     c_args: ['-DSLIM_BRIDGE_WEBKIT_6=@0@'.format(webkit_6 ? 1 : 0),
-             '-DEXAMPLE_WEB_DIR=@0@'.format(meson.project_source_root() / '..' / 'examples' / 'linux' / 'web')],
+             '-DEXAMPLE_WEB_DIR="@0@"'.format(meson.project_source_root() / '..' / 'examples' / 'linux' / 'web')],
     install: false)
 endif
