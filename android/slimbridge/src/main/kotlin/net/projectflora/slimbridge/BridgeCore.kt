@@ -128,6 +128,17 @@ internal class BridgeCore(
      */
     private var currentPage = PageState()
 
+    /**
+     * How many pages posted since the last [pageStarted] call (a page posts
+     * when [receive] adopts its reply proxy as a new page), and whether
+     * [pageStarted] has run at all. The two let [pageStarted] tell the page
+     * the hook is about from the previous one, so that it does not retire the
+     * page the hook is about when that page has already posted: see
+     * [pageStarted].
+     */
+    private var pagesPostedSincePageStart = 0
+    private var pageStartSeen = false
+
     private var detached = false
 
     /**
@@ -238,14 +249,27 @@ internal class BridgeCore(
      * in flight from the previous page's channel are ignored afterwards: they
      * must not bring its state back as the current page (see [receive]).
      *
-     * A no-op when no page was seen yet: the queue of the state that waits
-     * for the first page belongs to the page about to arrive. A no-op after a
-     * detach, like every other entry point.
+     * The platform does not document the order between a page's first message
+     * and this call, so the page the hook is about may have posted already.
+     * The core then cannot tell that page from the previous one, and retires
+     * nothing rather than retire the page the hook is about: the queue of the
+     * state that waits for the first page belongs to the page about to arrive,
+     * and retiring a page that posted after the previous call would cut off a
+     * page that is live. It retires nothing when no page was seen yet, on its
+     * first call, or when two or more pages posted since the previous call.
+     * In the normal order (the previous page posted since the previous call
+     * and the hook's page has not posted yet), it retires the previous page.
+     * A no-op after a detach, like every other entry point.
      */
     fun pageStarted() {
         if (detached) return
+        val firstCall = !pageStartSeen
+        pageStartSeen = true
+        val postedSinceLastCall = pagesPostedSincePageStart
+        pagesPostedSincePageStart = 0
         val gone = currentPage
         if (gone.identity == null) return
+        if (firstCall || postedSinceLastCall >= 2) return
         // The new placeholder is in place before the old page is settled, as
         // in [receive] and [detach]: a call or event made from a diagnostic
         // callback during the settling belongs to the new placeholder, where
@@ -298,6 +322,9 @@ internal class BridgeCore(
                 // (or, for a call, never settling).
                 currentPage = state
                 isNewPage = true
+                // The page posted: [pageStarted] counts it to tell the page
+                // the hook is about from the previous one.
+                pagesPostedSincePageStart++
                 if (left !== state) leavePage(left, "the page went away")
             }
             currentPage = state

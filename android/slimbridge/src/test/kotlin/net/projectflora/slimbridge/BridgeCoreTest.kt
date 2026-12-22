@@ -918,13 +918,16 @@ class BridgeCoreTest {
 
     @Test
     fun pageStartedSettlesOutstandingCallsAndDropsQueuedEvents() {
+        // The host reports the first page's start: no page has posted, so the
+        // first call settles nothing.
+        core.pageStarted()
         // A page seen (its first main-frame message), the handshake not
         // complete: the call and the event wait in its queue.
         receive("""{"id":"js-1","method":"device.getInfo"}""")
         core.emit("app.tick", JsonNumber.of(1)) // queued
         val call = startCall("page.echo") // queued
         assertNull(call.result)
-        // The host reports the new page's start: the old page is gone.
+        // The host reports the next page's start: the old page is gone.
         core.pageStarted()
         val error = call.result!!.exceptionOrNull() as BridgeError
         assertEquals(ErrorCode.NOT_CONNECTED, error.code)
@@ -933,9 +936,10 @@ class BridgeCoreTest {
 
     @Test
     fun pageStartedGivesTheNextPageAFreshHandshake() {
+        core.pageStarted() // the host reports the first page's start
         connect()
         val call = startCall("page.slow") // outstanding on the connected page
-        core.pageStarted()
+        core.pageStarted() // the host reports the next page's start: the page is gone
         val error = call.result!!.exceptionOrNull() as BridgeError
         assertEquals(ErrorCode.NOT_CONNECTED, error.code)
         // A page that starts after the hook runs its own handshake, and the
@@ -967,8 +971,9 @@ class BridgeCoreTest {
 
     @Test
     fun pageStartedIgnoresLateMessagesFromTheOldPage() {
+        core.pageStarted() // the host reports the first page's start
         connect()
-        core.pageStarted()
+        core.pageStarted() // the host reports the next page's start: the page is gone
         // A call made after the hook waits in the placeholder for the next
         // page.
         val call = startCall("page.echo") // queued
@@ -993,6 +998,76 @@ class BridgeCoreTest {
         // The page answers the call it received.
         receive("""{"id":"native-1","result":"ok"}""", next)
         assertEquals(JsonString("ok"), call.result!!.getOrThrow())
+    }
+
+    @Test
+    fun pageStartedKeepsTheFirstPageThatPostedBeforeItsHook() {
+        // The platform does not document the order between a page's first
+        // message and the host's onPageStarted: the shim's hello can reach the
+        // core before the hook fires. The first page is the page the hook is
+        // about, so the first call retires nothing (the issue's repro).
+        val first = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", first)
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), first.sent)
+        first.sent.clear()
+        // The host reports the page's start after its first message: nothing
+        // is retired, and nothing is sent or dropped for the page.
+        core.pageStarted()
+        assertTrue(first.sent.isEmpty())
+        // The page keeps its channel: its messages are still answered, and the
+        // app's calls and events reach it.
+        receive("""{"id":"js-2","method":"slimbridge.hello","params":{"versions":[1]}}""", first)
+        assertEquals(listOf("""{"id":"js-2","result":{"version":1}}"""), first.sent)
+        first.sent.clear()
+        val call = startCall("page.echo")
+        assertEquals(listOf("""{"id":"native-1","method":"page.echo"}"""), first.sent)
+        receive("""{"id":"native-1","result":"ok"}""", first)
+        assertEquals(JsonString("ok"), call.result!!.getOrThrow())
+        core.emit("app.tick", JsonNumber.of(1))
+        assertEquals(listOf("""{"id":"native-1","method":"page.echo"}""", """{"event":"app.tick","data":1}"""), first.sent)
+    }
+
+    @Test
+    fun pageStartedKeepsAPageThatPostedAfterTheLastHook() {
+        core.pageStarted() // the host reports the first page's start
+        val first = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", first)
+        // The next page posts before the host reports its start: it becomes
+        // the current page, and the first page is gone by the successor's
+        // first message.
+        val second = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", second)
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), second.sent)
+        second.sent.clear()
+        // The host reports the second page's start after its first message:
+        // two pages posted since the previous call, and the newest is the page
+        // the hook is about, so nothing is retired.
+        core.pageStarted()
+        assertTrue(second.sent.isEmpty())
+        // The page keeps its channel, and the app's calls and events reach it.
+        val call = startCall("page.echo")
+        assertEquals(listOf("""{"id":"native-1","method":"page.echo"}"""), second.sent)
+        receive("""{"id":"native-1","result":"ok"}""", second)
+        assertEquals(JsonString("ok"), call.result!!.getOrThrow())
+        core.emit("app.tick", JsonNumber.of(1))
+        assertEquals(listOf("""{"id":"native-1","method":"page.echo"}""", """{"event":"app.tick","data":1}"""), second.sent)
+    }
+
+    @Test
+    fun pageStartedStillRetiresAfterARacedHook() {
+        core.pageStarted() // the host reports the first page's start
+        val first = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", first)
+        val second = Page()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", second)
+        core.pageStarted() // the raced hook: retires nothing, the second page stays
+        val call = startCall("page.echo") // outstanding on the second page
+        assertNull(call.result)
+        // The next navigation's hook: no page posted since the raced call, so
+        // the second page is the previous page and is retired.
+        core.pageStarted()
+        val error = call.result!!.exceptionOrNull() as BridgeError
+        assertEquals(ErrorCode.NOT_CONNECTED, error.code)
     }
 
     @Test
