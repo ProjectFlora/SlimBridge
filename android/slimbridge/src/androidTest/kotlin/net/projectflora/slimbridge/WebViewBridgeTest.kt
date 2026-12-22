@@ -66,7 +66,9 @@ class WebViewBridgeTest {
      * page without the shim, so it can talk the protocol itself.
      * [notifyPageStart] mirrors the host integration the README documents: the
      * test host calls [Bridge.pageStarted] from `WebViewClient.onPageStarted`
-     * for every main-frame document.
+     * for every main-frame document. [announcedPage] is called with the URL
+     * `onPageStarted` announces, for a test that checks what the web view's
+     * state is at that point.
      */
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
     private fun load(
@@ -76,6 +78,7 @@ class WebViewBridgeTest {
         deniedModules: Set<String> = emptySet(),
         injectsShim: Boolean = true,
         notifyPageStart: Boolean = false,
+        announcedPage: ((String?) -> Unit)? = null,
     ) {
         instrumentation.runOnMainSync {
             webView = WebView(context)
@@ -102,6 +105,7 @@ class WebViewBridgeTest {
                 override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     if (notifyPageStart) bridge.pageStarted()
+                    announcedPage?.invoke(url)
                 }
             }
             WebViewCompat.addWebMessageListener(webView, "testResults", setOf("*")) { _, message, _, _, _ ->
@@ -309,6 +313,34 @@ class WebViewBridgeTest {
         assertEquals(JsonBool.TRUE, third["connected"])
         assertEquals(JsonObject("result" to JsonNumber("6")), third["add"])
         assertEquals(JsonObject("result" to JsonString("second page")), third["echo"])
+    }
+
+    @Test
+    fun webViewUrlAtPageStartIsTheAnnouncedPageUrl() {
+        // Bridge.pageStarted reads the web view's URL to tell whether the page
+        // it announces can use the channel. This test verifies that at
+        // onPageStarted the web view's URL is the URL of the page being
+        // announced - not the previous page's - for the first load and for a
+        // navigation, so the hook sees the announced page's origin.
+        val seen = LinkedBlockingQueue<Pair<String?, String?>>()
+        load(
+            "index.html",
+            notifyPageStart = true,
+            announcedPage = { url -> seen.add(url to webView.url) },
+        )
+        assertEquals(JsonBool.TRUE, nextResult()["connected"])
+        instrumentation.runOnMainSync {
+            webView.loadUrl("https://$ALLOWED_DOMAIN/assets/web/nav-target.html")
+        }
+        assertEquals(JsonBool.TRUE, nextResult()["connected"])
+        val first = seen.poll(30, TimeUnit.SECONDS)
+        val second = seen.poll(30, TimeUnit.SECONDS)
+        assertNotNull("No onPageStarted for the first page", first)
+        assertNotNull("No onPageStarted for the second page", second)
+        assertEquals("https://$ALLOWED_DOMAIN/assets/web/index.html", first!!.first)
+        assertEquals(first.first, first.second)
+        assertEquals("https://$ALLOWED_DOMAIN/assets/web/nav-target.html", second!!.first)
+        assertEquals(second.first, second.second)
     }
 
     @Test
