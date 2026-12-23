@@ -158,6 +158,9 @@ internal sealed class ExampleForm : Form
             // The origin allowlist: only the page's origin may call demo.*.
             // A module without an allowlist is not callable from any origin.
             _bridge.SetAllowedOrigins("demo", AllowedOrigins.Origins(PageOrigin));
+            // The delivery allowlist: Emit and CallAsync reach the page only
+            // while its origin is on it. Delivery is closed by default.
+            _bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins(PageOrigin));
 
             // Attach before loading: pages that start loading after this call
             // get the JS shim and run the handshake.

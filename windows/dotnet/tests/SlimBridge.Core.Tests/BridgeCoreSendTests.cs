@@ -29,11 +29,15 @@ public class BridgeCoreSendTests
 
         /// <summary>A core whose <c>conformance</c> module allows the test
         /// page's origin, so the tests that are not about the allowlist
-        /// (#44) reach the handler.</summary>
-        public Harness()
+        /// (#44) reach the handler. Delivery is allowed to the test page's
+        /// origin too, unless <paramref name="delivery"/> is <c>false</c>, so
+        /// the tests that are not about the delivery allowlist (#198) reach
+        /// the page.</summary>
+        public Harness(bool delivery = true)
         {
             Core = new BridgeCore(ProtocolRules.MinimumMaxMessageSize, Report, action => action());
             Core.SetAllowedOrigins("conformance", AllowedOrigins.Origins("https://app.example"));
+            if (delivery) Core.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://app.example"));
         }
 
         private void Report(Diagnostic diagnostic)

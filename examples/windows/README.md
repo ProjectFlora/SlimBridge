@@ -2,13 +2,14 @@
 
 A small WinForms app that shows the [Windows adapter](../../windows/) at work:
 
-- **Setup**: create a `Bridge`, register methods, set the allowlist, and
+- **Setup**: create a `Bridge`, register methods, set the allowlists, and
   attach it to the web view
 - **Calls, both ways**: the page calls `demo.add` and `demo.status` in C#;
   the app calls `page.getState`, a method the page registered
 - **Events**: the app sends `demo.tick` events to the page
-- **The origin allowlist**: only the page's origin, `https://app.example`,
-  may call the `demo` module
+- **The origin allowlists**: only the page's origin, `https://app.example`,
+  may call the `demo` module, and the app's events and calls are delivered
+  only to a page of that origin (the delivery allowlist, spec section 12.1)
 
 The app references the adapter from this repository as a project reference
 (see [`ExampleApp.csproj`](ExampleApp.csproj)), so it always builds against

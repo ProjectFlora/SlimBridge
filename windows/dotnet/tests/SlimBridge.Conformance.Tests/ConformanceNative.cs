@@ -43,12 +43,15 @@ internal static class ConformanceNative
     /// <summary>
     /// Registers the native test API on <paramref name="bridge"/>, allowing
     /// <paramref name="allowedOrigin"/> (the runner page's origin) for the
-    /// <c>conformance</c> module. Must run on the thread that owns the web
-    /// view, like every bridge method.
+    /// <c>conformance</c> module and for native-to-JS delivery (spec section
+    /// 12.1), which <c>conformance.emit</c> and <c>conformance.callJs</c>
+    /// use. Must run on the thread that owns the web view, like every bridge
+    /// method.
     /// </summary>
     public static void Register(Bridge bridge, string allowedOrigin)
     {
         bridge.SetAllowedOrigins(Module, AllowedOrigins.Origins(allowedOrigin));
+        bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins(allowedOrigin));
 
         // An absent `params` already arrives as `{}` (spec section 4), and the
         // params element answers directly: the document backing it lives until

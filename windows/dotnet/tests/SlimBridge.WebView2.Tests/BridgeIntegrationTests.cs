@@ -30,9 +30,9 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
 
         /// <summary>
         /// A bridge for the test. Unless <paramref name="allowAnyOrigin"/> is
-        /// <c>false</c>, the <c>device</c> and <c>math</c> modules allow any
-        /// origin: the fixture's default page is loaded with
-        /// <c>NavigateToString</c>, which has an opaque origin.
+        /// <c>false</c>, the <c>device</c> and <c>math</c> modules, and
+        /// delivery, allow any origin: the fixture's default page is loaded
+        /// with <c>NavigateToString</c>, which has an opaque origin.
         /// </summary>
         public TestBridge(bool allowAnyOrigin = true)
         {
@@ -43,6 +43,7 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
             if (!allowAnyOrigin) return;
             Bridge.SetAllowedOrigins("device", AllowedOrigins.Any);
             Bridge.SetAllowedOrigins("math", AllowedOrigins.Any);
+            Bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Any);
         }
 
         public void Dispose() => Bridge.Dispose();
