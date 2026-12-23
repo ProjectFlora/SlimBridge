@@ -1,0 +1,6 @@
+# Commits listed here change nothing but formatting, so git blame skips
+# them (git-blame(1)). Enable locally with:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+#
+# Linux: reformat the C code to the GTK style (#237)
+8d5dbffbec7d8dd6f626d54ed2d7e9a67e959a89
