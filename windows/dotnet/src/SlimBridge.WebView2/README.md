@@ -37,6 +37,10 @@ bridge.Register("demo.add", parameters =>
 // origins on its allowlist.
 bridge.SetAllowedOrigins("demo", AllowedOrigins.Origins("https://app.example"));
 
+// Delivery is closed by default too: Emit and CallAsync reach the page only
+// while its origin is on the delivery allowlist.
+bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://app.example"));
+
 // Attach before navigating: pages that load after this call get the shim.
 await bridge.AttachAsync(webView.CoreWebView2);
 webView.CoreWebView2.Navigate("https://app.example/");
@@ -45,7 +49,8 @@ webView.CoreWebView2.Navigate("https://app.example/");
 The page then calls `await SlimBridge.bridge.call("demo.add", { a: 1, b: 2 })`
 (the injected shim's global; see the
 [`slimbridge` package](https://github.com/ProjectFlora/SlimBridge/blob/main/js/README.md)). The app
-sends events with `bridge.Emit` and calls the page with `bridge.CallAsync`.
+sends events with `bridge.Emit` and calls the page with `bridge.CallAsync`,
+which reach only the origins on the delivery allowlist.
 Every bridge method runs on the thread that owns the web view.
 
 ## Requirements

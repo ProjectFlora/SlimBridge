@@ -9,10 +9,13 @@ using System.Text;
 namespace ProjectFlora.SlimBridge;
 
 /// <summary>
-/// The origins that may call the methods of one module. Set it with the
-/// adapter's <c>SetAllowedOrigins</c>.
+/// The origins that may call the methods of one module, set with the
+/// adapter's <c>SetAllowedOrigins</c>, or the origins of the pages that
+/// application-level messages may be delivered to, set with its
+/// <c>SetDeliveryAllowedOrigins</c> (spec section 12.1).
 ///
-/// A module without an allowlist is not callable from any origin.
+/// A module without an allowlist is not callable from any origin, and
+/// delivery is closed until a delivery allowlist is set.
 /// </summary>
 public abstract class AllowedOrigins
 {
@@ -21,7 +24,8 @@ public abstract class AllowedOrigins
     /// <summary>
     /// Any origin, opaque origins (<c>about:blank</c>, <c>data:</c>,
     /// <c>file:</c>, a page loaded with <c>NavigateToString</c>) included. Use
-    /// it only for modules that are safe to expose to any web content.
+    /// it only for modules that are safe to expose to any web content, and for
+    /// delivery only when any page may receive the application's messages.
     /// </summary>
     public static AllowedOrigins Any { get; } = new AnyOrigin();
 

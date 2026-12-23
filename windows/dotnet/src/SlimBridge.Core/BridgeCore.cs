@@ -66,6 +66,15 @@ internal sealed class BridgeCore
         /// ahead of the queued messages (spec section 13.6).
         /// </summary>
         public bool Flushing;
+
+        /// <summary>
+        /// The origin of the page's top-level document, recorded from the
+        /// <c>slimbridge.hello</c> that completed its handshake, or <c>null</c>
+        /// while it is not known or opaque. Application-level messages are
+        /// delivered only while the delivery allowlist allows it (spec section
+        /// 12.1).
+        /// </summary>
+        public WebOrigin? Origin;
     }
 
     /// <summary>
@@ -120,6 +129,14 @@ internal sealed class BridgeCore
     {
         /// <summary>The JSON text of the message.</summary>
         public abstract string Text { get; }
+
+        /// <summary>
+        /// Whether the diagnostics hook made the message while it was reporting
+        /// a refused delivery: a refusal of this message is not reported again,
+        /// so a hook that forwards diagnostics to the page cannot keep the
+        /// drain running forever.
+        /// </summary>
+        public bool QuietRefusal { get; init; }
     }
 
     /// <summary>A call waiting for the handshake (spec section 13.6).</summary>
@@ -160,6 +177,20 @@ internal sealed class BridgeCore
     /// is not callable from any origin.
     /// </summary>
     private readonly Dictionary<string, OriginRule> _allowedOrigins = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The origin allowlist for native-to-JS delivery (spec section 12.1).
+    /// <c>null</c>, the default, delivers no application-level message.
+    /// </summary>
+    private OriginRule? _deliveryOrigins;
+
+    /// <summary>
+    /// Whether a refused delivery is being reported. A message the diagnostics
+    /// hook makes meanwhile is still refused when its page is not allowed, but
+    /// that refusal is not reported again: a hook that forwards every
+    /// diagnostic to the page would otherwise reenter itself without end.
+    /// </summary>
+    private bool _reportingDeliveryRefusal;
 
     /// <summary>
     /// The page native-to-JS messages go to. A navigation or a reload replaces
@@ -253,6 +284,71 @@ internal sealed class BridgeCore
     public bool RemoveAllowedOrigins(string module) => _allowedOrigins.Remove(module);
 
     /// <summary>
+    /// Replaces the delivery allowlist: the origins of the pages that
+    /// application-level messages (<see cref="Emit"/>, <see cref="CallAsync"/>)
+    /// may be delivered to (spec section 12.1). It applies to the next message
+    /// sent, including messages already queued.
+    /// </summary>
+    /// <exception cref="BridgeRegistrationException">With
+    /// <see cref="BridgeRegistrationException.Reason.InvalidOrigin"/> when an
+    /// entry of <paramref name="allowed"/> is not an origin. Nothing changes
+    /// then.</exception>
+    public void SetDeliveryAllowedOrigins(AllowedOrigins allowed)
+    {
+        ArgumentNullException.ThrowIfNull(allowed);
+        try
+        {
+            _deliveryOrigins = OriginRule.Parse(allowed);
+        }
+        catch (BridgeOriginException error)
+        {
+            throw new BridgeRegistrationException(
+                BridgeRegistrationException.Reason.InvalidOrigin, error.Entry, error.Message);
+        }
+    }
+
+    /// <summary>
+    /// Removes the delivery allowlist: no application-level message is
+    /// delivered until <see cref="SetDeliveryAllowedOrigins"/> sets one again.
+    /// Returns whether there was one.
+    /// </summary>
+    public bool RemoveDeliveryAllowedOrigins()
+    {
+        if (_deliveryOrigins == null) return false;
+        _deliveryOrigins = null;
+        return true;
+    }
+
+    /// <summary>Whether the delivery allowlist allows the origin recorded for <paramref name="page"/> (spec section 12.1). Closed without an allowlist.</summary>
+    private bool DeliveryAllows(PageState page) => _deliveryOrigins?.Allows(page.Origin) ?? false;
+
+    /// <summary>
+    /// Reports a refused delivery of <paramref name="what"/> to
+    /// <paramref name="page"/> (spec section 12.1). The refusal of a message
+    /// the diagnostics hook made while reporting a refusal is not reported:
+    /// <paramref name="quiet"/> for a queued message made then, or a refusal
+    /// that happens while a report runs.
+    /// </summary>
+    private void ReportDeliveryRefused(string what, PageState page, bool quiet = false)
+    {
+        if (quiet || _reportingDeliveryRefusal) return;
+        _reportingDeliveryRefusal = true;
+        try
+        {
+            Report(DiagnosticKind.DeliveryOriginNotAllowed,
+                $"Did not deliver {what} to the page: its origin ({page.Origin?.ToString() ?? "null"}) is not allowed for delivery");
+        }
+        finally
+        {
+            _reportingDeliveryRefusal = false;
+        }
+    }
+
+    /// <summary>The -32004 error of a call refused by the delivery allowlist (spec section 12.1).</summary>
+    private static BridgeException DeliveryRefused() =>
+        NotConnected("the page's origin is not allowed for delivery");
+
+    /// <summary>
     /// Stops answering: later messages are ignored, and handlers still running
     /// get no reply. The page's queued and outstanding calls are rejected with
     /// Not connected (-32004), as when the page goes away, since their
@@ -328,7 +424,10 @@ internal sealed class BridgeCore
     /// the event is queued or handed to the transport, not when the page
     /// received it. Events made before the handshake completes wait in the
     /// queue and are sent, in order, right after the hello result (spec section
-    /// 13.6). Events made after a detach are dropped silently.
+    /// 13.6). Events made after a detach are dropped silently. An event to a
+    /// page whose origin the delivery allowlist does not allow is dropped and
+    /// reported as <see cref="DiagnosticKind.DeliveryOriginNotAllowed"/> (spec
+    /// section 12.1).
     /// </summary>
     /// <param name="eventName">A valid, non-reserved event name (spec section 8).</param>
     /// <param name="data">The payload: <c>null</c> omits the <c>data</c> member;
@@ -353,11 +452,19 @@ internal sealed class BridgeCore
         string text = BuildEvent(eventName, data);
         if (_page.Version != null && !_page.Flushing)
         {
+            // The delivery gate of spec section 12.1: a refused event is
+            // dropped and reported, never sent. A queued event is checked when
+            // the queue flushes instead.
+            if (!DeliveryAllows(_page))
+            {
+                ReportDeliveryRefused($"the event {eventName}", _page);
+                return;
+            }
             Send(send, text);
         }
         else
         {
-            _page.Queue.Add(new QueuedEvent(eventName, text));
+            _page.Queue.Add(new QueuedEvent(eventName, text) { QuietRefusal = _reportingDeliveryRefusal && _page.Flushing });
         }
     }
 
@@ -426,8 +533,9 @@ internal sealed class BridgeCore
     /// error object when it answers with one (<see cref="BridgeException.ErrorData"/>
     /// carries its <c>data</c>), or -32003 (Message too large, spec section
     /// 10.1), -32001 (Timeout), -32002 (Cancelled), and -32004 (Not connected:
-    /// the page went away, the request was not delivered, or the bridge was
-    /// detached; spec sections 9.3, 13.6).</remarks>
+    /// the page went away, the request was not delivered, the page's origin is
+    /// not on the delivery allowlist, or the bridge was detached; spec sections
+    /// 9.3, 12.1, 13.6).</remarks>
     public Task<JsonValue> CallAsync(string method, JsonValue? parameters, TimeSpan? timeout, CancellationToken cancellationToken, Action<string> send)
     {
         // Everything runs synchronously on the calling thread: the returned
@@ -473,6 +581,19 @@ internal sealed class BridgeCore
         string id = ProtocolRules.RequestIdPrefix + _page.NextRequestNumber;
         string text = BuildRequest(id, method, (JsonObject?)parameters);
 
+        // The delivery gate of spec section 12.1, on the immediate-send path:
+        // a refused call is settled locally with -32004 before it is
+        // registered, so no timeout starts and the request is never sent. A
+        // call queued before the handshake completes is checked when the
+        // queue flushes instead. A caller that already cancelled gets -32002,
+        // as on an allowed page and on the queued path, and nothing is reported.
+        if (_page.Version != null && !_page.Flushing && !DeliveryAllows(_page))
+        {
+            if (cancellationToken.IsCancellationRequested) throw CancelledError();
+            ReportDeliveryRefused($"the request {id}", _page);
+            throw DeliveryRefused();
+        }
+
         // The page generation the call belongs to: request ids start over with
         // each new page (spec section 7), so a settlement that outlived its
         // page must not settle the new page's call with the same id.
@@ -508,7 +629,7 @@ internal sealed class BridgeCore
             if (!TrySend(send, text)) SettleCall(id, generation, NotConnected("the message was not delivered to the page"));
             return completion.Task;
         }
-        _page.Queue.Add(new QueuedCall(id, pending));
+        _page.Queue.Add(new QueuedCall(id, pending) { QuietRefusal = _reportingDeliveryRefusal && _page.Flushing });
         pending.CallerRegistration = cancellationToken.Register(() => _post(() => SettleCall(id, generation, CancelledError())));
         if (cancellationToken.IsCancellationRequested) SettleCall(id, generation, CancelledError());
         return completion.Task;
@@ -628,6 +749,14 @@ internal sealed class BridgeCore
                             Settle(call.Pending, TimeoutError(call.Pending.EffectiveTimeout));
                             break;
                         }
+                        // Each queued message is checked against the delivery
+                        // allowlist when it leaves the queue (spec section 12.1).
+                        if (!DeliveryAllows(page))
+                        {
+                            ReportDeliveryRefused($"the request {call.Id}", page, call.QuietRefusal);
+                            Settle(call.Pending, DeliveryRefused());
+                            break;
+                        }
                         page.Outstanding[call.Id] = call.Pending;
                         // The same settlement path as an immediate send: the
                         // failed request is removed from the page's outstanding
@@ -637,6 +766,11 @@ internal sealed class BridgeCore
                         if (!TrySend(send, call.Pending.Text)) SettleCall(call.Id, call.Pending.Generation, NotConnected("the message was not delivered to the page"));
                         break;
                     case QueuedEvent queuedEvent:
+                        if (!DeliveryAllows(page))
+                        {
+                            ReportDeliveryRefused($"the event {queuedEvent.Name}", page, queuedEvent.QuietRefusal);
+                            break;
+                        }
                         // Fire and forget: a delivery failure is reported as DeliveryError.
                         TrySend(send, queuedEvent.Text);
                         break;
@@ -758,7 +892,7 @@ internal sealed class BridgeCore
         }
         if (method == "slimbridge.hello")
         {
-            Hello(send, id, paramsValue as JsonObject);
+            Hello(send, id, paramsValue as JsonObject, sourceUrl);
             return;
         }
         if (_page.Version == null)
@@ -794,7 +928,7 @@ internal sealed class BridgeCore
     }
 
     /// <summary>Answers <c>slimbridge.hello</c> (spec sections 13.3 and 13.4).</summary>
-    private void Hello(Action<string> send, string id, JsonObject? paramsObject)
+    private void Hello(Action<string> send, string id, JsonObject? paramsObject, string? sourceUrl)
     {
         HashSet<int>? offered = Versions(paramsObject?.Get("versions"));
         if (offered == null)
@@ -826,6 +960,11 @@ internal sealed class BridgeCore
             return;
         }
         _page.Version = version;
+        // The page's origin, for the delivery gate (spec section 12.1): the
+        // document that completed the handshake is the one application-level
+        // messages go to. Nothing application-level is delivered before this
+        // point (it waits in the queue), so the gate always has it.
+        _page.Origin = WebOrigin.FromDocumentUrl(sourceUrl);
         // The page must be connected before it receives queued application
         // messages, or it would answer them with -32004 (spec sections 13.6,
         // 13.7): the hello result goes out first, then the queue, in order.

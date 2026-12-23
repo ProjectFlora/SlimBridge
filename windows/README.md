@@ -16,7 +16,8 @@ holds `SlimBridge.Core` (the protocol handling and the JS shim) and
 with unit tests and WebView2-backed integration tests. The per-module origin
 allowlist (#44) is in place (see [Origins and frames](#origins-and-frames)),
 and the native-to-JS delivery (#43) is implemented here too: `Bridge.Emit` and
-`Bridge.CallAsync` (see [Native-to-JS delivery](#native-to-js-delivery)). The
+`Bridge.CallAsync`, gated by the delivery allowlist (#198; see
+[Native-to-JS delivery](#native-to-js-delivery)). The
 conformance suite (#45) runs here too (see [Conformance](#conformance)), and
 the WinUI 3 adapter (#182) builds on it. The [example
 app](../examples/windows/) shows the adapter at work. The packages are on
@@ -114,16 +115,63 @@ Delivery goes to the main frame, the only frame the bridge serves:
 so an iframe never connects (#44), and `PostWebMessageAsString` delivers to
 the top-level document. No `CoreWebView2Frame` targeting is involved.
 
-**Known gap (spec section 12.1):** application-level messages - events the
-application emits, calls it makes - are not yet checked against a delivery
-origin allowlist: they reach whatever page completes the handshake, whatever
-its origin. The gate builds on the message-source origin tracking #44 adds
-(the origin of the document a message came from), which has landed; the gate
-itself is tracked in
-[#198](https://github.com/ProjectFlora/SlimBridge/issues/198), as it was on
-Apple (#16, then #134). Until it lands, an app that lets users navigate to
-untrusted origins in the same web view should not rely on `Emit` and
-`CallAsync` reaching only its own pages.
+### Delivery allowlist
+
+Delivery is closed by default too (spec section 12.1): `Emit` and `CallAsync`
+deliver to the page only while the page's origin is on the **delivery
+allowlist**, set with `Bridge.SetDeliveryAllowedOrigins` (the same
+`AllowedOrigins.Origins(...)` / `AllowedOrigins.Any` values and entry rules as
+a module's allowlist):
+
+```csharp
+bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://app.example"));
+```
+
+A web view can navigate to any origin, and a page it lands on can listen and
+handle like any other page, so without this the app's events and calls would
+reach a page the app does not control:
+
+- A refused `CallAsync` faults with -32004 (`Not connected: the page's origin
+  is not allowed for delivery`): the request is never sent to the page.
+- A refused `Emit` is dropped: the event never reaches the page.
+- Both are reported to `OnDiagnostic` (`DeliveryOriginNotAllowed`), with the
+  page's origin. An event or call that `OnDiagnostic` itself makes while it
+  handles that report (for example, to show diagnostics in the web UI) is
+  refused the same way but not reported again, so the hook cannot reenter
+  itself without end.
+
+The page's origin is that of the top-level document that completed the page's
+handshake, taken from its hello's `Source` like a request's origin (so the
+[#196](https://github.com/ProjectFlora/SlimBridge/issues/196) limitation above
+applies here too). A document with an opaque origin is allowed only by
+`AllowedOrigins.Any`. The check applies where a message is sent: a message
+queued before the page's handshake completes is checked when the queue
+flushes, so an allowlist set later still covers it, and changing the
+allowlist applies to the next message sent. `RemoveDeliveryAllowedOrigins`
+closes delivery again. A navigation starts a new page: the messages queued
+for the old page settle or drop as it goes away, and delivery to the new page
+follows its own origin.
+
+The handshake is not gated: the `slimbridge.hello` result and
+`slimbridge.ready` are delivered for any origin, so a page of any origin can
+complete the handshake and use the modules whose allowlists allow it, while
+the app's own events and calls stay out of its reach. Responses to the page's
+requests are not gated either.
+
+One limitation, which the spec permits where a transport cannot bind a
+delivery to a document (spec section 12.1): the check uses the origin the
+bridge recorded for the page, and the bridge learns of a new document from
+`CoreWebView2.ContentLoading`, which is raised after the navigation has
+committed. `PostWebMessageAsString` delivers to whatever top-level document
+is current, so a message the app sends in the moment between a navigation
+committing and `ContentLoading` reaching the bridge is still checked against
+the page it left, and can reach the new page. The new page's bridge drops
+application events it receives before its handshake completes, and answers
+such calls with -32004, so its listeners and handlers never run for them.
+
+**Breaking change (0.x):** before #198, `Emit` and `CallAsync` delivered to
+any page that completed the handshake. An app that sends native-to-JS
+messages now sets the delivery allowlist to the origins its pages use.
 
 ## Conformance
 
