@@ -387,8 +387,9 @@ parse_object (Parser     *parser,
     skip_whitespace (parser);
 
     key = g_bytes_new (name->str, name->len);
-    /* The first value stays, as a JavaScript reader keeps it; the duplicate
-     * is reported once the whole text is parsed. */
+    /* The first value stays only so the parse can continue; the message is
+     * dropped once the duplicate is reported (spec section 2). Note that
+     * JSON.parse keeps the last value. */
     keep = !g_hash_table_contains (names, key);
     if (keep)
       g_hash_table_add (names, key);
