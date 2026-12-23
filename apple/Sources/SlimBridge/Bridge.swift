@@ -813,13 +813,13 @@ enum CallCoding {
         // two canonically equivalent names would reach it as one member and
         // lose a value.
         if let path = result.firstNameCollisionPath() {
-            throw BridgeValidationError.invalidResult(Self.codingPathText(path))
+            throw BridgeValidationError.invalidResult(ProtocolRules.pathText(path))
         }
         let text = result.jsonTextReplacingLoneSurrogates
         do {
             return try JSONDecoder().decode(R.self, from: Data(text.utf8))
         } catch let error as DecodingError {
-            throw BridgeValidationError.invalidResult(Self.codingPathText(Self.codingPath(of: error)))
+            throw BridgeValidationError.invalidResult(ProtocolRules.pathText(of: error))
         } catch {
             // A custom `init(from:)` rejected the result with its own error.
             throw BridgeValidationError.invalidResult(String(describing: error))
@@ -831,24 +831,6 @@ enum CallCoding {
     static func validateTimeout(_ timeout: Duration?) throws {
         guard let timeout, timeout < .zero else { return }
         throw BridgeValidationError.invalidTimeout
-    }
-
-    /// The path of a `DecodingError`, as `ProtocolRules.invalidParams` writes
-    /// it to the page.
-    private static func codingPath(of error: DecodingError) -> [any CodingKey] {
-        switch error {
-        case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context):
-            return context.codingPath
-        case .keyNotFound(let key, let context):
-            return context.codingPath + [key]
-        @unknown default:
-            return []
-        }
-    }
-
-    /// The dot-separated text of a coding path, as the -32602 `data.path`.
-    private static func codingPathText(_ path: [any CodingKey]) -> String {
-        path.map { key in key.intValue.map { String($0) } ?? key.stringValue }.joined(separator: ".")
     }
 }
 
