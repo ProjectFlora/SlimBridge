@@ -128,8 +128,9 @@ internal sealed class JsonParser
             JsonValue value = ParseValue();
             if (members.Contains(name))
             {
-                // The first value stays, as a JavaScript reader keeps it; the
-                // duplicate is reported once the whole text is parsed.
+                // The first value stays only so the parse can continue; the
+                // message is dropped once the duplicate is reported (spec
+                // section 2). Note that JSON.parse keeps the last value.
                 _duplicate ??= name;
             }
             else
