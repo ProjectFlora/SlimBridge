@@ -7,8 +7,8 @@
 
 #include <slimbridge/slimbridge.h>
 
-G_DEFINE_QUARK (slim - bridge - error - quark, slim_bridge_error)
-G_DEFINE_QUARK (slim - bridge - protocol - error - quark, slim_bridge_protocol_error)
+G_DEFINE_QUARK (slim-bridge-error-quark, slim_bridge_error)
+G_DEFINE_QUARK (slim-bridge-protocol-error-quark, slim_bridge_protocol_error)
 
 static GType
 register_enum (gsize            *once,

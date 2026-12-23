@@ -21,3 +21,8 @@ UseTab: Never
 # aligned struct members, wrapped function parameters, and consecutive
 # declarations, with the pointer star attached to the name.
 AlignConsecutiveDeclarations: Consecutive
+# G_DEFINE_QUARK stringifies its first argument into the registered error
+# domain name, so spacing the hyphens of slim-bridge-error-quark as binary
+# operators would change the public GQuark string. The macro's whitespace is
+# part of its output; clang-format must leave it as written.
+WhitespaceSensitiveMacros: ['G_DEFINE_QUARK']
