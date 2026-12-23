@@ -135,7 +135,10 @@ reach a page the app does not control:
   is not allowed for delivery`): the request is never sent to the page.
 - A refused `Emit` is dropped: the event never reaches the page.
 - Both are reported to `OnDiagnostic` (`DeliveryOriginNotAllowed`), with the
-  page's origin.
+  page's origin. An event or call that `OnDiagnostic` itself makes while it
+  handles that report (for example, to show diagnostics in the web UI) is
+  refused the same way but not reported again, so the hook cannot reenter
+  itself without end.
 
 The page's origin is that of the top-level document that completed the page's
 handshake, taken from its hello's `Source` like a request's origin (so the

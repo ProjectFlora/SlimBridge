@@ -78,7 +78,9 @@ public enum DiagnosticKind
     /// An event the application emitted, or a call it made, was not delivered
     /// because the page's origin is not on the delivery allowlist (spec
     /// section 12.1). A refused event is dropped; a refused call faults with
-    /// -32004 (Not connected) and its request is never sent.
+    /// -32004 (Not connected) and its request is never sent. A message the
+    /// diagnostics hook makes while it handles this report is refused the same
+    /// way but not reported again, so the hook cannot reenter itself.
     /// </summary>
     DeliveryOriginNotAllowed,
 }

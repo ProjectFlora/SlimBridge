@@ -129,6 +129,14 @@ internal sealed class BridgeCore
     {
         /// <summary>The JSON text of the message.</summary>
         public abstract string Text { get; }
+
+        /// <summary>
+        /// Whether the diagnostics hook made the message while it was reporting
+        /// a refused delivery: a refusal of this message is not reported again,
+        /// so a hook that forwards diagnostics to the page cannot keep the
+        /// drain running forever.
+        /// </summary>
+        public bool QuietRefusal { get; init; }
     }
 
     /// <summary>A call waiting for the handshake (spec section 13.6).</summary>
@@ -175,6 +183,14 @@ internal sealed class BridgeCore
     /// <c>null</c>, the default, delivers no application-level message.
     /// </summary>
     private OriginRule? _deliveryOrigins;
+
+    /// <summary>
+    /// Whether a refused delivery is being reported. A message the diagnostics
+    /// hook makes meanwhile is still refused when its page is not allowed, but
+    /// that refusal is not reported again: a hook that forwards every
+    /// diagnostic to the page would otherwise reenter itself without end.
+    /// </summary>
+    private bool _reportingDeliveryRefusal;
 
     /// <summary>
     /// The page native-to-JS messages go to. A navigation or a reload replaces
@@ -306,10 +322,27 @@ internal sealed class BridgeCore
     /// <summary>Whether the delivery allowlist allows the origin recorded for <paramref name="page"/> (spec section 12.1). Closed without an allowlist.</summary>
     private bool DeliveryAllows(PageState page) => _deliveryOrigins?.Allows(page.Origin) ?? false;
 
-    /// <summary>Reports a refused delivery of <paramref name="what"/> to <paramref name="page"/> (spec section 12.1).</summary>
-    private void ReportDeliveryRefused(string what, PageState page) =>
-        Report(DiagnosticKind.DeliveryOriginNotAllowed,
-            $"Did not deliver {what} to the page: its origin ({page.Origin?.ToString() ?? "null"}) is not allowed for delivery");
+    /// <summary>
+    /// Reports a refused delivery of <paramref name="what"/> to
+    /// <paramref name="page"/> (spec section 12.1). The refusal of a message
+    /// the diagnostics hook made while reporting a refusal is not reported:
+    /// <paramref name="quiet"/> for a queued message made then, or a refusal
+    /// that happens while a report runs.
+    /// </summary>
+    private void ReportDeliveryRefused(string what, PageState page, bool quiet = false)
+    {
+        if (quiet || _reportingDeliveryRefusal) return;
+        _reportingDeliveryRefusal = true;
+        try
+        {
+            Report(DiagnosticKind.DeliveryOriginNotAllowed,
+                $"Did not deliver {what} to the page: its origin ({page.Origin?.ToString() ?? "null"}) is not allowed for delivery");
+        }
+        finally
+        {
+            _reportingDeliveryRefusal = false;
+        }
+    }
 
     /// <summary>The -32004 error of a call refused by the delivery allowlist (spec section 12.1).</summary>
     private static BridgeException DeliveryRefused() =>
@@ -431,7 +464,7 @@ internal sealed class BridgeCore
         }
         else
         {
-            _page.Queue.Add(new QueuedEvent(eventName, text));
+            _page.Queue.Add(new QueuedEvent(eventName, text) { QuietRefusal = _reportingDeliveryRefusal && _page.Flushing });
         }
     }
 
@@ -594,7 +627,7 @@ internal sealed class BridgeCore
             if (!TrySend(send, text)) SettleCall(id, generation, NotConnected("the message was not delivered to the page"));
             return completion.Task;
         }
-        _page.Queue.Add(new QueuedCall(id, pending));
+        _page.Queue.Add(new QueuedCall(id, pending) { QuietRefusal = _reportingDeliveryRefusal && _page.Flushing });
         pending.CallerRegistration = cancellationToken.Register(() => _post(() => SettleCall(id, generation, CancelledError())));
         if (cancellationToken.IsCancellationRequested) SettleCall(id, generation, CancelledError());
         return completion.Task;
@@ -718,7 +751,7 @@ internal sealed class BridgeCore
                         // allowlist when it leaves the queue (spec section 12.1).
                         if (!DeliveryAllows(page))
                         {
-                            ReportDeliveryRefused($"the request {call.Id}", page);
+                            ReportDeliveryRefused($"the request {call.Id}", page, call.QuietRefusal);
                             Settle(call.Pending, DeliveryRefused());
                             break;
                         }
@@ -733,7 +766,7 @@ internal sealed class BridgeCore
                     case QueuedEvent queuedEvent:
                         if (!DeliveryAllows(page))
                         {
-                            ReportDeliveryRefused($"the event {queuedEvent.Name}", page);
+                            ReportDeliveryRefused($"the event {queuedEvent.Name}", page, queuedEvent.QuietRefusal);
                             break;
                         }
                         // Fire and forget: a delivery failure is reported as DeliveryError.

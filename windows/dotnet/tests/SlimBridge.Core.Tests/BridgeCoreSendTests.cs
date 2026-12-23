@@ -836,4 +836,61 @@ public class BridgeCoreSendTests
         Assert.Equal("{\"event\":\"page.fourth\"}", harness.Sent[^1]);
         Assert.Equal(2, harness.Kinds.Count);
     }
+
+    /// <summary>A diagnostics hook that forwards every diagnostic to the page,
+    /// with an event and a call, as an app with a diagnostics panel in its web
+    /// UI may. It stops forwarding after <paramref name="limit"/> reports, so a
+    /// hook that reentered without end still lets the test finish.</summary>
+    private static List<Task<JsonValue>> ForwardDiagnostics(Harness harness, int limit = 10)
+    {
+        var calls = new List<Task<JsonValue>>();
+        harness.OnReported = _ =>
+        {
+            if (harness.Diagnostics.Count > limit) return;
+            harness.Emit("diagnostics.reported");
+            calls.Add(harness.Call("diagnostics.log", timeout: TimeSpan.Zero));
+        };
+        return calls;
+    }
+
+    [Fact]
+    public async Task ARefusalReportDoesNotReenterOnTheImmediatePath()
+    {
+        var harness = new Harness();
+        harness.ConnectFrom("https://evil.example/index.html");
+        List<Task<JsonValue>> calls = ForwardDiagnostics(harness);
+        harness.Emit("page.changed");
+        // The original refusal is reported once; the hook's own event and call
+        // are refused too, without another report, and the send returns.
+        Assert.Equal(new[] { DiagnosticKind.DeliveryOriginNotAllowed }, harness.Kinds);
+        Assert.Contains("the event page.changed", harness.Diagnostics[0].Message);
+        Assert.Single(harness.Sent);
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await Assert.Single(calls));
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        // The guard ends with the report: a later refusal is reported again.
+        harness.OnReported = null;
+        harness.Emit("page.later");
+        Assert.Equal(2, harness.Kinds.Count);
+    }
+
+    [Fact]
+    public async Task ARefusalReportDoesNotKeepTheDrainRunning()
+    {
+        var harness = new Harness();
+        harness.Emit("page.changed");
+        List<Task<JsonValue>> calls = ForwardDiagnostics(harness);
+        harness.ConnectFrom("https://evil.example/index.html");
+        // The queued event's refusal is reported once. The hook's event and
+        // call join the next batch of the drain and are refused there without
+        // another report, so the drain returns.
+        Assert.Equal(new[] { DiagnosticKind.DeliveryOriginNotAllowed }, harness.Kinds);
+        Assert.Contains("the event page.changed", harness.Diagnostics[0].Message);
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await Assert.Single(calls));
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        // Messages made after the drain are reported as usual.
+        harness.OnReported = null;
+        harness.Emit("page.later");
+        Assert.Equal(2, harness.Kinds.Count);
+    }
 }
