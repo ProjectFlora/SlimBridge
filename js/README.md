@@ -545,6 +545,15 @@ that plays the native side, and also check every message in
 page with the shim against the Node reference native side (see
 [Running the suite](../conformance/README.md#running-the-suite)).
 
+The `overrides` in [`package.json`](package.json) pin `glob` and `minimatch`
+to fixed versions in the coverage tool's dev-only dependency chain: `c8`
+pulls in `test-exclude@8.0.0`, which requires `glob` `^13` and `minimatch`
+`^10`, and no release within those majors carries the security fixes
+(Dependabot alerts #1–#3; issue #267). The packages never ship in the
+published package (`files: ["dist"]`). Remove the overrides once
+`test-exclude` or `c8` releases a version that requires fixed `glob` and
+`minimatch`.
+
 ## Publishing
 
 The package is published to npm as `slimbridge`. The name is unscoped by
