@@ -57,7 +57,14 @@ public class BridgeCoreSendTests
         /// <summary>The page sends the hello, and the handshake completes.</summary>
         public void Connect() => Receive("{\"id\":\"js-hello\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}");
 
-        public void Receive(string? text) => Core.Receive(text, "https://app.example/index.html", Send);
+        public void Receive(string? text) => ReceiveFrom(text, "https://app.example/index.html");
+
+        /// <summary>The page at <paramref name="sourceUrl"/> sends <paramref name="text"/>; <c>null</c> is a message without a source.</summary>
+        public void ReceiveFrom(string? text, string? sourceUrl) => Core.Receive(text, sourceUrl, Send);
+
+        /// <summary>The page at <paramref name="sourceUrl"/> sends the hello, and the handshake completes.</summary>
+        public void ConnectFrom(string? sourceUrl) =>
+            ReceiveFrom("{\"id\":\"js-hello\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}", sourceUrl);
 
         public void Emit(string eventName, JsonValue? data = null) => Core.Emit(eventName, data, Send);
 
@@ -661,5 +668,172 @@ public class BridgeCoreSendTests
         await call;
         harness.Answer("native-1", "2");
         Assert.Contains(DiagnosticKind.UnknownResponse, harness.Kinds);
+    }
+
+    // The delivery origin gate (spec section 12.1)
+
+    [Fact]
+    public async Task DeliveryIsRefusedWhenNoAllowlistIsSet()
+    {
+        var harness = new Harness(delivery: false);
+        // The page's origin is known and still refused: the default is closed.
+        harness.Connect();
+        // The hello result is not an application-level message: delivered.
+        Assert.Single(harness.Sent);
+        // The event is dropped, never delivered, and reported.
+        harness.Emit("page.changed");
+        Assert.Single(harness.Sent);
+        Assert.Equal(new[] { DiagnosticKind.DeliveryOriginNotAllowed }, harness.Kinds);
+        Assert.Contains("https://app.example", harness.Diagnostics[0].Message);
+        // The call fails with -32004, and the request is never delivered.
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await harness.Call("page.add"));
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        Assert.Contains("not allowed for delivery", error.Message);
+        Assert.Single(harness.Sent);
+        Assert.Equal(new[] { DiagnosticKind.DeliveryOriginNotAllowed, DiagnosticKind.DeliveryOriginNotAllowed }, harness.Kinds);
+    }
+
+    [Fact]
+    public async Task AnAllowedOriginReceivesDelivery()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        harness.Emit("page.changed");
+        Task<JsonValue> call = harness.Call("page.add");
+        Assert.Equal("{\"event\":\"page.changed\"}", harness.Sent[1]);
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"page.add\"}", harness.Sent[2]);
+        harness.Answer("native-1", "3");
+        Assert.Equal("3", (await call).ToJsonText());
+        Assert.Empty(harness.Kinds);
+    }
+
+    [Fact]
+    public void AnyOriginIncludesOpaqueOrigins()
+    {
+        // A page without a tuple origin: a hello without a source, and one
+        // from a NavigateToString document (about:blank).
+        foreach (string? source in new[] { null, "about:blank" })
+        {
+            var harness = new Harness(delivery: false);
+            harness.Core.SetDeliveryAllowedOrigins(AllowedOrigins.Any);
+            harness.ConnectFrom(source);
+            harness.Emit("page.changed");
+            Assert.Equal("{\"event\":\"page.changed\"}", harness.Sent[1]);
+            Assert.Empty(harness.Kinds);
+            // An opaque origin matches no entry of Origins(...).
+            var strict = new Harness();
+            strict.ConnectFrom(source);
+            strict.Emit("page.changed");
+            Assert.Single(strict.Sent);
+            Assert.Equal(new[] { DiagnosticKind.DeliveryOriginNotAllowed }, strict.Kinds);
+        }
+    }
+
+    [Fact]
+    public async Task QueuedMessagesAreCheckedWhenTheQueueFlushes()
+    {
+        var harness = new Harness();
+        // Messages made before the handshake wait in the queue; the page that
+        // then connects has an origin that is not allowed.
+        harness.Emit("page.changed");
+        Task<JsonValue> call = harness.Call("page.add", timeout: TimeSpan.Zero);
+        Assert.Empty(harness.Sent);
+        harness.ConnectFrom("https://evil.example/index.html");
+        // The hello result went out; the queued event and call did not.
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        // In the queue's order: the event first, then the call.
+        Assert.Equal(new[] { DiagnosticKind.DeliveryOriginNotAllowed, DiagnosticKind.DeliveryOriginNotAllowed }, harness.Kinds);
+        Assert.Contains("the event page.changed", harness.Diagnostics[0].Message);
+        Assert.Contains("the request native-1", harness.Diagnostics[1].Message);
+        Assert.Contains("https://evil.example", harness.Diagnostics[1].Message);
+    }
+
+    [Fact]
+    public void TheHandshakeAndResponsesAreNotGated()
+    {
+        var harness = new Harness(delivery: false);
+        // The hello result and the ready signal go out with no allowlist set
+        // (spec section 12.1).
+        harness.Connect();
+        harness.Core.SendReady(text => harness.Sent.Add(text));
+        Assert.Equal(2, harness.Sent.Count);
+        Assert.Equal("{\"event\":\"slimbridge.ready\"}", harness.Sent[1]);
+        // A response to the page's request goes back to it too: here the
+        // -32601 of a method without a handler.
+        harness.Receive("{\"id\":\"js-1\",\"method\":\"conformance.missing\"}");
+        Assert.Equal(3, harness.Sent.Count);
+        Assert.Contains("-32601", harness.Sent[2]);
+        Assert.Empty(harness.Kinds);
+    }
+
+    [Fact]
+    public void TheDeliveryAllowlistAppliesToTheNextMessageSent()
+    {
+        var harness = new Harness(delivery: false);
+        harness.Connect();
+        // Closed: refused.
+        harness.Emit("page.changed");
+        Assert.Single(harness.Sent);
+        // An invalid entry throws and changes nothing.
+        BridgeRegistrationException invalid = Assert.Throws<BridgeRegistrationException>(
+            () => harness.Core.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("not an origin")));
+        Assert.Equal(BridgeRegistrationException.Reason.InvalidOrigin, invalid.Kind);
+        harness.Emit("page.changed");
+        Assert.Single(harness.Sent);
+        // Setting an allowlist that holds the page's origin delivers.
+        harness.Core.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://app.example"));
+        harness.Emit("page.changed");
+        Assert.Equal(2, harness.Sent.Count);
+        // Replacing it with one that does not hold the page's origin refuses.
+        harness.Core.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://other.example"));
+        harness.Emit("page.changed");
+        Assert.Equal(2, harness.Sent.Count);
+        // Removing it closes delivery; only the first removal reports that
+        // there was an allowlist.
+        harness.Core.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://app.example"));
+        Assert.True(harness.Core.RemoveDeliveryAllowedOrigins());
+        Assert.False(harness.Core.RemoveDeliveryAllowedOrigins());
+        harness.Emit("page.changed");
+        Assert.Equal(2, harness.Sent.Count);
+        Assert.Equal(4, harness.Kinds.Count(kind => kind == DiagnosticKind.DeliveryOriginNotAllowed));
+    }
+
+    [Fact]
+    public void AnAllowlistSetWhileMessagesAreQueuedAppliesToTheFlush()
+    {
+        var harness = new Harness(delivery: false);
+        harness.Emit("page.changed");
+        harness.Core.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://app.example"));
+        harness.Connect();
+        Assert.Equal("{\"event\":\"page.changed\"}", harness.Sent[1]);
+        Assert.Empty(harness.Kinds);
+    }
+
+    [Fact]
+    public void APageIsCheckedAgainstTheOriginRecordedForIt()
+    {
+        var harness = new Harness();
+        harness.Connect();
+        harness.Emit("page.first");
+        Assert.Equal("{\"event\":\"page.first\"}", harness.Sent[1]);
+        // A new page of another origin: its own hello records its origin.
+        harness.Core.PageStarted();
+        harness.ConnectFrom("https://evil.example/landing.html");
+        harness.Emit("page.second");
+        Assert.Equal(3, harness.Sent.Count);
+        Assert.Equal(new[] { DiagnosticKind.DeliveryOriginNotAllowed }, harness.Kinds);
+        // A later hello of the same page does not change the recorded origin.
+        harness.Receive("{\"id\":\"js-hello-2\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}");
+        harness.Emit("page.third");
+        Assert.Equal(4, harness.Sent.Count);
+        Assert.Equal(2, harness.Kinds.Count);
+        // And the page after that, back on the allowed origin, is delivered to.
+        harness.Core.PageStarted();
+        harness.Connect();
+        harness.Emit("page.fourth");
+        Assert.Equal("{\"event\":\"page.fourth\"}", harness.Sent[^1]);
+        Assert.Equal(2, harness.Kinds.Count);
     }
 }

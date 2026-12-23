@@ -599,6 +599,48 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         });
     }
 
+    [Fact]
+    public async Task NativeToJsDeliveryIsRefusedAfterNavigationToADisallowedOrigin()
+    {
+        // The scenario of #198: the app delivers only to its own origin, and
+        // the user follows a link to another origin in the same web view.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://app.example"));
+        _fixture.WriteContent("delivery.html", OriginPage);
+        const string Listen =
+            "window.__events = [];" +
+            "SlimBridge.bridge.on('page.changed', data => window.__events.push(data.step));" +
+            "SlimBridge.bridge.handle('page.greet', () => 'hello'); 'ok';";
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            // The allowed origin receives the event and answers the call.
+            await _fixture.NavigateToUrlAsync(webView, "https://app.example/delivery.html");
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            await _fixture.EvaluateAsync(webView, Listen);
+            test.Bridge.Emit("page.changed", JsonValue.Parse("{\"step\":1}"));
+            Assert.Equal("\"1\"", await _fixture.PollAsync(webView, "window.__events.length >= 1 ? window.__events.join(',') : null"));
+            Assert.Equal("\"hello\"", (await test.Bridge.CallAsync("page.greet")).ToJsonText());
+            Assert.DoesNotContain(test.Diagnostics, diagnostic => diagnostic.Kind == DiagnosticKind.DeliveryOriginNotAllowed);
+
+            // Another origin still connects: the handshake is not gated
+            // (spec section 12.1).
+            await _fixture.NavigateToUrlAsync(webView, "https://other.example/delivery.html");
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            await _fixture.EvaluateAsync(webView, Listen);
+            // The event is dropped and reported, and the call fails with
+            // -32004 without being sent.
+            test.Bridge.Emit("page.changed", JsonValue.Parse("{\"step\":2}"));
+            BridgeException error = await Assert.ThrowsAsync<BridgeException>(() => test.Bridge.CallAsync("page.greet"));
+            Assert.Equal(ErrorCode.NotConnected, error.Code);
+            Assert.Equal(2, test.Diagnostics.Count(diagnostic =>
+                diagnostic.Kind == DiagnosticKind.DeliveryOriginNotAllowed && diagnostic.Message.Contains("https://other.example")));
+            // Nothing reached the page: a script evaluated after a pause sees
+            // no event (a delivered event would have arrived by then).
+            await Task.Delay(500);
+            Assert.Equal("0", await _fixture.EvaluateAsync(webView, "window.__events.length"));
+        });
+    }
+
     /// <summary>
     /// Calls <paramref name="method"/> from the page with the shim's bridge and
     /// records the outcome in <c>window.__result</c>: the JSON of
