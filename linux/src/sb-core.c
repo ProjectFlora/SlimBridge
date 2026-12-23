@@ -22,7 +22,8 @@
  * params, result, or data is never turned into nodes. */
 #define MESSAGE_LEVELS 2
 
-typedef struct {
+typedef struct
+{
   SlimBridgeMethodHandler func;
   gpointer                user_data;
   GDestroyNotify          destroy;
@@ -31,13 +32,15 @@ typedef struct {
 typedef struct _PendingCall PendingCall;
 
 /* What a timer or a cancellation needs to find its call again. */
-typedef struct {
+typedef struct
+{
   SbCore *core;
   char   *id;
   guint   generation;
 } CallRef;
 
-struct _PendingCall {
+struct _PendingCall
+{
   char         *id;
   char         *text;
   gsize         len;
@@ -50,24 +53,27 @@ struct _PendingCall {
   gulong        cancel_handler;
 };
 
-typedef struct {
+typedef struct
+{
   PendingCall *call;  /* a call, or NULL for an event */
   char        *event; /* the event's name, or the method of the call */
   char        *text;
   gsize        len;
 } Queued;
 
-typedef struct {
-  gint        version;      /* 0 until the handshake completes */
-  GHashTable *outstanding;  /* id -> PendingCall *, owned */
-  GQueue     *queue;        /* Queued *, owned */
+typedef struct
+{
+  gint        version;     /* 0 until the handshake completes */
+  GHashTable *outstanding; /* id -> PendingCall *, owned */
+  GQueue     *queue;       /* Queued *, owned */
   gboolean    flushing;
   /* The origin of the page's document, in normal form, for the delivery
    * allowlist; NULL while unknown or opaque. */
-  char       *origin;
+  char *origin;
 } PageState;
 
-struct _SbCore {
+struct _SbCore
+{
   gatomicrefcount      ref_count;
   guint                max_message_size;
   gpointer             owner;
@@ -79,20 +85,20 @@ struct _SbCore {
   /* The per-module origin allowlists (spec section 9.2): module ->
    * SbOriginRule *, owned. A module without one is callable from no
    * origin. */
-  GHashTable          *allowed_origins;
+  GHashTable *allowed_origins;
   /* The delivery allowlist (spec section 12.1); NULL delivers nothing. */
-  SbOriginRule        *delivery;
-  PageState           *page;
+  SbOriginRule *delivery;
+  PageState    *page;
   /* The document generation: moved on every time a new page begins. A
    * request remembers the generation it was received in, and its reply goes
    * out only while that generation is still the current one. */
-  guint                generation;
+  guint generation;
   /* The number of the last request this side sent. It is never reset: a
    * page restored from the back/forward cache is the same JavaScript
    * context, which may still answer requests sent before it left, so an id
    * must stay unique across pages (spec section 7). */
-  guint64              next_request;
-  gboolean             detached;
+  guint64  next_request;
+  gboolean detached;
 };
 
 static const gint supported_versions[] = { 1 };
@@ -112,7 +118,7 @@ report (SbCore                  *core,
         ...)
 {
   va_list args;
-  char *message;
+  char   *message;
 
   if (core->diagnostic == NULL)
     return;
@@ -165,15 +171,17 @@ call_ref_new (SbCore      *core,
 static void
 pending_call_free (PendingCall *call)
 {
-  if (call->timer != NULL) {
-    g_source_destroy (call->timer);
-    g_source_unref (call->timer);
-  }
-  if (call->cancellable != NULL) {
-    if (call->cancel_handler != 0)
-      g_cancellable_disconnect (call->cancellable, call->cancel_handler);
-    g_object_unref (call->cancellable);
-  }
+  if (call->timer != NULL)
+    {
+      g_source_destroy (call->timer);
+      g_source_unref (call->timer);
+    }
+  if (call->cancellable != NULL)
+    {
+      if (call->cancel_handler != 0)
+        g_cancellable_disconnect (call->cancellable, call->cancel_handler);
+      g_object_unref (call->cancellable);
+    }
   g_clear_object (&call->task);
   g_free (call->id);
   g_free (call->text);
@@ -244,28 +252,32 @@ settle_call (SbCore     *core,
 {
   PendingCall *call;
 
-  if (generation != core->generation || core->detached) {
-    g_error_free (error);
-    return;
-  }
+  if (generation != core->generation || core->detached)
+    {
+      g_error_free (error);
+      return;
+    }
   call = g_hash_table_lookup (core->page->outstanding, id);
-  if (call != NULL) {
-    g_hash_table_steal (core->page->outstanding, id);
-    settle_error (call, error, NULL);
-    return;
-  }
-  for (GList *link = core->page->queue->head; link != NULL; link = link->next) {
-    Queued *queued = link->data;
-
-    if (queued->call != NULL && strcmp (queued->call->id, id) == 0) {
-      g_queue_delete_link (core->page->queue, link);
-      call = queued->call;
-      queued->call = NULL;
-      queued_free (queued);
+  if (call != NULL)
+    {
+      g_hash_table_steal (core->page->outstanding, id);
       settle_error (call, error, NULL);
       return;
     }
-  }
+  for (GList *link = core->page->queue->head; link != NULL; link = link->next)
+    {
+      Queued *queued = link->data;
+
+      if (queued->call != NULL && strcmp (queued->call->id, id) == 0)
+        {
+          g_queue_delete_link (core->page->queue, link);
+          call = queued->call;
+          queued->call = NULL;
+          queued_free (queued);
+          settle_error (call, error, NULL);
+          return;
+        }
+    }
   /* Already settled, or the page is gone: nothing to do. */
   g_error_free (error);
 }
@@ -273,26 +285,30 @@ settle_call (SbCore     *core,
 static gboolean
 on_call_timeout (gpointer data)
 {
-  CallRef *ref = data;
-  SbCore *core = ref->core;
+  CallRef     *ref = data;
+  SbCore      *core = ref->core;
   PendingCall *call = g_hash_table_lookup (core->page->outstanding, ref->id);
 
-  if (call == NULL) {
-    for (GList *link = core->page->queue->head; link != NULL; link = link->next) {
-      Queued *queued = link->data;
+  if (call == NULL)
+    {
+      for (GList *link = core->page->queue->head; link != NULL; link = link->next)
+        {
+          Queued *queued = link->data;
 
-      if (queued->call != NULL && strcmp (queued->call->id, ref->id) == 0) {
-        call = queued->call;
-        break;
-      }
+          if (queued->call != NULL && strcmp (queued->call->id, ref->id) == 0)
+            {
+              call = queued->call;
+              break;
+            }
+        }
     }
-  }
-  if (call != NULL && call->generation == ref->generation) {
-    /* The timer is destroyed with the call: drop its own reference first,
-     * so freeing the call does not destroy the source that is running. */
-    g_clear_pointer (&call->timer, g_source_unref);
-    settle_call (core, ref->id, ref->generation, timeout_error (call));
-  }
+  if (call != NULL && call->generation == ref->generation)
+    {
+      /* The timer is destroyed with the call: drop its own reference first,
+       * so freeing the call does not destroy the source that is running. */
+      g_clear_pointer (&call->timer, g_source_unref);
+      settle_call (core, ref->id, ref->generation, timeout_error (call));
+    }
   return G_SOURCE_REMOVE;
 }
 
@@ -352,25 +368,30 @@ settle_page_gone (SbCore     *core,
                   const char *reason)
 {
   GHashTableIter iter;
-  gpointer value;
-  Queued *queued;
+  gpointer       value;
+  Queued        *queued;
 
   g_hash_table_iter_init (&iter, page->outstanding);
-  while (g_hash_table_iter_next (&iter, NULL, &value)) {
-    g_hash_table_iter_steal (&iter);
-    settle_error (value, not_connected (reason), NULL);
-  }
-  while ((queued = g_queue_pop_head (page->queue)) != NULL) {
-    if (queued->call != NULL) {
-      PendingCall *call = queued->call;
-
-      queued->call = NULL;
-      settle_error (call, not_connected (reason), NULL);
-    } else {
-      report (core, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED, "Dropped the event %s: %s", queued->event, reason);
+  while (g_hash_table_iter_next (&iter, NULL, &value))
+    {
+      g_hash_table_iter_steal (&iter);
+      settle_error (value, not_connected (reason), NULL);
     }
-    queued_free (queued);
-  }
+  while ((queued = g_queue_pop_head (page->queue)) != NULL)
+    {
+      if (queued->call != NULL)
+        {
+          PendingCall *call = queued->call;
+
+          queued->call = NULL;
+          settle_error (call, not_connected (reason), NULL);
+        }
+      else
+        {
+          report (core, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED, "Dropped the event %s: %s", queued->event, reason);
+        }
+      queued_free (queued);
+    }
   g_hash_table_unref (page->outstanding);
   g_queue_free (page->queue);
   g_free (page->origin);
@@ -560,44 +581,49 @@ static void
 flush_queue (SbCore *core)
 {
   PageState *page = core->page;
-  Queued *queued;
+  Queued    *queued;
 
-  while (!core->detached && page == core->page && (queued = g_queue_pop_head (page->queue)) != NULL) {
-    PendingCall *call = queued->call;
+  while (!core->detached && page == core->page && (queued = g_queue_pop_head (page->queue)) != NULL)
+    {
+      PendingCall *call = queued->call;
 
-    if (call == NULL) {
-      /* A queued message is checked when it is sent, so the allowlist in
-       * force then applies, and the page's origin is known. */
-      if (delivery_allowed (core))
-        send_text (core, queued->text, queued->len, NULL);
-      else
-        refuse_event (core, queued->event);
+      if (call == NULL)
+        {
+          /* A queued message is checked when it is sent, so the allowlist in
+           * force then applies, and the page's origin is known. */
+          if (delivery_allowed (core))
+            send_text (core, queued->text, queued->len, NULL);
+          else
+            refuse_event (core, queued->event);
+          queued_free (queued);
+          continue;
+        }
+      queued->call = NULL;
+      /* A queued call is rechecked before it is sent (spec section 9.3): the
+       * caller may have cancelled it, or its deadline may have passed, while
+       * it waited for the handshake. */
+      if (cancelled (call))
+        {
+          queued_free (queued);
+          settle_error (call, cancelled_error (), NULL);
+          continue;
+        }
+      if (expired (call))
+        {
+          queued_free (queued);
+          settle_error (call, timeout_error (call), NULL);
+          continue;
+        }
+      if (!delivery_allowed (core))
+        {
+          refuse_call (core, call, queued->event);
+          queued_free (queued);
+          continue;
+        }
       queued_free (queued);
-      continue;
+      g_hash_table_insert (page->outstanding, call->id, call);
+      send_text (core, call->text, call->len, call->id);
     }
-    queued->call = NULL;
-    /* A queued call is rechecked before it is sent (spec section 9.3): the
-     * caller may have cancelled it, or its deadline may have passed, while
-     * it waited for the handshake. */
-    if (cancelled (call)) {
-      queued_free (queued);
-      settle_error (call, cancelled_error (), NULL);
-      continue;
-    }
-    if (expired (call)) {
-      queued_free (queued);
-      settle_error (call, timeout_error (call), NULL);
-      continue;
-    }
-    if (!delivery_allowed (core)) {
-      refuse_call (core, call, queued->event);
-      queued_free (queued);
-      continue;
-    }
-    queued_free (queued);
-    g_hash_table_insert (page->outstanding, call->id, call);
-    send_text (core, call->text, call->len, call->id);
-  }
 }
 
 void
@@ -695,43 +721,49 @@ send_result (SbCore     *core,
              const char *result_json)
 {
   const char *text = result_json != NULL ? result_json : "null";
-  gsize len = strlen (text);
+  gsize       len = strlen (text);
   SbJsonError problem;
-  GString *out;
-  char *why;
+  GString    *out;
+  char       *why;
 
   /* The response object adds one level. */
-  if (len > core->max_message_size) {
-    why = exceeds (core);
-    send_too_large (core, id, "result", why);
-    g_free (why);
-    return;
-  }
+  if (len > core->max_message_size)
+    {
+      why = exceeds (core);
+      send_too_large (core, id, "result", why);
+      g_free (why);
+      return;
+    }
   sb_json_parse (text, len, SB_JSON_MAX_DEPTH - 1, 0, &problem, NULL);
-  if (problem == SB_JSON_ERROR_TOO_DEEP) {
-    why = deeper_than (SB_JSON_MAX_DEPTH);
-    send_too_large (core, id, "result", why);
-    g_free (why);
-    return;
-  }
-  if (problem != SB_JSON_ERROR_NONE) {
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_HANDLER_ERROR,
-            "The result of the request %s is not valid JSON; answered with -32603", id);
-    send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_INTERNAL_ERROR, "Internal error");
-    return;
-  }
+  if (problem == SB_JSON_ERROR_TOO_DEEP)
+    {
+      why = deeper_than (SB_JSON_MAX_DEPTH);
+      send_too_large (core, id, "result", why);
+      g_free (why);
+      return;
+    }
+  if (problem != SB_JSON_ERROR_NONE)
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_HANDLER_ERROR,
+              "The result of the request %s is not valid JSON; answered with -32603", id);
+      send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_INTERNAL_ERROR, "Internal error");
+      return;
+    }
   out = g_string_new ("{\"id\":");
   sb_json_append_quoted (out, id, strlen (id));
   g_string_append (out, ",\"result\":");
   g_string_append_len (out, text, (gssize) len);
   g_string_append_c (out, '}');
-  if (out->len > core->max_message_size) {
-    why = exceeds (core);
-    send_too_large (core, id, "result", why);
-    g_free (why);
-  } else {
-    send_string (core, out);
-  }
+  if (out->len > core->max_message_size)
+    {
+      why = exceeds (core);
+      send_too_large (core, id, "result", why);
+      g_free (why);
+    }
+  else
+    {
+      send_string (core, out);
+    }
   g_string_free (out, TRUE);
 }
 
@@ -742,43 +774,50 @@ send_error_full (SbCore     *core,
                  const char *message,
                  const char *data_json)
 {
-  char *valid_message = g_utf8_make_valid (message != NULL ? message : "", -1);
+  char    *valid_message = g_utf8_make_valid (message != NULL ? message : "", -1);
   GString *out = g_string_new (NULL);
-  char *why;
+  char    *why;
 
-  if (data_json != NULL) {
-    gsize len = strlen (data_json);
-    SbJsonError problem = SB_JSON_ERROR_NONE;
+  if (data_json != NULL)
+    {
+      gsize       len = strlen (data_json);
+      SbJsonError problem = SB_JSON_ERROR_NONE;
 
-    if (len <= core->max_message_size)
-      sb_json_parse (data_json, len, SB_JSON_MAX_DEPTH - 2, 0, &problem, NULL);
-    if (problem == SB_JSON_ERROR_TOO_DEEP) {
-      why = deeper_than (SB_JSON_MAX_DEPTH);
-      send_too_large (core, id, "error", why);
-      g_free (why);
-      goto out;
+      if (len <= core->max_message_size)
+        sb_json_parse (data_json, len, SB_JSON_MAX_DEPTH - 2, 0, &problem, NULL);
+      if (problem == SB_JSON_ERROR_TOO_DEEP)
+        {
+          why = deeper_than (SB_JSON_MAX_DEPTH);
+          send_too_large (core, id, "error", why);
+          g_free (why);
+          goto out;
+        }
+      if (problem != SB_JSON_ERROR_NONE)
+        {
+          /* The error still goes out, without its data, rather than not at all. */
+          report (core, SLIM_BRIDGE_DIAGNOSTIC_HANDLER_ERROR,
+                  "The data of the error for %s is not valid JSON; sent the error without it", id);
+          data_json = NULL;
+        }
     }
-    if (problem != SB_JSON_ERROR_NONE) {
-      /* The error still goes out, without its data, rather than not at all. */
-      report (core, SLIM_BRIDGE_DIAGNOSTIC_HANDLER_ERROR,
-              "The data of the error for %s is not valid JSON; sent the error without it", id);
-      data_json = NULL;
-    }
-  }
   append_error_head (out, id, code);
   sb_json_append_quoted (out, valid_message, strlen (valid_message));
-  if (data_json != NULL) {
-    g_string_append (out, ",\"data\":");
-    g_string_append (out, data_json);
-  }
+  if (data_json != NULL)
+    {
+      g_string_append (out, ",\"data\":");
+      g_string_append (out, data_json);
+    }
   g_string_append (out, "}}");
-  if (out->len > core->max_message_size) {
-    why = exceeds (core);
-    send_too_large (core, id, "error", why);
-    g_free (why);
-  } else {
-    send_string (core, out);
-  }
+  if (out->len > core->max_message_size)
+    {
+      why = exceeds (core);
+      send_too_large (core, id, "error", why);
+      g_free (why);
+    }
+  else
+    {
+      send_string (core, out);
+    }
 
 out:
   g_string_free (out, TRUE);
@@ -799,15 +838,20 @@ sb_core_answer (SbCore     *core,
   /* The reply belongs to the document that sent the request. */
   if (core->detached || generation != core->generation)
     return;
-  if (unanswered) {
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_HANDLER_ERROR,
-            "The handler of the request %s did not answer it; answered with -32603", id);
-    send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_INTERNAL_ERROR, "Internal error");
-  } else if (is_error) {
-    send_error_full (core, id, code, message, data_json);
-  } else {
-    send_result (core, id, result_json);
-  }
+  if (unanswered)
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_HANDLER_ERROR,
+              "The handler of the request %s did not answer it; answered with -32603", id);
+      send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_INTERNAL_ERROR, "Internal error");
+    }
+  else if (is_error)
+    {
+      send_error_full (core, id, code, message, data_json);
+    }
+  else
+    {
+      send_result (core, id, result_json);
+    }
 }
 
 /* Receiving */
@@ -867,24 +911,23 @@ offered_versions (const SbJsonNode *params,
                   const char       *text)
 {
   const SbJsonNode *versions = sb_json_object_get (params, "versions");
-  GHashTable *set;
+  GHashTable       *set;
 
-  if (versions == NULL || versions->type != SB_JSON_ARRAY || versions->children == NULL
-      || versions->children->len == 0)
+  if (versions == NULL || versions->type != SB_JSON_ARRAY || versions->children == NULL || versions->children->len == 0)
     return NULL;
   set = g_hash_table_new (g_direct_hash, g_direct_equal);
-  for (guint i = 0; i < versions->children->len; i++) {
-    const SbJsonNode *element = g_ptr_array_index (versions->children, i);
-    gint32 version;
+  for (guint i = 0; i < versions->children->len; i++)
+    {
+      const SbJsonNode *element = g_ptr_array_index (versions->children, i);
+      gint32            version;
 
-    if (element->type != SB_JSON_NUMBER
-        || !sb_json_number_to_int32 (text + element->start, element->end - element->start, &version)
-        || version < 1 || g_hash_table_contains (set, GINT_TO_POINTER (version))) {
-      g_hash_table_unref (set);
-      return NULL;
+      if (element->type != SB_JSON_NUMBER || !sb_json_number_to_int32 (text + element->start, element->end - element->start, &version) || version < 1 || g_hash_table_contains (set, GINT_TO_POINTER (version)))
+        {
+          g_hash_table_unref (set);
+          return NULL;
+        }
+      g_hash_table_add (set, GINT_TO_POINTER (version));
     }
-    g_hash_table_add (set, GINT_TO_POINTER (version));
-  }
   return set;
 }
 
@@ -909,34 +952,38 @@ hello (SbCore           *core,
   /* params (1), versions (2), its elements (3). */
   SbJsonNode *params = params_node != NULL ? reparse (params_node, text, 3) : NULL;
   GHashTable *offered = offered_versions (params, params_node != NULL ? text + params_node->start : NULL);
-  gint version = 0;
+  gint        version = 0;
 
   sb_json_node_free (params);
 
-  if (offered == NULL) {
-    send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_INVALID_PARAMS,
-                "Invalid params: versions must be a non-empty array of unique positive integers");
-    return;
-  }
-  if (core->page->version != 0) {
-    gint fixed = core->page->version;
+  if (offered == NULL)
+    {
+      send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_INVALID_PARAMS,
+                  "Invalid params: versions must be a non-empty array of unique positive integers");
+      return;
+    }
+  if (core->page->version != 0)
+    {
+      gint fixed = core->page->version;
 
-    if (g_hash_table_contains (offered, GINT_TO_POINTER (fixed)))
-      send_hello_result (core, id, fixed);
-    else
-      send_version_mismatch (core, id, &fixed, 1);
-    g_hash_table_unref (offered);
-    return;
-  }
-  for (gsize i = 0; i < G_N_ELEMENTS (supported_versions); i++) {
-    if (g_hash_table_contains (offered, GINT_TO_POINTER (supported_versions[i])) && supported_versions[i] > version)
-      version = supported_versions[i];
-  }
+      if (g_hash_table_contains (offered, GINT_TO_POINTER (fixed)))
+        send_hello_result (core, id, fixed);
+      else
+        send_version_mismatch (core, id, &fixed, 1);
+      g_hash_table_unref (offered);
+      return;
+    }
+  for (gsize i = 0; i < G_N_ELEMENTS (supported_versions); i++)
+    {
+      if (g_hash_table_contains (offered, GINT_TO_POINTER (supported_versions[i])) && supported_versions[i] > version)
+        version = supported_versions[i];
+    }
   g_hash_table_unref (offered);
-  if (version == 0) {
-    send_version_mismatch (core, id, supported_versions, G_N_ELEMENTS (supported_versions));
-    return;
-  }
+  if (version == 0)
+    {
+      send_version_mismatch (core, id, supported_versions, G_N_ELEMENTS (supported_versions));
+      return;
+    }
   core->page->version = version;
   /* The page must be connected before it receives queued application
    * messages: the hello result goes out first, then the queue, in order.
@@ -979,63 +1026,72 @@ process_request (SbCore           *core,
   const SbJsonNode *id_node = sb_json_object_get (message, "id");
   const SbJsonNode *method_node = sb_json_object_get (message, "method");
   const SbJsonNode *params = sb_json_object_get (message, "params");
-  const char *id;
-  const char *method;
-  Handler *handler;
+  const char       *id;
+  const char       *method;
+  Handler          *handler;
 
-  if (!is_id (id_node)) {
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_MISSING_ID, "Dropped a request without a valid id");
-    return;
-  }
+  if (!is_id (id_node))
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_MISSING_ID, "Dropped a request without a valid id");
+      return;
+    }
   id = id_node->string;
-  if (has_other_kinds) {
-    send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_INVALID_MESSAGE, "Invalid message: members of several kinds");
-    return;
-  }
-  if (!is_name (method_node)) {
-    send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_INVALID_MESSAGE, "Invalid message: method is not a valid name");
-    return;
-  }
+  if (has_other_kinds)
+    {
+      send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_INVALID_MESSAGE, "Invalid message: members of several kinds");
+      return;
+    }
+  if (!is_name (method_node))
+    {
+      send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_INVALID_MESSAGE, "Invalid message: method is not a valid name");
+      return;
+    }
   method = method_node->string;
-  if (params != NULL && params->type != SB_JSON_OBJECT) {
-    send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_INVALID_PARAMS, "Invalid params: params must be an object");
-    return;
-  }
-  if (strcmp (method, "slimbridge.hello") == 0) {
-    hello (core, id, params, text);
-    return;
-  }
-  if (core->page->version == 0) {
-    send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED, "Not connected: the handshake is not complete");
-    return;
-  }
+  if (params != NULL && params->type != SB_JSON_OBJECT)
+    {
+      send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_INVALID_PARAMS, "Invalid params: params must be an object");
+      return;
+    }
+  if (strcmp (method, "slimbridge.hello") == 0)
+    {
+      hello (core, id, params, text);
+      return;
+    }
+  if (core->page->version == 0)
+    {
+      send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED, "Not connected: the handshake is not complete");
+      return;
+    }
   /* The origin check comes before the method lookup (spec section 9.2), so
    * that a disallowed origin cannot learn which methods exist. The
    * slimbridge module is not subject to the allowlist (spec section 13.3);
    * its names other than hello are answered with -32601 below. */
-  if (!sb_is_reserved_name (method)) {
-    g_autofree char *module = g_strndup (method, strcspn (method, "."));
-    g_autofree char *normal = sb_origin_normalize (origin);
+  if (!sb_is_reserved_name (method))
+    {
+      g_autofree char *module = g_strndup (method, strcspn (method, "."));
+      g_autofree char *normal = sb_origin_normalize (origin);
 
-    if (!sb_origin_rule_allows (g_hash_table_lookup (core->allowed_origins, module), normal)) {
-      const char *origin_text = normal != NULL ? normal : "null";
-      g_autofree char *error = g_strdup_printf ("Origin not allowed: %s", origin_text);
+      if (!sb_origin_rule_allows (g_hash_table_lookup (core->allowed_origins, module), normal))
+        {
+          const char      *origin_text = normal != NULL ? normal : "null";
+          g_autofree char *error = g_strdup_printf ("Origin not allowed: %s", origin_text);
 
-      report (core, SLIM_BRIDGE_DIAGNOSTIC_ORIGIN_NOT_ALLOWED,
-              "Answered a request for %s from %s with -32000: the origin is not allowed for the module %s", method,
-              origin_text, module);
-      send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_ORIGIN_NOT_ALLOWED, error);
+          report (core, SLIM_BRIDGE_DIAGNOSTIC_ORIGIN_NOT_ALLOWED,
+                  "Answered a request for %s from %s with -32000: the origin is not allowed for the module %s", method,
+                  origin_text, module);
+          send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_ORIGIN_NOT_ALLOWED, error);
+          return;
+        }
+    }
+  handler = sb_is_reserved_name (method) ? NULL : g_hash_table_lookup (core->handlers, method);
+  if (handler == NULL)
+    {
+      char *error = g_strdup_printf ("Method not found: %s", method);
+
+      send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_METHOD_NOT_FOUND, error);
+      g_free (error);
       return;
     }
-  }
-  handler = sb_is_reserved_name (method) ? NULL : g_hash_table_lookup (core->handlers, method);
-  if (handler == NULL) {
-    char *error = g_strdup_printf ("Method not found: %s", method);
-
-    send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_METHOD_NOT_FOUND, error);
-    g_free (error);
-    return;
-  }
   dispatch (core, id, method, handler, params, text, origin);
 }
 
@@ -1046,19 +1102,21 @@ process_event (SbCore           *core,
 {
   const SbJsonNode *name = sb_json_object_get (message, "event");
 
-  if (has_other_kinds || sb_json_object_has (message, "id") || !is_name (name)) {
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped an invalid event");
-    return;
-  }
+  if (has_other_kinds || sb_json_object_has (message, "id") || !is_name (name))
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped an invalid event");
+      return;
+    }
   /* slimbridge.ready is never sent to the native side: dropped as an event
    * with no listener (spec section 13.3). */
   if (strcmp (name->string, "slimbridge.ready") == 0)
     return;
-  if (core->page->version == 0) {
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_RECEIVED_BEFORE_HANDSHAKE,
-            "Dropped the event %s: the handshake is not complete", name->string);
-    return;
-  }
+  if (core->page->version == 0)
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_RECEIVED_BEFORE_HANDSHAKE,
+              "Dropped the event %s: the handshake is not complete", name->string);
+      return;
+    }
   /* There are no native event listeners: dropped silently (spec section 6). */
 }
 
@@ -1070,63 +1128,73 @@ process_response (SbCore           *core,
   const SbJsonNode *id_node = sb_json_object_get (message, "id");
   const SbJsonNode *result = sb_json_object_get (message, "result");
   const SbJsonNode *error_node = sb_json_object_get (message, "error");
-  SbJsonNode *error = NULL;
-  const char *error_text = NULL;
+  SbJsonNode       *error = NULL;
+  const char       *error_text = NULL;
   const SbJsonNode *code_node = NULL;
-  const char *error_message = NULL;
-  gint32 code = 0;
-  PendingCall *call;
+  const char       *error_message = NULL;
+  gint32            code = 0;
+  PendingCall      *call;
 
-  if (!is_id (id_node)) {
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped a response without a valid id");
-    return;
-  }
-  if ((result != NULL) == (error_node != NULL)) {
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped a response with both result and error");
-    return;
-  }
+  if (!is_id (id_node))
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped a response without a valid id");
+      return;
+    }
+  if ((result != NULL) == (error_node != NULL))
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped a response with both result and error");
+      return;
+    }
   /* The error object must carry an integer code and a string message (spec
    * section 9.1); one that does not matches no kind. */
-  if (error_node != NULL) {
-    /* The error object (1) and its members (2). */
-    error = reparse (error_node, text, 2);
-    error_text = text + error_node->start;
-    code_node = sb_json_object_get (error, "code");
-    error_message = string_of (sb_json_object_get (error, "message"));
-    if (error->type != SB_JSON_OBJECT || code_node == NULL || code_node->type != SB_JSON_NUMBER
-        || !sb_json_number_to_int32 (error_text + code_node->start, code_node->end - code_node->start, &code)
-        || error_message == NULL) {
-      report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped a response with an invalid error object");
+  if (error_node != NULL)
+    {
+      /* The error object (1) and its members (2). */
+      error = reparse (error_node, text, 2);
+      error_text = text + error_node->start;
+      code_node = sb_json_object_get (error, "code");
+      error_message = string_of (sb_json_object_get (error, "message"));
+      if (error->type != SB_JSON_OBJECT || code_node == NULL || code_node->type != SB_JSON_NUMBER || !sb_json_number_to_int32 (error_text + code_node->start, code_node->end - code_node->start, &code) || error_message == NULL)
+        {
+          report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped a response with an invalid error object");
+          sb_json_node_free (error);
+          return;
+        }
+    }
+  call = g_hash_table_lookup (core->page->outstanding, id_node->string);
+  if (call == NULL)
+    {
+      /* A late response to a call that timed out or was cancelled, or one
+       * the page made on its own (spec section 9.3). */
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_UNKNOWN_RESPONSE,
+              "Dropped a response that matches no outstanding request: %s", id_node->string);
       sb_json_node_free (error);
       return;
     }
-  }
-  call = g_hash_table_lookup (core->page->outstanding, id_node->string);
-  if (call == NULL) {
-    /* A late response to a call that timed out or was cancelled, or one
-     * the page made on its own (spec section 9.3). */
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_UNKNOWN_RESPONSE,
-            "Dropped a response that matches no outstanding request: %s", id_node->string);
-    sb_json_node_free (error);
-    return;
-  }
   g_hash_table_steal (core->page->outstanding, id_node->string);
   /* The cancellation or the deadline may have come first, with its
    * settlement still waiting for the main context. */
-  if (cancelled (call)) {
-    settle_error (call, cancelled_error (), NULL);
-  } else if (expired (call)) {
-    settle_error (call, timeout_error (call), NULL);
-  } else if (result != NULL) {
-    settle_result (call, g_strndup (text + result->start, result->end - result->start));
-  } else {
-    const SbJsonNode *data = sb_json_object_get (error, "data");
-    char *valid_message = g_utf8_make_valid (error_message, -1);
-    char *error_data = data != NULL ? g_strndup (error_text + data->start, data->end - data->start) : NULL;
+  if (cancelled (call))
+    {
+      settle_error (call, cancelled_error (), NULL);
+    }
+  else if (expired (call))
+    {
+      settle_error (call, timeout_error (call), NULL);
+    }
+  else if (result != NULL)
+    {
+      settle_result (call, g_strndup (text + result->start, result->end - result->start));
+    }
+  else
+    {
+      const SbJsonNode *data = sb_json_object_get (error, "data");
+      char             *valid_message = g_utf8_make_valid (error_message, -1);
+      char             *error_data = data != NULL ? g_strndup (error_text + data->start, data->end - data->start) : NULL;
 
-    settle_error (call, protocol_error (code, valid_message), error_data);
-    g_free (valid_message);
-  }
+      settle_error (call, protocol_error (code, valid_message), error_data);
+      g_free (valid_message);
+    }
   sb_json_node_free (error);
 }
 
@@ -1138,42 +1206,46 @@ sb_core_receive (SbCore     *core,
 {
   SbJsonNode *message;
   SbJsonError problem;
-  gboolean has_event, has_response;
+  gboolean    has_event, has_response;
 
   if (core->detached)
     return;
-  if (text == NULL) {
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped a message that is not a string");
-    return;
-  }
+  if (text == NULL)
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped a message that is not a string");
+      return;
+    }
   /* The size limit comes before parsing (spec section 10.2). */
-  if (len > core->max_message_size) {
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_MESSAGE_TOO_LARGE,
-            "Dropped a message of %" G_GSIZE_FORMAT " bytes; the limit is %u", len, core->max_message_size);
-    return;
-  }
+  if (len > core->max_message_size)
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_MESSAGE_TOO_LARGE,
+              "Dropped a message of %" G_GSIZE_FORMAT " bytes; the limit is %u", len, core->max_message_size);
+      return;
+    }
   message = sb_json_parse (text, len, SB_JSON_MAX_DEPTH, MESSAGE_LEVELS, &problem, NULL);
-  switch (problem) {
-  case SB_JSON_ERROR_NONE:
-    break;
-  case SB_JSON_ERROR_SYNTAX:
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_PARSE_ERROR, "Dropped a message that is not valid JSON (-32700)");
-    return;
-  case SB_JSON_ERROR_DUPLICATE_MEMBER:
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_DUPLICATE_MEMBER, "Dropped a message with a duplicate member name");
-    return;
-  case SB_JSON_ERROR_TOO_DEEP:
-  default:
-    /* Dropped like an oversized message; not a parse error (spec section 10). */
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_TOO_DEEP, "Dropped a message nested deeper than %d levels",
-            SB_JSON_MAX_DEPTH);
-    return;
-  }
-  if (message->type != SB_JSON_OBJECT) {
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_NOT_AN_OBJECT, "Dropped a message whose top-level value is not an object");
-    sb_json_node_free (message);
-    return;
-  }
+  switch (problem)
+    {
+    case SB_JSON_ERROR_NONE:
+      break;
+    case SB_JSON_ERROR_SYNTAX:
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_PARSE_ERROR, "Dropped a message that is not valid JSON (-32700)");
+      return;
+    case SB_JSON_ERROR_DUPLICATE_MEMBER:
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_DUPLICATE_MEMBER, "Dropped a message with a duplicate member name");
+      return;
+    case SB_JSON_ERROR_TOO_DEEP:
+    default:
+      /* Dropped like an oversized message; not a parse error (spec section 10). */
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_TOO_DEEP, "Dropped a message nested deeper than %d levels",
+              SB_JSON_MAX_DEPTH);
+      return;
+    }
+  if (message->type != SB_JSON_OBJECT)
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_NOT_AN_OBJECT, "Dropped a message whose top-level value is not an object");
+      sb_json_node_free (message);
+      return;
+    }
 
   has_event = sb_json_object_has (message, "event");
   has_response = sb_json_object_has (message, "result") || sb_json_object_has (message, "error");
@@ -1195,16 +1267,18 @@ check_name (const char *name,
             const char *what,
             GError    **error)
 {
-  if (name == NULL || !sb_is_valid_name (name, strlen (name))) {
-    g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_NAME, "Not a valid %s name: %s", what,
-                 name != NULL ? name : "(null)");
-    return FALSE;
-  }
-  if (sb_is_reserved_name (name)) {
-    g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_RESERVED_NAME, "The slimbridge module is reserved: %s",
-                 name);
-    return FALSE;
-  }
+  if (name == NULL || !sb_is_valid_name (name, strlen (name)))
+    {
+      g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_NAME, "Not a valid %s name: %s", what,
+                   name != NULL ? name : "(null)");
+      return FALSE;
+    }
+  if (sb_is_reserved_name (name))
+    {
+      g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_RESERVED_NAME, "The slimbridge module is reserved: %s",
+                   name);
+      return FALSE;
+    }
   return TRUE;
 }
 
@@ -1220,11 +1294,12 @@ sb_core_register (SbCore                 *core,
 
   if (!check_name (method, "method", error))
     return FALSE;
-  if (g_hash_table_contains (core->handlers, method)) {
-    g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_ALREADY_REGISTERED,
-                 "A handler is already registered for %s", method);
-    return FALSE;
-  }
+  if (g_hash_table_contains (core->handlers, method))
+    {
+      g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_ALREADY_REGISTERED,
+                   "A handler is already registered for %s", method);
+      return FALSE;
+    }
   handler = g_new0 (Handler, 1);
   handler->func = func;
   handler->user_data = user_data;
@@ -1246,16 +1321,18 @@ static gboolean
 check_module (const char *module,
               GError    **error)
 {
-  if (!sb_is_valid_module_name (module)) {
-    g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_MODULE, "Not a valid module name: %s",
-                 module != NULL ? module : "(null)");
-    return FALSE;
-  }
-  if (strcmp (module, "slimbridge") == 0) {
-    g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_RESERVED_NAME, "The slimbridge module is reserved: %s",
-                 module);
-    return FALSE;
-  }
+  if (!sb_is_valid_module_name (module))
+    {
+      g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_MODULE, "Not a valid module name: %s",
+                   module != NULL ? module : "(null)");
+      return FALSE;
+    }
+  if (strcmp (module, "slimbridge") == 0)
+    {
+      g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_RESERVED_NAME, "The slimbridge module is reserved: %s",
+                   module);
+      return FALSE;
+    }
   return TRUE;
 }
 
@@ -1341,9 +1418,9 @@ check_payload (SbCore     *core,
                gboolean   *too_deep,
                GError    **error)
 {
-  gsize len = strlen (json);
+  gsize       len = strlen (json);
   SbJsonError problem;
-  char *message = NULL;
+  char       *message = NULL;
   SbJsonNode *root;
 
   *too_deep = FALSE;
@@ -1351,26 +1428,29 @@ check_payload (SbCore     *core,
   if (len > core->max_message_size)
     return TRUE;
   root = sb_json_parse (json, len, SB_JSON_MAX_DEPTH - 1, object ? 1 : 0, &problem, &message);
-  if (problem == SB_JSON_ERROR_TOO_DEEP) {
-    *too_deep = TRUE;
-    g_set_error (error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_MESSAGE_TOO_LARGE,
-                 "Message too large: the %s nests deeper than %d levels", what, SB_JSON_MAX_DEPTH);
-    g_free (message);
-    return FALSE;
-  }
-  if (problem != SB_JSON_ERROR_NONE) {
-    g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_JSON, "The %s is not valid JSON: %s", what,
-                 message);
-    g_free (message);
-    return FALSE;
-  }
+  if (problem == SB_JSON_ERROR_TOO_DEEP)
+    {
+      *too_deep = TRUE;
+      g_set_error (error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_MESSAGE_TOO_LARGE,
+                   "Message too large: the %s nests deeper than %d levels", what, SB_JSON_MAX_DEPTH);
+      g_free (message);
+      return FALSE;
+    }
+  if (problem != SB_JSON_ERROR_NONE)
+    {
+      g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_JSON, "The %s is not valid JSON: %s", what,
+                   message);
+      g_free (message);
+      return FALSE;
+    }
   g_free (message);
-  if (object && root->type != SB_JSON_OBJECT) {
-    sb_json_node_free (root);
-    g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_ARGUMENT,
-                 "Invalid params: params must be a JSON object (spec section 4)");
-    return FALSE;
-  }
+  if (object && root->type != SB_JSON_OBJECT)
+    {
+      sb_json_node_free (root);
+      g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_ARGUMENT,
+                   "Invalid params: params must be a JSON object (spec section 4)");
+      return FALSE;
+    }
   sb_json_node_free (root);
   return TRUE;
 }
@@ -1383,50 +1463,56 @@ sb_core_emit (SbCore     *core,
 {
   GString *out;
   gboolean too_deep;
-  GError *local_error = NULL;
+  GError  *local_error = NULL;
 
   if (!check_name (event, "event", error))
     return FALSE;
-  if (data_json != NULL && !check_payload (core, data_json, FALSE, "event", &too_deep, &local_error)) {
-    if (too_deep)
-      report (core, SLIM_BRIDGE_DIAGNOSTIC_EVENT_TOO_LARGE, "Did not send the event %s: it nests deeper than %d levels",
-              event, SB_JSON_MAX_DEPTH);
-    g_propagate_error (error, local_error);
-    return FALSE;
-  }
+  if (data_json != NULL && !check_payload (core, data_json, FALSE, "event", &too_deep, &local_error))
+    {
+      if (too_deep)
+        report (core, SLIM_BRIDGE_DIAGNOSTIC_EVENT_TOO_LARGE, "Did not send the event %s: it nests deeper than %d levels",
+                event, SB_JSON_MAX_DEPTH);
+      g_propagate_error (error, local_error);
+      return FALSE;
+    }
   /* A detached bridge sends nothing; an intentional detach is not a protocol
    * problem, so the event is dropped without a diagnostic. */
   if (core->detached)
     return TRUE;
   out = g_string_new ("{\"event\":");
   sb_json_append_quoted (out, event, strlen (event));
-  if (data_json != NULL) {
-    g_string_append (out, ",\"data\":");
-    g_string_append (out, data_json);
-  }
+  if (data_json != NULL)
+    {
+      g_string_append (out, ",\"data\":");
+      g_string_append (out, data_json);
+    }
   g_string_append_c (out, '}');
-  if (out->len > core->max_message_size) {
-    report (core, SLIM_BRIDGE_DIAGNOSTIC_EVENT_TOO_LARGE, "Did not send the event %s: it exceeds %u bytes", event,
-            core->max_message_size);
-    g_set_error (error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_MESSAGE_TOO_LARGE,
-                 "Message too large: the event exceeds %u bytes", core->max_message_size);
-    g_string_free (out, TRUE);
-    return FALSE;
-  }
-  if (core->page->version != 0 && !core->page->flushing) {
-    if (delivery_allowed (core))
-      send_string (core, out);
-    else
-      refuse_event (core, event);
-    g_string_free (out, TRUE);
-  } else {
-    Queued *queued = g_new0 (Queued, 1);
+  if (out->len > core->max_message_size)
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_EVENT_TOO_LARGE, "Did not send the event %s: it exceeds %u bytes", event,
+              core->max_message_size);
+      g_set_error (error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_MESSAGE_TOO_LARGE,
+                   "Message too large: the event exceeds %u bytes", core->max_message_size);
+      g_string_free (out, TRUE);
+      return FALSE;
+    }
+  if (core->page->version != 0 && !core->page->flushing)
+    {
+      if (delivery_allowed (core))
+        send_string (core, out);
+      else
+        refuse_event (core, event);
+      g_string_free (out, TRUE);
+    }
+  else
+    {
+      Queued *queued = g_new0 (Queued, 1);
 
-    queued->event = g_strdup (event);
-    queued->len = out->len;
-    queued->text = g_string_free (out, FALSE);
-    g_queue_push_tail (core->page->queue, queued);
-  }
+      queued->event = g_strdup (event);
+      queued->len = out->len;
+      queued->text = g_string_free (out, FALSE);
+      g_queue_push_tail (core->page->queue, queued);
+    }
   return TRUE;
 }
 
@@ -1439,32 +1525,34 @@ sb_core_call (SbCore             *core,
               GAsyncReadyCallback callback,
               gpointer            user_data)
 {
-  GTask *task = g_task_new (core->owner, NULL, callback, user_data);
-  GError *error = NULL;
-  gboolean too_deep;
+  GTask       *task = g_task_new (core->owner, NULL, callback, user_data);
+  GError      *error = NULL;
+  gboolean     too_deep;
   PendingCall *call;
-  GString *out;
-  gint effective = timeout_ms == -1 ? SB_DEFAULT_TIMEOUT_MS : timeout_ms;
+  GString     *out;
+  gint         effective = timeout_ms == -1 ? SB_DEFAULT_TIMEOUT_MS : timeout_ms;
 
   g_task_set_source_tag (task, sb_core_call);
-  if (!check_name (method, "method", &error)
-      || (params_json != NULL && !check_payload (core, params_json, TRUE, "request", &too_deep, &error))) {
-    g_task_return_error (task, error);
-    g_object_unref (task);
-    return;
-  }
-  if (effective < 0) {
-    g_task_return_new_error (task, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_ARGUMENT,
-                             "The timeout must be -1 (the default), 0 (none), or a positive number of milliseconds");
-    g_object_unref (task);
-    return;
-  }
+  if (!check_name (method, "method", &error) || (params_json != NULL && !check_payload (core, params_json, TRUE, "request", &too_deep, &error)))
+    {
+      g_task_return_error (task, error);
+      g_object_unref (task);
+      return;
+    }
+  if (effective < 0)
+    {
+      g_task_return_new_error (task, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_ARGUMENT,
+                               "The timeout must be -1 (the default), 0 (none), or a positive number of milliseconds");
+      g_object_unref (task);
+      return;
+    }
   /* A detached bridge sends nothing, so a request could never be answered. */
-  if (core->detached) {
-    g_task_return_error (task, not_connected ("the bridge was detached"));
-    g_object_unref (task);
-    return;
-  }
+  if (core->detached)
+    {
+      g_task_return_error (task, not_connected ("the bridge was detached"));
+      g_object_unref (task);
+      return;
+    }
 
   /* The id and the size check happen when the call is made, before the
    * request is queued (spec sections 7, 10.1). */
@@ -1474,54 +1562,62 @@ sb_core_call (SbCore             *core,
   sb_json_append_quoted (out, call->id, strlen (call->id));
   g_string_append (out, ",\"method\":");
   sb_json_append_quoted (out, method, strlen (method));
-  if (params_json != NULL) {
-    g_string_append (out, ",\"params\":");
-    g_string_append (out, params_json);
-  }
+  if (params_json != NULL)
+    {
+      g_string_append (out, ",\"params\":");
+      g_string_append (out, params_json);
+    }
   g_string_append_c (out, '}');
   call->task = task;
-  if (out->len > core->max_message_size) {
-    g_string_free (out, TRUE);
-    settle_error (call, g_error_new (SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_MESSAGE_TOO_LARGE,
-                                     "Message too large: the request exceeds %u bytes", core->max_message_size),
-                  NULL);
-    return;
-  }
+  if (out->len > core->max_message_size)
+    {
+      g_string_free (out, TRUE);
+      settle_error (call, g_error_new (SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_MESSAGE_TOO_LARGE, "Message too large: the request exceeds %u bytes", core->max_message_size),
+                    NULL);
+      return;
+    }
   call->len = out->len;
   call->text = g_string_free (out, FALSE);
   call->generation = core->generation;
   call->timeout_ms = effective;
-  if (effective > 0) {
-    call->deadline = g_get_monotonic_time () + (gint64) effective * 1000;
-    call->timer = g_timeout_source_new ((guint) effective);
-    g_source_set_callback (call->timer, on_call_timeout, call_ref_new (core, call), call_ref_free);
-    g_source_attach (call->timer, core->context);
-  }
-  if (cancellable != NULL) {
-    call->cancellable = g_object_ref (cancellable);
-    if (g_cancellable_is_cancelled (cancellable)) {
-      /* Cancelled before it was made: never sent (spec section 9.3). */
-      settle_error (call, cancelled_error (), NULL);
-      return;
+  if (effective > 0)
+    {
+      call->deadline = g_get_monotonic_time () + (gint64) effective * 1000;
+      call->timer = g_timeout_source_new ((guint) effective);
+      g_source_set_callback (call->timer, on_call_timeout, call_ref_new (core, call), call_ref_free);
+      g_source_attach (call->timer, core->context);
     }
-    call->cancel_handler = g_cancellable_connect (cancellable, G_CALLBACK (on_call_cancelled),
-                                                  call_ref_new (core, call), call_ref_free);
-  }
-
-  if (core->page->version != 0 && !core->page->flushing) {
-    if (!delivery_allowed (core)) {
-      refuse_call (core, call, method);
-      return;
+  if (cancellable != NULL)
+    {
+      call->cancellable = g_object_ref (cancellable);
+      if (g_cancellable_is_cancelled (cancellable))
+        {
+          /* Cancelled before it was made: never sent (spec section 9.3). */
+          settle_error (call, cancelled_error (), NULL);
+          return;
+        }
+      call->cancel_handler = g_cancellable_connect (cancellable, G_CALLBACK (on_call_cancelled),
+                                                    call_ref_new (core, call), call_ref_free);
     }
-    g_hash_table_insert (core->page->outstanding, call->id, call);
-    send_text (core, call->text, call->len, call->id);
-  } else {
-    Queued *queued = g_new0 (Queued, 1);
 
-    queued->call = call;
-    queued->event = g_strdup (method);
-    g_queue_push_tail (core->page->queue, queued);
-  }
+  if (core->page->version != 0 && !core->page->flushing)
+    {
+      if (!delivery_allowed (core))
+        {
+          refuse_call (core, call, method);
+          return;
+        }
+      g_hash_table_insert (core->page->outstanding, call->id, call);
+      send_text (core, call->text, call->len, call->id);
+    }
+  else
+    {
+      Queued *queued = g_new0 (Queued, 1);
+
+      queued->call = call;
+      queued->event = g_strdup (method);
+      g_queue_push_tail (core->page->queue, queued);
+    }
 }
 
 char *
@@ -1530,18 +1626,19 @@ sb_core_call_finish (SbCore       *core,
                      char        **error_data,
                      GError      **error)
 {
-  GTask *task = G_TASK (result);
+  GTask  *task = G_TASK (result);
   GError *local_error = NULL;
-  char *value;
+  char   *value;
 
   if (error_data != NULL)
     *error_data = NULL;
   value = g_task_propagate_pointer (task, &local_error);
-  if (local_error != NULL) {
-    if (error_data != NULL)
-      *error_data = g_strdup (g_task_get_task_data (task));
-    g_propagate_error (error, local_error);
-    return NULL;
-  }
+  if (local_error != NULL)
+    {
+      if (error_data != NULL)
+        *error_data = g_strdup (g_task_get_task_data (task));
+      g_propagate_error (error, local_error);
+      return NULL;
+    }
   return value;
 }

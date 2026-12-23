@@ -8,20 +8,22 @@
 
 #include "sb-core.h"
 
-struct _SlimBridgeInvocation {
-  GObject  parent_instance;
-  SbCore  *core;
-  guint    generation;
-  char    *id;
-  char    *method;
-  char    *params;
-  char    *origin;
-  gint     answered; /* atomic */
+struct _SlimBridgeInvocation
+{
+  GObject parent_instance;
+  SbCore *core;
+  guint   generation;
+  char   *id;
+  char   *method;
+  char   *params;
+  char   *origin;
+  gint    answered; /* atomic */
 };
 
 G_DEFINE_TYPE (SlimBridgeInvocation, slim_bridge_invocation, G_TYPE_OBJECT)
 
-typedef struct {
+typedef struct
+{
   SbCore  *core;
   guint    generation;
   char    *id;
@@ -70,26 +72,30 @@ send_answer (SlimBridgeInvocation *self,
   answer->core = sb_core_ref (self->core);
   answer->generation = self->generation;
   answer->id = g_strdup (self->id);
-  if (g_main_context_is_owner (context)) {
-    answer_dispatch (answer);
-    answer_free (answer);
-  } else {
-    GSource *source = g_idle_source_new ();
+  if (g_main_context_is_owner (context))
+    {
+      answer_dispatch (answer);
+      answer_free (answer);
+    }
+  else
+    {
+      GSource *source = g_idle_source_new ();
 
-    g_source_set_priority (source, G_PRIORITY_DEFAULT);
-    g_source_set_callback (source, answer_dispatch, answer, answer_free);
-    g_source_attach (source, context);
-    g_source_unref (source);
-  }
+      g_source_set_priority (source, G_PRIORITY_DEFAULT);
+      g_source_set_callback (source, answer_dispatch, answer, answer_free);
+      g_source_attach (source, context);
+      g_source_unref (source);
+    }
 }
 
 static gboolean
 claim (SlimBridgeInvocation *self)
 {
-  if (!g_atomic_int_compare_and_exchange (&self->answered, 0, 1)) {
-    g_critical ("The invocation of %s (%s) was answered already", self->method, self->id);
-    return FALSE;
-  }
+  if (!g_atomic_int_compare_and_exchange (&self->answered, 0, 1))
+    {
+      g_critical ("The invocation of %s (%s) was answered already", self->method, self->id);
+      return FALSE;
+    }
   return TRUE;
 }
 
@@ -98,12 +104,13 @@ slim_bridge_invocation_finalize (GObject *object)
 {
   SlimBridgeInvocation *self = SLIM_BRIDGE_INVOCATION (object);
 
-  if (!g_atomic_int_get (&self->answered)) {
-    Answer *answer = g_new0 (Answer, 1);
+  if (!g_atomic_int_get (&self->answered))
+    {
+      Answer *answer = g_new0 (Answer, 1);
 
-    answer->unanswered = TRUE;
-    send_answer (self, answer);
-  }
+      answer->unanswered = TRUE;
+      send_answer (self, answer);
+    }
   sb_core_unref (self->core);
   g_free (self->id);
   g_free (self->method);
@@ -203,12 +210,13 @@ slim_bridge_invocation_return_result (SlimBridgeInvocation *invocation,
 {
   g_return_if_fail (SLIM_BRIDGE_IS_INVOCATION (invocation));
 
-  if (claim (invocation)) {
-    Answer *answer = g_new0 (Answer, 1);
+  if (claim (invocation))
+    {
+      Answer *answer = g_new0 (Answer, 1);
 
-    answer->result_json = g_strdup (result_json);
-    send_answer (invocation, answer);
-  }
+      answer->result_json = g_strdup (result_json);
+      send_answer (invocation, answer);
+    }
   g_object_unref (invocation);
 }
 
@@ -233,14 +241,15 @@ slim_bridge_invocation_return_error (SlimBridgeInvocation *invocation,
 {
   g_return_if_fail (SLIM_BRIDGE_IS_INVOCATION (invocation));
 
-  if (claim (invocation)) {
-    Answer *answer = g_new0 (Answer, 1);
+  if (claim (invocation))
+    {
+      Answer *answer = g_new0 (Answer, 1);
 
-    answer->is_error = TRUE;
-    answer->code = code;
-    answer->message = g_strdup (message != NULL ? message : "");
-    answer->data_json = g_strdup (data_json);
-    send_answer (invocation, answer);
-  }
+      answer->is_error = TRUE;
+      answer->code = code;
+      answer->message = g_strdup (message != NULL ? message : "");
+      answer->data_json = g_strdup (data_json);
+      send_answer (invocation, answer);
+    }
   g_object_unref (invocation);
 }

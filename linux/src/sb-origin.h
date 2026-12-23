@@ -43,8 +43,8 @@ SbOriginRule *sb_origin_rule_new_any (void);
  * (SLIM_BRIDGE_ERROR_INVALID_ORIGIN) for the first entry that is not an
  * origin.
  */
-SbOriginRule *sb_origin_rule_new (const char * const *origins,
-                                  GError            **error);
+SbOriginRule *sb_origin_rule_new (const char *const *origins,
+                                  GError           **error);
 
 /* Whether @rule allows @origin, an origin in normal form, or NULL for an
  * opaque origin. A NULL rule allows nothing. */

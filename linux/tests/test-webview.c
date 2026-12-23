@@ -19,12 +19,13 @@
 static const char *const test_origins[] = { "https://app.example", "https://other.example", "https://next.example",
                                             NULL };
 
-typedef struct {
+typedef struct
+{
   GtkWidget        *window;
   WebKitWebView    *web_view;
   SlimBridgeBridge *bridge;
-  GPtrArray        *reports;  /* char *: the params of test.report */
-  GPtrArray        *origins;  /* char *: the origin of each report */
+  GPtrArray        *reports; /* char *: the params of test.report */
+  GPtrArray        *origins; /* char *: the origin of each report */
   GArray           *diagnostics;
 } Fixture;
 
@@ -32,35 +33,35 @@ typedef struct {
  * listener, reports what it saw, and lets a cross-origin iframe try to
  * reach the bridge. */
 static const char page[] =
-  "<!doctype html><html><body><script>\n"
-  "(async () => {\n"
-  "  const bridge = SlimBridge.bridge;\n"
-  "  const report = (value) => bridge.call('test.report', value);\n"
-  "  bridge.handle('page.double', (params) => ({ doubled: params.n * 2 }));\n"
-  "  bridge.handle('page.never', () => new Promise(() => {}));\n"
-  "  bridge.on('app.ping', (data) => { report({ ping: data === undefined ? 'none' : data }); });\n"
-  "  try {\n"
-  "    await bridge.whenConnected();\n"
-  "    const echo = await bridge.call('math.echo', { a: 1, s: '\\u00e9' });\n"
-  "    let failure = null;\n"
-  "    try { await bridge.call('math.fail'); } catch (error) {\n"
-  "      failure = { code: error.code, message: error.message, data: error.data };\n"
-  "    }\n"
-  "    let missing = null;\n"
-  "    try { await bridge.call('math.missing'); } catch (error) { missing = error.code; }\n"
-  "    window.addEventListener('message', (event) => { report({ iframe: event.data }); });\n"
-  "    await report({ echo, failure, missing, origin: location.origin });\n"
-  "    const frame = document.createElement('iframe');\n"
-  "    frame.src = 'data:text/html,' + encodeURIComponent(\n"
-  "      '<script>let parentAccess = true; try { parent.document.title; } catch (e) { parentAccess = false; }'\n"
-  "      + 'parent.postMessage({ handler: typeof window.webkit?.messageHandlers?.slimbridge,'\n"
-  "      + ' shim: typeof window.SlimBridge, parentAccess }, \"*\");<\\/script>');\n"
-  "    document.body.appendChild(frame);\n"
-  "  } catch (error) {\n"
-  "    await report({ error: String(error && error.message) });\n"
-  "  }\n"
-  "})();\n"
-  "</script></body></html>";
+    "<!doctype html><html><body><script>\n"
+    "(async () => {\n"
+    "  const bridge = SlimBridge.bridge;\n"
+    "  const report = (value) => bridge.call('test.report', value);\n"
+    "  bridge.handle('page.double', (params) => ({ doubled: params.n * 2 }));\n"
+    "  bridge.handle('page.never', () => new Promise(() => {}));\n"
+    "  bridge.on('app.ping', (data) => { report({ ping: data === undefined ? 'none' : data }); });\n"
+    "  try {\n"
+    "    await bridge.whenConnected();\n"
+    "    const echo = await bridge.call('math.echo', { a: 1, s: '\\u00e9' });\n"
+    "    let failure = null;\n"
+    "    try { await bridge.call('math.fail'); } catch (error) {\n"
+    "      failure = { code: error.code, message: error.message, data: error.data };\n"
+    "    }\n"
+    "    let missing = null;\n"
+    "    try { await bridge.call('math.missing'); } catch (error) { missing = error.code; }\n"
+    "    window.addEventListener('message', (event) => { report({ iframe: event.data }); });\n"
+    "    await report({ echo, failure, missing, origin: location.origin });\n"
+    "    const frame = document.createElement('iframe');\n"
+    "    frame.src = 'data:text/html,' + encodeURIComponent(\n"
+    "      '<script>let parentAccess = true; try { parent.document.title; } catch (e) { parentAccess = false; }'\n"
+    "      + 'parent.postMessage({ handler: typeof window.webkit?.messageHandlers?.slimbridge,'\n"
+    "      + ' shim: typeof window.SlimBridge, parentAccess }, \"*\");<\\/script>');\n"
+    "    document.body.appendChild(frame);\n"
+    "  } catch (error) {\n"
+    "    await report({ error: String(error && error.message) });\n"
+    "  }\n"
+    "})();\n"
+    "</script></body></html>";
 
 static void
 echo_handler (SlimBridgeBridge     *bridge,
@@ -117,7 +118,7 @@ wait_for_reports (Fixture *f,
                   guint    count)
 {
   gboolean timed_out = FALSE;
-  guint timer = g_timeout_add_seconds (TIMEOUT_SECONDS, on_timeout, &timed_out);
+  guint    timer = g_timeout_add_seconds (TIMEOUT_SECONDS, on_timeout, &timed_out);
 
   while (f->reports->len < count && !timed_out)
     g_main_context_iteration (NULL, TRUE);
@@ -199,7 +200,8 @@ teardown (Fixture      *f,
   g_array_unref (f->diagnostics);
 }
 
-typedef struct {
+typedef struct
+{
   gboolean done;
   char    *result;
   char    *error_data;
@@ -222,7 +224,7 @@ static void
 wait_for_call (CallOutcome *outcome)
 {
   gboolean timed_out = FALSE;
-  guint timer = g_timeout_add_seconds (TIMEOUT_SECONDS, on_timeout, &timed_out);
+  guint    timer = g_timeout_add_seconds (TIMEOUT_SECONDS, on_timeout, &timed_out);
 
   while (!outcome->done && !timed_out)
     g_main_context_iteration (NULL, TRUE);
@@ -235,9 +237,9 @@ static void
 test_round_trip (Fixture      *f,
                  gconstpointer data)
 {
-  GError *error = NULL;
+  GError     *error = NULL;
   CallOutcome outcome = { 0 };
-  gboolean found_iframe = FALSE;
+  gboolean    found_iframe = FALSE;
 
   webkit_web_view_load_html (f->web_view, page, BASE_URI);
 
@@ -263,18 +265,22 @@ test_round_trip (Fixture      *f,
   /* The ping report, and the cross-origin iframe's findings: it has neither
    * the handler nor the shim, and cannot reach the top document. */
   wait_for_reports (f, 3);
-  for (guint i = 1; i < f->reports->len; i++) {
-    const char *text = report (f, i);
+  for (guint i = 1; i < f->reports->len; i++)
+    {
+      const char *text = report (f, i);
 
-    if (strstr (text, "\"iframe\"") != NULL) {
-      assert_contains (text, "\"handler\":\"undefined\"");
-      assert_contains (text, "\"shim\":\"undefined\"");
-      assert_contains (text, "\"parentAccess\":false");
-      found_iframe = TRUE;
-    } else {
-      assert_contains (text, "\"ping\":{\"x\":1}");
+      if (strstr (text, "\"iframe\"") != NULL)
+        {
+          assert_contains (text, "\"handler\":\"undefined\"");
+          assert_contains (text, "\"shim\":\"undefined\"");
+          assert_contains (text, "\"parentAccess\":false");
+          found_iframe = TRUE;
+        }
+      else
+        {
+          assert_contains (text, "\"ping\":{\"x\":1}");
+        }
     }
-  }
   g_assert_true (found_iframe);
 }
 
@@ -296,18 +302,21 @@ test_navigation (Fixture      *f,
 
   /* The new page runs its own handshake, with its own origin. */
   {
-    guint seen = f->reports->len;
+    guint    seen = f->reports->len;
     gboolean found = FALSE;
 
-    while (!found) {
-      wait_for_reports (f, seen + 1);
-      for (; seen < f->reports->len; seen++) {
-        if (strstr (report (f, seen), "\"origin\":\"https://other.example\"") != NULL) {
-          g_assert_cmpstr (g_ptr_array_index (f->origins, seen), ==, "https://other.example");
-          found = TRUE;
-        }
+    while (!found)
+      {
+        wait_for_reports (f, seen + 1);
+        for (; seen < f->reports->len; seen++)
+          {
+            if (strstr (report (f, seen), "\"origin\":\"https://other.example\"") != NULL)
+              {
+                g_assert_cmpstr (g_ptr_array_index (f->origins, seen), ==, "https://other.example");
+                found = TRUE;
+              }
+          }
       }
-    }
   }
 }
 
@@ -317,9 +326,9 @@ static void
 test_queued_before_first_load (Fixture      *f,
                                gconstpointer data)
 {
-  GError *error = NULL;
+  GError     *error = NULL;
   CallOutcome outcome = { 0 };
-  gboolean found = FALSE;
+  gboolean    found = FALSE;
 
   webkit_web_view_load_html (f->web_view, page, BASE_URI);
   g_assert_true (slim_bridge_bridge_emit (f->bridge, "app.ping", "{\"early\":true}", &error));
@@ -329,12 +338,13 @@ test_queued_before_first_load (Fixture      *f,
   g_assert_no_error (outcome.error);
   g_assert_cmpstr (outcome.result, ==, "{\"doubled\":10}");
   g_free (outcome.result);
-  while (!found) {
-    for (guint i = 0; i < f->reports->len; i++)
-      found = found || strstr (report (f, i), "\"ping\":{\"early\":true}") != NULL;
-    if (!found)
-      wait_for_reports (f, f->reports->len + 1);
-  }
+  while (!found)
+    {
+      for (guint i = 0; i < f->reports->len; i++)
+        found = found || strstr (report (f, i), "\"ping\":{\"early\":true}") != NULL;
+      if (!found)
+        wait_for_reports (f, f->reports->len + 1);
+    }
 }
 
 static gboolean
@@ -344,7 +354,8 @@ on_quiet_period (gpointer data)
   return G_SOURCE_REMOVE;
 }
 
-typedef struct {
+typedef struct
+{
   Fixture    *fixture;
   CallOutcome outcome;
   gboolean    replaced;
@@ -356,9 +367,9 @@ static char *
 page_with_shim (void)
 {
   GBytes *bytes = g_resources_lookup_data ("/net/project-flora/slimbridge/slimbridge.js", 0, NULL);
-  char **parts;
-  char *shim;
-  char *html;
+  char  **parts;
+  char   *shim;
+  char   *html;
 
   g_assert_nonnull (bytes);
   parts = g_strsplit (g_bytes_get_data (bytes, NULL), "</", -1);
@@ -380,7 +391,7 @@ on_commit_then_replace (WebKitWebView  *web_view,
                         gpointer        user_data)
 {
   Replacement *replacement = user_data;
-  GError *error = NULL;
+  GError      *error = NULL;
 
   char *successor;
 
@@ -405,9 +416,9 @@ test_queue_of_replaced_page (Fixture      *f,
                              gconstpointer data)
 {
   Replacement replacement = { f, { 0 }, FALSE };
-  gulong handler = g_signal_connect (f->web_view, "load-changed", G_CALLBACK (on_commit_then_replace), &replacement);
-  gboolean found = FALSE;
-  gboolean quiet = FALSE;
+  gulong      handler = g_signal_connect (f->web_view, "load-changed", G_CALLBACK (on_commit_then_replace), &replacement);
+  gboolean    found = FALSE;
+  gboolean    quiet = FALSE;
 
   webkit_web_view_load_html (f->web_view, "<!doctype html><html><body>No shim</body></html>", BASE_URI);
   wait_for_call (&replacement.outcome);
@@ -416,12 +427,13 @@ test_queue_of_replaced_page (Fixture      *f,
   g_signal_handler_disconnect (f->web_view, handler);
 
   /* The successor connects, and never gets the event. */
-  while (!found) {
-    for (guint i = 0; i < f->reports->len; i++)
-      found = found || strstr (report (f, i), "\"origin\":\"https://next.example\"") != NULL;
-    if (!found)
-      wait_for_reports (f, f->reports->len + 1);
-  }
+  while (!found)
+    {
+      for (guint i = 0; i < f->reports->len; i++)
+        found = found || strstr (report (f, i), "\"origin\":\"https://next.example\"") != NULL;
+      if (!found)
+        wait_for_reports (f, f->reports->len + 1);
+    }
   g_timeout_add_seconds (1, on_quiet_period, &quiet);
   while (!quiet)
     g_main_context_iteration (NULL, TRUE);
@@ -462,14 +474,14 @@ test_release_from_diagnostic (Fixture      *f,
    * queued. It shows in its title that slimbridge.ready reached it, which
    * the bridge sends only after the relay's token check has finished. */
   static const char first[] =
-    "<!doctype html><script>window.__slimbridgeReceive = (text) => {"
-    " if (text.includes('slimbridge.ready')) document.title = 'ready'; };</script>";
-  GError *error = NULL;
+      "<!doctype html><script>window.__slimbridgeReceive = (text) => {"
+      " if (text.includes('slimbridge.ready')) document.title = 'ready'; };</script>";
+  GError  *error = NULL;
   gboolean ready = FALSE;
   gboolean timed_out = FALSE;
   gpointer weak = f->bridge;
-  gulong handler = g_signal_connect (f->web_view, "notify::title", G_CALLBACK (on_title_changed), &ready);
-  guint timer;
+  gulong   handler = g_signal_connect (f->web_view, "notify::title", G_CALLBACK (on_title_changed), &ready);
+  guint    timer;
 
   g_object_add_weak_pointer (G_OBJECT (f->bridge), &weak);
   g_signal_connect (f->bridge, "diagnostic", G_CALLBACK (release_on_drop), f);
@@ -501,10 +513,10 @@ test_shared_manager (Fixture      *f,
   WebKitWebView *other = WEBKIT_WEB_VIEW (g_object_new (WEBKIT_TYPE_WEB_VIEW, "user-content-manager",
                                                         webkit_web_view_get_user_content_manager (f->web_view),
                                                         NULL));
-  GtkWidget *window;
-  CallOutcome outcome = { 0 };
-  gboolean quiet = FALSE;
-  gboolean stale = FALSE;
+  GtkWidget     *window;
+  CallOutcome    outcome = { 0 };
+  gboolean       quiet = FALSE;
+  gboolean       stale = FALSE;
 
 #if SLIM_BRIDGE_WEBKIT_6
   window = gtk_window_new ();
@@ -548,29 +560,30 @@ test_shared_manager (Fixture      *f,
  * to math get -32000, registered or not, and the app's events and calls do
  * not reach it. */
 static const char refused_page[] =
-  "<!doctype html><html><body><script>\n"
-  "(async () => {\n"
-  "  const bridge = SlimBridge.bridge;\n"
-  "  const report = (value) => bridge.call('test.report', value);\n"
-  "  bridge.handle('page.double', (params) => ({ doubled: params.n * 2 }));\n"
-  "  bridge.on('app.ping', (data) => { report({ ping: true }); });\n"
-  "  await bridge.whenConnected();\n"
-  "  const codes = [];\n"
-  "  for (const method of ['math.echo', 'math.missing']) {\n"
-  "    try { await bridge.call(method); codes.push('ok'); } catch (error) { codes.push(error.code); }\n"
-  "  }\n"
-  "  await report({ codes, origin: location.origin });\n"
-  "})();\n"
-  "</script></body></html>";
+    "<!doctype html><html><body><script>\n"
+    "(async () => {\n"
+    "  const bridge = SlimBridge.bridge;\n"
+    "  const report = (value) => bridge.call('test.report', value);\n"
+    "  bridge.handle('page.double', (params) => ({ doubled: params.n * 2 }));\n"
+    "  bridge.on('app.ping', (data) => { report({ ping: true }); });\n"
+    "  await bridge.whenConnected();\n"
+    "  const codes = [];\n"
+    "  for (const method of ['math.echo', 'math.missing']) {\n"
+    "    try { await bridge.call(method); codes.push('ok'); } catch (error) { codes.push(error.code); }\n"
+    "  }\n"
+    "  await report({ codes, origin: location.origin });\n"
+    "})();\n"
+    "</script></body></html>";
 
 static gboolean
 has_diagnostic (Fixture                 *f,
                 SlimBridgeDiagnosticKind kind)
 {
-  for (guint i = 0; i < f->diagnostics->len; i++) {
-    if (g_array_index (f->diagnostics, SlimBridgeDiagnosticKind, i) == kind)
-      return TRUE;
-  }
+  for (guint i = 0; i < f->diagnostics->len; i++)
+    {
+      if (g_array_index (f->diagnostics, SlimBridgeDiagnosticKind, i) == kind)
+        return TRUE;
+    }
   return FALSE;
 }
 
@@ -578,9 +591,9 @@ static void
 test_origin_not_allowed (Fixture      *f,
                          gconstpointer data)
 {
-  GError *error = NULL;
+  GError     *error = NULL;
   CallOutcome outcome = { 0 };
-  gboolean quiet = FALSE;
+  gboolean    quiet = FALSE;
 
   webkit_web_view_load_html (f->web_view, refused_page, "https://evil.example/");
   wait_for_reports (f, 1);
@@ -605,10 +618,10 @@ test_origin_not_allowed (Fixture      *f,
 static void
 test_attach_rules (void)
 {
-  WebKitWebView *web_view = WEBKIT_WEB_VIEW (g_object_ref_sink (webkit_web_view_new ()));
+  WebKitWebView    *web_view = WEBKIT_WEB_VIEW (g_object_ref_sink (webkit_web_view_new ()));
   SlimBridgeBridge *first = slim_bridge_bridge_new ();
   SlimBridgeBridge *second = slim_bridge_bridge_new ();
-  GError *error = NULL;
+  GError           *error = NULL;
 
   g_assert_true (slim_bridge_is_supported ());
   g_assert_true (slim_bridge_bridge_attach (first, web_view, &error));

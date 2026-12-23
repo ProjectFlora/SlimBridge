@@ -30,30 +30,76 @@ static void
 test_valid (void)
 {
   const char *texts[] = {
-    "{}", "[]", "null", "true", "false", "0", "-0", "1.5", "-1e10", "2E-3", "1.0e+2", "\"\"",
-    "\"a\\\"b\\\\c\\/d\\b\\f\\n\\r\\t\\u00e9\\ud83d\\ude00\"", " \t\n\r{ \"a\" : [ 1 , 2 ] } ",
-    "{\"a\":{\"b\":{\"c\":[]}}}", "\"\\ud800\"", "\"\\udc00\\ud800\"", "\"caf\xc3\xa9\"",
+    "{}",
+    "[]",
+    "null",
+    "true",
+    "false",
+    "0",
+    "-0",
+    "1.5",
+    "-1e10",
+    "2E-3",
+    "1.0e+2",
+    "\"\"",
+    "\"a\\\"b\\\\c\\/d\\b\\f\\n\\r\\t\\u00e9\\ud83d\\ude00\"",
+    " \t\n\r{ \"a\" : [ 1 , 2 ] } ",
+    "{\"a\":{\"b\":{\"c\":[]}}}",
+    "\"\\ud800\"",
+    "\"\\udc00\\ud800\"",
+    "\"caf\xc3\xa9\"",
   };
 
-  for (gsize i = 0; i < G_N_ELEMENTS (texts); i++) {
-    g_test_message ("%s", texts[i]);
-    g_assert_cmpint (problem (texts[i]), ==, SB_JSON_ERROR_NONE);
-  }
+  for (gsize i = 0; i < G_N_ELEMENTS (texts); i++)
+    {
+      g_test_message ("%s", texts[i]);
+      g_assert_cmpint (problem (texts[i]), ==, SB_JSON_ERROR_NONE);
+    }
 }
 
 static void
 test_syntax (void)
 {
   const char *texts[] = {
-    "", " ", "{", "}", "[", "[1,]", "{\"a\":1,}", "{\"a\"}", "{a:1}", "{'a':1}", "01", "1.", ".5", "-", "+1",
-    "1e", "1e+", "tru", "nul", "NaN", "Infinity", "\"abc", "\"\\x\"", "\"\\u12\"", "\"\\u12G4\"", "\"a\tb\"",
-    "\"a\nb\"", "{} {}", "[1 2]", "{\"a\" 1}", "\"\\", "[\"a\",]",
+    "",
+    " ",
+    "{",
+    "}",
+    "[",
+    "[1,]",
+    "{\"a\":1,}",
+    "{\"a\"}",
+    "{a:1}",
+    "{'a':1}",
+    "01",
+    "1.",
+    ".5",
+    "-",
+    "+1",
+    "1e",
+    "1e+",
+    "tru",
+    "nul",
+    "NaN",
+    "Infinity",
+    "\"abc",
+    "\"\\x\"",
+    "\"\\u12\"",
+    "\"\\u12G4\"",
+    "\"a\tb\"",
+    "\"a\nb\"",
+    "{} {}",
+    "[1 2]",
+    "{\"a\" 1}",
+    "\"\\",
+    "[\"a\",]",
   };
 
-  for (gsize i = 0; i < G_N_ELEMENTS (texts); i++) {
-    g_test_message ("%s", texts[i]);
-    g_assert_cmpint (problem (texts[i]), ==, SB_JSON_ERROR_SYNTAX);
-  }
+  for (gsize i = 0; i < G_N_ELEMENTS (texts); i++)
+    {
+      g_test_message ("%s", texts[i]);
+      g_assert_cmpint (problem (texts[i]), ==, SB_JSON_ERROR_SYNTAX);
+    }
 }
 
 static void
@@ -127,9 +173,9 @@ test_depth (void)
 static void
 test_nodes (void)
 {
-  const char *text = "{\"id\":\"js-1\",\"params\":{\"a\":[1,2]},\"s\":\"x\\u0000y\",\"n\":-2.5}";
-  SbJsonError error;
-  SbJsonNode *root = sb_json_parse (text, strlen (text), SB_JSON_MAX_DEPTH, 2, &error, NULL);
+  const char       *text = "{\"id\":\"js-1\",\"params\":{\"a\":[1,2]},\"s\":\"x\\u0000y\",\"n\":-2.5}";
+  SbJsonError       error;
+  SbJsonNode       *root = sb_json_parse (text, strlen (text), SB_JSON_MAX_DEPTH, 2, &error, NULL);
   const SbJsonNode *params, *s, *n;
 
   g_assert_nonnull (root);
@@ -157,7 +203,8 @@ test_nodes (void)
 static void
 test_int32 (void)
 {
-  struct {
+  struct
+  {
     const char *text;
     gboolean    fits;
     gint32      value;
@@ -184,15 +231,16 @@ test_int32 (void)
     { "0.000000000000000000000000000000000000001e39", TRUE, 1 },
   };
 
-  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++) {
-    gint32 value = 12345;
-    gboolean fits = sb_json_number_to_int32 (cases[i].text, strlen (cases[i].text), &value);
+  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      gint32   value = 12345;
+      gboolean fits = sb_json_number_to_int32 (cases[i].text, strlen (cases[i].text), &value);
 
-    g_test_message ("%s", cases[i].text);
-    g_assert_cmpint (fits, ==, cases[i].fits);
-    if (fits)
-      g_assert_cmpint (value, ==, cases[i].value);
-  }
+      g_test_message ("%s", cases[i].text);
+      g_assert_cmpint (fits, ==, cases[i].fits);
+      if (fits)
+        g_assert_cmpint (value, ==, cases[i].value);
+    }
 }
 
 static void
@@ -225,7 +273,7 @@ test_round_trip (void)
   const char *text = "\"\\ud800x\\u00e9\\n\"";
   SbJsonError error;
   SbJsonNode *node = sb_json_parse (text, strlen (text), SB_JSON_MAX_DEPTH, 1, &error, NULL);
-  GString *out = g_string_new (NULL);
+  GString    *out = g_string_new (NULL);
 
   g_assert_nonnull (node);
   sb_json_append_quoted (out, node->string, node->string_len);
