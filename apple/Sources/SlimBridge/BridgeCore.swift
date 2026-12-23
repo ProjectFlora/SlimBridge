@@ -769,9 +769,11 @@ final class BridgeCore {
     /// Starts the call's timeout (spec §9.3).
     ///
     /// The timeout runs from when the call was made, so it can end while the
-    /// request is still queued. The task is a child of the calling task, so
-    /// cancelling that task ends it; it is also cancelled whenever the call
-    /// is settled by another path.
+    /// request is still queued. The task is unstructured (a plain `Task`), so
+    /// cancelling the calling task does not end it. It is cancelled when the
+    /// call is settled by any path (`settle` cancels it), which includes the
+    /// cancellation handler in `call`: cancelling the calling task settles
+    /// the call, and settling cancels the timer.
     private func startTimeout(id: String, duration: Duration, deadline: ContinuousClock.Instant, generation: Int) -> Task<Void, Never> {
         return Task { [weak self, generation, deadline] in
             await self?.clock.sleep(until: deadline)
