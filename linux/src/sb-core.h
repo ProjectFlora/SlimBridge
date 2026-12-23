@@ -47,14 +47,14 @@ SbCore *sb_core_new (guint                max_message_size,
                      gpointer             user_data);
 
 SbCore *sb_core_ref (SbCore *core);
-void sb_core_unref (SbCore *core);
+void    sb_core_unref (SbCore *core);
 
-guint sb_core_get_max_message_size (SbCore *core);
+guint         sb_core_get_max_message_size (SbCore *core);
 GMainContext *sb_core_get_context (SbCore *core);
 
 /* Stops for good: later messages are ignored, answers still pending are
  * dropped, and the page's calls are rejected with -32004. */
-void sb_core_detach (SbCore *core);
+void     sb_core_detach (SbCore *core);
 gboolean sb_core_is_detached (SbCore *core);
 
 /* A new page began: the previous one is gone, its calls are rejected with
@@ -114,8 +114,8 @@ gboolean sb_core_remove_allowed_origins (SbCore     *core,
 gboolean sb_core_set_delivery_allowed_origins (SbCore            *core,
                                                const char *const *origins,
                                                GError           **error);
-void sb_core_allow_delivery_to_any_origin (SbCore *core);
-void sb_core_remove_delivery_allowed_origins (SbCore *core);
+void     sb_core_allow_delivery_to_any_origin (SbCore *core);
+void     sb_core_remove_delivery_allowed_origins (SbCore *core);
 
 /* The serialized origin of the current page's document ("null" when it is
  * opaque), which the delivery allowlist is checked against. A new page

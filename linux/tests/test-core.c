@@ -19,7 +19,8 @@
 static const char *const test_modules[] = { "math", "camera", "device", "big", "deep", "slow", "thread", "a" };
 static const char *const test_origins[] = { ORIGIN, NULL };
 
-typedef struct {
+typedef struct
+{
   SbCore    *core;
   GPtrArray *sent;     /* char * */
   GPtrArray *call_ids; /* char *, "" for none */
@@ -151,7 +152,7 @@ connect_from (Fixture    *f,
               const char *origin)
 {
   const char *hello = "{\"id\":\"js-1\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}";
-  guint index = f->sent->len;
+  guint       index = f->sent->len;
 
   sb_core_receive (f->core, hello, strlen (hello), origin);
   g_assert_cmpuint (f->sent->len, >, index);
@@ -225,7 +226,8 @@ register_or_fail (Fixture                *f,
 
 /* Calls */
 
-typedef struct {
+typedef struct
+{
   gboolean done;
   char    *result;
   char    *error_data;
@@ -271,7 +273,7 @@ test_handshake (Fixture      *f,
   /* A later hello without it gets a mismatch with only the fixed version. */
   receive (f, "{\"id\":\"b-2\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[2]}}");
   assert_sent (f, "{\"id\":\"b-2\",\"error\":{\"code\":-32005,\"message\":\"Unsupported protocol version: no version "
-               "in common\",\"data\":{\"versions\":[1]}}}");
+                  "in common\",\"data\":{\"versions\":[1]}}}");
   g_assert_cmpint (sb_core_get_version (f->core), ==, 1);
 }
 
@@ -281,13 +283,13 @@ test_version_mismatch (Fixture      *f,
 {
   receive (f, "{\"id\":\"js-1\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[2,3]}}");
   assert_sent (f, "{\"id\":\"js-1\",\"error\":{\"code\":-32005,\"message\":\"Unsupported protocol version: no version "
-               "in common\",\"data\":{\"versions\":[1]}}}");
+                  "in common\",\"data\":{\"versions\":[1]}}}");
   g_assert_cmpint (sb_core_get_version (f->core), ==, 0);
   /* The handshake is not complete. */
   register_or_fail (f, "math.echo", echo_handler, NULL);
   receive (f, "{\"id\":\"js-2\",\"method\":\"math.echo\"}");
   assert_sent (f, "{\"id\":\"js-2\",\"error\":{\"code\":-32004,\"message\":\"Not connected: the handshake is not "
-               "complete\"}}");
+                  "complete\"}}");
 }
 
 static void
@@ -295,19 +297,26 @@ test_hello_invalid (Fixture      *f,
                     gconstpointer data)
 {
   const char *params[] = {
-    "", ",\"params\":{}", ",\"params\":{\"versions\":[]}", ",\"params\":{\"versions\":[0]}",
-    ",\"params\":{\"versions\":[1,1]}", ",\"params\":{\"versions\":\"1\"}", ",\"params\":{\"versions\":[1.5]}",
-    ",\"params\":{\"versions\":[2147483648]}", ",\"params\":{\"versions\":[-1]}",
+    "",
+    ",\"params\":{}",
+    ",\"params\":{\"versions\":[]}",
+    ",\"params\":{\"versions\":[0]}",
+    ",\"params\":{\"versions\":[1,1]}",
+    ",\"params\":{\"versions\":\"1\"}",
+    ",\"params\":{\"versions\":[1.5]}",
+    ",\"params\":{\"versions\":[2147483648]}",
+    ",\"params\":{\"versions\":[-1]}",
   };
 
-  for (gsize i = 0; i < G_N_ELEMENTS (params); i++) {
-    char *text = g_strdup_printf ("{\"id\":\"h\",\"method\":\"slimbridge.hello\"%s}", params[i]);
+  for (gsize i = 0; i < G_N_ELEMENTS (params); i++)
+    {
+      char *text = g_strdup_printf ("{\"id\":\"h\",\"method\":\"slimbridge.hello\"%s}", params[i]);
 
-    receive (f, text);
-    assert_sent (f, "{\"id\":\"h\",\"error\":{\"code\":-32602,\"message\":\"Invalid params: versions must be a "
-                 "non-empty array of unique positive integers\"}}");
-    g_free (text);
-  }
+      receive (f, text);
+      assert_sent (f, "{\"id\":\"h\",\"error\":{\"code\":-32602,\"message\":\"Invalid params: versions must be a "
+                      "non-empty array of unique positive integers\"}}");
+      g_free (text);
+    }
   g_assert_cmpint (sb_core_get_version (f->core), ==, 0);
   /* 1.0 is the integer 1. */
   receive (f, "{\"id\":\"h2\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1.0, 7]}}");
@@ -344,20 +353,20 @@ test_request_errors (Fixture      *f,
   assert_sent (f, "{\"id\":\"e2\",\"error\":{\"code\":-32601,\"message\":\"Method not found: slimbridge.other\"}}");
   receive (f, "{\"id\":\"e3\",\"method\":\"getInfo\"}");
   assert_sent (f, "{\"id\":\"e3\",\"error\":{\"code\":-32600,\"message\":\"Invalid message: method is not a valid "
-               "name\"}}");
+                  "name\"}}");
   receive (f, "{\"id\":\"e4\",\"method\":42}");
   assert_sent (f, "{\"id\":\"e4\",\"error\":{\"code\":-32600,\"message\":\"Invalid message: method is not a valid "
-               "name\"}}");
+                  "name\"}}");
   /* Several kinds come before invalid params (spec section 11 example). */
   receive (f, "{\"id\":\"js-1\",\"method\":\"device.getInfo\",\"params\":[],\"event\":\"device.changed\"}");
   assert_sent (f, "{\"id\":\"js-1\",\"error\":{\"code\":-32600,\"message\":\"Invalid message: members of several "
-               "kinds\"}}");
+                  "kinds\"}}");
   receive (f, "{\"id\":\"e5\",\"method\":\"math.echo\",\"params\":[0.8]}");
   assert_sent (f, "{\"id\":\"e5\",\"error\":{\"code\":-32602,\"message\":\"Invalid params: params must be an "
-               "object\"}}");
+                  "object\"}}");
   receive (f, "{\"id\":\"e6\",\"method\":\"math.echo\",\"params\":null}");
   assert_sent (f, "{\"id\":\"e6\",\"error\":{\"code\":-32602,\"message\":\"Invalid params: params must be an "
-               "object\"}}");
+                  "object\"}}");
 
   /* No valid id: dropped. */
   {
@@ -387,7 +396,7 @@ test_handler_answers (Fixture      *f,
 
   receive (f, "{\"id\":\"js-1\",\"method\":\"camera.error\"}");
   assert_sent (f, "{\"id\":\"js-1\",\"error\":{\"code\":1001,\"message\":\"Camera permission denied\",\"data\":"
-               "{\"permission\":\"camera\"}}}");
+                  "{\"permission\":\"camera\"}}}");
   receive (f, "{\"id\":\"js-2\",\"method\":\"camera.badData\"}");
   assert_sent (f, "{\"id\":\"js-2\",\"error\":{\"code\":1001,\"message\":\"Camera permission denied\"}}");
   g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_HANDLER_ERROR);
@@ -429,13 +438,13 @@ test_response_limits (Fixture      *f,
 
   receive (f, "{\"id\":\"js-1\",\"method\":\"big.result\"}");
   assert_sent (f, "{\"id\":\"js-1\",\"error\":{\"code\":-32003,\"message\":\"Message too large: the result exceeds "
-               "1048576 bytes\"}}");
+                  "1048576 bytes\"}}");
   g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_RESPONSE_TOO_LARGE);
   receive (f, "{\"id\":\"js-2\",\"method\":\"deep.ok\"}");
   g_assert_true (g_str_has_prefix (last (f), "{\"id\":\"js-2\",\"result\":[[["));
   receive (f, "{\"id\":\"js-3\",\"method\":\"deep.result\"}");
   assert_sent (f, "{\"id\":\"js-3\",\"error\":{\"code\":-32003,\"message\":\"Message too large: the result nests "
-               "deeper than 512 levels\"}}");
+                  "deeper than 512 levels\"}}");
 
   g_free (big);
   g_free (big_string);
@@ -447,7 +456,8 @@ static void
 test_malformed (Fixture      *f,
                 gconstpointer data)
 {
-  struct {
+  struct
+  {
     const char              *text;
     SlimBridgeDiagnosticKind kind;
   } cases[] = {
@@ -471,14 +481,15 @@ test_malformed (Fixture      *f,
   char *deep_message = g_strdup_printf ("{\"id\":\"x\",\"method\":\"m.e\",\"params\":{\"a\":%s}}", deep);
   char *big = g_strnfill (SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE + 1, ' ');
 
-  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++) {
-    guint before = f->diagnostics->len;
+  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      guint before = f->diagnostics->len;
 
-    g_test_message ("%s", cases[i].text);
-    receive (f, cases[i].text);
-    g_assert_cmpuint (f->diagnostics->len, ==, before + 1);
-    g_assert_cmpint (last_diagnostic (f), ==, cases[i].kind);
-  }
+      g_test_message ("%s", cases[i].text);
+      receive (f, cases[i].text);
+      g_assert_cmpuint (f->diagnostics->len, ==, before + 1);
+      g_assert_cmpint (last_diagnostic (f), ==, cases[i].kind);
+    }
   receive (f, deep_message);
   g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_TOO_DEEP);
   sb_core_receive (f->core, big, strlen (big), ORIGIN);
@@ -513,9 +524,9 @@ test_emit (Fixture      *f,
            gconstpointer data)
 {
   GError *error = NULL;
-  char *big = g_strnfill (SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE, 'x');
-  char *big_string = g_strdup_printf ("\"%s\"", big);
-  char *deep = nested_arrays (SB_JSON_MAX_DEPTH);
+  char   *big = g_strnfill (SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE, 'x');
+  char   *big_string = g_strdup_printf ("\"%s\"", big);
+  char   *deep = nested_arrays (SB_JSON_MAX_DEPTH);
 
   /* Queued until the handshake, then sent right after the hello result. */
   g_assert_true (sb_core_emit (f->core, "network.statusChanged", "{\"online\":false}", &error));
@@ -603,7 +614,7 @@ test_call_queued (Fixture      *f,
                   gconstpointer data)
 {
   CallOutcome outcome = { 0 };
-  GError *error = NULL;
+  GError     *error = NULL;
 
   sb_core_call (f->core, "page.a", NULL, -1, NULL, on_call_done, &outcome);
   g_assert_true (sb_core_emit (f->core, "page.b", NULL, &error));
@@ -645,8 +656,8 @@ static void
 test_call_cancel (Fixture      *f,
                   gconstpointer data)
 {
-  CallOutcome before = { 0 };
-  CallOutcome after = { 0 };
+  CallOutcome   before = { 0 };
+  CallOutcome   after = { 0 };
   GCancellable *cancellable = g_cancellable_new ();
   GCancellable *already = g_cancellable_new ();
 
@@ -861,32 +872,34 @@ feed_directory (Fixture    *f,
                 const char *directory,
                 gboolean    valid)
 {
-  GDir *dir = g_dir_open (directory, 0, NULL);
+  GDir       *dir = g_dir_open (directory, 0, NULL);
   const char *name;
-  guint count = 0;
+  guint       count = 0;
 
   if (dir == NULL)
     return;
-  while ((name = g_dir_read_name (dir)) != NULL) {
-    char *path;
-    char *contents;
-    gsize len;
+  while ((name = g_dir_read_name (dir)) != NULL)
+    {
+      char *path;
+      char *contents;
+      gsize len;
 
-    if (!g_str_has_suffix (name, ".json"))
-      continue;
-    path = g_build_filename (directory, name, NULL);
-    g_assert_true (g_file_get_contents (path, &contents, &len, NULL));
-    if (valid) {
-      SbJsonError problem;
+      if (!g_str_has_suffix (name, ".json"))
+        continue;
+      path = g_build_filename (directory, name, NULL);
+      g_assert_true (g_file_get_contents (path, &contents, &len, NULL));
+      if (valid)
+        {
+          SbJsonError problem;
 
-      sb_json_parse (contents, len, SB_JSON_MAX_DEPTH, 0, &problem, NULL);
-      g_assert_cmpint (problem, ==, SB_JSON_ERROR_NONE);
+          sb_json_parse (contents, len, SB_JSON_MAX_DEPTH, 0, &problem, NULL);
+          g_assert_cmpint (problem, ==, SB_JSON_ERROR_NONE);
+        }
+      sb_core_receive (f->core, contents, len, ORIGIN);
+      g_free (contents);
+      g_free (path);
+      count++;
     }
-    sb_core_receive (f->core, contents, len, ORIGIN);
-    g_free (contents);
-    g_free (path);
-    count++;
-  }
   g_dir_close (dir);
   g_assert_cmpuint (count, >, 0);
 }
@@ -896,12 +909,13 @@ test_spec_examples (Fixture      *f,
                     gconstpointer data)
 {
   const char *root = g_getenv ("SLIMBRIDGE_SPEC_EXAMPLES");
-  char *valid, *invalid, *handshake_valid, *handshake_invalid;
+  char       *valid, *invalid, *handshake_valid, *handshake_invalid;
 
-  if (root == NULL) {
-    g_test_skip ("SLIMBRIDGE_SPEC_EXAMPLES is not set");
-    return;
-  }
+  if (root == NULL)
+    {
+      g_test_skip ("SLIMBRIDGE_SPEC_EXAMPLES is not set");
+      return;
+    }
   register_or_fail (f, "camera.takePhoto", echo_handler, NULL);
   register_or_fail (f, "device.getInfo", echo_handler, NULL);
   connect_page (f);
@@ -914,13 +928,14 @@ test_spec_examples (Fixture      *f,
   feed_directory (f, handshake_valid, TRUE);
   feed_directory (f, handshake_invalid, FALSE);
   /* Every answer is a valid message. */
-  for (guint i = 0; i < f->sent->len; i++) {
-    const char *text = g_ptr_array_index (f->sent, i);
-    SbJsonError problem;
+  for (guint i = 0; i < f->sent->len; i++)
+    {
+      const char *text = g_ptr_array_index (f->sent, i);
+      SbJsonError problem;
 
-    sb_json_parse (text, strlen (text), SB_JSON_MAX_DEPTH, 0, &problem, NULL);
-    g_assert_cmpint (problem, ==, SB_JSON_ERROR_NONE);
-  }
+      sb_json_parse (text, strlen (text), SB_JSON_MAX_DEPTH, 0, &problem, NULL);
+      g_assert_cmpint (problem, ==, SB_JSON_ERROR_NONE);
+    }
   g_free (valid);
   g_free (invalid);
   g_free (handshake_valid);
@@ -958,10 +973,10 @@ test_origin_allowlist (Fixture      *f,
   assert_sent (f, "{\"id\":\"o5\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: http://app.example\"}}");
   receive_from (f, "{\"id\":\"o6\",\"method\":\"math.answer\"}", "https://www.app.example");
   assert_sent (f, "{\"id\":\"o6\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: "
-               "https://www.app.example\"}}");
+                  "https://www.app.example\"}}");
   receive_from (f, "{\"id\":\"o7\",\"method\":\"math.answer\"}", "https://app.example:8443");
   assert_sent (f, "{\"id\":\"o7\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: "
-               "https://app.example:8443\"}}");
+                  "https://app.example:8443\"}}");
   /* An opaque origin matches no entry. */
   receive_from (f, "{\"id\":\"o8\",\"method\":\"math.answer\"}", "null");
   assert_sent (f, "{\"id\":\"o8\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: null\"}}");
@@ -972,7 +987,7 @@ test_origin_allowlist (Fixture      *f,
   assert_sent (f, "{\"id\":\"o9\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: https://app.example\"}}");
   receive (f, "{\"id\":\"o10\",\"method\":\"nothing.here\"}");
   assert_sent (f, "{\"id\":\"o10\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: "
-               "https://app.example\"}}");
+                  "https://app.example\"}}");
 
   /* The slimbridge module is not subject to it. */
   receive_from (f, "{\"id\":\"o11\",\"method\":\"slimbridge.other\"}", OTHER_ORIGIN);
@@ -991,14 +1006,14 @@ test_origin_allowlist (Fixture      *f,
   g_assert_true (sb_core_set_allowed_origins (f->core, "other", none, NULL));
   receive (f, "{\"id\":\"o15\",\"method\":\"other.answer\"}");
   assert_sent (f, "{\"id\":\"o15\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: "
-               "https://app.example\"}}");
+                  "https://app.example\"}}");
 
   /* Removed: no origin again. */
   g_assert_true (sb_core_remove_allowed_origins (f->core, "math"));
   g_assert_false (sb_core_remove_allowed_origins (f->core, "math"));
   receive (f, "{\"id\":\"o16\",\"method\":\"math.answer\"}");
   assert_sent (f, "{\"id\":\"o16\",\"error\":{\"code\":-32000,\"message\":\"Origin not allowed: "
-               "https://app.example\"}}");
+                  "https://app.example\"}}");
 }
 
 static void
@@ -1008,7 +1023,7 @@ test_origin_before_handshake (Fixture      *f,
   /* Before the handshake, -32004 whatever the origin. */
   receive_from (f, "{\"id\":\"b1\",\"method\":\"math.echo\"}", OTHER_ORIGIN);
   assert_sent (f, "{\"id\":\"b1\",\"error\":{\"code\":-32004,\"message\":\"Not connected: the handshake is not "
-               "complete\"}}");
+                  "complete\"}}");
   /* The handshake itself is open to every origin. */
   connect_from (f, OTHER_ORIGIN);
   receive_from (f, "{\"id\":\"b2\",\"method\":\"math.echo\"}", OTHER_ORIGIN);
@@ -1022,16 +1037,17 @@ test_origin_registration (Fixture      *f,
   static const char *const bad[] = { ORIGIN, "https://*.app.example", NULL };
   static const char *const other[] = { OTHER_ORIGIN, NULL };
   static const char *const modules[] = { "", "Math", "math.echo", "9lives", "ma-th" };
-  GError *error = NULL;
+  GError                  *error = NULL;
 
-  for (gsize i = 0; i < G_N_ELEMENTS (modules); i++) {
-    g_assert_false (sb_core_set_allowed_origins (f->core, modules[i], other, &error));
-    g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_MODULE);
-    g_clear_error (&error);
-    g_assert_false (sb_core_allow_any_origin (f->core, modules[i], &error));
-    g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_MODULE);
-    g_clear_error (&error);
-  }
+  for (gsize i = 0; i < G_N_ELEMENTS (modules); i++)
+    {
+      g_assert_false (sb_core_set_allowed_origins (f->core, modules[i], other, &error));
+      g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_MODULE);
+      g_clear_error (&error);
+      g_assert_false (sb_core_allow_any_origin (f->core, modules[i], &error));
+      g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_MODULE);
+      g_clear_error (&error);
+    }
   g_assert_false (sb_core_set_allowed_origins (f->core, NULL, other, &error));
   g_assert_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_MODULE);
   g_clear_error (&error);
@@ -1060,8 +1076,8 @@ test_delivery_closed_by_default (Fixture      *f,
                                  gconstpointer data)
 {
   CallOutcome outcome = { 0 };
-  GError *error = NULL;
-  guint count;
+  GError     *error = NULL;
+  guint       count;
 
   connect_page (f);
   count = f->sent->len;
@@ -1094,9 +1110,9 @@ test_delivery_allowlist (Fixture      *f,
   static const char *const allowed[] = { "HTTPS://APP.example:443/", NULL };
   static const char *const other[] = { OTHER_ORIGIN, NULL };
   static const char *const bad[] = { OTHER_ORIGIN, "https://app.example/path", NULL };
-  CallOutcome outcome = { 0 };
-  GError *error = NULL;
-  guint count;
+  CallOutcome              outcome = { 0 };
+  GError                  *error = NULL;
+  guint                    count;
 
   g_assert_true (sb_core_set_delivery_allowed_origins (f->core, allowed, &error));
   g_assert_no_error (error);
@@ -1150,9 +1166,9 @@ test_delivery_queued (Fixture      *f,
 {
   static const char *const allowed[] = { ORIGIN, NULL };
   static const char *const other[] = { OTHER_ORIGIN, NULL };
-  CallOutcome outcome = { 0 };
-  GError *error = NULL;
-  guint index;
+  CallOutcome              outcome = { 0 };
+  GError                  *error = NULL;
+  guint                    index;
 
   /* Queued before the handshake, and checked when the queue is sent, with
    * the allowlist in force then. */

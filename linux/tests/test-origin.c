@@ -13,7 +13,8 @@
 
 #include <string.h>
 
-typedef struct {
+typedef struct
+{
   const char *text;
   const char *expected;
 } Case;
@@ -110,7 +111,8 @@ test_not_origins (void)
     "https://09.0.0.1",
     "https://app%2Eexample",
     "https://%61pp.example",
-    "https://b\xc3\xbc" "cher.example",
+    "https://b\xc3\xbc"
+    "cher.example",
     "1https://app.example",
     "ht tp://app.example",
     "https://app example",
@@ -138,21 +140,35 @@ test_ipv6 (void)
     { "1:2:3:4:5:6:1.2.3.4", "1:2:3:4:5:6:102:304" },
   };
   static const char *const invalid[] = {
-    ":", ":1", "1:", "1::2::3", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7::8", "12345::",
-    "::1.2.3", "::1.2.3.4.5", "::1.2.3.256", "::01.2.3.4", "1:2:3:4:5:6:7:1.2.3.4", "::1.2.3.4:5",
+    ":",
+    ":1",
+    "1:",
+    "1::2::3",
+    "1:2:3:4:5:6:7",
+    "1:2:3:4:5:6:7:8:9",
+    "1:2:3:4:5:6:7::8",
+    "12345::",
+    "::1.2.3",
+    "::1.2.3.4.5",
+    "::1.2.3.256",
+    "::01.2.3.4",
+    "1:2:3:4:5:6:7:1.2.3.4",
+    "::1.2.3.4:5",
   };
 
-  for (gsize i = 0; i < G_N_ELEMENTS (valid); i++) {
-    g_autofree char *serialized = sb_origin_serialize_ipv6 (valid[i].text);
+  for (gsize i = 0; i < G_N_ELEMENTS (valid); i++)
+    {
+      g_autofree char *serialized = sb_origin_serialize_ipv6 (valid[i].text);
 
-    g_assert_cmpstr (serialized, ==, valid[i].expected);
-  }
-  for (gsize i = 0; i < G_N_ELEMENTS (invalid); i++) {
-    g_autofree char *serialized = sb_origin_serialize_ipv6 (invalid[i]);
+      g_assert_cmpstr (serialized, ==, valid[i].expected);
+    }
+  for (gsize i = 0; i < G_N_ELEMENTS (invalid); i++)
+    {
+      g_autofree char *serialized = sb_origin_serialize_ipv6 (invalid[i]);
 
-    g_test_message ("%s", invalid[i]);
-    g_assert_null (serialized);
-  }
+      g_test_message ("%s", invalid[i]);
+      g_assert_null (serialized);
+    }
 }
 
 static void
@@ -174,21 +190,34 @@ test_ipv4 (void)
     { "255.255.255.255", "255.255.255.255" },
   };
   static const char *const invalid[] = {
-    "", ".", "1..2", "1.2.3.4.5", "256.0.0.1", "1.2.3.256", "1.2.65536", "4294967296",
-    "99999999999999999999999", "09.1.1.1", "0x1g", "app.123", "1.2.3.4..",
+    "",
+    ".",
+    "1..2",
+    "1.2.3.4.5",
+    "256.0.0.1",
+    "1.2.3.256",
+    "1.2.65536",
+    "4294967296",
+    "99999999999999999999999",
+    "09.1.1.1",
+    "0x1g",
+    "app.123",
+    "1.2.3.4..",
   };
 
-  for (gsize i = 0; i < G_N_ELEMENTS (valid); i++) {
-    g_autofree char *serialized = sb_origin_serialize_ipv4 (valid[i].text);
+  for (gsize i = 0; i < G_N_ELEMENTS (valid); i++)
+    {
+      g_autofree char *serialized = sb_origin_serialize_ipv4 (valid[i].text);
 
-    g_assert_cmpstr (serialized, ==, valid[i].expected);
-  }
-  for (gsize i = 0; i < G_N_ELEMENTS (invalid); i++) {
-    g_autofree char *serialized = sb_origin_serialize_ipv4 (invalid[i]);
+      g_assert_cmpstr (serialized, ==, valid[i].expected);
+    }
+  for (gsize i = 0; i < G_N_ELEMENTS (invalid); i++)
+    {
+      g_autofree char *serialized = sb_origin_serialize_ipv4 (invalid[i]);
 
-    g_test_message ("%s", invalid[i]);
-    g_assert_null (serialized);
-  }
+      g_test_message ("%s", invalid[i]);
+      g_assert_null (serialized);
+    }
 }
 
 static void

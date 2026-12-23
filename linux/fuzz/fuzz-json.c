@@ -22,21 +22,22 @@ static const guint materialize_levels[] = { 0, 2, 5 };
 
 int
 LLVMFuzzerTestOneInput (const uint8_t *data,
-                        size_t          size)
+                        size_t         size)
 {
-  for (gsize i = 0; i < G_N_ELEMENTS (materialize_levels); i++) {
-    SbJsonError  problem = SB_JSON_ERROR_NONE;
-    char        *message = NULL;
-    SbJsonNode  *node = sb_json_parse ((const char *) data,
-                                       size,
-                                       SB_JSON_MAX_DEPTH,
-                                       materialize_levels[i],
-                                       &problem,
-                                       &message);
+  for (gsize i = 0; i < G_N_ELEMENTS (materialize_levels); i++)
+    {
+      SbJsonError problem = SB_JSON_ERROR_NONE;
+      char       *message = NULL;
+      SbJsonNode *node = sb_json_parse ((const char *) data,
+                                        size,
+                                        SB_JSON_MAX_DEPTH,
+                                        materialize_levels[i],
+                                        &problem,
+                                        &message);
 
-    if (node != NULL)
-      sb_json_node_free (node);
-    g_free (message);
-  }
+      if (node != NULL)
+        sb_json_node_free (node);
+      g_free (message);
+    }
   return 0;
 }

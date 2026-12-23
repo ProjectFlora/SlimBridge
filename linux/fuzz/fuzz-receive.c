@@ -53,8 +53,8 @@ on_diagnostic (SlimBridgeDiagnosticKind kind,
 
 static void
 feed (const uint8_t *data,
-      size_t          size,
-      gboolean        after_handshake)
+      size_t         size,
+      gboolean       after_handshake)
 {
   SbCore *core;
 
@@ -63,31 +63,35 @@ feed (const uint8_t *data,
   g_main_context_acquire (NULL);
   core = sb_core_new (SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE,
                       NULL, NULL, on_send, on_diagnostic, NULL);
-  if (core != NULL) {
-    if (after_handshake) {
-      /* Connect the page first, so the input reaches the code past the
-       * handshake guard of process_request(): the origin normalization and
-       * the method lookup of a request, the event path after the handshake.
-       * The hello is fixed and valid, so the handshake always completes;
-       * the check keeps a future change from calling a pre-handshake feed
-       * post-handshake coverage. */
-      sb_core_receive (core, hello, strlen (hello), page_origin);
-      if (sb_core_get_version (core) != 0)
-        sb_core_receive (core, (const char *) data, size, page_origin);
-    } else {
-      sb_core_receive (core, (const char *) data, size, page_origin);
+  if (core != NULL)
+    {
+      if (after_handshake)
+        {
+          /* Connect the page first, so the input reaches the code past the
+           * handshake guard of process_request(): the origin normalization and
+           * the method lookup of a request, the event path after the handshake.
+           * The hello is fixed and valid, so the handshake always completes;
+           * the check keeps a future change from calling a pre-handshake feed
+           * post-handshake coverage. */
+          sb_core_receive (core, hello, strlen (hello), page_origin);
+          if (sb_core_get_version (core) != 0)
+            sb_core_receive (core, (const char *) data, size, page_origin);
+        }
+      else
+        {
+          sb_core_receive (core, (const char *) data, size, page_origin);
+        }
+      sb_core_unref (core);
+      /* Let deferred task callbacks and idles run before the core goes. */
+      while (g_main_context_iteration (NULL, FALSE))
+        ;
     }
-    sb_core_unref (core);
-    /* Let deferred task callbacks and idles run before the core goes. */
-    while (g_main_context_iteration (NULL, FALSE))
-      ;
-  }
   g_main_context_release (NULL);
 }
 
 int
 LLVMFuzzerTestOneInput (const uint8_t *data,
-                        size_t          size)
+                        size_t         size)
 {
   /* The initial state: the input meets a page that has not sent hello. */
   feed (data, size, FALSE);

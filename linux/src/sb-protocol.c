@@ -18,22 +18,23 @@ sb_is_valid_name (const char *name,
 
   if (name == NULL || len == 0 || len > 128)
     return FALSE;
-  while (i < len) {
-    /* A segment: [a-z][a-zA-Z0-9]* */
-    if (!(name[i] >= 'a' && name[i] <= 'z'))
-      return FALSE;
-    i++;
-    while (i < len && g_ascii_isalnum (name[i]))
+  while (i < len)
+    {
+      /* A segment: [a-z][a-zA-Z0-9]* */
+      if (!(name[i] >= 'a' && name[i] <= 'z'))
+        return FALSE;
       i++;
-    segments++;
-    if (i == len)
-      break;
-    if (name[i] != '.')
-      return FALSE;
-    i++;
-    if (i == len)
-      return FALSE; /* a trailing '.' */
-  }
+      while (i < len && g_ascii_isalnum (name[i]))
+        i++;
+      segments++;
+      if (i == len)
+        break;
+      if (name[i] != '.')
+        return FALSE;
+      i++;
+      if (i == len)
+        return FALSE; /* a trailing '.' */
+    }
   return segments >= 2;
 }
 
@@ -48,10 +49,11 @@ sb_is_valid_module_name (const char *module)
   len = strlen (module);
   if (len > 128)
     return FALSE;
-  for (gsize i = 1; i < len; i++) {
-    if (!g_ascii_isalnum (module[i]))
-      return FALSE;
-  }
+  for (gsize i = 1; i < len; i++)
+    {
+      if (!g_ascii_isalnum (module[i]))
+        return FALSE;
+    }
   return TRUE;
 }
 
@@ -61,10 +63,11 @@ sb_is_valid_id (const char *id,
 {
   if (id == NULL || len == 0 || len > 64)
     return FALSE;
-  for (gsize i = 0; i < len; i++) {
-    if ((guchar) id[i] < 0x21 || (guchar) id[i] > 0x7E)
-      return FALSE;
-  }
+  for (gsize i = 0; i < len; i++)
+    {
+      if ((guchar) id[i] < 0x21 || (guchar) id[i] > 0x7E)
+        return FALSE;
+    }
   return TRUE;
 }
 

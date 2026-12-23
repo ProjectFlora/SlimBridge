@@ -15,7 +15,8 @@ G_BEGIN_DECLS
 /* The nesting limit: the minimum the protocol requires (spec section 10). */
 #define SB_JSON_MAX_DEPTH 512
 
-typedef enum {
+typedef enum
+{
   SB_JSON_NULL,
   SB_JSON_BOOL,
   SB_JSON_NUMBER,
@@ -26,8 +27,9 @@ typedef enum {
 
 typedef struct _SbJsonNode SbJsonNode;
 
-typedef struct {
-  char       *name;     /* decoded, NUL-terminated (may also contain NUL) */
+typedef struct
+{
+  char       *name; /* decoded, NUL-terminated (may also contain NUL) */
   gsize       name_len;
   SbJsonNode *value;
 } SbJsonMember;
@@ -37,22 +39,24 @@ typedef struct {
  * nodes (see sb_json_parse); every value keeps its byte span in the text, so
  * a nested value is handed on as the text it was written as.
  */
-struct _SbJsonNode {
+struct _SbJsonNode
+{
   SbJsonType type;
-  gsize      start;       /* byte offset of the value in the text */
-  gsize      end;         /* byte offset just past the value */
+  gsize      start; /* byte offset of the value in the text */
+  gsize      end;   /* byte offset just past the value */
   gboolean   boolean;
   /* SB_JSON_STRING: the decoded value. Lone surrogates are kept, encoded as
    * three bytes each (WTF-8), so two strings are equal exactly when their
    * UTF-16 code units are, as JavaScript compares them. */
-  char      *string;
-  gsize      string_len;
+  char *string;
+  gsize string_len;
   /* SB_JSON_ARRAY: SbJsonNode *; SB_JSON_OBJECT: SbJsonMember *. NULL when
    * the container is at the last materialized level. */
   GPtrArray *children;
 };
 
-typedef enum {
+typedef enum
+{
   SB_JSON_ERROR_NONE,
   /* Not valid JSON, or not valid UTF-8. */
   SB_JSON_ERROR_SYNTAX,

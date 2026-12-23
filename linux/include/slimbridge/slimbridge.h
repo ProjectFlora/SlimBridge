@@ -49,7 +49,8 @@ typedef struct _WebKitWebView WebKitWebView;
  *
  * Errors in the %SLIM_BRIDGE_ERROR domain: mistakes in how the API is used.
  */
-typedef enum {
+typedef enum
+{
   SLIM_BRIDGE_ERROR_NOT_SUPPORTED,
   SLIM_BRIDGE_ERROR_INVALID_STATE,
   SLIM_BRIDGE_ERROR_INVALID_NAME,
@@ -83,7 +84,8 @@ typedef enum {
  * %SLIM_BRIDGE_PROTOCOL_ERROR domain carry one of them as their code, or the
  * code of the page's own error object, which may be any 32-bit integer.
  */
-typedef enum {
+typedef enum
+{
   SLIM_BRIDGE_PROTOCOL_ERROR_PARSE_ERROR = -32700,
   SLIM_BRIDGE_PROTOCOL_ERROR_INVALID_MESSAGE = -32600,
   SLIM_BRIDGE_PROTOCOL_ERROR_METHOD_NOT_FOUND = -32601,
@@ -141,7 +143,8 @@ typedef enum {
  * What a #SlimBridgeBridge::diagnostic signal reports. New values are added
  * at the end.
  */
-typedef enum {
+typedef enum
+{
   SLIM_BRIDGE_DIAGNOSTIC_PARSE_ERROR,
   SLIM_BRIDGE_DIAGNOSTIC_TOO_DEEP,
   SLIM_BRIDGE_DIAGNOSTIC_DUPLICATE_MEMBER,
@@ -222,7 +225,7 @@ typedef void (*SlimBridgeMethodHandler) (SlimBridgeBridge     *bridge,
 
 SlimBridgeBridge *slim_bridge_bridge_new (void);
 
-guint slim_bridge_bridge_get_max_message_size (SlimBridgeBridge *bridge);
+guint    slim_bridge_bridge_get_max_message_size (SlimBridgeBridge *bridge);
 gboolean slim_bridge_bridge_get_injects_shim (SlimBridgeBridge *bridge);
 
 gboolean slim_bridge_bridge_attach (SlimBridgeBridge *bridge,

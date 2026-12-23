@@ -34,18 +34,21 @@
 #define SB_MIN_MAJOR 2
 #define SB_MIN_MINOR 52
 
-typedef enum {
+typedef enum
+{
   STATE_NEW,
   STATE_ATTACHED,
   STATE_DETACHED,
 } State;
 
-typedef struct {
+typedef struct
+{
   char *token;
   gint  version;
 } SuspendedPage;
 
-struct _SlimBridgeBridge {
+struct _SlimBridgeBridge
+{
   GObject                   parent_instance;
   guint                     max_message_size;
   gboolean                  injects_shim;
@@ -53,30 +56,31 @@ struct _SlimBridgeBridge {
   State                     state;
   WebKitWebView            *web_view; /* weak */
   WebKitUserContentManager *manager;
-  GPtrArray                *scripts;  /* WebKitUserScript * */
+  GPtrArray                *scripts; /* WebKitUserScript * */
   gulong                    message_handler;
   gulong                    load_handler;
   /* The token of the current page's document, from its relay; NULL until
    * the relay's presence notice arrives. */
-  char                     *token;
+  char *token;
   /* Whether a main-frame document has committed since the attach. */
-  gboolean                  committed;
-  GQueue                    suspended; /* SuspendedPage *, newest first */
+  gboolean committed;
+  GQueue   suspended; /* SuspendedPage *, newest first */
   /* Tokens announced on the user content manager, which other web views
    * may share, and not yet confirmed to be the attached view's: token ->
    * GPtrArray of HeldMessage, the messages that arrived meanwhile. */
-  GHashTable               *unverified;
-  GCancellable             *deliveries;
+  GHashTable   *unverified;
+  GCancellable *deliveries;
   /* The conformance ready hold (test only, see
    * slim_bridge_bridge_hold_ready_for_conformance): while it is held,
    * page messages are dropped unprocessed and no slimbridge.ready goes
    * out; ready_requested remembers a release that arrived before the
    * page's token was adopted. */
-  gboolean                  ready_held;
-  gboolean                  ready_requested;
+  gboolean ready_held;
+  gboolean ready_requested;
 };
 
-typedef struct {
+typedef struct
+{
   GBytes *text; /* NULL when the message was not a string */
   char   *origin;
 } HeldMessage;
@@ -91,20 +95,22 @@ held_message_free (gpointer data)
   g_free (held);
 }
 
-enum {
+enum
+{
   PROP_0,
   PROP_MAX_MESSAGE_SIZE,
   PROP_INJECTS_SHIM,
   N_PROPS,
 };
 
-enum {
+enum
+{
   SIGNAL_DIAGNOSTIC,
   N_SIGNALS,
 };
 
 static GParamSpec *properties[N_PROPS];
-static guint signals[N_SIGNALS];
+static guint       signals[N_SIGNALS];
 
 G_DEFINE_TYPE (SlimBridgeBridge, slim_bridge_bridge, G_TYPE_OBJECT)
 
@@ -146,18 +152,22 @@ report (SlimBridgeBridge        *self,
 static void
 send_ready_maybe (SlimBridgeBridge *self)
 {
-  if (!self->ready_held) {
-    sb_core_send_ready (self->core);
-  } else if (self->ready_requested) {
-    self->ready_held = FALSE;
-    self->ready_requested = FALSE;
-    sb_core_send_ready (self->core);
-  }
+  if (!self->ready_held)
+    {
+      sb_core_send_ready (self->core);
+    }
+  else if (self->ready_requested)
+    {
+      self->ready_held = FALSE;
+      self->ready_requested = FALSE;
+      sb_core_send_ready (self->core);
+    }
 }
 
 /* Delivery (native to JS) */
 
-typedef struct {
+typedef struct
+{
   SbCore  *core;
   char    *call_id;
   guint    generation;
@@ -178,17 +188,18 @@ on_delivered (GObject      *source,
               gpointer      user_data)
 {
   Delivery *delivery = user_data;
-  GError *error = NULL;
+  GError   *error = NULL;
   JSCValue *value = webkit_web_view_call_async_javascript_function_finish (WEBKIT_WEB_VIEW (source), result, &error);
-  gboolean delivered = value != NULL && jsc_value_is_boolean (value) && jsc_value_to_boolean (value);
+  gboolean  delivered = value != NULL && jsc_value_is_boolean (value) && jsc_value_to_boolean (value);
 
   /* The ready signal reaches only a document that has the relay; a failure
    * is expected for a page without it, and is not reported. */
-  if (!delivered && !delivery->ready && !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-    const char *reason = error != NULL ? error->message : "the page is no longer the one the message was meant for";
+  if (!delivered && !delivery->ready && !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    {
+      const char *reason = error != NULL ? error->message : "the page is no longer the one the message was meant for";
 
-    sb_core_delivery_failed (delivery->core, delivery->call_id, delivery->generation, reason);
-  }
+      sb_core_delivery_failed (delivery->core, delivery->call_id, delivery->generation, reason);
+    }
   g_clear_object (&value);
   g_clear_error (&error);
   delivery_free (delivery);
@@ -203,15 +214,16 @@ on_core_send (const char *text,
 {
   SlimBridgeBridge *self = user_data;
   static const char ready[] = "{\"event\":\"slimbridge.ready\"}";
-  Delivery *delivery;
-  GVariantBuilder arguments;
+  Delivery         *delivery;
+  GVariantBuilder   arguments;
 
-  if (self->state != STATE_ATTACHED || self->web_view == NULL || self->token == NULL) {
-    /* No document to deliver to: a call fails now. */
-    if (call_id != NULL)
-      sb_core_delivery_failed (self->core, call_id, generation, "no page is connected");
-    return;
-  }
+  if (self->state != STATE_ATTACHED || self->web_view == NULL || self->token == NULL)
+    {
+      /* No document to deliver to: a call fails now. */
+      if (call_id != NULL)
+        sb_core_delivery_failed (self->core, call_id, generation, "no page is connected");
+      return;
+    }
   delivery = g_new0 (Delivery, 1);
   delivery->core = sb_core_ref (self->core);
   delivery->call_id = g_strdup (call_id);
@@ -237,7 +249,7 @@ string_property (JSCValue   *object,
                  const char *name)
 {
   JSCValue *value = jsc_value_object_get_property (object, name);
-  char *string = NULL;
+  char     *string = NULL;
 
   if (value != NULL && jsc_value_is_string (value))
     string = jsc_value_to_string (value);
@@ -252,15 +264,16 @@ suspend_page (SlimBridgeBridge *self)
 {
   gint version = sb_core_get_version (self->core);
 
-  if (self->token != NULL && version != 0) {
-    SuspendedPage *page = g_new0 (SuspendedPage, 1);
+  if (self->token != NULL && version != 0)
+    {
+      SuspendedPage *page = g_new0 (SuspendedPage, 1);
 
-    page->token = g_steal_pointer (&self->token);
-    page->version = version;
-    g_queue_push_head (&self->suspended, page);
-    while (g_queue_get_length (&self->suspended) > SB_MAX_SUSPENDED)
-      suspended_page_free (g_queue_pop_tail (&self->suspended));
-  }
+      page->token = g_steal_pointer (&self->token);
+      page->version = version;
+      g_queue_push_head (&self->suspended, page);
+      while (g_queue_get_length (&self->suspended) > SB_MAX_SUSPENDED)
+        suspended_page_free (g_queue_pop_tail (&self->suspended));
+    }
   g_clear_pointer (&self->token, g_free);
   sb_core_page_started (self->core);
 }
@@ -274,27 +287,30 @@ adopt_token (SlimBridgeBridge *self,
 {
   if (self->token != NULL && strcmp (self->token, token) == 0)
     return;
-  if (self->token != NULL) {
-    /* A document other than the current one, without a commit in between:
-     * the current page is gone. */
-    suspend_page (self);
-  }
+  if (self->token != NULL)
+    {
+      /* A document other than the current one, without a commit in between:
+       * the current page is gone. */
+      suspend_page (self);
+    }
   self->token = g_strdup (token);
   /* The delivery allowlist is checked against it (spec section 12.1),
    * before a restored page's queue is sent below. */
   sb_core_set_page_origin (self->core, origin != NULL ? origin : "null");
-  for (GList *link = self->suspended.head; link != NULL; link = link->next) {
-    SuspendedPage *page = link->data;
+  for (GList *link = self->suspended.head; link != NULL; link = link->next)
+    {
+      SuspendedPage *page = link->data;
 
-    if (strcmp (page->token, token) == 0) {
-      gint version = page->version;
+      if (strcmp (page->token, token) == 0)
+        {
+          gint version = page->version;
 
-      g_queue_delete_link (&self->suspended, link);
-      suspended_page_free (page);
-      sb_core_restore_version (self->core, version);
-      break;
+          g_queue_delete_link (&self->suspended, link);
+          suspended_page_free (page);
+          sb_core_restore_version (self->core, version);
+          break;
+        }
     }
-  }
 }
 
 static void
@@ -302,17 +318,21 @@ receive_text (SlimBridgeBridge *self,
               GBytes           *text,
               const char       *origin)
 {
-  if (text != NULL) {
-    gsize len;
-    const char *data = g_bytes_get_data (text, &len);
+  if (text != NULL)
+    {
+      gsize       len;
+      const char *data = g_bytes_get_data (text, &len);
 
-    sb_core_receive (self->core, data != NULL ? data : "", len, origin != NULL ? origin : "null");
-  } else {
-    sb_core_receive (self->core, NULL, 0, origin);
-  }
+      sb_core_receive (self->core, data != NULL ? data : "", len, origin != NULL ? origin : "null");
+    }
+  else
+    {
+      sb_core_receive (self->core, NULL, 0, origin);
+    }
 }
 
-typedef struct {
+typedef struct
+{
   SlimBridgeBridge *bridge;
   char             *token;
   char             *origin; /* the origin its relay reported */
@@ -323,38 +343,42 @@ on_token_checked (GObject      *source,
                   GAsyncResult *result,
                   gpointer      user_data)
 {
-  Verification *verification = user_data;
+  Verification     *verification = user_data;
   SlimBridgeBridge *self = verification->bridge;
-  JSCValue *value = webkit_web_view_call_async_javascript_function_finish (WEBKIT_WEB_VIEW (source), result, NULL);
-  char *current = value != NULL && jsc_value_is_string (value) ? jsc_value_to_string (value) : NULL;
-  GPtrArray *held = NULL;
-  char *key = NULL;
+  JSCValue         *value = webkit_web_view_call_async_javascript_function_finish (WEBKIT_WEB_VIEW (source), result, NULL);
+  char             *current = value != NULL && jsc_value_is_string (value) ? jsc_value_to_string (value) : NULL;
+  GPtrArray        *held = NULL;
+  char             *key = NULL;
 
-  if (self->state == STATE_ATTACHED
-      && g_hash_table_steal_extended (self->unverified, verification->token, (gpointer *) &key, (gpointer *) &held)) {
-    if (current != NULL && strcmp (current, verification->token) == 0) {
-      adopt_token (self, verification->token, verification->origin);
-      /* The messages that arrived meanwhile, in order. Under the
-       * conformance hold they are dropped unprocessed, like every other
-       * message the page sends while it is held. */
-      for (guint i = 0; i < held->len && self->state == STATE_ATTACHED; i++) {
-        HeldMessage *message = g_ptr_array_index (held, i);
+  if (self->state == STATE_ATTACHED && g_hash_table_steal_extended (self->unverified, verification->token, (gpointer *) &key, (gpointer *) &held))
+    {
+      if (current != NULL && strcmp (current, verification->token) == 0)
+        {
+          adopt_token (self, verification->token, verification->origin);
+          /* The messages that arrived meanwhile, in order. Under the
+           * conformance hold they are dropped unprocessed, like every other
+           * message the page sends while it is held. */
+          for (guint i = 0; i < held->len && self->state == STATE_ATTACHED; i++)
+            {
+              HeldMessage *message = g_ptr_array_index (held, i);
 
-        if (!self->ready_held)
-          receive_text (self, message->text, message->origin);
-      }
-      /* The page can receive a hello now, and be sent to (spec section
-       * 13.4). After the held messages: a hello among them has been
-       * answered, and the connected page ignores the signal. */
-      if (self->state == STATE_ATTACHED)
-        send_ready_maybe (self);
-    } else {
-      report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
-              "Dropped a document that is not the attached web view's current one");
+              if (!self->ready_held)
+                receive_text (self, message->text, message->origin);
+            }
+          /* The page can receive a hello now, and be sent to (spec section
+           * 13.4). After the held messages: a hello among them has been
+           * answered, and the connected page ignores the signal. */
+          if (self->state == STATE_ATTACHED)
+            send_ready_maybe (self);
+        }
+      else
+        {
+          report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
+                  "Dropped a document that is not the attached web view's current one");
+        }
+      g_ptr_array_unref (held);
+      g_free (key);
     }
-    g_ptr_array_unref (held);
-    g_free (key);
-  }
   g_free (current);
   g_clear_object (&value);
   g_free (verification->token);
@@ -377,16 +401,18 @@ on_notice (SlimBridgeBridge *self,
 {
   Verification *verification;
 
-  if (self->token != NULL && strcmp (self->token, token) == 0) {
-    send_ready_maybe (self);
-    return;
-  }
+  if (self->token != NULL && strcmp (self->token, token) == 0)
+    {
+      send_ready_maybe (self);
+      return;
+    }
   if (g_hash_table_contains (self->unverified, token))
     return;
-  if (g_hash_table_size (self->unverified) >= SB_MAX_UNVERIFIED || self->web_view == NULL) {
-    report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT, "Dropped a document announced while too many others wait");
-    return;
-  }
+  if (g_hash_table_size (self->unverified) >= SB_MAX_UNVERIFIED || self->web_view == NULL)
+    {
+      report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT, "Dropped a document announced while too many others wait");
+      return;
+    }
   g_hash_table_insert (self->unverified, g_strdup (token), g_ptr_array_new_with_free_func (held_message_free));
   verification = g_new0 (Verification, 1);
   verification->bridge = g_object_ref (self);
@@ -402,10 +428,10 @@ on_script_message (WebKitUserContentManager *manager,
                    gpointer                  user_data)
 {
   SlimBridgeBridge *self = user_data;
-  JSCValue *value = sb_script_message_get_value (message);
-  JSCValue *text;
-  char *token;
-  char *origin;
+  JSCValue         *value = sb_script_message_get_value (message);
+  JSCValue         *text;
+  char             *token;
+  char             *origin;
 
   /* Only the relay can post to the handler, and it posts objects. */
   if (self->state != STATE_ATTACHED || value == NULL || !jsc_value_is_object (value))
@@ -417,40 +443,51 @@ on_script_message (WebKitUserContentManager *manager,
   text = jsc_value_object_get_property (value, "text");
   g_object_ref (self);
 
-  if (text == NULL || jsc_value_is_undefined (text)) {
-    on_notice (self, token, origin);
-  } else {
-    /* Read as bytes with their length: an embedded NUL must not shorten the
-     * message into another, valid one. */
-    GBytes *bytes = jsc_value_is_string (text) ? jsc_value_to_string_as_bytes (text) : NULL;
-    GPtrArray *held;
-
-    if (self->token != NULL && strcmp (self->token, token) == 0) {
-      /* Under the conformance hold (test only) the message is dropped
-       * unprocessed, like Android's hold drops it: the page's first hello
-       * stays unanswered until the harness releases the ready. */
-      if (!self->ready_held)
-        receive_text (self, bytes, origin);
-    } else if ((held = g_hash_table_lookup (self->unverified, token)) != NULL) {
-      /* Its document is being checked: the message waits for the result. */
-      if (held->len < SB_MAX_HELD_MESSAGES) {
-        HeldMessage *held_message = g_new0 (HeldMessage, 1);
-
-        held_message->text = bytes != NULL ? g_bytes_ref (bytes) : NULL;
-        held_message->origin = g_strdup (origin);
-        g_ptr_array_add (held, held_message);
-      } else {
-        report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
-                "Dropped a message from a document that is still being checked");
-      }
-    } else {
-      /* From a document that is not the current page's: the page it
-       * belonged to is gone, or it is in another web view. */
-      report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
-              "Dropped a message from a document that is not the current page");
+  if (text == NULL || jsc_value_is_undefined (text))
+    {
+      on_notice (self, token, origin);
     }
-    g_clear_pointer (&bytes, g_bytes_unref);
-  }
+  else
+    {
+      /* Read as bytes with their length: an embedded NUL must not shorten the
+       * message into another, valid one. */
+      GBytes    *bytes = jsc_value_is_string (text) ? jsc_value_to_string_as_bytes (text) : NULL;
+      GPtrArray *held;
+
+      if (self->token != NULL && strcmp (self->token, token) == 0)
+        {
+          /* Under the conformance hold (test only) the message is dropped
+           * unprocessed, like Android's hold drops it: the page's first hello
+           * stays unanswered until the harness releases the ready. */
+          if (!self->ready_held)
+            receive_text (self, bytes, origin);
+        }
+      else if ((held = g_hash_table_lookup (self->unverified, token)) != NULL)
+        {
+          /* Its document is being checked: the message waits for the result. */
+          if (held->len < SB_MAX_HELD_MESSAGES)
+            {
+              HeldMessage *held_message = g_new0 (HeldMessage, 1);
+
+              held_message->text = bytes != NULL ? g_bytes_ref (bytes) : NULL;
+              held_message->origin = g_strdup (origin);
+              g_ptr_array_add (held, held_message);
+            }
+          else
+            {
+              report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
+                      "Dropped a message from a document that is still being checked");
+            }
+        }
+      else
+        {
+          /* From a document that is not the current page's: the page it
+           * belonged to is gone, or it is in another web view. */
+          report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
+                  "Dropped a message from a document that is not the current page");
+        }
+      g_clear_pointer (&bytes, g_bytes_unref);
+    }
 
   g_object_unref (self);
   g_clear_object (&text);
@@ -490,8 +527,8 @@ load_script (const char *name,
              const char *world,
              GError    **error)
 {
-  char *path = g_strconcat (SB_RESOURCE_PATH, name, NULL);
-  GBytes *bytes = g_resources_lookup_data (path, G_RESOURCE_LOOKUP_FLAGS_NONE, error);
+  char             *path = g_strconcat (SB_RESOURCE_PATH, name, NULL);
+  GBytes           *bytes = g_resources_lookup_data (path, G_RESOURCE_LOOKUP_FLAGS_NONE, error);
   WebKitUserScript *script = NULL;
 
   g_free (path);
@@ -509,8 +546,8 @@ load_script (const char *name,
 }
 
 static void
-on_web_view_gone (gpointer  data,
-                  GObject  *where_the_object_was)
+on_web_view_gone (gpointer data,
+                  GObject *where_the_object_was)
 {
   SlimBridgeBridge *self = data;
 
@@ -521,19 +558,21 @@ on_web_view_gone (gpointer  data,
 static void
 remove_from_web_view (SlimBridgeBridge *self)
 {
-  if (self->manager != NULL) {
-    g_clear_signal_handler (&self->message_handler, self->manager);
-    sb_unregister_script_message_handler (self->manager, SB_HANDLER, SB_WORLD);
-    for (guint i = 0; i < self->scripts->len; i++)
-      webkit_user_content_manager_remove_script (self->manager, g_ptr_array_index (self->scripts, i));
-    g_clear_object (&self->manager);
-  }
+  if (self->manager != NULL)
+    {
+      g_clear_signal_handler (&self->message_handler, self->manager);
+      sb_unregister_script_message_handler (self->manager, SB_HANDLER, SB_WORLD);
+      for (guint i = 0; i < self->scripts->len; i++)
+        webkit_user_content_manager_remove_script (self->manager, g_ptr_array_index (self->scripts, i));
+      g_clear_object (&self->manager);
+    }
   g_ptr_array_set_size (self->scripts, 0);
-  if (self->web_view != NULL) {
-    g_clear_signal_handler (&self->load_handler, self->web_view);
-    g_object_weak_unref (G_OBJECT (self->web_view), on_web_view_gone, self);
-    self->web_view = NULL;
-  }
+  if (self->web_view != NULL)
+    {
+      g_clear_signal_handler (&self->load_handler, self->web_view);
+      g_object_weak_unref (G_OBJECT (self->web_view), on_web_view_gone, self);
+      self->web_view = NULL;
+    }
 }
 
 /**
@@ -576,25 +615,28 @@ slim_bridge_bridge_attach (SlimBridgeBridge *bridge,
   g_return_val_if_fail (WEBKIT_IS_WEB_VIEW (web_view), FALSE);
   g_return_val_if_fail (error == NULL || *error == NULL, FALSE);
 
-  if (!slim_bridge_is_supported ()) {
-    g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_NOT_SUPPORTED,
-                 "SlimBridge needs WebKitGTK %d.%d or later; this is %u.%u.%u", SB_MIN_MAJOR, SB_MIN_MINOR,
-                 webkit_get_major_version (), webkit_get_minor_version (), webkit_get_micro_version ());
-    return FALSE;
-  }
-  if (bridge->state != STATE_NEW) {
-    g_set_error_literal (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_STATE,
-                         "A bridge is attached once; create a new bridge for another attach");
-    return FALSE;
-  }
+  if (!slim_bridge_is_supported ())
+    {
+      g_set_error (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_NOT_SUPPORTED,
+                   "SlimBridge needs WebKitGTK %d.%d or later; this is %u.%u.%u", SB_MIN_MAJOR, SB_MIN_MINOR,
+                   webkit_get_major_version (), webkit_get_minor_version (), webkit_get_micro_version ());
+      return FALSE;
+    }
+  if (bridge->state != STATE_NEW)
+    {
+      g_set_error_literal (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_STATE,
+                           "A bridge is attached once; create a new bridge for another attach");
+      return FALSE;
+    }
 
   bridge->manager = g_object_ref (webkit_web_view_get_user_content_manager (web_view));
-  if (!sb_register_script_message_handler (bridge->manager, SB_HANDLER, SB_WORLD)) {
-    g_clear_object (&bridge->manager);
-    g_set_error_literal (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_STATE,
-                         "The web view's user content manager has a SlimBridge handler already");
-    return FALSE;
-  }
+  if (!sb_register_script_message_handler (bridge->manager, SB_HANDLER, SB_WORLD))
+    {
+      g_clear_object (&bridge->manager);
+      g_set_error_literal (error, SLIM_BRIDGE_ERROR, SLIM_BRIDGE_ERROR_INVALID_STATE,
+                           "The web view's user content manager has a SlimBridge handler already");
+      return FALSE;
+    }
   bridge->message_handler = g_signal_connect (bridge->manager, "script-message-received::" SB_HANDLER,
                                               G_CALLBACK (on_script_message), bridge);
   bridge->web_view = web_view;
@@ -603,19 +645,21 @@ slim_bridge_bridge_attach (SlimBridgeBridge *bridge,
 
   /* The facade runs before the shim, in the page's world; the relay runs in
    * its own world, and the two find each other whichever starts first. */
-  for (gsize i = 0; i < G_N_ELEMENTS (names); i++) {
-    WebKitUserScript *script;
+  for (gsize i = 0; i < G_N_ELEMENTS (names); i++)
+    {
+      WebKitUserScript *script;
 
-    if (i == 2 && !bridge->injects_shim)
-      break;
-    script = load_script (names[i], worlds[i], error);
-    if (script == NULL) {
-      remove_from_web_view (bridge);
-      return FALSE;
+      if (i == 2 && !bridge->injects_shim)
+        break;
+      script = load_script (names[i], worlds[i], error);
+      if (script == NULL)
+        {
+          remove_from_web_view (bridge);
+          return FALSE;
+        }
+      webkit_user_content_manager_add_script (bridge->manager, script);
+      g_ptr_array_add (bridge->scripts, script);
     }
-    webkit_user_content_manager_add_script (bridge->manager, script);
-    g_ptr_array_add (bridge->scripts, script);
-  }
   bridge->state = STATE_ATTACHED;
   return TRUE;
 }
@@ -711,16 +755,17 @@ slim_bridge_bridge_get_property (GObject    *object,
 {
   SlimBridgeBridge *self = SLIM_BRIDGE_BRIDGE (object);
 
-  switch (prop_id) {
-  case PROP_MAX_MESSAGE_SIZE:
-    g_value_set_uint (value, self->max_message_size);
-    break;
-  case PROP_INJECTS_SHIM:
-    g_value_set_boolean (value, self->injects_shim);
-    break;
-  default:
-    G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
-  }
+  switch (prop_id)
+    {
+    case PROP_MAX_MESSAGE_SIZE:
+      g_value_set_uint (value, self->max_message_size);
+      break;
+    case PROP_INJECTS_SHIM:
+      g_value_set_boolean (value, self->injects_shim);
+      break;
+    default:
+      G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+    }
 }
 
 static void
@@ -731,16 +776,17 @@ slim_bridge_bridge_set_property (GObject      *object,
 {
   SlimBridgeBridge *self = SLIM_BRIDGE_BRIDGE (object);
 
-  switch (prop_id) {
-  case PROP_MAX_MESSAGE_SIZE:
-    self->max_message_size = g_value_get_uint (value);
-    break;
-  case PROP_INJECTS_SHIM:
-    self->injects_shim = g_value_get_boolean (value);
-    break;
-  default:
-    G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
-  }
+  switch (prop_id)
+    {
+    case PROP_MAX_MESSAGE_SIZE:
+      self->max_message_size = g_value_get_uint (value);
+      break;
+    case PROP_INJECTS_SHIM:
+      self->injects_shim = g_value_get_boolean (value);
+      break;
+    default:
+      G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+    }
 }
 
 static void
@@ -761,9 +807,9 @@ slim_bridge_bridge_class_init (SlimBridgeBridgeClass *klass)
    * (spec section 10). Both sides of a bridge should use the same limit.
    */
   properties[PROP_MAX_MESSAGE_SIZE] =
-    g_param_spec_uint ("max-message-size", NULL, NULL, SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE, G_MAXINT32,
-                       SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE,
-                       G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
+      g_param_spec_uint ("max-message-size", NULL, NULL, SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE, G_MAXINT32,
+                         SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE,
+                         G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
 
   /**
    * SlimBridgeBridge:injects-shim:
@@ -772,8 +818,8 @@ slim_bridge_bridge_class_init (SlimBridgeBridgeClass *klass)
    * when the page bundles the `slimbridge` package itself.
    */
   properties[PROP_INJECTS_SHIM] =
-    g_param_spec_boolean ("injects-shim", NULL, NULL, TRUE,
-                          G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
+      g_param_spec_boolean ("injects-shim", NULL, NULL, TRUE,
+                            G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
 
   g_object_class_install_properties (object_class, N_PROPS, properties);
 
@@ -787,8 +833,8 @@ slim_bridge_bridge_class_init (SlimBridgeBridgeClass *klass)
    * sent to the page.
    */
   signals[SIGNAL_DIAGNOSTIC] =
-    g_signal_new ("diagnostic", G_TYPE_FROM_CLASS (klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 2,
-                  SLIM_BRIDGE_TYPE_DIAGNOSTIC_KIND, G_TYPE_STRING);
+      g_signal_new ("diagnostic", G_TYPE_FROM_CLASS (klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 2,
+                    SLIM_BRIDGE_TYPE_DIAGNOSTIC_KIND, G_TYPE_STRING);
 }
 
 static void

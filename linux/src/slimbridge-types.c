@@ -7,26 +7,27 @@
 
 #include <slimbridge/slimbridge.h>
 
-G_DEFINE_QUARK (slim-bridge-error-quark, slim_bridge_error)
-G_DEFINE_QUARK (slim-bridge-protocol-error-quark, slim_bridge_protocol_error)
+G_DEFINE_QUARK (slim - bridge - error - quark, slim_bridge_error)
+G_DEFINE_QUARK (slim - bridge - protocol - error - quark, slim_bridge_protocol_error)
 
 static GType
 register_enum (gsize            *once,
                const char       *name,
                const GEnumValue *values)
 {
-  if (g_once_init_enter (once)) {
-    GType type = g_enum_register_static (g_intern_static_string (name), values);
+  if (g_once_init_enter (once))
+    {
+      GType type = g_enum_register_static (g_intern_static_string (name), values);
 
-    g_once_init_leave (once, type);
-  }
+      g_once_init_leave (once, type);
+    }
   return (GType) *once;
 }
 
 GType
 slim_bridge_error_get_type (void)
 {
-  static gsize type = 0;
+  static gsize            type = 0;
   static const GEnumValue values[] = {
     { SLIM_BRIDGE_ERROR_NOT_SUPPORTED, "SLIM_BRIDGE_ERROR_NOT_SUPPORTED", "not-supported" },
     { SLIM_BRIDGE_ERROR_INVALID_STATE, "SLIM_BRIDGE_ERROR_INVALID_STATE", "invalid-state" },
@@ -46,7 +47,7 @@ slim_bridge_error_get_type (void)
 GType
 slim_bridge_protocol_error_get_type (void)
 {
-  static gsize type = 0;
+  static gsize            type = 0;
   static const GEnumValue values[] = {
     { SLIM_BRIDGE_PROTOCOL_ERROR_PARSE_ERROR, "SLIM_BRIDGE_PROTOCOL_ERROR_PARSE_ERROR", "parse-error" },
     { SLIM_BRIDGE_PROTOCOL_ERROR_INVALID_MESSAGE, "SLIM_BRIDGE_PROTOCOL_ERROR_INVALID_MESSAGE", "invalid-message" },
@@ -71,7 +72,7 @@ slim_bridge_protocol_error_get_type (void)
 GType
 slim_bridge_diagnostic_kind_get_type (void)
 {
-  static gsize type = 0;
+  static gsize            type = 0;
   static const GEnumValue values[] = {
     { SLIM_BRIDGE_DIAGNOSTIC_PARSE_ERROR, "SLIM_BRIDGE_DIAGNOSTIC_PARSE_ERROR", "parse-error" },
     { SLIM_BRIDGE_DIAGNOSTIC_TOO_DEEP, "SLIM_BRIDGE_DIAGNOSTIC_TOO_DEEP", "too-deep" },

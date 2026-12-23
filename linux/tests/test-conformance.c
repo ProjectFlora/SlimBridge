@@ -62,7 +62,8 @@
 
 typedef struct _Harness Harness;
 
-struct _Harness {
+struct _Harness
+{
   char *runner_dir; /* the repository's conformance/runner/ */
   char *cases_dir;  /* the repository's conformance/cases/ */
   /* Reads of the page state in flight, owned here until read_state takes the
@@ -72,14 +73,16 @@ struct _Harness {
 };
 
 /* One result of the report, as the page wrote it, and its id and status. */
-typedef struct {
+typedef struct
+{
   char *id;
   char *status;
   char *text; /* the result's JSON text, for the report */
 } CaseResult;
 
 /* A fresh entry of the page's state. */
-typedef struct {
+typedef struct
+{
   char *id;
   char *attach;
   int   attach_delay_ms;
@@ -89,7 +92,8 @@ typedef struct {
 /* What the harness reads from globalThis.__slimbridgeConformance. The results
  * and fresh members stay NULL when the page did not set them, which is how a
  * failed page is told from one with no results. */
-typedef struct {
+typedef struct
+{
   gboolean   done;
   char      *transport;
   char      *error;
@@ -99,25 +103,29 @@ typedef struct {
 } PageState;
 
 /* What one page run ended with. */
-typedef enum {
+typedef enum
+{
   PAGE_REPORTED, /* the page reported its state */
   PAGE_FAILED,   /* the page could not run: the harness fails its cases */
 } PageOutcomeKind;
 
-typedef struct {
+typedef struct
+{
   PageOutcomeKind kind;
   PageState      *state;   /* when PAGE_REPORTED */
   char           *message; /* when PAGE_FAILED */
 } PageOutcome;
 
 /* Every case's id and effective timeout, read from the case files. */
-typedef struct {
+typedef struct
+{
   char *id;
   int   timeout_ms;
 } CaseInfo;
 
 /* One read of the page state. */
-typedef struct _Evaluation {
+typedef struct _Evaluation
+{
   Harness      *harness;
   GList        *link;
   gboolean      done;
@@ -128,7 +136,8 @@ typedef struct _Evaluation {
 } Evaluation;
 
 /* One page run: the view, its window, and the bridge (NULL for a never page). */
-typedef struct {
+typedef struct
+{
   WebKitWebView    *web_view;
   GtkWidget        *window;
   SlimBridgeBridge *bridge;
@@ -242,21 +251,22 @@ static void
 on_uri_scheme_request (WebKitURISchemeRequest *request,
                        gpointer                user_data)
 {
-  Harness *h = user_data;
-  const char *uri = webkit_uri_scheme_request_get_uri (request);
-  const char *prefix = RUNNER_ORIGIN;
-  char *owned;
-  char *relative;
-  char *path;
-  char *contents = NULL;
-  gsize length = 0;
-  GError *error = NULL;
+  Harness      *h = user_data;
+  const char   *uri = webkit_uri_scheme_request_get_uri (request);
+  const char   *prefix = RUNNER_ORIGIN;
+  char         *owned;
+  char         *relative;
+  char         *path;
+  char         *contents = NULL;
+  gsize         length = 0;
+  GError       *error = NULL;
   GInputStream *stream;
 
-  if (uri == NULL || !g_str_has_prefix (uri, prefix)) {
-    g_warning ("Conformance: unexpected scheme URI: %s", uri != NULL ? uri : "(null)");
-    goto missing;
-  }
+  if (uri == NULL || !g_str_has_prefix (uri, prefix))
+    {
+      g_warning ("Conformance: unexpected scheme URI: %s", uri != NULL ? uri : "(null)");
+      goto missing;
+    }
   owned = g_strdup (uri + strlen (prefix));
   /* The query string and the fragment are not part of the file name. */
   {
@@ -271,18 +281,20 @@ on_uri_scheme_request (WebKitURISchemeRequest *request,
   while (*relative == '/')
     relative++;
   /* The handler serves the runner directory only. */
-  if (*relative == '\0' || strstr (relative, "..") != NULL) {
-    g_warning ("Conformance: refused path: %s", relative);
-    g_free (owned);
-    goto missing;
-  }
+  if (*relative == '\0' || strstr (relative, "..") != NULL)
+    {
+      g_warning ("Conformance: refused path: %s", relative);
+      g_free (owned);
+      goto missing;
+    }
   path = g_build_filename (h->runner_dir, relative, NULL);
-  if (!g_file_get_contents (path, &contents, &length, &error)) {
-    g_clear_error (&error);
-    g_free (path);
-    g_free (owned);
-    goto missing;
-  }
+  if (!g_file_get_contents (path, &contents, &length, &error))
+    {
+      g_clear_error (&error);
+      g_free (path);
+      g_free (owned);
+      goto missing;
+    }
   g_free (path);
   stream = g_memory_input_stream_new_from_data (contents, length, g_free);
   /* The content type of the file the stripped name points at: the query
@@ -309,11 +321,12 @@ static gboolean scheme_registered = FALSE;
 static void
 ensure_scheme_registered (Harness *h)
 {
-  if (!scheme_registered) {
-    webkit_web_context_register_uri_scheme (webkit_web_context_get_default (), SCHEME,
-                                            on_uri_scheme_request, h, NULL);
-    scheme_registered = TRUE;
-  }
+  if (!scheme_registered)
+    {
+      webkit_web_context_register_uri_scheme (webkit_web_context_get_default (), SCHEME,
+                                              on_uri_scheme_request, h, NULL);
+      scheme_registered = TRUE;
+    }
 }
 
 /* Reading the page state */
@@ -322,36 +335,36 @@ ensure_scheme_registered (Harness *h)
  * Windows harnesses' readStateSource), or null while the page has not set it.
  * The script returns a string, so the answer is the text itself. */
 static const char read_state_source[] =
-  "return (function () {\n"
-  "  var s = globalThis.__slimbridgeConformance;\n"
-  "  if (!s) return null;\n"
-  "  if (!s.done) return JSON.stringify({ done: false, transport: s.transport });\n"
-  "  var r = s.report;\n"
-  "  return JSON.stringify({\n"
-  "    done: true,\n"
-  "    transport: s.transport,\n"
-  "    error: s.error === undefined ? null : String(s.error),\n"
-  "    startedAt: r ? r.startedAt : null,\n"
-  "    results: r ? r.results.map(function (x) {\n"
-  "      return {\n"
-  "        id: x.id,\n"
-  "        status: x.status,\n"
-  "        message: x.failure ? String(x.failure.message) : null,\n"
-  "        step: x.failure ? String(x.failure.step) : null,\n"
-  "        text: JSON.stringify(x),\n"
-  "      };\n"
-  "    }) : null,\n"
-  "    fresh: (s.fresh || []).map(function (e) {\n"
-  "      var native = (e.setup && e.setup.native) || {};\n"
-  "      return {\n"
-  "        id: e.id,\n"
-  "        attach: native.attach || 'beforeLoad',\n"
-  "        attachDelayMs: native.attachDelayMs || 0,\n"
-  "        timeoutMs: e.timeoutMs,\n"
-  "      };\n"
-  "    }),\n"
-  "  });\n"
-  "})()";
+    "return (function () {\n"
+    "  var s = globalThis.__slimbridgeConformance;\n"
+    "  if (!s) return null;\n"
+    "  if (!s.done) return JSON.stringify({ done: false, transport: s.transport });\n"
+    "  var r = s.report;\n"
+    "  return JSON.stringify({\n"
+    "    done: true,\n"
+    "    transport: s.transport,\n"
+    "    error: s.error === undefined ? null : String(s.error),\n"
+    "    startedAt: r ? r.startedAt : null,\n"
+    "    results: r ? r.results.map(function (x) {\n"
+    "      return {\n"
+    "        id: x.id,\n"
+    "        status: x.status,\n"
+    "        message: x.failure ? String(x.failure.message) : null,\n"
+    "        step: x.failure ? String(x.failure.step) : null,\n"
+    "        text: JSON.stringify(x),\n"
+    "      };\n"
+    "    }) : null,\n"
+    "    fresh: (s.fresh || []).map(function (e) {\n"
+    "      var native = (e.setup && e.setup.native) || {};\n"
+    "      return {\n"
+    "        id: e.id,\n"
+    "        attach: native.attach || 'beforeLoad',\n"
+    "        attachDelayMs: native.attachDelayMs || 0,\n"
+    "        timeoutMs: e.timeoutMs,\n"
+    "      };\n"
+    "    }),\n"
+    "  });\n"
+    "})()";
 
 static void
 on_evaluation_done (GObject      *source,
@@ -359,26 +372,31 @@ on_evaluation_done (GObject      *source,
                     gpointer      user_data)
 {
   Evaluation *evaluation = user_data;
-  JSCValue *value = webkit_web_view_call_async_javascript_function_finish (WEBKIT_WEB_VIEW (source), result,
-                                                                          &evaluation->error);
+  JSCValue   *value = webkit_web_view_call_async_javascript_function_finish (WEBKIT_WEB_VIEW (source), result,
+                                                                             &evaluation->error);
 
-  if (value != NULL) {
-    if (jsc_value_is_string (value)) {
-      evaluation->text = jsc_value_to_string (value);
-    } else if (!jsc_value_is_null (value) && !jsc_value_is_undefined (value)) {
-      g_set_error (&evaluation->error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                   "The page state is not a string or null");
+  if (value != NULL)
+    {
+      if (jsc_value_is_string (value))
+        {
+          evaluation->text = jsc_value_to_string (value);
+        }
+      else if (!jsc_value_is_null (value) && !jsc_value_is_undefined (value))
+        {
+          g_set_error (&evaluation->error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                       "The page state is not a string or null");
+        }
+      g_object_unref (value);
     }
-    g_object_unref (value);
-  }
   evaluation->done = TRUE;
-  if (evaluation->abandoned) {
-    /* The poll gave up on this read and left it on the harness's list: this
-     * callback is its last user, so it frees it. */
-    evaluation->harness->evaluations =
-      g_list_delete_link (evaluation->harness->evaluations, evaluation->link);
-    evaluation_free (evaluation);
-  }
+  if (evaluation->abandoned)
+    {
+      /* The poll gave up on this read and left it on the harness's list: this
+       * callback is its last user, so it frees it. */
+      evaluation->harness->evaluations =
+          g_list_delete_link (evaluation->harness->evaluations, evaluation->link);
+      evaluation_free (evaluation);
+    }
 }
 
 /* One read of the page state. Returns the JSON text (which the caller frees),
@@ -392,9 +410,9 @@ read_state (Harness       *h,
             GError       **out_error)
 {
   Evaluation *evaluation = g_new0 (Evaluation, 1);
-  gboolean timed_out = FALSE;
-  guint timer;
-  char *text = NULL;
+  gboolean    timed_out = FALSE;
+  guint       timer;
+  char       *text = NULL;
 
   *out_error = NULL;
   evaluation->harness = h;
@@ -417,20 +435,24 @@ read_state (Harness       *h,
    * arrived as the deadline hit is here after all and is used like any
    * other. Deciding on done, not on timed_out, also covers the callback and
    * the timeout running in the same context iteration. */
-  if (!evaluation->done) {
-    /* Abandon the read: cancel it, and its callback frees it when it runs. */
-    evaluation->abandoned = TRUE;
-    g_cancellable_cancel (evaluation->cancellable);
-    return NULL;
-  }
-  if (evaluation->error != NULL) {
-    /* g_propagate_error takes the error over; stealing it keeps
-     * evaluation_free from freeing it a second time. */
-    g_propagate_error (out_error, g_steal_pointer (&evaluation->error));
-  } else {
-    text = evaluation->text;
-    evaluation->text = NULL;
-  }
+  if (!evaluation->done)
+    {
+      /* Abandon the read: cancel it, and its callback frees it when it runs. */
+      evaluation->abandoned = TRUE;
+      g_cancellable_cancel (evaluation->cancellable);
+      return NULL;
+    }
+  if (evaluation->error != NULL)
+    {
+      /* g_propagate_error takes the error over; stealing it keeps
+       * evaluation_free from freeing it a second time. */
+      g_propagate_error (out_error, g_steal_pointer (&evaluation->error));
+    }
+  else
+    {
+      text = evaluation->text;
+      evaluation->text = NULL;
+    }
   h->evaluations = g_list_delete_link (h->evaluations, evaluation->link);
   evaluation_free (evaluation);
   return text;
@@ -440,17 +462,18 @@ read_state (Harness       *h,
 static PageState *
 parse_state (const char *text)
 {
-  SbJsonError error = SB_JSON_ERROR_NONE;
-  char *message = NULL;
-  SbJsonNode *root = sb_json_parse (text, strlen (text), SB_JSON_MAX_DEPTH, 4, &error, &message);
-  PageState *state;
+  SbJsonError       error = SB_JSON_ERROR_NONE;
+  char             *message = NULL;
+  SbJsonNode       *root = sb_json_parse (text, strlen (text), SB_JSON_MAX_DEPTH, 4, &error, &message);
+  PageState        *state;
   const SbJsonNode *member;
 
   g_free (message);
-  if (root == NULL || root->type != SB_JSON_OBJECT) {
-    sb_json_node_free (root);
-    return NULL;
-  }
+  if (root == NULL || root->type != SB_JSON_OBJECT)
+    {
+      sb_json_node_free (root);
+      return NULL;
+    }
   state = g_new0 (PageState, 1);
   member = sb_json_object_get (root, "done");
   state->done = member != NULL && member->type == SB_JSON_BOOL && member->boolean;
@@ -467,65 +490,65 @@ parse_state (const char *text)
       state->started_at = g_strdup (started->string);
   }
   member = sb_json_object_get (root, "results");
-  if (member != NULL && member->type == SB_JSON_ARRAY) {
-    state->results = g_ptr_array_new_with_free_func (case_result_free);
-    for (guint i = 0; i < member->children->len; i++) {
-      SbJsonNode *item = g_ptr_array_index (member->children, i);
-      const SbJsonNode *id = sb_json_object_get (item, "id");
-      const SbJsonNode *status = sb_json_object_get (item, "status");
-      const SbJsonNode *result_text = sb_json_object_get (item, "text");
-      CaseResult *result;
+  if (member != NULL && member->type == SB_JSON_ARRAY)
+    {
+      state->results = g_ptr_array_new_with_free_func (case_result_free);
+      for (guint i = 0; i < member->children->len; i++)
+        {
+          SbJsonNode       *item = g_ptr_array_index (member->children, i);
+          const SbJsonNode *id = sb_json_object_get (item, "id");
+          const SbJsonNode *status = sb_json_object_get (item, "status");
+          const SbJsonNode *result_text = sb_json_object_get (item, "text");
+          CaseResult       *result;
 
-      if (item->type != SB_JSON_OBJECT || id == NULL || id->type != SB_JSON_STRING
-          || status == NULL || status->type != SB_JSON_STRING
-          || result_text == NULL || result_text->type != SB_JSON_STRING) {
-        g_warning ("Conformance: result %u of the page is not shaped as expected", i);
-        page_state_free (state);
-        sb_json_node_free (root);
-        return NULL;
-      }
-      result = g_new0 (CaseResult, 1);
-      result->id = g_strdup (id->string);
-      result->status = g_strdup (status->string);
-      result->text = g_strdup (result_text->string);
-      g_ptr_array_add (state->results, result);
+          if (item->type != SB_JSON_OBJECT || id == NULL || id->type != SB_JSON_STRING || status == NULL || status->type != SB_JSON_STRING || result_text == NULL || result_text->type != SB_JSON_STRING)
+            {
+              g_warning ("Conformance: result %u of the page is not shaped as expected", i);
+              page_state_free (state);
+              sb_json_node_free (root);
+              return NULL;
+            }
+          result = g_new0 (CaseResult, 1);
+          result->id = g_strdup (id->string);
+          result->status = g_strdup (status->string);
+          result->text = g_strdup (result_text->string);
+          g_ptr_array_add (state->results, result);
+        }
     }
-  }
   member = sb_json_object_get (root, "fresh");
-  if (member != NULL && member->type == SB_JSON_ARRAY) {
-    state->fresh = g_ptr_array_new_with_free_func (fresh_entry_free);
-    for (guint i = 0; i < member->children->len; i++) {
-      SbJsonNode *item = g_ptr_array_index (member->children, i);
-      const SbJsonNode *id = sb_json_object_get (item, "id");
-      const SbJsonNode *attach = sb_json_object_get (item, "attach");
-      const SbJsonNode *attach_delay = sb_json_object_get (item, "attachDelayMs");
-      const SbJsonNode *timeout = sb_json_object_get (item, "timeoutMs");
-      FreshEntry *entry;
-      gint32 value = 0;
+  if (member != NULL && member->type == SB_JSON_ARRAY)
+    {
+      state->fresh = g_ptr_array_new_with_free_func (fresh_entry_free);
+      for (guint i = 0; i < member->children->len; i++)
+        {
+          SbJsonNode       *item = g_ptr_array_index (member->children, i);
+          const SbJsonNode *id = sb_json_object_get (item, "id");
+          const SbJsonNode *attach = sb_json_object_get (item, "attach");
+          const SbJsonNode *attach_delay = sb_json_object_get (item, "attachDelayMs");
+          const SbJsonNode *timeout = sb_json_object_get (item, "timeoutMs");
+          FreshEntry       *entry;
+          gint32            value = 0;
 
-      if (item->type != SB_JSON_OBJECT || id == NULL || id->type != SB_JSON_STRING) {
-        g_warning ("Conformance: a fresh entry of the page is not shaped as expected");
-        page_state_free (state);
-        sb_json_node_free (root);
-        return NULL;
-      }
-      entry = g_new0 (FreshEntry, 1);
-      entry->id = g_strdup (id->string);
-      entry->attach = g_strdup (attach != NULL && attach->type == SB_JSON_STRING ? attach->string
-                                                                                  : "beforeLoad");
-      entry->attach_delay_ms = 0;
-      entry->timeout_ms = DEFAULT_CASE_TIMEOUT_MS;
-      if (attach_delay != NULL && attach_delay->type == SB_JSON_NUMBER
-          && sb_json_number_to_int32 (text + attach_delay->start, attach_delay->end - attach_delay->start,
-                                      &value))
-        entry->attach_delay_ms = value;
-      if (timeout != NULL && timeout->type == SB_JSON_NUMBER
-          && sb_json_number_to_int32 (text + timeout->start, timeout->end - timeout->start, &value)
-          && value > 0)
-        entry->timeout_ms = value;
-      g_ptr_array_add (state->fresh, entry);
+          if (item->type != SB_JSON_OBJECT || id == NULL || id->type != SB_JSON_STRING)
+            {
+              g_warning ("Conformance: a fresh entry of the page is not shaped as expected");
+              page_state_free (state);
+              sb_json_node_free (root);
+              return NULL;
+            }
+          entry = g_new0 (FreshEntry, 1);
+          entry->id = g_strdup (id->string);
+          entry->attach = g_strdup (attach != NULL && attach->type == SB_JSON_STRING ? attach->string
+                                                                                     : "beforeLoad");
+          entry->attach_delay_ms = 0;
+          entry->timeout_ms = DEFAULT_CASE_TIMEOUT_MS;
+          if (attach_delay != NULL && attach_delay->type == SB_JSON_NUMBER && sb_json_number_to_int32 (text + attach_delay->start, attach_delay->end - attach_delay->start, &value))
+            entry->attach_delay_ms = value;
+          if (timeout != NULL && timeout->type == SB_JSON_NUMBER && sb_json_number_to_int32 (text + timeout->start, timeout->end - timeout->start, &value) && value > 0)
+            entry->timeout_ms = value;
+          g_ptr_array_add (state->fresh, entry);
+        }
     }
-  }
   sb_json_node_free (root);
   return state;
 }
@@ -586,7 +609,7 @@ destroy_window (PageRun *run)
 static void
 inject_shim (WebKitUserContentManager *manager)
 {
-  GBytes *bytes = g_resources_lookup_data ("/net/project-flora/slimbridge/slimbridge.js", 0, NULL);
+  GBytes           *bytes = g_resources_lookup_data ("/net/project-flora/slimbridge/slimbridge.js", 0, NULL);
   WebKitUserScript *script;
 
   g_assert_nonnull (bytes); /* the library carries its own shim */
@@ -610,147 +633,168 @@ inject_shim (WebKitUserContentManager *manager)
  * and @attach_deadline_ms count from when it has loaded. The caller frees the
  * outcome. */
 static PageOutcome *
-run_page (Harness     *h,
-          const char  *query,
-          const char  *attach,
-          int          attach_delay_ms,
-          int          deadline_ms,
-          int          attach_deadline_ms)
+run_page (Harness    *h,
+          const char *query,
+          const char *attach,
+          int         attach_delay_ms,
+          int         deadline_ms,
+          int         attach_deadline_ms)
 {
   PageOutcome *outcome = g_new0 (PageOutcome, 1);
-  PageRun run = { NULL, NULL, NULL };
-  GError *error = NULL;
-  char *url = g_strconcat (RUNNER_URL, query, NULL);
-  gboolean never = g_strcmp0 (attach, "never") == 0;
-  gboolean after_load = g_strcmp0 (attach, "afterLoad") == 0;
-  gint64 loaded_at;
+  PageRun      run = { NULL, NULL, NULL };
+  GError      *error = NULL;
+  char        *url = g_strconcat (RUNNER_URL, query, NULL);
+  gboolean     never = g_strcmp0 (attach, "never") == 0;
+  gboolean     after_load = g_strcmp0 (attach, "afterLoad") == 0;
+  gint64       loaded_at;
 
   outcome->kind = PAGE_FAILED;
-  if (!never && !after_load && g_strcmp0 (attach, "beforeLoad") != 0) {
-    outcome->message = g_strdup_printf ("Unknown attach mode: %s", attach != NULL ? attach : "(null)");
-    goto out;
-  }
+  if (!never && !after_load && g_strcmp0 (attach, "beforeLoad") != 0)
+    {
+      outcome->message = g_strdup_printf ("Unknown attach mode: %s", attach != NULL ? attach : "(null)");
+      goto out;
+    }
   ensure_scheme_registered (h);
   run.web_view = WEBKIT_WEB_VIEW (webkit_web_view_new ());
   make_window (&run);
-  if (never) {
-    inject_shim (webkit_web_view_get_user_content_manager (run.web_view));
-  } else {
-    run.bridge = slim_bridge_bridge_new ();
-    g_signal_connect (run.bridge, "diagnostic", G_CALLBACK (on_diagnostic), NULL);
-    if (!conformance_native_register (run.bridge, RUNNER_ORIGIN, &error)) {
-      outcome->message = g_strdup_printf ("The page could not be set up: %s", error->message);
-      g_clear_error (&error);
-      goto out;
+  if (never)
+    {
+      inject_shim (webkit_web_view_get_user_content_manager (run.web_view));
     }
-    if (after_load)
-      slim_bridge_bridge_hold_ready_for_conformance (run.bridge);
-    if (!slim_bridge_bridge_attach (run.bridge, run.web_view, &error)) {
-      outcome->message = g_strdup_printf ("The page could not be set up: %s", error->message);
-      g_clear_error (&error);
-      goto out;
+  else
+    {
+      run.bridge = slim_bridge_bridge_new ();
+      g_signal_connect (run.bridge, "diagnostic", G_CALLBACK (on_diagnostic), NULL);
+      if (!conformance_native_register (run.bridge, RUNNER_ORIGIN, &error))
+        {
+          outcome->message = g_strdup_printf ("The page could not be set up: %s", error->message);
+          g_clear_error (&error);
+          goto out;
+        }
+      if (after_load)
+        slim_bridge_bridge_hold_ready_for_conformance (run.bridge);
+      if (!slim_bridge_bridge_attach (run.bridge, run.web_view, &error))
+        {
+          outcome->message = g_strdup_printf ("The page could not be set up: %s", error->message);
+          g_clear_error (&error);
+          goto out;
+        }
     }
-  }
   /* The page has LOAD_TIMEOUT_MS to finish loading. */
   {
     gboolean finished = FALSE;
-    gulong handler = g_signal_connect (run.web_view, "load-changed", G_CALLBACK (on_load_changed), &finished);
-    gint64 start = g_get_monotonic_time ();
+    gulong   handler = g_signal_connect (run.web_view, "load-changed", G_CALLBACK (on_load_changed), &finished);
+    gint64   start = g_get_monotonic_time ();
 
     webkit_web_view_load_uri (run.web_view, url);
     while (!finished && (g_get_monotonic_time () - start) < (gint64) LOAD_TIMEOUT_MS * 1000)
       wait_ms (POLL_MS);
     g_signal_handler_disconnect (run.web_view, handler);
-    if (!finished) {
-      outcome->message = g_strdup_printf ("The runner page did not load within %d ms", LOAD_TIMEOUT_MS);
-      goto out;
-    }
+    if (!finished)
+      {
+        outcome->message = g_strdup_printf ("The runner page did not load within %d ms", LOAD_TIMEOUT_MS);
+        goto out;
+      }
   }
   loaded_at = g_get_monotonic_time ();
-  if (after_load) {
-    gboolean found = FALSE;
+  if (after_load)
+    {
+      gboolean found = FALSE;
 
-    wait_ms (attach_delay_ms);
-    /* The channel is available and the page's case transport is looking for
-     * it: wait until it has found it, then release the held ready signal so
-     * the bridge reconnects (conformance/README.md, "Late attachment"). */
-    while (!found) {
-      GError *read_error = NULL;
-      char *text = read_state (h, run.web_view, &read_error);
+      wait_ms (attach_delay_ms);
+      /* The channel is available and the page's case transport is looking for
+       * it: wait until it has found it, then release the held ready signal so
+       * the bridge reconnects (conformance/README.md, "Late attachment"). */
+      while (!found)
+        {
+          GError *read_error = NULL;
+          char   *text = read_state (h, run.web_view, &read_error);
 
-      if (read_error != NULL) {
-        outcome->message = g_strdup (read_error->message);
-        g_clear_error (&read_error);
-        goto out;
-      }
-      if (text != NULL) {
-        PageState *state = parse_state (text);
+          if (read_error != NULL)
+            {
+              outcome->message = g_strdup (read_error->message);
+              g_clear_error (&read_error);
+              goto out;
+            }
+          if (text != NULL)
+            {
+              PageState *state = parse_state (text);
 
-        g_free (text);
-        if (state == NULL) {
-          outcome->message = g_strdup ("The page state is not valid");
-          goto out;
+              g_free (text);
+              if (state == NULL)
+                {
+                  outcome->message = g_strdup ("The page state is not valid");
+                  goto out;
+                }
+              found = state->transport != NULL && g_strcmp0 (state->transport, "found") == 0;
+              page_state_free (state);
+            }
+          if (found)
+            break;
+          if ((g_get_monotonic_time () - loaded_at) >= (gint64) attach_deadline_ms * 1000)
+            {
+              outcome->message = g_strdup ("The case transport never found the platform transport");
+              goto out;
+            }
+          wait_ms (POLL_MS);
         }
-        found = state->transport != NULL && g_strcmp0 (state->transport, "found") == 0;
-        page_state_free (state);
-      }
-      if (found)
-        break;
-      if ((g_get_monotonic_time () - loaded_at) >= (gint64) attach_deadline_ms * 1000) {
-        outcome->message = g_strdup ("The case transport never found the platform transport");
-        goto out;
-      }
-      wait_ms (POLL_MS);
+      slim_bridge_bridge_send_ready_for_conformance (run.bridge);
     }
-    slim_bridge_bridge_send_ready_for_conformance (run.bridge);
-  }
   /* Read the report: the page sets done when it has run its cases. */
   {
     gint64 deadline = loaded_at + (gint64) deadline_ms * 1000;
 
-    for (;;) {
-      GError *read_error = NULL;
-      char *text = read_state (h, run.web_view, &read_error);
-      PageState *state;
+    for (;;)
+      {
+        GError    *read_error = NULL;
+        char      *text = read_state (h, run.web_view, &read_error);
+        PageState *state;
 
-      if (read_error != NULL) {
-        outcome->message = g_strdup (read_error->message);
-        g_clear_error (&read_error);
-        goto out;
-      }
-      if (text != NULL) {
-        state = parse_state (text);
-        g_free (text);
-        if (state == NULL) {
-          outcome->message = g_strdup ("The page state is not valid");
-          goto out;
-        }
-        if (state->done) {
-          if (state->results == NULL) {
-            outcome->message = g_strdup_printf ("The page failed: %s",
-                                                state->error != NULL ? state->error : "no report");
-            page_state_free (state);
+        if (read_error != NULL)
+          {
+            outcome->message = g_strdup (read_error->message);
+            g_clear_error (&read_error);
             goto out;
           }
-          outcome->kind = PAGE_REPORTED;
-          outcome->state = state;
-          goto out;
-        }
-        page_state_free (state);
+        if (text != NULL)
+          {
+            state = parse_state (text);
+            g_free (text);
+            if (state == NULL)
+              {
+                outcome->message = g_strdup ("The page state is not valid");
+                goto out;
+              }
+            if (state->done)
+              {
+                if (state->results == NULL)
+                  {
+                    outcome->message = g_strdup_printf ("The page failed: %s",
+                                                        state->error != NULL ? state->error : "no report");
+                    page_state_free (state);
+                    goto out;
+                  }
+                outcome->kind = PAGE_REPORTED;
+                outcome->state = state;
+                goto out;
+              }
+            page_state_free (state);
+          }
+        if (g_get_monotonic_time () >= deadline)
+          {
+            outcome->message = g_strdup_printf ("The page did not report within %d ms", deadline_ms);
+            goto out;
+          }
+        wait_ms (POLL_MS);
       }
-      if (g_get_monotonic_time () >= deadline) {
-        outcome->message = g_strdup_printf ("The page did not report within %d ms", deadline_ms);
-        goto out;
-      }
-      wait_ms (POLL_MS);
-    }
   }
 out:
   g_free (url);
-  if (run.bridge != NULL) {
-    slim_bridge_bridge_detach (run.bridge);
-    g_object_unref (run.bridge);
-  }
+  if (run.bridge != NULL)
+    {
+      slim_bridge_bridge_detach (run.bridge);
+      g_object_unref (run.bridge);
+    }
   destroy_window (&run);
   /* Let the main context run out what the detach and the view's end left. */
   while (g_main_context_iteration (NULL, FALSE))
@@ -774,37 +818,38 @@ compare_case_ids (gconstpointer a,
 static CaseInfo *
 read_case_file (const char *path)
 {
-  char *contents = NULL;
-  gsize length = 0;
-  GError *error = NULL;
-  char *parse_message = NULL;
-  SbJsonError parse_error = SB_JSON_ERROR_NONE;
-  SbJsonNode *root;
+  char             *contents = NULL;
+  gsize             length = 0;
+  GError           *error = NULL;
+  char             *parse_message = NULL;
+  SbJsonError       parse_error = SB_JSON_ERROR_NONE;
+  SbJsonNode       *root;
   const SbJsonNode *id;
   const SbJsonNode *timeout;
-  CaseInfo *info = NULL;
+  CaseInfo         *info = NULL;
 
-  if (!g_file_get_contents (path, &contents, &length, &error)) {
-    g_clear_error (&error);
-    return NULL;
-  }
+  if (!g_file_get_contents (path, &contents, &length, &error))
+    {
+      g_clear_error (&error);
+      return NULL;
+    }
   root = sb_json_parse (contents, length, CASE_FILE_MAX_DEPTH, 2, &parse_error, &parse_message);
   g_free (parse_message);
-  if (root != NULL && root->type == SB_JSON_OBJECT) {
-    id = sb_json_object_get (root, "id");
-    timeout = sb_json_object_get (root, "timeoutMs");
-    if (id != NULL && id->type == SB_JSON_STRING) {
-      gint32 value = 0;
+  if (root != NULL && root->type == SB_JSON_OBJECT)
+    {
+      id = sb_json_object_get (root, "id");
+      timeout = sb_json_object_get (root, "timeoutMs");
+      if (id != NULL && id->type == SB_JSON_STRING)
+        {
+          gint32 value = 0;
 
-      info = g_new0 (CaseInfo, 1);
-      info->id = g_strdup (id->string);
-      info->timeout_ms = DEFAULT_CASE_TIMEOUT_MS;
-      if (timeout != NULL && timeout->type == SB_JSON_NUMBER
-          && sb_json_number_to_int32 (contents + timeout->start, timeout->end - timeout->start, &value)
-          && value > 0)
-        info->timeout_ms = value;
+          info = g_new0 (CaseInfo, 1);
+          info->id = g_strdup (id->string);
+          info->timeout_ms = DEFAULT_CASE_TIMEOUT_MS;
+          if (timeout != NULL && timeout->type == SB_JSON_NUMBER && sb_json_number_to_int32 (contents + timeout->start, timeout->end - timeout->start, &value) && value > 0)
+            info->timeout_ms = value;
+        }
     }
-  }
   sb_json_node_free (root);
   g_free (contents);
   return info;
@@ -814,31 +859,33 @@ static void
 collect_json_files (const char *dir,
                     GPtrArray  *out)
 {
-  g_autoptr(GFile) directory = g_file_new_for_path (dir);
-  g_autoptr(GFileEnumerator) enumerator = NULL;
+  g_autoptr (GFile) directory = g_file_new_for_path (dir);
+  g_autoptr (GFileEnumerator) enumerator = NULL;
   GFileInfo *info;
-  GError *error = NULL;
+  GError    *error = NULL;
 
   enumerator = g_file_enumerate_children (directory,
                                           G_FILE_ATTRIBUTE_STANDARD_NAME "," G_FILE_ATTRIBUTE_STANDARD_TYPE,
                                           G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL, &error);
-  if (enumerator == NULL) {
-    g_clear_error (&error);
-    return;
-  }
-  while ((info = g_file_enumerator_next_file (enumerator, NULL, NULL)) != NULL) {
-    GFileType type = g_file_info_get_file_type (info);
-    char *path = g_build_filename (dir, g_file_info_get_name (info), NULL);
-    gboolean is_json = g_str_has_suffix (path, ".json");
+  if (enumerator == NULL)
+    {
+      g_clear_error (&error);
+      return;
+    }
+  while ((info = g_file_enumerator_next_file (enumerator, NULL, NULL)) != NULL)
+    {
+      GFileType type = g_file_info_get_file_type (info);
+      char     *path = g_build_filename (dir, g_file_info_get_name (info), NULL);
+      gboolean  is_json = g_str_has_suffix (path, ".json");
 
-    g_object_unref (info);
-    if (type == G_FILE_TYPE_DIRECTORY)
-      collect_json_files (path, out);
-    else if (is_json)
-      g_ptr_array_add (out, path);
-    else
-      g_free (path);
-  }
+      g_object_unref (info);
+      if (type == G_FILE_TYPE_DIRECTORY)
+        collect_json_files (path, out);
+      else if (is_json)
+        g_ptr_array_add (out, path);
+      else
+        g_free (path);
+    }
 }
 
 /* Every case's id and effective timeout, read from the case files, sorted by
@@ -847,16 +894,17 @@ collect_json_files (const char *dir,
 static GList *
 read_cases (Harness *h)
 {
-  g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func (g_free);
+  g_autoptr (GPtrArray) files = g_ptr_array_new_with_free_func (g_free);
   GList *cases = NULL;
 
   collect_json_files (h->cases_dir, files);
-  for (guint i = 0; i < files->len; i++) {
-    CaseInfo *info = read_case_file (g_ptr_array_index (files, i));
+  for (guint i = 0; i < files->len; i++)
+    {
+      CaseInfo *info = read_case_file (g_ptr_array_index (files, i));
 
-    if (info != NULL)
-      cases = g_list_prepend (cases, info);
-  }
+      if (info != NULL)
+        cases = g_list_prepend (cases, info);
+    }
   return g_list_sort (cases, compare_case_ids);
 }
 
@@ -864,10 +912,11 @@ static const CaseInfo *
 find_case (GList      *cases,
            const char *id)
 {
-  for (; cases != NULL; cases = cases->next) {
-    if (g_strcmp0 (((const CaseInfo *) cases->data)->id, id) == 0)
-      return cases->data;
-  }
+  for (; cases != NULL; cases = cases->next)
+    {
+      if (g_strcmp0 (((const CaseInfo *) cases->data)->id, id) == 0)
+        return cases->data;
+    }
   return NULL;
 }
 
@@ -877,7 +926,7 @@ static char *
 utc_now (void)
 {
   GDateTime *now = g_date_time_new_now_utc ();
-  char *text = g_date_time_format (now, "%Y-%m-%dT%H:%M:%SZ");
+  char      *text = g_date_time_format (now, "%Y-%m-%dT%H:%M:%SZ");
 
   g_date_time_unref (now);
   return text;
@@ -895,8 +944,8 @@ quote_json (const char *text)
 
 static char *
 failed_result_text (const char *id,
-                    const char  *message,
-                    gint64       duration_ms)
+                    const char *message,
+                    gint64      duration_ms)
 {
   char *quoted_id = quote_json (id);
   char *quoted_message = quote_json (message);
@@ -911,14 +960,14 @@ failed_result_text (const char *id,
 
 static char *
 build_report (const char *started_at,
-              GPtrArray   *results)
+              GPtrArray  *results)
 {
-  gsize n_versions = 0;
+  gsize       n_versions = 0;
   const gint *versions = slim_bridge_get_protocol_versions (&n_versions);
-  char *quoted_platform = quote_json (PLATFORM);
-  char *quoted_name = quote_json (IMPLEMENTATION_NAME);
-  char *quoted_started = quote_json (started_at);
-  GString *out = g_string_new (NULL);
+  char       *quoted_platform = quote_json (PLATFORM);
+  char       *quoted_name = quote_json (IMPLEMENTATION_NAME);
+  char       *quoted_started = quote_json (started_at);
+  GString    *out = g_string_new (NULL);
 
   g_string_append_printf (out, "{\"format\":1,\"platform\":%s,\"implementation\":{\"name\":%s},",
                           quoted_platform, quoted_name);
@@ -942,9 +991,9 @@ build_report (const char *started_at,
 /* Adds one result's id, text, and failure to the report's parts. */
 static void
 add_result (CaseResult *result,
-            GPtrArray   *results,
-            GPtrArray   *result_ids,
-            GPtrArray   *failed_ids)
+            GPtrArray  *results,
+            GPtrArray  *result_ids,
+            GPtrArray  *failed_ids)
 {
   g_print ("%s: %s\n", result->id, result->status);
   g_ptr_array_add (results, g_strdup (result->text));
@@ -954,12 +1003,12 @@ add_result (CaseResult *result,
 }
 
 static void
-add_failed (const char  *id,
-            const char  *message,
-            gint64       duration_ms,
-            GPtrArray   *results,
-            GPtrArray   *result_ids,
-            GPtrArray   *failed_ids)
+add_failed (const char *id,
+            const char *message,
+            gint64      duration_ms,
+            GPtrArray  *results,
+            GPtrArray  *result_ids,
+            GPtrArray  *failed_ids)
 {
   g_ptr_array_add (results, failed_result_text (id, message, duration_ms));
   g_ptr_array_add (result_ids, g_strdup (id));
@@ -970,32 +1019,36 @@ add_failed (const char  *id,
  * case fails the way the Windows harness fails it. */
 static void
 consume_fresh_page (PageOutcome *page,
-                    FreshEntry   *entry,
-                    gint64        elapsed_ms,
-                    GPtrArray    *results,
-                    GPtrArray    *result_ids,
-                    GPtrArray    *failed_ids)
+                    FreshEntry  *entry,
+                    gint64       elapsed_ms,
+                    GPtrArray   *results,
+                    GPtrArray   *result_ids,
+                    GPtrArray   *failed_ids)
 {
-  if (page->kind == PAGE_FAILED) {
-    add_failed (entry->id, page->message, elapsed_ms, results, result_ids, failed_ids);
-    return;
-  }
-  if (page->state->results == NULL) {
-    char *message = g_strdup_printf ("The page failed: %s",
-                                     page->state->error != NULL ? page->state->error : "no result");
-
-    add_failed (entry->id, message, 0, results, result_ids, failed_ids);
-    g_free (message);
-    return;
-  }
-  if (page->state->results->len == 1) {
-    CaseResult *result = g_ptr_array_index (page->state->results, 0);
-
-    if (g_strcmp0 (result->id, entry->id) == 0) {
-      add_result (result, results, result_ids, failed_ids);
+  if (page->kind == PAGE_FAILED)
+    {
+      add_failed (entry->id, page->message, elapsed_ms, results, result_ids, failed_ids);
       return;
     }
-  }
+  if (page->state->results == NULL)
+    {
+      char *message = g_strdup_printf ("The page failed: %s",
+                                       page->state->error != NULL ? page->state->error : "no result");
+
+      add_failed (entry->id, message, 0, results, result_ids, failed_ids);
+      g_free (message);
+      return;
+    }
+  if (page->state->results->len == 1)
+    {
+      CaseResult *result = g_ptr_array_index (page->state->results, 0);
+
+      if (g_strcmp0 (result->id, entry->id) == 0)
+        {
+          add_result (result, results, result_ids, failed_ids);
+          return;
+        }
+    }
   {
     GString *ids = g_string_new ("[");
 
@@ -1019,64 +1072,73 @@ consume_fresh_page (PageOutcome *page,
  * and the exit status. */
 static char *
 run_suite (Harness   *h,
-           GList      *cases,
+           GList     *cases,
            GPtrArray *result_ids,
            GPtrArray *failed_ids)
 {
   char *base_query = g_strdup_printf ("?platform=" PLATFORM "&capabilities=");
   char *started_at = utc_now ();
-  g_autoptr(GPtrArray) results = g_ptr_array_new_with_free_func (g_free);
+  g_autoptr (GPtrArray) results = g_ptr_array_new_with_free_func (g_free);
   gint64 timeout_sum = 0;
-  guint case_count = 0;
+  guint  case_count = 0;
 
-  for (GList *link = cases; link != NULL; link = link->next) {
-    timeout_sum += ((CaseInfo *) link->data)->timeout_ms;
-    case_count++;
-  }
+  for (GList *link = cases; link != NULL; link = link->next)
+    {
+      timeout_sum += ((CaseInfo *) link->data)->timeout_ms;
+      case_count++;
+    }
   if (case_count == 0)
     g_warning ("Conformance: no case files under %s", h->cases_dir);
   {
-    gint64 shared_deadline = timeout_sum + (gint64) case_count * DRAIN_MS + 5000;
+    gint64       shared_deadline = timeout_sum + (gint64) case_count * DRAIN_MS + 5000;
     PageOutcome *shared = run_page (h, base_query, "beforeLoad", 0,
                                     (int) shared_deadline, (int) shared_deadline);
 
-    if (shared->kind == PAGE_FAILED) {
-      g_printerr ("The shared page failed: %s\n", shared->message);
-      for (GList *link = cases; link != NULL; link = link->next)
-        add_failed (((CaseInfo *) link->data)->id, shared->message, 0, results, result_ids, failed_ids);
-    } else {
-      PageState *state = shared->state;
-
-      if (state->results == NULL) {
-        char *message = g_strdup_printf ("The page failed: %s",
-                                         state->error != NULL ? state->error : "no report");
-
-        g_printerr ("%s\n", message);
+    if (shared->kind == PAGE_FAILED)
+      {
+        g_printerr ("The shared page failed: %s\n", shared->message);
         for (GList *link = cases; link != NULL; link = link->next)
-          add_failed (((CaseInfo *) link->data)->id, message, 0, results, result_ids, failed_ids);
-        g_free (message);
-      } else {
-        if (state->started_at != NULL) {
-          g_free (started_at);
-          started_at = g_strdup (state->started_at);
-        }
-        for (guint i = 0; i < state->results->len; i++)
-          add_result (g_ptr_array_index (state->results, i), results, result_ids, failed_ids);
-        for (guint i = 0; i < state->fresh->len; i++) {
-          FreshEntry *entry = g_ptr_array_index (state->fresh, i);
-          char *query = g_strconcat (base_query, "&case=", entry->id, NULL);
-          gint64 started = g_get_monotonic_time ();
-          PageOutcome *page = run_page (h, query, entry->attach, entry->attach_delay_ms,
-                                        entry->timeout_ms + 5000, entry->timeout_ms);
-
-          g_free (query);
-          consume_fresh_page (page, entry, (g_get_monotonic_time () - started) / 1000,
-                              results, result_ids, failed_ids);
-          page_outcome_free (page);
-        }
+          add_failed (((CaseInfo *) link->data)->id, shared->message, 0, results, result_ids, failed_ids);
       }
-      /* The state stays owned by the outcome: page_outcome_free frees it. */
-    }
+    else
+      {
+        PageState *state = shared->state;
+
+        if (state->results == NULL)
+          {
+            char *message = g_strdup_printf ("The page failed: %s",
+                                             state->error != NULL ? state->error : "no report");
+
+            g_printerr ("%s\n", message);
+            for (GList *link = cases; link != NULL; link = link->next)
+              add_failed (((CaseInfo *) link->data)->id, message, 0, results, result_ids, failed_ids);
+            g_free (message);
+          }
+        else
+          {
+            if (state->started_at != NULL)
+              {
+                g_free (started_at);
+                started_at = g_strdup (state->started_at);
+              }
+            for (guint i = 0; i < state->results->len; i++)
+              add_result (g_ptr_array_index (state->results, i), results, result_ids, failed_ids);
+            for (guint i = 0; i < state->fresh->len; i++)
+              {
+                FreshEntry  *entry = g_ptr_array_index (state->fresh, i);
+                char        *query = g_strconcat (base_query, "&case=", entry->id, NULL);
+                gint64       started = g_get_monotonic_time ();
+                PageOutcome *page = run_page (h, query, entry->attach, entry->attach_delay_ms,
+                                              entry->timeout_ms + 5000, entry->timeout_ms);
+
+                g_free (query);
+                consume_fresh_page (page, entry, (g_get_monotonic_time () - started) / 1000,
+                                    results, result_ids, failed_ids);
+                page_outcome_free (page);
+              }
+          }
+        /* The state stays owned by the outcome: page_outcome_free frees it. */
+      }
     page_outcome_free (shared);
   }
   g_free (base_query);
@@ -1093,53 +1155,56 @@ run_suite (Harness   *h,
  * case (the Android harness's idProblems). Empty when the ids match. */
 static GPtrArray *
 id_problems (GPtrArray *result_ids,
-             GList      *cases)
+             GList     *cases)
 {
-  GHashTable *counts = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
-  GPtrArray *problems = g_ptr_array_new_with_free_func (g_free);
+  GHashTable    *counts = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+  GPtrArray     *problems = g_ptr_array_new_with_free_func (g_free);
   GHashTableIter iter;
-  gpointer key;
-  gpointer value;
+  gpointer       key;
+  gpointer       value;
 
-  for (guint i = 0; i < result_ids->len; i++) {
-    const char *id = g_ptr_array_index (result_ids, i);
-    gpointer existing = g_hash_table_lookup (counts, id);
-    gint count = existing != NULL ? GPOINTER_TO_INT (existing) : 0;
+  for (guint i = 0; i < result_ids->len; i++)
+    {
+      const char *id = g_ptr_array_index (result_ids, i);
+      gpointer    existing = g_hash_table_lookup (counts, id);
+      gint        count = existing != NULL ? GPOINTER_TO_INT (existing) : 0;
 
-    g_hash_table_replace (counts, g_strdup (id), GINT_TO_POINTER (count + 1));
-  }
-  for (GList *link = cases; link != NULL; link = link->next) {
-    const char *id = ((CaseInfo *) link->data)->id;
-    gpointer existing = g_hash_table_lookup (counts, id);
-    gint count = existing != NULL ? GPOINTER_TO_INT (existing) : 0;
+      g_hash_table_replace (counts, g_strdup (id), GINT_TO_POINTER (count + 1));
+    }
+  for (GList *link = cases; link != NULL; link = link->next)
+    {
+      const char *id = ((CaseInfo *) link->data)->id;
+      gpointer    existing = g_hash_table_lookup (counts, id);
+      gint        count = existing != NULL ? GPOINTER_TO_INT (existing) : 0;
 
-    if (count == 0)
-      g_ptr_array_add (problems, g_strdup_printf ("%s: the report has no result for this case", id));
-    else if (count > 1)
-      g_ptr_array_add (problems, g_strdup_printf ("%s: the report has %d results for this case", id, count));
-  }
+      if (count == 0)
+        g_ptr_array_add (problems, g_strdup_printf ("%s: the report has no result for this case", id));
+      else if (count > 1)
+        g_ptr_array_add (problems, g_strdup_printf ("%s: the report has %d results for this case", id, count));
+    }
   g_hash_table_iter_init (&iter, counts);
-  while (g_hash_table_iter_next (&iter, &key, &value)) {
-    if (find_case (cases, key) == NULL)
-      g_ptr_array_add (problems, g_strdup_printf ("%s: the report has a result for no known case",
-                                                  (const char *) key));
-  }
+  while (g_hash_table_iter_next (&iter, &key, &value))
+    {
+      if (find_case (cases, key) == NULL)
+        g_ptr_array_add (problems, g_strdup_printf ("%s: the report has a result for no known case",
+                                                    (const char *) key));
+    }
   g_hash_table_unref (counts);
   return problems;
 }
 
 int
-main (int argc,
+main (int    argc,
       char **argv)
 {
   const char *repo_root;
   const char *report_path;
-  Harness h = { NULL, NULL, NULL };
-  g_autoptr(GPtrArray) result_ids = g_ptr_array_new_with_free_func (g_free);
-  g_autoptr(GPtrArray) failed_ids = g_ptr_array_new_with_free_func (g_free);
+  Harness     h = { NULL, NULL, NULL };
+  g_autoptr (GPtrArray) result_ids = g_ptr_array_new_with_free_func (g_free);
+  g_autoptr (GPtrArray) failed_ids = g_ptr_array_new_with_free_func (g_free);
   GList *cases;
-  char *report;
-  int exit_code = 0;
+  char  *report;
+  int    exit_code = 0;
 
 #if SLIM_BRIDGE_WEBKIT_6
   gtk_init ();
@@ -1147,61 +1212,70 @@ main (int argc,
   gtk_init (&argc, &argv);
 #endif
   repo_root = g_getenv ("SLIMBRIDGE_CONFORMANCE_REPO");
-  if (repo_root == NULL || repo_root[0] == '\0') {
-    g_printerr ("Set SLIMBRIDGE_CONFORMANCE_REPO to the repository root\n");
-    return 2;
-  }
+  if (repo_root == NULL || repo_root[0] == '\0')
+    {
+      g_printerr ("Set SLIMBRIDGE_CONFORMANCE_REPO to the repository root\n");
+      return 2;
+    }
   h.runner_dir = g_build_filename (repo_root, "conformance", "runner", NULL);
   h.cases_dir = g_build_filename (repo_root, "conformance", "cases", NULL);
   {
-    char *index = g_build_filename (h.runner_dir, "index.html", NULL);
+    char    *index = g_build_filename (h.runner_dir, "index.html", NULL);
     gboolean present = g_file_test (index, G_FILE_TEST_IS_REGULAR);
 
     g_free (index);
-    if (!present) {
-      g_printerr ("The runner page is not under %s\n", h.runner_dir);
-      return 2;
-    }
+    if (!present)
+      {
+        g_printerr ("The runner page is not under %s\n", h.runner_dir);
+        return 2;
+      }
   }
   cases = read_cases (&h);
   report = run_suite (&h, cases, result_ids, failed_ids);
   report_path = g_getenv ("SLIMBRIDGE_CONFORMANCE_REPORT");
-  if (report_path != NULL && report_path[0] != '\0') {
-    GError *error = NULL;
+  if (report_path != NULL && report_path[0] != '\0')
+    {
+      GError *error = NULL;
 
-    if (!g_file_set_contents (report_path, report, -1, &error)) {
-      g_printerr ("Could not write the report to %s: %s\n", report_path, error->message);
-      g_clear_error (&error);
-      exit_code = 2;
+      if (!g_file_set_contents (report_path, report, -1, &error))
+        {
+          g_printerr ("Could not write the report to %s: %s\n", report_path, error->message);
+          g_clear_error (&error);
+          exit_code = 2;
+        }
     }
-  } else {
-    g_print ("%s\n", report);
-  }
+  else
+    {
+      g_print ("%s\n", report);
+    }
   /* Every case must have exactly one result: a case that went missing would
    * otherwise pass unnoticed, as the schema allows any subset. */
   {
-    g_autoptr(GPtrArray) problems = id_problems (result_ids, cases);
+    g_autoptr (GPtrArray) problems = id_problems (result_ids, cases);
 
     for (guint i = 0; i < problems->len; i++)
       g_printerr ("%s\n", (const char *) g_ptr_array_index (problems, i));
     if (problems->len > 0)
       exit_code = 1;
   }
-  if (failed_ids->len > 0) {
-    g_printerr ("Conformance failures (%u):\n", failed_ids->len);
-    for (guint i = 0; i < failed_ids->len; i++)
-      g_printerr ("  - %s\n", (const char *) g_ptr_array_index (failed_ids, i));
-    exit_code = 1;
-  } else if (exit_code == 0) {
-    g_print ("All %u results passed or skipped.\n", result_ids->len);
-  }
+  if (failed_ids->len > 0)
+    {
+      g_printerr ("Conformance failures (%u):\n", failed_ids->len);
+      for (guint i = 0; i < failed_ids->len; i++)
+        g_printerr ("  - %s\n", (const char *) g_ptr_array_index (failed_ids, i));
+      exit_code = 1;
+    }
+  else if (exit_code == 0)
+    {
+      g_print ("All %u results passed or skipped.\n", result_ids->len);
+    }
   /* The reads the poll abandoned free themselves: their callbacks own them.
    * Give the main context a moment to run them, with a timed wakeup so the
    * wait cannot run past its deadline, and leave what is still pending to
    * the process exit: freeing it there would race its callback. */
   {
     gboolean woke = FALSE;
-    guint wakeup;
+    guint    wakeup;
 
     wakeup = g_timeout_add (2000, on_flag_timeout, &woke);
     while (h.evaluations != NULL && !woke)
