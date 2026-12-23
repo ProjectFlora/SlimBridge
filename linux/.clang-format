@@ -1,0 +1,23 @@
+# The C code of the Linux adapter follows the GTK coding style (the
+# docs/CODING-STYLE.md of the GTK repository), decided in #236. GLib's own
+# configuration is the starting point (https://gitlab.gnome.org/GNOME/glib).
+#
+# ColumnLimit stays 0, for the reason GLib gives: an 80-column limit makes
+# clang-format take dubious hanging-indent choices. The code keeps its lines
+# near 80 columns by hand, as GTK does.
+#
+# clang-format's output differs between versions, so the version is pinned
+# where the formatter runs (linux/ci/check-format.sh, CI - linux): 19.1.7.
+BasedOnStyle: GNU
+BreakBeforeBraces: GNU
+SpaceBeforeParens: Always
+AlwaysBreakAfterDefinitionReturnType: All
+BreakBeforeBinaryOperators: None
+BinPackParameters: false
+SpaceAfterCStyleCast: true
+ColumnLimit: 0
+UseTab: Never
+# Keeps the declaration alignment the GTK style asks for and the code uses:
+# aligned struct members, wrapped function parameters, and consecutive
+# declarations, with the pointer star attached to the name.
+AlignConsecutiveDeclarations: Consecutive
