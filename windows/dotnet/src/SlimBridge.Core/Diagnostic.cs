@@ -73,6 +73,14 @@ public enum DiagnosticKind
     /// detached, before the event could be sent (spec section 13.6).
     /// </summary>
     EventDropped,
+
+    /// <summary>
+    /// An event the application emitted, or a call it made, was not delivered
+    /// because the page's origin is not on the delivery allowlist (spec
+    /// section 12.1). A refused event is dropped; a refused call faults with
+    /// -32004 (Not connected) and its request is never sent.
+    /// </summary>
+    DeliveryOriginNotAllowed,
 }
 
 /// <summary>

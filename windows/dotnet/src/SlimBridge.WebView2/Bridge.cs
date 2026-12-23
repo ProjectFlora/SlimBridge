@@ -24,6 +24,7 @@ namespace ProjectFlora.SlimBridge.WebView2;
 ///     sum = parameters.GetProperty("a").GetInt32() + parameters.GetProperty("b").GetInt32(),
 /// }));
 /// bridge.SetAllowedOrigins("math", AllowedOrigins.Origins("https://app.example"));
+/// bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://app.example"));
 /// await bridge.AttachAsync(webView.CoreWebView2);
 /// webView.CoreWebView2.Navigate("https://app.example/");
 /// ```
@@ -45,7 +46,10 @@ namespace ProjectFlora.SlimBridge.WebView2;
 /// (Origin not allowed) and never reach a handler. Only the top-level
 /// document can use the bridge: WebView2 delivers an iframe's messages to
 /// <c>CoreWebView2Frame</c>, which the bridge does not listen to, so an
-/// iframe never connects, whatever its origin.
+/// iframe never connects, whatever its origin. Delivery is closed by default
+/// too: <see cref="Emit"/> and <see cref="CallAsync"/> reach the page only
+/// while its origin is on the delivery allowlist
+/// (<see cref="SetDeliveryAllowedOrigins"/>, spec section 12.1).
 ///
 /// Every method must be called on the thread that owns the web view (the UI
 /// thread); handler results are answered there too, wherever the handler
@@ -174,6 +178,33 @@ public sealed class Bridge : IDisposable
     public bool RemoveAllowedOrigins(string module) => _core.RemoveAllowedOrigins(module);
 
     /// <summary>
+    /// Sets the origins of the pages that <see cref="Emit"/> and
+    /// <see cref="CallAsync"/> may deliver to (spec section 12.1). It replaces
+    /// the previous delivery allowlist and applies to the next message sent,
+    /// including messages already waiting for the handshake.
+    ///
+    /// Delivery is closed by default: without a delivery allowlist, no event
+    /// is delivered and every call fails with -32004 (Not connected). The
+    /// origin is that of the top-level document that completed the page's
+    /// handshake; documents with an opaque origin are allowed only by
+    /// <see cref="AllowedOrigins.Any"/>. The handshake itself, and the
+    /// responses to the page's requests, are not subject to it.
+    /// </summary>
+    /// <exception cref="BridgeRegistrationException">With
+    /// <see cref="BridgeRegistrationException.Reason.InvalidOrigin"/> when an
+    /// entry of <paramref name="allowed"/> is not an origin of the form
+    /// <c>scheme://host</c> or <c>scheme://host:port</c>. The allowlist does
+    /// not change then.</exception>
+    public void SetDeliveryAllowedOrigins(AllowedOrigins allowed) => _core.SetDeliveryAllowedOrigins(allowed);
+
+    /// <summary>
+    /// Removes the delivery allowlist: no event or call is delivered to the
+    /// page anymore, until <see cref="SetDeliveryAllowedOrigins"/> sets one
+    /// again. Returns whether the bridge had a delivery allowlist.
+    /// </summary>
+    public bool RemoveDeliveryAllowedOrigins() => _core.RemoveDeliveryAllowedOrigins();
+
+    /// <summary>
     /// Sends an event to the page (spec section 6): the page's bridge dispatches
     /// it to its listeners, as <c>SlimBridge.bridge.on(name, listener)</c>
     /// registers them.
@@ -183,7 +214,10 @@ public sealed class Bridge : IDisposable
     /// received it. Events made before the page's handshake completes wait in
     /// the queue and are sent, in order, right after the hello result (spec
     /// section 13.6). Events made after <see cref="Detach"/> are dropped
-    /// silently.
+    /// silently. An event to a page whose origin is not on the delivery
+    /// allowlist (<see cref="SetDeliveryAllowedOrigins"/>, spec section 12.1)
+    /// is dropped and reported to <see cref="Options.OnDiagnostic"/> as
+    /// <see cref="DiagnosticKind.DeliveryOriginNotAllowed"/>.
     ///
     /// Call it on the thread that owns the web view, like every bridge method.
     /// The event goes to the main frame, the only frame the bridge serves (an
@@ -240,8 +274,12 @@ public sealed class Bridge : IDisposable
     /// error object when it answers with one (its <c>data</c> arrives as
     /// <see cref="BridgeException.ErrorData"/>), or -32003 (Message too large,
     /// spec section 10.1), -32001 (Timeout), -32002 (Cancelled), and -32004
-    /// (Not connected: the page went away, the request was not delivered, or the
-    /// bridge was detached; spec sections 9.3, 13.6).</remarks>
+    /// (Not connected: the page went away, the request was not delivered, the
+    /// page's origin is not on the delivery allowlist, or the bridge was
+    /// detached; spec sections 9.3, 12.1, 13.6). A call refused by the delivery
+    /// allowlist is never sent, and is reported to
+    /// <see cref="Options.OnDiagnostic"/> as
+    /// <see cref="DiagnosticKind.DeliveryOriginNotAllowed"/>.</remarks>
     public Task<JsonValue> CallAsync(string method, JsonValue? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
         _core.CallAsync(method, parameters, timeout, cancellationToken, Send);
 
