@@ -68,3 +68,18 @@ jobs:
           name: fuzz-artifacts
           path: fuzz-artifacts
           if-no-files-found: ignore
+
+  # The formatter check of #237: every C file under linux/ must match the
+  # output of the pinned clang-format (19.1.7) with linux/.clang-format, the
+  # GTK coding style configuration. The run is in the same Debian 13 container
+  # as the test run; linux/ci/check-format.sh installs the pinned version.
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the C formatting
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src debian:trixie bash linux/ci/check-format.sh

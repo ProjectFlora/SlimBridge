@@ -343,9 +343,11 @@ linux/
 ├── README.md
 ├── meson.build
 ├── meson_options.txt          # webkit_api: '6.0' (default) or '4.1'
+├── .clang-format              # the C formatter configuration (#237)
 ├── ci/build-and-test.sh       # the CI build and test run
 ├── ci/run-conformance.sh      # the conformance suite run (ci-conformance)
 ├── ci/fuzz.sh                 # the fuzz build and bounded run (#226)
+├── ci/check-format.sh         # the formatter check (#237)
 ├── fuzz/                      # the libFuzzer targets (#226)
 ├── include/slimbridge/        # the public header
 ├── src/                       # the C sources and the internal 4.1/6.0 compatibility header
@@ -381,6 +383,33 @@ exports one LCOV report per API with gcovr (see
 The WebView test disables
 the web process sandbox, which needs user namespaces that CI containers do not
 provide; apps keep it.
+
+### Formatting
+
+The C code follows the GTK coding style (the "Code style" section of
+[CONTRIBUTING.md](../CONTRIBUTING.md)); the configuration is in
+[`.clang-format`](.clang-format), with GLib's own configuration as the
+starting point. The formatter is clang-format, pinned to **19.1.7**, because
+its output differs between versions: the `Format` job of `CI - linux` runs
+[`ci/check-format.sh`](ci/check-format.sh), which checks every C file under
+`linux/` with exactly that version and fails when a file does not match the
+formatter output.
+
+The check script installs the pinned version itself, so the CI command works
+anywhere with Docker, from the repository root:
+
+```sh
+docker run --rm -v "$PWD:/src" -w /src debian:trixie bash linux/ci/check-format.sh
+```
+
+To format the files after editing them, use the pinned version too (on a
+system where Python is managed, `pip install` needs `--break-system-packages`
+or a virtualenv):
+
+```sh
+python3 -m pip install clang-format==19.1.7
+clang-format -i $(git ls-files 'linux/*.c' 'linux/*.h')
+```
 
 ### Fuzzing
 
