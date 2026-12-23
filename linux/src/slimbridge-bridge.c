@@ -434,11 +434,11 @@ on_script_message (WebKitUserContentManager *manager,
     } else if ((held = g_hash_table_lookup (self->unverified, token)) != NULL) {
       /* Its document is being checked: the message waits for the result. */
       if (held->len < SB_MAX_HELD_MESSAGES) {
-        HeldMessage *message = g_new0 (HeldMessage, 1);
+        HeldMessage *held_message = g_new0 (HeldMessage, 1);
 
-        message->text = bytes != NULL ? g_bytes_ref (bytes) : NULL;
-        message->origin = g_strdup (origin);
-        g_ptr_array_add (held, message);
+        held_message->text = bytes != NULL ? g_bytes_ref (bytes) : NULL;
+        held_message->origin = g_strdup (origin);
+        g_ptr_array_add (held, held_message);
       } else {
         report (self, SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
                 "Dropped a message from a document that is still being checked");
