@@ -694,6 +694,22 @@ public class BridgeCoreSendTests
     }
 
     [Fact]
+    public async Task ACallCancelledBeforeARefusedImmediateSendFailsWithMinus32002()
+    {
+        var harness = new Harness(delivery: false);
+        harness.Connect();
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        // Cancellation comes first: the call fails with -32002, not -32004, and
+        // the refusal is neither reported nor sent.
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(
+            async () => await harness.Call("page.add", cancellationToken: cancellation.Token));
+        Assert.Equal(ErrorCode.Cancelled, error.Code);
+        Assert.Single(harness.Sent);
+        Assert.Empty(harness.Kinds);
+    }
+
+    [Fact]
     public async Task AnAllowedOriginReceivesDelivery()
     {
         var harness = new Harness();

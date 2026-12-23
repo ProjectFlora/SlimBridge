@@ -585,9 +585,11 @@ internal sealed class BridgeCore
         // a refused call is settled locally with -32004 before it is
         // registered, so no timeout starts and the request is never sent. A
         // call queued before the handshake completes is checked when the
-        // queue flushes instead.
+        // queue flushes instead. A caller that already cancelled gets -32002,
+        // as on an allowed page and on the queued path, and nothing is reported.
         if (_page.Version != null && !_page.Flushing && !DeliveryAllows(_page))
         {
+            if (cancellationToken.IsCancellationRequested) throw CancelledError();
             ReportDeliveryRefused($"the request {id}", _page);
             throw DeliveryRefused();
         }
