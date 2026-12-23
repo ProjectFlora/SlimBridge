@@ -180,19 +180,34 @@ enum ProtocolRules {
         #"{"id":\#(JSONValue.quoted(id)),"error":\#(error.jsonText)}"#
     }
 
-    /// The `-32602` error for params that do not decode into the handler's type.
-    static func invalidParams(_ error: DecodingError) -> BridgeError {
-        let path: [any CodingKey]
+    /// The coding path of a `DecodingError`: the context's path, plus the
+    /// missing key for `.keyNotFound`, and empty for a case this does not
+    /// know.
+    static func codingPath(of error: DecodingError) -> [any CodingKey] {
         switch error {
         case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context):
-            path = context.codingPath
+            return context.codingPath
         case .keyNotFound(let key, let context):
-            path = context.codingPath + [key]
+            return context.codingPath + [key]
         @unknown default:
-            path = []
+            return []
         }
-        let text = path.map { key in key.intValue.map { String($0) } ?? key.stringValue }.joined(separator: ".")
-        return BridgeError(code: ErrorCode.invalidParams, message: "Invalid params", data: ["path": .string(text)])
+    }
+
+    /// The dot-separated text of a coding path, as the -32602 `data.path`.
+    static func pathText(_ path: [any CodingKey]) -> String {
+        path.map { key in key.intValue.map { String($0) } ?? key.stringValue }.joined(separator: ".")
+    }
+
+    /// The dot-separated text of a `DecodingError`'s coding path, as the
+    /// -32602 `data.path`.
+    static func pathText(of error: DecodingError) -> String {
+        pathText(codingPath(of: error))
+    }
+
+    /// The `-32602` error for params that do not decode into the handler's type.
+    static func invalidParams(_ error: DecodingError) -> BridgeError {
+        BridgeError(code: ErrorCode.invalidParams, message: "Invalid params", data: ["path": .string(pathText(of: error))])
     }
 
     // MARK: - Outgoing messages (native → JS)
