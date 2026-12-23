@@ -44,6 +44,10 @@
     "build:cases": "node ../conformance/reference/build-cases.ts",
     "check:cases": "node ../conformance/reference/build-cases.ts --check"
   },
+  "overrides": {
+    "glob": "^14.0.6",
+    "minimatch": "^11.0.8"
+  },
   "devDependencies": {
     "@babel/parser": "8.1.9",
     "@types/node": "26.6.12",
