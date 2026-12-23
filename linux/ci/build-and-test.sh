@@ -32,6 +32,14 @@ export ASAN_OPTIONS=detect_leaks=1:abort_on_error=0
 # No accessibility bus in the container.
 export NO_AT_BRIDGE=1
 
+# New compiler warnings fail the ordinary build (#234). The coverage build
+# adds gcov instrumentation, which can bring warnings of its own, so it
+# builds without werror.
+werror=()
+if [ -z "$coverage" ]; then
+  werror=(-Dwerror=true)
+fi
+
 # The repository root: the reports' paths are relative to it.
 root="$(pwd)"
 if [ -n "$coverage" ]; then
@@ -44,6 +52,7 @@ for api in 6.0 4.1; do
   build="/tmp/build-$api"
   meson setup "$build" -Dwebkit_api="$api" -Dintrospection=enabled \
     -Db_sanitize=address,undefined -Db_lundef=false \
+    "${werror[@]}" \
     ${coverage:+-Db_coverage=true}
   meson compile -C "$build"
   dbus-run-session -- xvfb-run -a meson test -C "$build" --print-errorlogs
