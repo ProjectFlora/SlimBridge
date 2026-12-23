@@ -2,7 +2,7 @@
 #   meson setup build -Dwebkit_api=6.0   # webkitgtk-6.0, GTK 4 (default)
 #   meson setup build -Dwebkit_api=4.1   # webkit2gtk-4.1, GTK 3
 project('slimbridge', 'c',
-  version: '0.5.0',
+  version: '0.6.0',
   license: 'Apache-2.0',
   meson_version: '>= 0.63.0',
   default_options: ['c_std=c11', 'warning_level=2', 'buildtype=debugoptimized'])
