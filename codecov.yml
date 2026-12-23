@@ -6,16 +6,23 @@ codecov:
   # Status checks wait for the rest of CI, as Codecov does by default.
   require_ci_to_pass: true
 
-# Coverage is informational: the statuses report numbers but never fail a PR,
-# and there are no merge thresholds.
+# Coverage policy (#210): the statuses are real signals, not informational.
+# codecov/project fails a PR that drops coverage by more than 0.5% against
+# its base (normal fluctuation stays under 0.2%); codecov/patch fails when
+# the PR's changed lines are less than 70% covered. They are not required
+# checks, so a red status is visible but does not block a merge. A new
+# coverage surface may drop the project total structurally: the issue that
+# adds it states that the drop does not block its final report. The history
+# behind the numbers, the exceptions, and the policy are in docs/coverage.md.
 coverage:
   status:
     project:
       default:
-        informational: true
+        target: auto
+        threshold: 0.5%
     patch:
       default:
-        informational: true
+        target: 70%
 
 # PR comment: Codecov's comment is the standard PR coverage report (#206), so
 # it carries the changed-line (diff) and per-file detail (files), plus the

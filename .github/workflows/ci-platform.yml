@@ -75,8 +75,8 @@ jobs:
       # merges the two reports into the commit's linux report. The token goes
       # only to trusted contexts (pushes to main and same-repository PRs);
       # fork PRs upload tokenless. An upload failure fails this step but not
-      # the job: the warning step below surfaces it, and coverage stays
-      # informational (docs/coverage.md). It runs only after the build and
+      # the job: the warning step below surfaces it, so a Codecov outage does
+      # not fail CI (docs/coverage.md). It runs only after the build and
       # test step succeeded, so a failing test uploads no partial report.
       - name: Upload the linux coverage to Codecov
         if: inputs.platform == 'linux' && inputs.coverage
@@ -94,10 +94,10 @@ jobs:
       - name: Report a failed linux Codecov upload
         if: inputs.platform == 'linux' && inputs.coverage && steps.codecov_linux.outcome == 'failure'
         run: |
-          echo "::warning title=Codecov upload failed::The linux coverage upload to Codecov failed; see the upload step log. Coverage stays informational, so the job continues."
+          echo "::warning title=Codecov upload failed::The linux coverage upload to Codecov failed; see the upload step log. The job continues, so an upload failure does not fail CI (docs/coverage.md)."
           {
             echo
-            echo "**Codecov upload failed**: see the \`Upload the linux coverage to Codecov\` step log. The coverage numbers stay informational."
+            echo "**Codecov upload failed**: see the \`Upload the linux coverage to Codecov\` step log. The job continues, so an upload failure does not fail CI (docs/coverage.md)."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # The spec area has no build, but its schemas and examples must stay in
@@ -222,8 +222,8 @@ jobs:
       # in codecov.yml, and no plugin-generated reports. The token goes only
       # to trusted contexts (pushes to main and same-repository PRs); fork PRs
       # upload tokenless. An upload failure fails this step but not the job:
-      # the warning step below surfaces it, and coverage stays informational
-      # (docs/coverage.md).
+      # the warning step below surfaces it, so a Codecov outage does not fail
+      # CI (docs/coverage.md).
       - name: Upload the apple coverage to Codecov
         if: inputs.platform == 'apple' && inputs.coverage
         id: codecov
@@ -240,10 +240,10 @@ jobs:
       - name: Report a failed apple Codecov upload
         if: inputs.platform == 'apple' && inputs.coverage && steps.codecov.outcome == 'failure'
         run: |
-          echo "::warning title=Codecov upload failed::The apple coverage upload to Codecov failed; see the upload step log. Coverage stays informational, so the job continues."
+          echo "::warning title=Codecov upload failed::The apple coverage upload to Codecov failed; see the upload step log. The job continues, so an upload failure does not fail CI (docs/coverage.md)."
           {
             echo
-            echo "**Codecov upload failed**: see the \`Upload the apple coverage to Codecov\` step log. The coverage numbers stay informational."
+            echo "**Codecov upload failed**: see the \`Upload the apple coverage to Codecov\` step log. The job continues, so an upload failure does not fail CI (docs/coverage.md)."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build the Swift package for iOS
@@ -353,8 +353,8 @@ jobs:
       # the core and the WebView2 adapter distinguishable. The token goes
       # only to trusted contexts (pushes to main and same-repository PRs);
       # fork PRs upload tokenless. An upload failure fails this step but not
-      # the job: the warning step below surfaces it, and coverage stays
-      # informational (docs/coverage.md).
+      # the job: the warning step below surfaces it, so a Codecov outage does
+      # not fail CI (docs/coverage.md).
       - name: Upload the windows coverage to Codecov
         if: inputs.platform == 'windows' && inputs.coverage
         id: codecov_windows
@@ -372,10 +372,10 @@ jobs:
         if: inputs.platform == 'windows' && inputs.coverage && steps.codecov_windows.outcome == 'failure'
         shell: bash
         run: |
-          echo "::warning title=Codecov upload failed::The windows coverage upload to Codecov failed; see the upload step log. Coverage stays informational, so the job continues."
+          echo "::warning title=Codecov upload failed::The windows coverage upload to Codecov failed; see the upload step log. The job continues, so an upload failure does not fail CI (docs/coverage.md)."
           {
             echo
-            echo "**Codecov upload failed**: see the \`Upload the windows coverage to Codecov\` step log. The coverage numbers stay informational."
+            echo "**Codecov upload failed**: see the \`Upload the windows coverage to Codecov\` step log. The job continues, so an upload failure does not fail CI (docs/coverage.md)."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # The example app under examples/windows/ references the projects above
@@ -420,10 +420,10 @@ jobs:
       # token goes only to trusted contexts (pushes to main and
       # same-repository PRs); fork PRs upload tokenless. An upload failure
       # fails this step but not the job: the warning step below surfaces it,
-      # and coverage stays informational (docs/coverage.md). The step keeps
-      # the default success() condition, so a failing test fails the job and
-      # uploads no partial report. The Test Analytics upload below stays a
-      # separate step with its own report source (docs/coverage.md).
+      # so a Codecov outage does not fail CI (docs/coverage.md). The step
+      # keeps the default success() condition, so a failing test fails the
+      # job and uploads no partial report. The Test Analytics upload below
+      # stays a separate step with its own report source (docs/coverage.md).
       - name: Upload the android coverage to Codecov
         if: inputs.platform == 'android' && inputs.coverage
         id: codecov_android
@@ -440,10 +440,10 @@ jobs:
       - name: Report a failed android Codecov upload
         if: inputs.platform == 'android' && inputs.coverage && steps.codecov_android.outcome == 'failure'
         run: |
-          echo "::warning title=Codecov upload failed::The android coverage upload to Codecov failed; see the upload step log. Coverage stays informational, so the job continues."
+          echo "::warning title=Codecov upload failed::The android coverage upload to Codecov failed; see the upload step log. The job continues, so an upload failure does not fail CI (docs/coverage.md)."
           {
             echo
-            echo "**Codecov upload failed**: see the \`Upload the android coverage to Codecov\` step log. The coverage numbers stay informational."
+            echo "**Codecov upload failed**: see the \`Upload the android coverage to Codecov\` step log. The job continues, so an upload failure does not fail CI (docs/coverage.md)."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Codecov Test Analytics (#166): upload the JUnit XML the Gradle unit

@@ -52,8 +52,8 @@ jobs:
   # - Codecov (#186, the standard PR view since #206): the report is uploaded
   #   with the js flag on pull requests and on pushes to main, which give
   #   Codecov its main baseline. Codecov's PR comment carries the changed-line
-  #   and per-file detail (the layout in codecov.yml), and its statuses are
-  #   informational.
+  #   and per-file detail (the layout in codecov.yml), and its statuses enforce
+  #   the thresholds in codecov.yml (Coverage policy in docs/coverage.md).
   # - The changed-line table (#151, the fallback since #206):
   #   scripts/diff_coverage.py turns the report and the PR diff into a
   #   Markdown table of coverage on the changed lines, in the job summary. It
@@ -121,7 +121,7 @@ jobs:
       - name: Report a failed Codecov upload
         if: steps.codecov.outcome == 'failure'
         run: |
-          echo "::warning title=Codecov upload failed::The js coverage upload to Codecov failed; see the upload step log. Coverage stays informational, so the job continues."
+          echo "::warning title=Codecov upload failed::The js coverage upload to Codecov failed; see the upload step log. The job continues, so an upload failure does not fail CI (docs/coverage.md)."
           {
             echo
             echo "**Codecov upload failed**: see the \`Upload the js coverage to Codecov\` step log. The changed-line table below does not depend on it."

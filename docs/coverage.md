@@ -2,7 +2,7 @@
 
 SlimBridge reports test coverage in two ways from one coverage run per suite:
 
-- **Codecov** (#186): the LCOV report is uploaded to [Codecov](https://codecov.io), which adds the `main` baseline, history, per-flag and per-component totals, the `codecov/project` and `codecov/patch` status checks, and coverage annotations on the PR diff. Codecov's PR comment is the standard PR coverage report (#206, following ProjectFlora/NativeOIDC#455): it carries the changed-line (diff) and per-file detail, plus the per-flag and per-component impact. Coverage there is informational: no status fails a PR, and there are no merge thresholds.
+- **Codecov** (#186): the LCOV report is uploaded to [Codecov](https://codecov.io), which adds the `main` baseline, history, per-flag and per-component totals, the `codecov/project` and `codecov/patch` status checks, and coverage annotations on the PR diff. Codecov's PR comment is the standard PR coverage report (#206, following ProjectFlora/NativeOIDC#455): it carries the changed-line (diff) and per-file detail, plus the per-flag and per-component impact. The `codecov/project` and `codecov/patch` statuses enforce the thresholds in [`codecov.yml`](../codecov.yml) (see [Coverage policy](#coverage-policy)): they fail a PR that drops coverage beyond them, but they are not required checks, so a red status is visible and does not block a merge.
 - **The changed-line table** (#151): `scripts/diff_coverage.py` combines the suite's LCOV report with the PR diff into a Markdown table of coverage on the changed lines. It is in the job summary only, as the fallback for fork PRs and Codecov outages (#206). It needs no external service, no token, and no baseline.
 
 Test results (JUnit XML) go to Codecov Test Analytics, which is a separate integration: see [test-analytics.md](test-analytics.md).
@@ -59,7 +59,7 @@ Flags and components answer different questions, and both are kept:
 
 - **Repository paths**: component paths match the paths Codecov stores, after the `fixes` (`js/src/...`, `js/scripts/...`, `js/shim/...`) and after Codecov maps apple's absolute checkout paths (`apple/Sources/...`).
 - **Exactly one component per path**: every file in the uploaded reports (`js/src/*`, `js/scripts/shim-build.ts`, `js/shim/entry.ts`, `apple/Sources/SlimBridge/*.swift`, `android/slimbridge/src/main/kotlin/net/projectflora/slimbridge/*.kt`, `windows/dotnet/src/SlimBridge.Core/*.cs`, `windows/dotnet/src/SlimBridge.WebView2/*.cs`, `linux/src/*.c`) falls in exactly one component, and the component paths do not overlap. The generated shim copies in the adapters (the same files `ci-js.yml` checks with `check:shim`) are excluded from the adapter components, because their source is `js/shim/`. The apple export step drops its copy anyway (see "What the apple measurement covers"); the exclusions keep the other adapters' copies out once those adapters upload.
-- **No component statuses**: components add views on Codecov (the Components tab, and per-component totals on the PR page) and no check runs, so they cannot fail a PR. The informational `codecov/project` and `codecov/patch` statuses stay as they are.
+- **No component statuses**: components add views on Codecov (the Components tab, and per-component totals on the PR page) and no check runs, so they cannot fail a PR. The checks that can fail a PR are `codecov/project` and `codecov/patch` (see [Coverage policy](#coverage-policy)); they measure the whole project and the PR's diff, not components.
 - **Empty components** stay defined so that an adapter's first upload shows up in its component without a `codecov.yml` change.
 
 ## What the apple measurement covers
@@ -125,8 +125,17 @@ It writes `linux/coverage/lcov-webkitgtk-6.0.info` and `lcov-webkit2gtk-4.1.info
 - **Codecov's comment is the standard report** (#206): `layout: "condensed_header, diff, flags, components, files, condensed_footer"` — the condensed header shows the project and patch totals against the base commit, `diff` the changed-line (patch) coverage, `flags` and `components` the per-flag and per-component impact, and `files` the per-file detail of the PR's files. The token is `files`, not `condensed_files`: on #217, `condensed_files` never rendered the per-file table across three renders, while `files` listed the changed file with its patch coverage. The local changed-line table is no longer posted as a PR comment.
 - **Why Codecov's comment is not off**: the same Codecov comment carries the Test Analytics failed-test report ([test-analytics.md](test-analytics.md)). On #191, a temporary failing Android unit test got no Codecov comment with `comment: false`, and got the failed-test comment once `comment: false` was removed and with the condensed layout. Do not set `comment: false` while Test Analytics is in use.
 - **When CI fails**: Codecov holds its coverage statuses and coverage section until CI passes (`require_ci_to_pass`), but it still posts the failed-test report.
-- **Statuses**: `codecov/project` and `codecov/patch` are `informational: true`. They show the numbers but always pass.
+- **Statuses**: `codecov/project` and `codecov/patch` enforce the thresholds in `codecov.yml` (see [Coverage policy](#coverage-policy)): they show the numbers and fail a PR that drops coverage beyond them. They are not required checks, so a red status is visible but does not block a merge.
 - **Forks and unavailable uploads**: the changed-line table always goes to the job summary, as the fallback for fork PRs and Codecov outages (#206). Fork PRs get a read-only GitHub token, so they rely on the summary (and on Codecov, which accepts their tokenless upload).
+
+## Coverage policy
+
+Since #210 the two statuses are real signals; before that they were `informational: true` from #186 through the onboarding of every adapter (#187–#190, #203), when each new coverage surface structurally lowered the project total. The numbers below are based on the coverage history at that point (retrieved from the check runs on recent commits and PRs, 2026-12-22).
+
+- **`codecov/project`**: `target: auto` (the coverage of the PR's base commit) with `threshold: 0.5%`. The project total on `main` is about 89.8%, and recent PR fluctuation stayed within 0.2% (the largest recent drops were -0.18% and -0.17%, retrieved 2026-12-22 from #232 through #256), so 0.5% lets fluctuation pass and fails a real regression. Drops beyond the threshold happened during the onboarding period, while new coverage surfaces were landing one after another: #230, the first linux upload, moved the project total from 92.30% to 90.18% (-2.12%) structurally, with no regression. Every platform uploads now, and a future surface is handled by the exception below.
+- **`codecov/patch`**: an explicit `target: 70%`, not the default `target: auto`. The auto target is the project coverage (about 90% today), which would fail legitimate PRs whose diff coverage is a little below the project average, like #231 (84.73% of diff covered, a well-tested Linux feature PR), and it moves with the project total. A fixed 70% passes every recent measurable-diff PR except #232 (26.08%), whose changed lines are exercised by the uninstrumented conformance suite; a PR like that documents the artifact on the PR, and because the status is not required, the maintainer decides. "Coverage not affected" PRs (no measured changed lines) pass either way.
+- **Not required checks**: the statuses stay out of branch protection. A required `codecov/project` would block every merge while Codecov is unreachable, because the status never posts and a required check that never reports blocks the merge; fork PRs upload tokenless, where an upload failure means no status either. The repository has no required checks, and the merge path is the agent's final report followed by a manual merge, so a visible red status plus the exceptions above is the signal path.
+- **Onboarding exception**: a new coverage surface (a new adapter, a new measured area) lowers the project total structurally. The issue that adds the surface states that a structural drop in `codecov/project` from that addition does not block its final report; `codecov/project` is red on that PR as expected, and the maintainer merges. The "Onboarding an adapter" checklist carries this as a step.
 
 ## Security and failure behavior
 
@@ -147,6 +156,7 @@ To add another platform's coverage, change only that platform's job. Every adapt
 4. Check that every path of the new report falls in exactly one component (see "Components"). If the report covers code outside the adapter's component paths, add those paths to that component, or add a component, in `codecov.yml` in the same PR, and keep the paths from overlapping other components.
 5. Check the first PR's Codecov report: the files resolve to the platform's directory, the flag shows its own totals while the other flags are carried forward, and the adapter's component now has data.
 6. Update the tables in "What is uploaded" and "Components" above. If the changed-line table should cover the platform too, extend `scripts/diff_coverage.py` in the same PR (it reads LCOV only).
+7. State the onboarding exception in the issue that adds the coverage (see "Coverage policy"): the issue says that a structural drop in `codecov/project` from the addition does not block its final report. `codecov/project` is red on the PR as expected, and the maintainer merges.
 
 Per platform:
 
@@ -226,7 +236,7 @@ The PR's CI run verifies the export and the upload on a pull request. The main-b
 
 1. **Baseline**: after the merge, a `CI - apple` run on `main` (any `apple/**`, `Package.swift`, or workflow change reaches it) runs the `apple` job with coverage and uploads the `apple` flag with the token. Check that the run's `Upload the apple coverage to Codecov` step succeeded and that Codecov shows the commit on `main` with `apple` totals and `apple/Sources/...` paths.
 2. **No duplicate upload**: exactly one of the two apple lanes uploads. The run shows the upload step only in the `apple` job (xcode-27 lane), none in `apple-minimum`.
-3. **PR report**: on the next PR that changes `apple/Sources/`, the `apple` flag shows its own totals while the other flags are carried forward, and Codecov's `codecov/patch` status (informational) compares against the baseline.
+3. **PR report**: on the next PR that changes `apple/Sources/`, the `apple` flag shows its own totals while the other flags are carried forward, and Codecov's `codecov/patch` status compares against the baseline.
 
 ## After merging #188: main-branch upload
 
