@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "fail": { "result": { "type": "null" }, "errors": [0] }
+  },
+  "events": {}
+}

@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ProjectFlora/SlimBridge/main/spec/schema/method-definition.schema.json",
+  "title": "SlimBridge method definition file (format 1)",
+  "description": "One native module: its methods, events, and their types, as emitted by the native tools and read by the TypeScript generator. A build-time file, never sent over the bridge. See spec/method-definitions.md.",
+  "type": "object",
+  "properties": {
+    "format": {
+      "description": "The format version this file uses. This document defines format 1.",
+      "type": "integer",
+      "const": 1
+    },
+    "module": {
+      "description": "The module this file defines: the first segment of every method and event name (protocol section 8). The reserved module slimbridge is excluded.",
+      "type": "string",
+      "pattern": "^[a-z][a-zA-Z0-9]*(?![\\s\\S])",
+      "not": { "const": "slimbridge" }
+    },
+    "methods": {
+      "description": "The methods the native side registers, keyed by the member name: the part after the dot of module.member. May be empty.",
+      "type": "object",
+      "patternProperties": {
+        "^[a-z][a-zA-Z0-9]*(?![\\s\\S])": { "$ref": "#/$defs/method" }
+      },
+      "additionalProperties": false
+    },
+    "events": {
+      "description": "The events the native side emits, keyed by the member name. May be empty.",
+      "type": "object",
+      "patternProperties": {
+        "^[a-z][a-zA-Z0-9]*(?![\\s\\S])": { "$ref": "#/$defs/event" }
+      },
+      "additionalProperties": false
+    },
+    "$defs": {
+      "description": "Named types, referenced from type expressions in this file as {\"$ref\": \"#/$defs/Name\"}. A file is self-contained: no reference leaves it.",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Z][A-Za-z0-9]*(?![\\s\\S])"
+      },
+      "additionalProperties": { "$ref": "#/$defs/typeExpression" }
+    }
+  },
+  "required": ["format", "module", "methods", "events"],
+  "$defs": {
+    "method": {
+      "type": "object",
+      "properties": {
+        "params": {
+          "description": "The type of the params object. Absent means the method takes no parameters (protocol section 4).",
+          "$ref": "#/$defs/typeExpression"
+        },
+        "result": {
+          "description": "The type of the result. A method with no result uses {\"type\": \"null\"} and answers with \"result\": null (protocol section 5).",
+          "$ref": "#/$defs/typeExpression"
+        },
+        "errors": {
+          "description": "The application error codes (positive integers, protocol section 9.2) this method may answer with. Unique.",
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "description": { "type": "string" }
+      },
+      "required": ["result"],
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "The type of the event payload. Absent means the event carries no payload; a data type of {\"type\": \"null\"} means the payload is null (protocol section 6).",
+          "$ref": "#/$defs/typeExpression"
+        },
+        "description": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "typeExpression": {
+      "description": "A type, as a restricted subset of JSON Schema draft 2020-12. Exactly one of these shapes matches a type expression.",
+      "oneOf": [
+        { "$ref": "#/$defs/scalar" },
+        { "$ref": "#/$defs/stringEnum" },
+        { "$ref": "#/$defs/integerEnum" },
+        { "$ref": "#/$defs/arrayType" },
+        { "$ref": "#/$defs/recordType" },
+        { "$ref": "#/$defs/mapType" },
+        { "$ref": "#/$defs/refType" },
+        { "$ref": "#/$defs/nullableType" }
+      ]
+    },
+    "scalar": {
+      "description": "A scalar type: {\"type\": \"null\" | \"boolean\" | \"integer\" | \"number\" | \"string\"}.",
+      "type": "object",
+      "properties": {
+        "type": { "enum": ["null", "boolean", "integer", "number", "string"] }
+      },
+      "required": ["type"],
+      "additionalProperties": false
+    },
+    "stringEnum": {
+      "description": "A string enum: {\"type\": \"string\", \"enum\": [one or more unique strings]}.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "string" },
+        "enum": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": ["type", "enum"],
+      "additionalProperties": false
+    },
+    "integerEnum": {
+      "description": "An integer enum: {\"type\": \"integer\", \"enum\": [one or more unique integers]}.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "integer" },
+        "enum": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": ["type", "enum"],
+      "additionalProperties": false
+    },
+    "arrayType": {
+      "description": "An array: {\"type\": \"array\", \"items\": <type expression>}.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "array" },
+        "items": { "$ref": "#/$defs/typeExpression" }
+      },
+      "required": ["type", "items"],
+      "additionalProperties": false
+    },
+    "recordType": {
+      "description": "A record: an object with named members. {\"type\": \"object\", \"properties\": {...}, \"required\": [...]}. A member whose name is absent from required is optional: it may be absent from the JSON object. The validation tool checks that every required name is a key of properties.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "object" },
+        "properties": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-zA-Z0-9]*(?![\\s\\S])"
+          },
+          "additionalProperties": { "$ref": "#/$defs/typeExpression" }
+        },
+        "required": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9]*(?![\\s\\S])" },
+          "uniqueItems": true
+        }
+      },
+      "required": ["type", "properties"],
+      "additionalProperties": false
+    },
+    "mapType": {
+      "description": "A map: an object whose members all have one type. {\"type\": \"object\", \"additionalProperties\": <type expression>}.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "object" },
+        "additionalProperties": { "$ref": "#/$defs/typeExpression" }
+      },
+      "required": ["type", "additionalProperties"],
+      "additionalProperties": false
+    },
+    "refType": {
+      "description": "A reference to a named type in the same file: {\"$ref\": \"#/$defs/Name\"}. The validation tool checks that Name is a key of the file's $defs.",
+      "type": "object",
+      "properties": {
+        "$ref": {
+          "type": "string",
+          "pattern": "^#/\\$defs/[A-Z][A-Za-z0-9]*(?![\\s\\S])"
+        }
+      },
+      "required": ["$ref"],
+      "additionalProperties": false
+    },
+    "nullableType": {
+      "description": "A nullable type: {\"anyOf\": [<type expression>, {\"type\": \"null\"}]}, in either branch order. The validation tool checks that exactly one branch is {\"type\": \"null\"} and that the other is not itself nullable.",
+      "type": "object",
+      "properties": {
+        "anyOf": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "$ref": "#/$defs/typeExpression" },
+          "contains": {
+            "properties": { "type": { "const": "null" } },
+            "required": ["type"]
+          }
+        }
+      },
+      "required": ["anyOf"],
+      "additionalProperties": false
+    }
+  }
+}

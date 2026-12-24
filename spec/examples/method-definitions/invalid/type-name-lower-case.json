@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "go": { "result": { "type": "null" } }
+  },
+  "events": {},
+  "$defs": {
+    "addParams": {
+      "type": "object",
+      "properties": { "a": { "type": "integer" } },
+      "required": ["a"]
+    }
+  }
+}

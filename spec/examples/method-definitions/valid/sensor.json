@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "module": "sensor",
+  "methods": {},
+  "events": {
+    "reading": {
+      "description": "A new reading from the sensor",
+      "data": { "$ref": "#/$defs/Reading" }
+    },
+    "battery": {
+      "description": "The battery state, as an inline record",
+      "data": {
+        "type": "object",
+        "properties": {
+          "level": { "type": "integer" },
+          "charging": { "type": "boolean" }
+        },
+        "required": ["level"]
+      }
+    },
+    "calibrationFailed": {
+      "description": "The sensor could not calibrate; no payload"
+    }
+  },
+  "$defs": {
+    "Reading": {
+      "type": "object",
+      "properties": {
+        "value": { "type": "number" },
+        "unit": { "$ref": "#/$defs/Unit" },
+        "quality": { "$ref": "#/$defs/Quality" },
+        "previous": { "anyOf": [{ "$ref": "#/$defs/Reading" }, { "type": "null" }] }
+      },
+      "required": ["value", "unit"]
+    },
+    "Unit": {
+      "type": "string",
+      "enum": ["celsius", "fahrenheit", "percent"]
+    },
+    "Quality": {
+      "type": "integer",
+      "enum": [0, 1, 2]
+    }
+  }
+}
