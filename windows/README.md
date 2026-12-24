@@ -66,18 +66,19 @@ of the following hold:
     served from a cache without a response event. Such a document is never
     classified, and is treated as opaque for its whole life: its messages are
     reported without an origin, so only `AllowedOrigins.Any` allows its
-    calls, and delivery is withheld (fail-closed). The response event also
-    has no ordering guarantee against document loading: when it is dispatched
-    after the new document starts loading, the new document's classification
-    is unknown until the response arrives — its messages are reported without
-    an origin like an unclassifiable document's, the previous document's
-    origin never authorizes it, and the messages queued for its hello wait
-    for the classification. The response then classifies it, updating both
-    the origin checks and the delivery origin recorded from its hello (or
-    keeping the document opaque, as above). A page restored from the
-    back/forward cache after another page was visited in between raises no
-    `ContentLoading` and is judged by the state the tracker holds. Closing
-    these needs state per document, or a Runtime security-origin API.
+    calls, and delivery is gated as an opaque origin's (fail-closed). The
+    response event also has no ordering guarantee against document loading:
+    when it is dispatched after the new document starts loading, the new
+    document's classification is unknown until the response arrives — its
+    messages are reported without an origin like an unclassifiable
+    document's, the previous document's origin never authorizes it, and the
+    messages queued for its hello wait for the classification. The response
+    then classifies it, updating both the origin checks and the delivery
+    origin recorded from its hello (or keeping the document opaque, as
+    above). A page restored from the back/forward cache after another page
+    was visited in between raises no `ContentLoading` and is judged by the
+    state the tracker holds. Closing these needs state per document, or a
+    Runtime security-origin API.
   - A module without an allowlist, or with an empty one, is not callable from
     any origin. `RemoveAllowedOrigins` closes a module again.
   - Entries are exact origins, written `scheme://host` or `scheme://host:port`
