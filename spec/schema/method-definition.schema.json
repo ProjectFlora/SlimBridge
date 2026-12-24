@@ -115,13 +115,13 @@
       "additionalProperties": false
     },
     "integerEnum": {
-      "description": "An integer enum: {\"type\": \"integer\", \"enum\": [one or more unique integers]}.",
+      "description": "An integer enum: {\"type\": \"integer\", \"enum\": [one or more unique safe integers]}.",
       "type": "object",
       "properties": {
         "type": { "const": "integer" },
         "enum": {
           "type": "array",
-          "items": { "type": "integer" },
+          "items": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
           "minItems": 1,
           "uniqueItems": true
         }

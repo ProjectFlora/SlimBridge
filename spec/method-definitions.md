@@ -194,7 +194,11 @@ The rules:
   any JSON number. JSON numbers are IEEE 754 double-precision values, and
   JavaScript loses integer precision above 2^53−1
   (`Number.MAX_SAFE_INTEGER`): apps SHOULD keep `integer` values within that
-  range on the wire.
+  range on the wire. An integer enum declaration is bounded: `JSON.parse`
+  collapses integers above that range onto the same double, so two distinct
+  declared members could lose their distinction on the wire — the schema
+  requires every enum item to be a safe integer, from -9007199254740991 to
+  9007199254740991.
 - **Not in the subset (format 1)**: an "any" type (an empty schema), a bare
   `{"type": "object"}` (an object of any shape), a `type` array such as
   `["string", "null"]` (use the nullable shape), a union of two or more
@@ -649,7 +653,8 @@ Conventions for what format 1 has no dedicated type for:
 - [`schema/method-definition.schema.json`](schema/method-definition.schema.json)
   (draft 2020-12) checks the structure: the envelope, the name rules, the
   reserved module, the closed type expression subset, the error codes
-  (positive, within the wire range), and `format: 1`.
+  (positive, within the wire range), the safe-integer bound on integer enum
+  values, and `format: 1`.
 - [`tools/validate_examples.py`](tools/validate_examples.py) checks what a
   schema cannot express, on every definition example and on the JSON code
   blocks of this document:
