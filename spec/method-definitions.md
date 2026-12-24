@@ -526,12 +526,16 @@ sealed class ExactEnumConverter<TEnum> : JsonConverter<TEnum>
                 return byName;
             throw new JsonException($"{typeof(TEnum).Name} expects one of its declared strings");
         }
-        // Section 6 defines integrality by value: 1e0 and 2.0 denote the
-        // integers 1 and 2, so parse the token's value, not its spelling.
+        // Section 6 defines JSON numbers as IEEE 754 double-precision
+        // values: JSON.parse("1.00000000000000001") is the integer 1. Read
+        // the token as binary64 and check finiteness, integrality, and the
+        // Int64 range — exclusive above, because (double)long.MaxValue
+        // rounds to 2^63 — before casting and checking membership.
         if (reader.TokenType == JsonTokenType.Number
-            && reader.TryGetDecimal(out var number)
-            && number == decimal.Truncate(number)
-            && number >= long.MinValue && number <= long.MaxValue
+            && reader.TryGetDouble(out var number)
+            && double.IsFinite(number)
+            && number == Math.Floor(number)
+            && number >= (double)long.MinValue && number < (double)long.MaxValue
             && ByNumber.TryGetValue((long)number, out var value))
             return value;
         throw new JsonException($"{typeof(TEnum).Name} expects one of its declared numbers");
@@ -564,10 +568,10 @@ sealed class ExactEnumConverter<TEnum> : JsonConverter<TEnum>
 
 Verified with .NET 11 and System.Text.Json: `Level.Warn` round-trips as
 `"warn"`; `" warn "`, `"debug, warn"`, `"WARN"`, `1`, and `"bogus"` are
-rejected; `Quality.Q2` round-trips as `2`, and `1.0` and `1e0` decode as
-the integers 1 and 2 they denote ([§6](#6-type-expressions)); `99`,
-`"warn"`, and `1.5` are rejected; and writing an undeclared value is
-rejected.
+rejected; `Quality.Q2` round-trips as `2`; `1.0`, `1e0`, and the rounding
+input `1.00000000000000001` all decode as the integer 1 they denote under
+§6's IEEE 754 semantics; `99`, `"warn"`, and `1.5` are rejected; and
+writing an undeclared value is rejected.
 
 Conventions for what format 1 has no dedicated type for:
 
