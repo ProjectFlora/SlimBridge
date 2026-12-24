@@ -26,10 +26,19 @@ Handle CI results and review feedback on an agent PR until it is ready to merge,
 - If fixing the same cause fails 3 times, stop and report the situation
   - Scheduled mode: follow "Pausing for input" in [issue-to-pr.md](issue-to-pr.md)
 
+## Positive review on the current head
+
+Read every page of reviews and top-level PR comments for this PR. Verify the GitHub author before reading markers (see [common-rules.md](common-rules.md)). Either of these decisions qualifies:
+
+- **Orca Bot**: a submitted `COMMENTED` or `APPROVED` review or a top-level PR comment by `saitomarch` starting with the exact first line `<!-- orca-bot -->`. Require the standalone verdict line `Review OK` in Orca's own review text (typically after `🤖 **Orca Bot review**`). Ignore quotations, examples, inline replies and mere mentions. For a review, require `commit_id` equal to the full PR head SHA. A top-level comment has no review commit field, so it must explicitly identify the reviewed commit by that full SHA in its body or commit link. Never infer it from timing, the branch or the absence of later pushes.
+- **Copilot**: a submitted GitHub review by `copilot-pull-request-reviewer[bot]` (REST login) with `state=APPROVED` and `commit_id` equal to the full PR head SHA. Comments, summaries, quota notices and reviews in any other state do not qualify.
+
+Use the current records and check later decisions from the same reviewer across both sources. Reject deleted, edited-away, dismissed, withdrawn or superseded approvals, including a later request for changes. Never fall back to an earlier approval after a reversal. If authorship, verdict, ordering or commit association is ambiguous or contradictory, that decision cannot qualify. Re-evaluate after every push. Keep handling feedback from both reviewers in step 6 even when neither qualifies.
+
 ## 7. Final report (do not merge)
 When all of the following are true, report without merging and end the work. Each condition must be confirmed with results you actually retrieved (see "Verification Rules" in [common-rules.md](common-rules.md)). If any condition could not be confirmed, it is not met.
 - All CI checks pass on the current PR head
-- At least one review from Copilot or Orca Bot was submitted on the current head commit (the review's commit ID equals the PR's head SHA)
+- At least one [positive review on the current head](#positive-review-on-the-current-head) is still valid
 - Every feedback comment is handled (its ID is listed on a `Handled:` line), including comments in resolved threads
 - No unresolved inline threads remain, except Copilot threads whose latest comment is your "not fixed" reasoning
   - An unresolved Orca Bot thread always blocks the final report, even if you replied. Wait for Orca Bot to resolve it or reply
@@ -44,7 +53,7 @@ Report contents:
 - Evidence, copied from the actual command output and retrieved right before reporting:
   - PR head SHA
   - Every check run name and its conclusion for that SHA
-  - The ID and commit SHA of the review on the current head
+  - The qualifying review or PR comment type, ID, author login, exact verdict (Orca marker and verdict line or Copilot state), and reviewed SHA with its source (`commit_id` or the explicit comment excerpt)
   - Number of unresolved threads and of unhandled feedback comments (must be 0, except the listed Copilot threads)
 
 A report without this evidence, or with evidence for an older SHA, is not a valid final report.
@@ -53,10 +62,10 @@ Where to report:
 - Manual mode: in this session
 - Scheduled mode, in this order:
   1. Post the report as a PR comment starting with the final-report marker (see "Markers you write" in [common-rules.md](common-rules.md))
-  2. Retrieve the feedback once more. Feedback posted after your evidence was read but before the report is older than the report, so the precheck (`scripts/agent-precheck.sh`) does not wake a later run for it. If any feedback is now unhandled, the report no longer holds: post a PR comment (with an agent marker) saying so, keep the label `agent-in-progress`, and continue with step 6 in the same run
+  2. Immediately before setting `agent-done`, re-read the head and all step 7 conditions, including the cited decision and any new feedback. If the evidence no longer holds, post an agent-marker correction, keep `agent-in-progress` and return to step 6. If verification fails, follow the Verification Rules and do not mark done
   3. Run `scripts/agent-claim.sh handoff {issue} {claim id} --label agent-done --after {claim id}` ("Claiming an issue", item 5, in [issue-to-pr.md](issue-to-pr.md))
 
-  A run that stops before step 3 leaves the label `agent-in-progress`, so a later run checks everything again. Feedback posted after step 2 is at least as new as the report, and the precheck wakes a later run for it
+  A run that stops before step 3 leaves the label `agent-in-progress`, so a later run checks everything again. Reported PRs are rechecked even without new posts
 
 ---
 
@@ -70,14 +79,12 @@ There are two reviewers, and they arrive at different times.
 How the two reviewers interact:
 - If Copilot has already reviewed the latest SHA, Orca Bot usually skips its full review of that SHA
 - Orca Bot checks new replies on its own unresolved threads every hour, even when the code has not changed
-- Proceed as soon as either reviewer has reviewed the latest SHA. If both leave feedback, handle both
+- Handle feedback and CI failures as they arrive. Only step 7 permits a final report or `agent-done`
 
 ### Waiting in manual mode
-1. After creating the PR or pushing, wait up to 15 minutes for Copilot's review of the latest SHA
-2. If Copilot reviews, handle its feedback (step 6)
-3. If no review arrives within 15 minutes, or Copilot leaves a comment saying it could not review, assume Copilot hit its usage limit and wait for Orca Bot
-   - Wait until 30 minutes past the next top of the hour for Orca Bot's review
-   - If it still does not arrive, report to me and end
+1. After creating the PR or pushing, allow up to 15 minutes for a positive decision on the current head. If either reviewer qualifies, check all of step 7 immediately
+2. If neither qualifies, or Copilot cannot review, wait until 30 minutes past the next top of the hour for Orca Bot. Continue step 6 throughout, restarting for any new head
+3. If neither qualifies by then, report the blocker to me and end without a final report or `agent-done`
 4. After replying with "not fixed" reasoning on an Orca Bot thread, wait until 30 minutes past the next top of the hour for Orca Bot to resolve the thread or reply
    - If neither happens, report to me and end
 
