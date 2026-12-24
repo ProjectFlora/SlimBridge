@@ -526,8 +526,13 @@ sealed class ExactEnumConverter<TEnum> : JsonConverter<TEnum>
                 return byName;
             throw new JsonException($"{typeof(TEnum).Name} expects one of its declared strings");
         }
-        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var number)
-            && ByNumber.TryGetValue(number, out var value))
+        // Section 6 defines integrality by value: 1e0 and 2.0 denote the
+        // integers 1 and 2, so parse the token's value, not its spelling.
+        if (reader.TokenType == JsonTokenType.Number
+            && reader.TryGetDecimal(out var number)
+            && number == decimal.Truncate(number)
+            && number >= long.MinValue && number <= long.MaxValue
+            && ByNumber.TryGetValue((long)number, out var value))
             return value;
         throw new JsonException($"{typeof(TEnum).Name} expects one of its declared numbers");
     }
@@ -559,8 +564,10 @@ sealed class ExactEnumConverter<TEnum> : JsonConverter<TEnum>
 
 Verified with .NET 11 and System.Text.Json: `Level.Warn` round-trips as
 `"warn"`; `" warn "`, `"debug, warn"`, `"WARN"`, `1`, and `"bogus"` are
-rejected; `Quality.Q2` round-trips as `2`; `99`, `"warn"`, and `1.5` are
-rejected; and writing an undeclared value is rejected.
+rejected; `Quality.Q2` round-trips as `2`, and `1.0` and `1e0` decode as
+the integers 1 and 2 they denote ([§6](#6-type-expressions)); `99`,
+`"warn"`, and `1.5` are rejected; and writing an undeclared value is
+rejected.
 
 Conventions for what format 1 has no dedicated type for:
 
