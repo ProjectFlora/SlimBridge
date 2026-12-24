@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "go": {
+      "result": { "type": "null" },
+      "since": "0.7"
+    }
+  },
+  "events": {
+    "ping": {
+      "data": { "type": "null" },
+      "deprecated": true
+    }
+  }
+}

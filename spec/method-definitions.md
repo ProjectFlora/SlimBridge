@@ -113,7 +113,7 @@ calls it, and the native side answers with exactly one response
 
 | Member | Type | Required | Meaning |
 |---|---|---|---|
-| `params` | type expression ([§6](#6-type-expressions)) | No | The type of the `params` object. Absent means the method takes no parameters: an absent `params` and `{}` are the same ([protocol §4](protocol.md#4-requests)) |
+| `params` | type expression ([§6](#6-type-expressions)) | No | The type of the `params` object: a record or a map after resolving `$ref`s. Absent means the method takes no parameters: an absent `params` and `{}` are the same. Protocol §4 allows an object only, never an array or `null` ([protocol §4](protocol.md#4-requests)) |
 | `result` | type expression ([§6](#6-type-expressions)) | Yes | The type of the result. A method that returns nothing uses `{"type": "null"}` and answers with `"result": null` ([protocol §5](protocol.md#5-responses)) |
 | `errors` | array of integers | No | The application error codes this method may answer with ([Error codes](#9-error-codes)): positive, unique |
 | `description` | string | No | A human-readable description, for example for generated documentation |
@@ -172,12 +172,19 @@ The rules:
   are exclusive: an object is one or the other.
 - **References**: a `$ref` value is `#/$defs/Name`, and `Name` MUST be a key
   of the same file's `$defs`, which may be absent — then no `$ref` is valid.
-  References MAY be recursive. A name is PascalCase: it matches
-  `^[A-Z][A-Za-z0-9]*$`. A file never references another file.
+  References MAY be recursive, with one limit: a cycle of references MUST
+  pass through a structural type — a record, a map, or an array. A cycle of
+  pure aliases and nullable wrappers (`Loop` referencing itself, directly or
+  through other aliases) is invalid: the mapping would generate
+  `type Loop = Loop`, which TypeScript rejects. Recursion through a record,
+  as in the `Reading` example ([§13](#13-examples)), is fine. A name is
+  PascalCase: it matches `^[A-Z][A-Za-z0-9]*$`. A file never references
+  another file.
 - **Nullable**: `anyOf` holds exactly two branches, exactly one of which is
   `{"type": "null"}`; the other is any type expression but MUST NOT itself be
-  nullable. The branch order does not matter. This is the only union the
-  subset allows.
+  nullable, directly or through a `$ref`: a branch that references a `$defs`
+  entry whose expression is nullable is invalid too. The branch order does
+  not matter. This is the only union the subset allows.
 - **Numbers**: `integer` is a JSON number without a fraction or an exponent;
   `number` is any JSON number. JSON numbers are IEEE 754 double-precision
   values, and JavaScript loses integer precision above 2^53−1
@@ -265,8 +272,10 @@ Conventions for what format 1 has no dedicated type for:
 - A method's `errors` member lists the **application error codes** the method
   may answer with: unique positive integers.
   [Reserved codes](protocol.md#92-reserved-codes) reserve -32768 to -32000
-  for the protocol and recommend positive codes for applications, so the
-  reserved range can never appear here: the schema requires `minimum: 1`.
+  for the protocol and recommend positive codes for applications, and
+  [the error object](protocol.md#91-error-object) bounds a code to a 32-bit
+  signed integer: the schema requires a code from 1 to 2147483647, so neither
+  the reserved range nor an unwireable code can appear here.
 - The list is a declaration of intent for consumers — a generator MAY use it,
   for example to type the error codes of a call — not a runtime restriction:
   the protocol does not limit what a method may answer with
@@ -320,16 +329,20 @@ Conventions for what format 1 has no dedicated type for:
 
 - [`schema/method-definition.schema.json`](schema/method-definition.schema.json)
   (draft 2020-12) checks the structure: the envelope, the name rules, the
-  reserved module, the closed type expression subset, the positive unique
-  error codes, and `format: 1`.
+  reserved module, the closed type expression subset, the error codes
+  (positive, within the wire range), and `format: 1`.
 - [`tools/validate_examples.py`](tools/validate_examples.py) checks what a
   schema cannot express, on every definition example and on the JSON code
   blocks of this document:
   - every `$ref` resolves to a name in the same file's `$defs`
   - every `required` name is a key of its record's `properties`
   - every full `module.member` name is at most 128 characters
+  - a method's `params` describe a JSON object — a record or a map — after
+    resolving `$ref`s
+  - a reference cycle passes through a record, map, or array: a cycle of pure
+    aliases and nullable wrappers is invalid
   - a nullable `anyOf` holds exactly one `{"type": "null"}` branch, and its
-    other branch is not itself nullable
+    other branch is not itself nullable, directly or through a `$ref` chain
 - [`examples/method-definitions/valid/`](examples/method-definitions/valid/)
   holds files that MUST validate, and
   [`examples/method-definitions/invalid/`](examples/method-definitions/invalid/)
@@ -461,4 +474,7 @@ nullable reference, and string and integer enums:
 ```
 
 `minimal.json` (in the same folder) is the smallest valid file: a module with
-no methods and no events.
+no methods and no events. `unknown-members.json` shows the forward
+compatibility rule of [Document structure](#3-document-structure): unknown
+members in a method or event definition are ignored, so a compatible revision
+can add optional members.

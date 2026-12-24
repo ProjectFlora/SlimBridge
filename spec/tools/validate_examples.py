@@ -92,6 +92,41 @@ def is_null_type(node: object) -> bool:
     return node == {"type": "null"}
 
 
+def resolve_alias(node: object, defs: dict):
+    """Follow $ref chains to the first non-$ref root expression.
+
+    Returns (root, names): names are the $defs names visited along the way.
+    On a reference cycle, or when a $ref does not resolve, root is None;
+    the alias cycle and $ref checks report those.
+    """
+    names: list[str] = []
+    while isinstance(node, dict) and "$ref" in node:
+        name = node["$ref"][len(DEF_REF_PREFIX):]
+        if name in names:
+            return None, names
+        names.append(name)
+        node = defs.get(name)
+    return node, names
+
+
+def alias_target(node: object):
+    """The $defs name this expression aliases, or None when it is not an alias.
+
+    An alias is a $ref, or a nullable wrapper (an anyOf with one non-null
+    branch) around an alias: a nullable wrapper does not break a cycle.
+    """
+    while isinstance(node, dict):
+        if "$ref" in node:
+            return node["$ref"][len(DEF_REF_PREFIX):]
+        if "anyOf" in node:
+            branches = [branch for branch in node["anyOf"] if not is_null_type(branch)]
+            if len(branches) == 1:
+                node = branches[0]
+                continue
+        return None
+    return None
+
+
 def definition_semantic_errors(instance: dict) -> list[str]:
     """Check a method definition file for what JSON Schema cannot express.
 
@@ -101,8 +136,14 @@ def definition_semantic_errors(instance: dict) -> list[str]:
     - every $ref resolves to a name in the same file's $defs
     - every required name is a key of its record's properties
     - every full module.member name is at most 128 characters (protocol §8)
-    - a nullable anyOf holds exactly one {"type": "null"} branch, and the
-      other branch is not itself nullable
+    - a method's params describe a JSON object (a record or a map) after
+      resolving $ref chains (protocol §4: params is an object, never an
+      array or null)
+    - a reference cycle passes through a record, map, or array: a cycle of
+      pure aliases and nullable wrappers would generate a circular type
+      alias
+    - a nullable anyOf holds exactly one {"type": "null"} branch, and its
+      other branch is not itself nullable, directly or through a $ref chain
     """
     errors: list[str] = []
     module = instance["module"]
@@ -114,6 +155,34 @@ def definition_semantic_errors(instance: dict) -> list[str]:
             if len(name) > 128:
                 errors.append(
                     f"{kind} member {member!r}: the full name {name!r} is longer than 128 characters"
+                )
+
+    # A cycle of pure aliases would generate a circular type alias
+    # (type Loop = Loop), which no target language accepts. A cycle that
+    # passes through a record, map, or array is fine: Reading.previous in
+    # the sensor example is one.
+    edges: dict[str, str] = {}
+    for name, expression in defs.items():
+        target = alias_target(expression)
+        if target is not None:
+            edges[name] = target
+    reported_cycles: set[frozenset] = set()
+    for name in defs:
+        path: list[str] = []
+        seen: set[str] = set()
+        current = name
+        while current in edges and current not in seen:
+            seen.add(current)
+            path.append(current)
+            current = edges[current]
+        if current in seen:
+            cycle = path[path.index(current):]
+            key = frozenset(cycle)
+            if key not in reported_cycles:
+                reported_cycles.add(key)
+                arrow = " -> ".join(cycle + [current])
+                errors.append(
+                    f"$defs.{current}: alias cycle: {arrow} — a reference cycle must pass through a record, map, or array"
                 )
 
     def walk(node: dict, path: str) -> None:
@@ -136,6 +205,14 @@ def definition_semantic_errors(instance: dict) -> list[str]:
                     errors.append(
                         f"{path}: a nullable anyOf must not nest: the non-null branch is itself nullable"
                     )
+                else:
+                    # The same nesting through an alias is the same mistake:
+                    # resolve the branch before deciding.
+                    root, _ = resolve_alias(branch, defs)
+                    if isinstance(root, dict) and "anyOf" in root:
+                        errors.append(
+                            f"{path}: a nullable anyOf must not reference a nullable type: the non-null branch resolves to an anyOf expression"
+                        )
                 walk(branch, path)
             return
         type_name = node.get("type")
@@ -153,6 +230,16 @@ def definition_semantic_errors(instance: dict) -> list[str]:
 
     for member, definition in instance.get("methods", {}).items():
         if "params" in definition:
+            root, _ = resolve_alias(definition["params"], defs)
+            if root is not None and not (
+                isinstance(root, dict)
+                and root.get("type") == "object"
+                and ("properties" in root or "additionalProperties" in root)
+            ):
+                errors.append(
+                    f"methods.{member}.params: must describe a JSON object (a record or a map): "
+                    "protocol section 4 allows an object only, never an array or null"
+                )
             walk(definition["params"], f"methods.{member}.params")
         walk(definition["result"], f"methods.{member}.result")
     for member, definition in instance.get("events", {}).items():

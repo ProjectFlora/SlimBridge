@@ -44,10 +44,11 @@
   "required": ["format", "module", "methods", "events"],
   "$defs": {
     "method": {
+      "description": "A method definition. Unknown members are allowed: consumers ignore them (spec/method-definitions.md section 3), so a compatible revision can add optional members.",
       "type": "object",
       "properties": {
         "params": {
-          "description": "The type of the params object. Absent means the method takes no parameters (protocol section 4).",
+          "description": "The type of the params object. Absent means the method takes no parameters (protocol section 4). The validation tool checks that this describes a JSON object: a record or a map, after resolving $ref chains.",
           "$ref": "#/$defs/typeExpression"
         },
         "result": {
@@ -55,18 +56,18 @@
           "$ref": "#/$defs/typeExpression"
         },
         "errors": {
-          "description": "The application error codes (positive integers, protocol section 9.2) this method may answer with. Unique.",
+          "description": "The application error codes (positive, within the 32-bit signed wire range of protocol section 9.1) this method may answer with. Unique.",
           "type": "array",
-          "items": { "type": "integer", "minimum": 1 },
+          "items": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
           "uniqueItems": true,
           "minItems": 1
         },
         "description": { "type": "string" }
       },
-      "required": ["result"],
-      "additionalProperties": false
+      "required": ["result"]
     },
     "event": {
+      "description": "An event definition. Unknown members are allowed: consumers ignore them (spec/method-definitions.md section 3), so a compatible revision can add optional members.",
       "type": "object",
       "properties": {
         "data": {
@@ -74,8 +75,7 @@
           "$ref": "#/$defs/typeExpression"
         },
         "description": { "type": "string" }
-      },
-      "additionalProperties": false
+      }
     },
     "typeExpression": {
       "description": "A type, as a restricted subset of JSON Schema draft 2020-12. Exactly one of these shapes matches a type expression.",
