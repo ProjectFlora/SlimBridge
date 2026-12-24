@@ -127,7 +127,9 @@ number above both.
   [Protocol versions and package versions](spec/protocol.md#132-protocol-versions-and-package-versions)).
 - **Tags keep their per-package prefixes.** Each package's release workflow
   triggers on its own tag, and SwiftPM resolves only `v{version}` (or a bare
-  version). A release therefore puts all of its tags on the same commit:
+  version). Linux is the exception: it has no workflow of its own and ships
+  as source in the shared `v{version}` tag. A release therefore puts all of
+  its tags on the same commit:
 
   | Package | Tag | Release procedure |
   | --- | --- | --- |

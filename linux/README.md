@@ -16,9 +16,9 @@ the per-module origin allowlist and the delivery allowlist
 ([#50](https://github.com/ProjectFlora/SlimBridge/issues/50); see
 [Origins and frames](#origins-and-frames)). It ships as source from 0.6.0:
 there is no registry for a C library, so the `v0.6.0` tag is its release, and
-[`meson.build`](meson.build) records the version like every other package (see
-[Versioning and releases](../CONTRIBUTING.md#versioning-and-releases)). The
-shared conformance suite runs against it in a real `WebKitWebView` in CI
+[`meson.build`](meson.build) records the version like the other packages that
+do (see [Versioning and releases](../CONTRIBUTING.md#versioning-and-releases)).
+The shared conformance suite runs against it in a real `WebKitWebView` in CI
 ([#51](https://github.com/ProjectFlora/SlimBridge/issues/51); see
 [Conformance suite](#conformance-suite)). The example app
 ([#52](https://github.com/ProjectFlora/SlimBridge/issues/52)) lives under
