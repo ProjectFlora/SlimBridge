@@ -96,6 +96,24 @@ public sealed class Bridge : IDisposable
     private SynchronizationContext? _syncContext;
 
     /// <summary>
+    /// The URL of the top-level navigation in progress, from
+    /// <c>NavigationStarting</c>, or null between navigations: the response
+    /// handler checks response URLs against it to recognize the main-frame
+    /// document's response (issue #196).
+    /// </summary>
+    private string? _documentUrl;
+
+    /// <summary>
+    /// Whether the current top-level document is sandboxed by its
+    /// <c>Content-Security-Policy</c> header into an opaque origin (issue
+    /// #196): its messages are reported to the core without a source, so they
+    /// are treated as opaque. Set from the document's response, it keeps that
+    /// document's state until the next document's response arrives ("opaque
+    /// until the next navigation").
+    /// </summary>
+    private bool _documentSandboxed;
+
+    /// <summary>
     /// Whether the ready signal is held back (conformance testing only, see
     /// <see cref="AttachForConformanceAsync"/>): while it is held, neither the
     /// attach of a loaded page nor a completed navigation sends
@@ -153,12 +171,17 @@ public sealed class Bridge : IDisposable
     /// only by <see cref="AllowedOrigins.Any"/>. The <c>slimbridge</c> module
     /// (the handshake) is not subject to allowlists.
     ///
-    /// Known limitation: the origin is taken from the document's URL, the
-    /// message <c>Source</c>, because WebView2 does not report the document's
-    /// security origin. A top-level document sandboxed by a
-    /// <c>Content-Security-Policy: sandbox</c> header is therefore treated as
-    /// its URL's origin, not as opaque. Do not serve untrusted content as a
-    /// sandboxed top-level document from an allowlisted origin (issue #196).
+    /// A top-level document that its server sandboxes with a
+    /// <c>Content-Security-Policy: sandbox</c> header (without
+    /// <c>allow-same-origin</c>) is treated as opaque, as the Apple and
+    /// Android adapters treat it: the adapter reads the document's response
+    /// headers and reports its messages without an origin (issue #196). The
+    /// origin is otherwise taken from the document's URL, the message
+    /// <c>Source</c>, because WebView2 does not report the document's
+    /// security origin: a document whose sandboxing header the adapter does
+    /// not see — one synthesized by a service worker, or restored from the
+    /// back/forward cache after another page — keeps its URL's origin
+    /// (windows/README.md, "Origins and frames").
     /// </summary>
     /// <exception cref="BridgeRegistrationException">With
     /// <see cref="BridgeRegistrationException.Reason.InvalidModule"/> when
@@ -336,6 +359,8 @@ public sealed class Bridge : IDisposable
             webView.WebMessageReceived += OnWebMessageReceived;
             webView.ContentLoading += OnContentLoading;
             webView.NavigationCompleted += OnNavigationCompleted;
+            webView.NavigationStarting += OnNavigationStarting;
+            webView.WebResourceResponseReceived += OnWebResourceResponseReceived;
         }
         catch (COMException error)
         {
@@ -425,6 +450,8 @@ public sealed class Bridge : IDisposable
         webView.WebMessageReceived -= OnWebMessageReceived;
         webView.ContentLoading -= OnContentLoading;
         webView.NavigationCompleted -= OnNavigationCompleted;
+        webView.NavigationStarting -= OnNavigationStarting;
+        webView.WebResourceResponseReceived -= OnWebResourceResponseReceived;
     }
 
     /// <summary>
@@ -503,7 +530,78 @@ public sealed class Bridge : IDisposable
             // No source, no origin: treated as opaque, so it fails closed.
             source = null;
         }
+        // A document sandboxed by its Content-Security-Policy header into an
+        // opaque origin (issue #196) is reported without a source, like a
+        // document whose URL has no origin: the core treats it as opaque.
+        if (_documentSandboxed) source = null;
         _core.Receive(text, source, Send);
+    }
+
+    /// <summary>
+    /// Tracks the URL of the top-level navigation in progress, so that the
+    /// response handler can recognize the main-frame document's response
+    /// (issue #196). Redirects raise this event again with the same
+    /// navigation id, so the tracked URL follows the chain to its final URL.
+    /// The sandboxed-document state is not reset here: a message from the
+    /// document being left, arriving before the navigation commits, keeps
+    /// that document's state.
+    /// </summary>
+    private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        _documentUrl = e.Uri;
+    }
+
+    /// <summary>
+    /// Reads the <c>Content-Security-Policy</c> headers of the main-frame
+    /// document's response and marks the document as sandboxed when they
+    /// sandbox it into an opaque origin (issue #196). The event is raised
+    /// when the response headers have been read, before the body: before the
+    /// document's scripts run, so the state is set before any of its messages
+    /// can arrive. Responses that are not the document's do not change the
+    /// state.
+    /// </summary>
+    private void OnWebResourceResponseReceived(object? sender, CoreWebView2WebResourceResponseReceivedEventArgs e)
+    {
+        // Between navigations there is no document response to check.
+        if (_documentUrl is null) return;
+        try
+        {
+            if (!string.Equals(e.Request.Uri, _documentUrl, StringComparison.Ordinal)) return;
+            // One pass over the headers: the document's Content-Type, and
+            // every Content-Security-Policy value (a response may carry
+            // several). Header names are case-insensitive.
+            string? contentType = null;
+            List<string> policies = new();
+            foreach (KeyValuePair<string, string> header in e.Response.Headers)
+            {
+                if (header.Key.Equals("Content-Security-Policy", StringComparison.OrdinalIgnoreCase))
+                {
+                    policies.Add(header.Value);
+                }
+                else if (contentType is null && header.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                {
+                    contentType = header.Value;
+                }
+            }
+            // Only a document response decides the document's origin: an
+            // image or script at the same URL is not the document the shim
+            // runs in.
+            if (contentType is null || !IsHtml(contentType)) return;
+            _documentSandboxed = CspSandbox.Sandboxes(policies);
+        }
+        catch (COMException)
+        {
+            // The response may be gone by now; the state keeps what it has.
+        }
+    }
+
+    /// <summary>The MIME type of a <c>Content-Type</c> header value is an HTML document type.</summary>
+    private static bool IsHtml(string contentType)
+    {
+        // The type before any parameter, like "text/html; charset=utf-8".
+        string type = contentType.Split(';')[0].Trim();
+        return type.Equals("text/html", StringComparison.OrdinalIgnoreCase)
+            || type.Equals("application/xhtml+xml", StringComparison.OrdinalIgnoreCase);
     }
 
     private void OnContentLoading(object? sender, CoreWebView2ContentLoadingEventArgs e)
@@ -515,6 +613,12 @@ public sealed class Bridge : IDisposable
         // same-page navigation (a hash or the history API) or for a page
         // restored from the back/forward cache, which keep their context and
         // their handshake.
+        //
+        // The document's response has arrived by now (the response event is
+        // raised when its headers are read): stop tracking the navigation URL,
+        // so that later fetches of the same URL do not change the document's
+        // sandboxed state (issue #196).
+        _documentUrl = null;
         _core.PageStarted();
     }
 
@@ -566,8 +670,9 @@ public sealed class WebView2NotSupportedException : NotSupportedException
     /// <summary>
     /// The Runtime lacks one of the <c>ICoreWebView2</c> interfaces the bridge
     /// needs: <c>AddScriptToExecuteOnDocumentCreatedAsync</c>,
-    /// <c>WebMessageReceived</c>, <c>PostWebMessageAsString</c>, and
-    /// <c>NavigationCompleted</c>.
+    /// <c>WebMessageReceived</c>, <c>PostWebMessageAsString</c>,
+    /// <c>NavigationCompleted</c>, <c>NavigationStarting</c>, and
+    /// <c>WebResourceResponseReceived</c>.
     /// </summary>
     public WebView2NotSupportedException(Exception cause)
         : base(
