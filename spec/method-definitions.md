@@ -248,7 +248,7 @@ type expression itself; the cells show the idiomatic declaration.
 | String enum | one of the listed strings | an `enum` with a `String` raw value | an `enum class` | an `enum` | a union of string literals |
 | Integer enum | one of the listed integers | an `enum` with an `Int` raw value | an `enum class` | an `enum` | a union of numeric literals |
 | Array | a JSON array | `[T]` | `List<T>` | `List<T>` / `T[]` | `T[]` |
-| Record | a JSON object with named members | a `struct: Codable` (a recursive record: a `final class: Codable`, below) | a `data class` | a `record` / `class` | an `interface` |
+| Record | a JSON object with named members | a `struct: Codable` (a record cycle: a `final class: Codable`, below) | a `data class` | a `record` / `class` | an `interface` |
 | Map | a JSON object, uniform values | `[String: T]` | `Map<String, T>` | `Dictionary<string, T>` | `Record<string, T>` |
 | Reference | (the named type) | the named type | the named type | the named type | the named type |
 | Nullable | the value or `null` | `T?` (see [§7](#7-optional-and-nullable-members): the default encoding omits `nil`, the optional kind) | `T?` | `T?` | `T \| null` |
@@ -259,27 +259,48 @@ A method that returns nothing answers with `"result": null`
 handler overloads that return nothing, and the Android handler returns
 `JsonNull`.
 
-A **recursive record** — one whose member references the record itself, like
-`Reading.previous` in `sensor.json` — must not be a Swift `struct`:
-`struct Reading: Codable { var previous: Reading? }` is rejected, because
-`Optional<Reading>` still embeds `Reading` by value. The generator maps it
-to a reference type, which keeps the same JSON representation: `previous`
-is absent when `nil` and nested when set.
+A **record cycle** — records referencing each other through by-value
+storage, directly (`Reading.previous` in `sensor.json`) or mutually (a
+record `Message` with an optional `reply` of type `Reply`, and a `Reply`
+with an optional `original` of type `Message`, as in
+`mutual-recursion.json`) — must not be Swift `struct`s. Both forms are
+rejected: `Optional<Reading>` still embeds `Reading` by value, and two
+structs referencing each other through `Optional` fields form the same
+infinite-size cycle. A generator follows the references through aliases,
+nullable wrappers, and other records, and breaks every cycle it finds
+with a reference type or indirection — breaking it at any one record is
+enough. The reference type keeps the JSON representation: a member is
+absent when `nil` and nested when set.
 
 ```swift
+enum Unit: String, Codable {
+    case celsius
+    case fahrenheit
+    case percent
+}
+
+enum Quality: Int, Codable {
+    case q0 = 0
+    case q1 = 1
+    case q2 = 2
+}
+
 final class Reading: Codable {
     var value: Double
     var unit: Unit
-    var quality: Int?
+    var quality: Quality?
     var previous: Reading?
 }
 ```
 
-Boxed or `indirect` storage works too. The other platforms need no such
-rule: a Kotlin `data class`, a C# `record` / `class`, and a TypeScript
-`interface` may reference themselves. A Swift `struct` may also reach
-itself through an array or a dictionary (`[Node]`, `[String: Reg]`), so
-only a directly recursive record needs the reference type.
+The enums preserve the value constraints of `sensor.json`: the raw values
+encode as the JSON numbers 0 to 2, and decoding rejects an out-of-range
+value. Boxed or `indirect` storage works too. The other platforms need no
+such rule: a Kotlin `data class`, a C# `record` / `class`, and a
+TypeScript `interface` may reference themselves. Arrays and dictionaries
+already break the Swift storage cycle (`[Node]` and `[String: Reg]`
+compile as structs), so only a by-value cycle through records, aliases,
+and nullable wrappers needs the reference type.
 
 A **recursive map** — one whose value type references the map itself, with
 or without `null`, like `Registry` in the `recursive-map.json` example
@@ -523,4 +544,7 @@ can add optional members. `recursive-map.json` defines a recursive map — the
 case [Type mapping](#8-type-mapping) maps to an interface with an index
 signature. `integer-form.json` writes an enum value and an error code in the
 exponent form (`1e0`, `1e3`): integrality is a property of the value, not of
-the spelling ([§6](#6-type-expressions)).
+the spelling ([§6](#6-type-expressions)). `mutual-recursion.json` defines two
+records referencing each other through optional members — the mutual record
+cycle that [Type mapping](#8-type-mapping) breaks with a reference type in
+Swift.

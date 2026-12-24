@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "module": "chat",
+  "methods": {},
+  "events": {
+    "message": {
+      "description": "A message and, when it answers one, the message it answers",
+      "data": { "$ref": "#/$defs/Message" }
+    }
+  },
+  "$defs": {
+    "Message": {
+      "type": "object",
+      "properties": {
+        "text": { "type": "string" },
+        "reply": { "$ref": "#/$defs/Reply" }
+      },
+      "required": ["text"]
+    },
+    "Reply": {
+      "type": "object",
+      "properties": {
+        "body": { "type": "string" },
+        "original": { "$ref": "#/$defs/Message" }
+      },
+      "required": ["body"]
+    }
+  }
+}
