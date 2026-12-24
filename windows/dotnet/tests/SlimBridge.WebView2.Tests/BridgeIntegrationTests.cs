@@ -577,6 +577,33 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
     }
 
     [Fact]
+    public async Task TheSandboxedStateFollowsConsecutiveNavigations()
+    {
+        // One bridge, three documents in a row — sandboxed, plain, sandboxed
+        // again: each page calls math.add as it parses, and the allowlist
+        // covers the server's origin, so only the sandboxed documents are
+        // refused and the state follows every navigation.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/sandboxed.html");
+            Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__result"));
+
+            // The plain page on the same origin keeps its origin again.
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/plain.html");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+
+            // And the sandboxed document is opaque again, not left at the
+            // plain page's state.
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/sandboxed.html");
+            Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
+    [Fact]
     public async Task DeliveryToASandboxedDocumentIsRefused()
     {
         // The delivery allowlist allows the page's origin, but the page's

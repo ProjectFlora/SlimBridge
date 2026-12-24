@@ -96,22 +96,12 @@ public sealed class Bridge : IDisposable
     private SynchronizationContext? _syncContext;
 
     /// <summary>
-    /// The URL of the top-level navigation in progress, from
-    /// <c>NavigationStarting</c>, or null between navigations: the response
-    /// handler checks response URLs against it to recognize the main-frame
-    /// document's response (issue #196).
+    /// The CSP sandbox state of the top-level document (issue #196): the
+    /// navigation in progress, the classification of its response, and the
+    /// state of the committed document that messages are judged by. See the
+    /// class for the event ordering it handles.
     /// </summary>
-    private string? _documentUrl;
-
-    /// <summary>
-    /// Whether the current top-level document is sandboxed by its
-    /// <c>Content-Security-Policy</c> header into an opaque origin (issue
-    /// #196): its messages are reported to the core without a source, so they
-    /// are treated as opaque. Set from the document's response, it keeps that
-    /// document's state until the next document's response arrives ("opaque
-    /// until the next navigation").
-    /// </summary>
-    private bool _documentSandboxed;
+    private readonly SandboxTracker _sandbox = new();
 
     /// <summary>
     /// Whether the ready signal is held back (conformance testing only, see
@@ -533,7 +523,7 @@ public sealed class Bridge : IDisposable
         // A document sandboxed by its Content-Security-Policy header into an
         // opaque origin (issue #196) is reported without a source, like a
         // document whose URL has no origin: the core treats it as opaque.
-        if (_documentSandboxed) source = null;
+        if (_sandbox.DocumentSandboxed) source = null;
         _core.Receive(text, source, Send);
     }
 
@@ -542,31 +532,30 @@ public sealed class Bridge : IDisposable
     /// response handler can recognize the main-frame document's response
     /// (issue #196). Redirects raise this event again with the same
     /// navigation id, so the tracked URL follows the chain to its final URL.
-    /// The sandboxed-document state is not reset here: a message from the
+    /// The committed document's state is not reset here: a message from the
     /// document being left, arriving before the navigation commits, keeps
     /// that document's state.
     /// </summary>
     private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
-        _documentUrl = e.Uri;
+        _sandbox.NavigationStarting(e.Uri);
     }
 
     /// <summary>
     /// Reads the <c>Content-Security-Policy</c> headers of the main-frame
-    /// document's response and marks the document as sandboxed when they
-    /// sandbox it into an opaque origin (issue #196). The event is raised
-    /// when the response headers have been read, before the body: before the
-    /// document's scripts run, so the state is set before any of its messages
-    /// can arrive. Responses that are not the document's do not change the
-    /// state.
+    /// document's response and records the classification for the document
+    /// (issue #196). The event is raised when the response headers have been
+    /// read, before the body, but with no ordering guarantee against the other
+    /// navigation events: the tracker binds the classification to the
+    /// committed document, and applies a response dispatched after the commit
+    /// at once. Responses that are not the document's do not change the state.
     /// </summary>
     private void OnWebResourceResponseReceived(object? sender, CoreWebView2WebResourceResponseReceivedEventArgs e)
     {
-        // Between navigations there is no document response to check.
-        if (_documentUrl is null) return;
         try
         {
-            if (!string.Equals(e.Request.Uri, _documentUrl, StringComparison.Ordinal)) return;
+            // Between navigations there is no document response to check.
+            if (!_sandbox.IsTrackedUrl(e.Request.Uri)) return;
             // One pass over the headers: the document's Content-Type, and
             // every Content-Security-Policy value (a response may carry
             // several). Header names are case-insensitive.
@@ -587,7 +576,7 @@ public sealed class Bridge : IDisposable
             // image or script at the same URL is not the document the shim
             // runs in.
             if (contentType is null || !IsHtml(contentType)) return;
-            _documentSandboxed = CspSandbox.Sandboxes(policies);
+            _sandbox.DocumentResponse(policies);
         }
         catch (COMException)
         {
@@ -614,11 +603,11 @@ public sealed class Bridge : IDisposable
         // restored from the back/forward cache, which keep their context and
         // their handshake.
         //
-        // The document's response has arrived by now (the response event is
-        // raised when its headers are read): stop tracking the navigation URL,
-        // so that later fetches of the same URL do not change the document's
-        // sandboxed state (issue #196).
-        _documentUrl = null;
+        // The new document's classification takes effect here: the tracker
+        // binds the response it recorded to the committed document, or keeps
+        // the previous document's state while no response has been seen
+        // (issue #196).
+        _sandbox.ContentLoading();
         _core.PageStarted();
     }
 

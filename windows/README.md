@@ -65,8 +65,11 @@ of the following hold:
     the bridge is not told about — one synthesized by a service worker, or
     served from a cache without a response event — nor a page restored from
     the back/forward cache after another page was visited in between. Those
-    documents keep their URL's origin. Closing them needs state per
-    document, or a Runtime security-origin API.
+    documents keep their URL's origin. The response event also has no
+    ordering guarantee against document loading: when it is dispatched after
+    the new document starts loading, that document keeps the previous
+    document's state until the response arrives and updates it then. Closing
+    these needs state per document, or a Runtime security-origin API.
   - A module without an allowlist, or with an empty one, is not callable from
     any origin. `RemoveAllowedOrigins` closes a module again.
   - Entries are exact origins, written `scheme://host` or `scheme://host:port`
