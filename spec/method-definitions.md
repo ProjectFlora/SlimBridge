@@ -1,0 +1,464 @@
+# SlimBridge Method Definition Format
+
+This document defines the **method definition file**: the shared,
+language-neutral description of one native module — its methods, their params
+and results, its events, and the application error codes its methods may
+answer with — in terms of the [protocol](protocol.md). The native tools emit
+these files (the Swift macros and the Kotlin KSP processor), and the
+TypeScript generator in the [`js/`](../js/) package reads them to produce
+typed wrappers for `bridge.call` and `bridge.on`.
+
+A method definition file is a **build-time artifact**: it is never sent over
+the bridge, and it is never bundled into web content. What the page receives
+is the generated types, not the file.
+
+The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT", and "MAY" are to be
+interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119)
+and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174) when, and only when,
+they appear in all capitals.
+
+Status: draft for format 1.
+
+## Contents
+
+1. [Purpose and scope](#1-purpose-and-scope)
+2. [The file](#2-the-file)
+3. [Document structure](#3-document-structure)
+4. [Methods](#4-methods)
+5. [Events](#5-events)
+6. [Type expressions](#6-type-expressions)
+7. [Optional and nullable members](#7-optional-and-nullable-members)
+8. [Type mapping](#8-type-mapping)
+9. [Error codes](#9-error-codes)
+10. [Placement in an app's build](#10-placement-in-an-apps-build)
+11. [Format versioning](#11-format-versioning)
+12. [Validation](#12-validation)
+13. [Examples](#13-examples)
+
+## 1. Purpose and scope
+
+The protocol fixes what travels on the wire: the messages of
+[protocol.md](protocol.md). A method definition file describes the **surface
+of one native module** in terms of that wire: which methods the native side
+registers and the shape of their params and results, which events the native
+side emits and their payloads, and which application error codes each method
+may answer with.
+
+| Role | Who | When |
+|---|---|---|
+| Producer | The native tools: the Swift macros ([#54](https://github.com/ProjectFlora/SlimBridge/issues/54)) and the Kotlin KSP processor ([#55](https://github.com/ProjectFlora/SlimBridge/issues/55)) | Build time, from the code that declares the module |
+| Consumer | The TypeScript generator ([#56](https://github.com/ProjectFlora/SlimBridge/issues/56)) | Build time, to generate types for the [`js/`](../js/) package |
+
+- The scope is the **methods the native side registers** — the page calls
+  them ([Both directions](protocol.md#12-both-directions)) — and the
+  **events the native side emits** ([Events](protocol.md#6-events)). Methods
+  the JS side handles (`bridge.handle`) are declared in JS code, not by a
+  native tool, and are out of scope for format 1. The optional-member rule
+  of [Format versioning](#11-format-versioning) allows a later extension
+  without a new format version.
+- The protocol stays the single source of truth for the wire; where the two
+  documents could disagree, the protocol wins. Names follow
+  [Method and event names](protocol.md#8-method-and-event-names), params,
+  results, and events follow [Requests](protocol.md#4-requests),
+  [Responses](protocol.md#5-responses), and [Events](protocol.md#6-events),
+  and error codes follow [Errors](protocol.md#9-errors).
+
+## 2. The file
+
+- One JSON file ([RFC 8259](https://www.rfc-editor.org/rfc/rfc8259)) per
+  module, named `{module}.json`, where `{module}` is the module name: the
+  first segment of the method and event names it defines, and the unit of
+  registration and access control.
+- The `slimbridge` module is reserved for the protocol itself
+  ([Method and event names](protocol.md#8-method-and-event-names)): a file
+  MUST NOT define it.
+- A file is **self-contained**: every type it references is declared in its
+  own `$defs` ([Document structure](#3-document-structure)). There are no
+  cross-file or cross-module references, so files generate, check in, and
+  regenerate independently.
+- Files are UTF-8. Member names are case-sensitive.
+
+## 3. Document structure
+
+| Member | Type | Required | Meaning |
+|---|---|---|---|
+| `format` | integer | Yes | The format version this file uses: `1` for this document ([Format versioning](#11-format-versioning)) |
+| `module` | string | Yes | The module name: one lowerCamelCase segment per [protocol §8](protocol.md#8-method-and-event-names), never `slimbridge` |
+| `methods` | object | Yes | The method definitions, keyed by member name; may be empty ([Methods](#4-methods)) |
+| `events` | object | Yes | The event definitions, keyed by member name; may be empty ([Events](#5-events)) |
+| `$defs` | object | No | The named types ([Type expressions](#6-type-expressions)), keyed by PascalCase names |
+
+- The keys of `methods` and `events` are **member names**: the part after the
+  dot of `module.member`. They follow the same segment rule as the module
+  name, and the full name they form MUST be a valid name per
+  [protocol §8](protocol.md#8-method-and-event-names): two or more segments,
+  at most 128 characters. The validation tool checks the length.
+- Methods and events are separate namespaces
+  ([protocol §8](protocol.md#8-method-and-event-names)): a module MAY have a
+  method and an event with the same member name.
+- **Unknown members**: consumers MUST ignore members not listed here in the
+  document, in a method definition, or in an event definition, and senders
+  MUST NOT add members this document does not define — the rule that
+  [Message kinds](protocol.md#3-message-kinds) states for wire messages. It
+  is what lets a revision add optional members
+  ([Format versioning](#11-format-versioning)). Type expressions are the
+  exception: their shapes are a closed subset
+  ([Type expressions](#6-type-expressions)).
+
+## 4. Methods
+
+A method definition describes one method the native side registers. The page
+calls it, and the native side answers with exactly one response
+([Requests](protocol.md#4-requests)).
+
+| Member | Type | Required | Meaning |
+|---|---|---|---|
+| `params` | type expression ([§6](#6-type-expressions)) | No | The type of the `params` object. Absent means the method takes no parameters: an absent `params` and `{}` are the same ([protocol §4](protocol.md#4-requests)) |
+| `result` | type expression ([§6](#6-type-expressions)) | Yes | The type of the result. A method that returns nothing uses `{"type": "null"}` and answers with `"result": null` ([protocol §5](protocol.md#5-responses)) |
+| `errors` | array of integers | No | The application error codes this method may answer with ([Error codes](#9-error-codes)): positive, unique |
+| `description` | string | No | A human-readable description, for example for generated documentation |
+
+- `result` is required: every method declares its result type, even one that
+  returns nothing. "Returns nothing" stays explicit instead of implied by an
+  absent member, matching the protocol's rule that success is always explicit
+  ([protocol §5](protocol.md#5-responses)).
+
+## 5. Events
+
+An event definition describes one event the native side emits
+([Events](protocol.md#6-events)). An event is one-way and never answered.
+
+| Member | Type | Required | Meaning |
+|---|---|---|---|
+| `data` | type expression ([§6](#6-type-expressions)) | No | The type of the payload. Absent means the event carries no payload; a `data` type of `{"type": "null"}` means the payload is `null` |
+| `description` | string | No | A human-readable description, for example for generated documentation |
+
+- Absent `data` and `data` of type `null` are different, and the format keeps
+  the difference the protocol draws ([Events](protocol.md#6-events)): the
+  first carries no payload, the second carries the payload `null`. Consumers
+  MUST NOT collapse the two ([§7](#7-optional-and-nullable-members)).
+
+## 6. Type expressions
+
+A **type expression** describes one JSON value: a method's `params` and
+`result`, an event's `data`, and the values inside `$defs`.
+
+Type expressions are a **closed subset** of JSON Schema draft 2020-12:
+exactly the shapes below are valid, and each shape allows only the members it
+shows. Anything else — another keyword, another combination of members, a bare
+`{"type": "object"}` — is invalid. Adding or changing a shape is a format
+version change ([Format versioning](#11-format-versioning)), not a revision.
+
+| Shape | Example | Meaning |
+|---|---|---|
+| Scalar | `{"type": "integer"}` | One JSON type: `null`, `boolean`, `integer`, `number`, or `string` |
+| String enum | `{"type": "string", "enum": ["info", "warn"]}` | A string equal to one of the listed values: one or more, unique |
+| Integer enum | `{"type": "integer", "enum": [0, 1, 2]}` | An integer equal to one of the listed values: one or more, unique |
+| Array | `{"type": "array", "items": {"type": "string"}}` | A JSON array whose elements all have the `items` type |
+| Record | `{"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"]}` | A JSON object with named members (below) |
+| Map | `{"type": "object", "additionalProperties": {"type": "number"}}` | A JSON object whose members all have one type |
+| Reference | `{"$ref": "#/$defs/Status"}` | A named type from the same file's `$defs` |
+| Nullable | `{"anyOf": [{"type": "string"}, {"type": "null"}]}` | A value of the other branch's type, or `null` |
+
+The rules:
+
+- **Record members**: the keys of `properties` are member names and follow
+  the same lowerCamelCase segment rule as method member names. `required`
+  lists the members that MUST be present in the JSON object; a member whose
+  name is not in `required` is **optional**
+  ([§7](#7-optional-and-nullable-members)). `required` is itself optional:
+  absent means no required members. Every name in `required` MUST be a key of
+  `properties`. A record (`properties`) and a map (`additionalProperties`)
+  are exclusive: an object is one or the other.
+- **References**: a `$ref` value is `#/$defs/Name`, and `Name` MUST be a key
+  of the same file's `$defs`, which may be absent — then no `$ref` is valid.
+  References MAY be recursive. A name is PascalCase: it matches
+  `^[A-Z][A-Za-z0-9]*$`. A file never references another file.
+- **Nullable**: `anyOf` holds exactly two branches, exactly one of which is
+  `{"type": "null"}`; the other is any type expression but MUST NOT itself be
+  nullable. The branch order does not matter. This is the only union the
+  subset allows.
+- **Numbers**: `integer` is a JSON number without a fraction or an exponent;
+  `number` is any JSON number. JSON numbers are IEEE 754 double-precision
+  values, and JavaScript loses integer precision above 2^53−1
+  (`Number.MAX_SAFE_INTEGER`): apps SHOULD keep `integer` values within that
+  range on the wire.
+- **Not in the subset (format 1)**: an "any" type (an empty schema), a bare
+  `{"type": "object"}` (an object of any shape), a `type` array such as
+  `["string", "null"]` (use the nullable shape), a union of two or more
+  non-null types, and references to other files.
+
+## 7. Optional and nullable members
+
+The format distinguishes two different kinds of "maybe" for a record member
+and for an event payload, and consumers MUST keep them apart:
+
+| Kind | In the file | On the wire | TypeScript |
+|---|---|---|---|
+| Optional | the name is not in `required` | the member MAY be absent | `member?: T` |
+| Nullable | the nullable type expression | the member, when present, MAY be `null` | `member: T \| null` |
+| Optional and nullable | not in `required`, and the nullable type expression | MAY be absent, or present as `null` | `member?: T \| null` |
+
+- A method's `result` is never optional: every method answers with exactly one
+  response ([protocol §4](protocol.md#4-requests)), and a method that returns
+  nothing declares `{"type": "null"}` and answers with `"result": null`
+  ([protocol §5](protocol.md#5-responses)).
+- An event's `data` follows the protocol's distinction
+  ([protocol §6](protocol.md#6-events)): absent `data` carries no payload, and
+  `data` of type `null` carries the payload `null`. Generated listeners MUST
+  tell the two apart where the platform API can express it.
+- How the two kinds map onto each platform:
+  - **Swift**: the synthesized `Codable` conformance encodes a `nil` optional
+    as an *absent* member (`encodeIfPresent`), which is exactly the optional
+    kind. A nullable member (present as `null`) needs custom encoding.
+  - **Kotlin**: a `JsonObject` member is either absent (the key is not
+    present) or present, and `JsonNull` is the present `null`. Both kinds map
+    directly.
+  - **C# (System.Text.Json)**: `null` members are written by default. An
+    optional member uses an ignore-null policy (for example
+    `JsonSerializerOptions.DefaultIgnoreCondition = WhenWritingNull`, or
+    `[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]` on the
+    property); a nullable member writes `null`.
+  - **TypeScript**: `?` marks the optional kind, `| null` the nullable one.
+
+## 8. Type mapping
+
+The mapping between a type expression and each platform. `T` stands for the
+type expression itself; the cells show the idiomatic declaration.
+
+| Definition | On the wire (JSON) | Swift (Codable) | Kotlin | C# (System.Text.Json) | TypeScript |
+|---|---|---|---|---|---|
+| `{"type": "null"}` | `null` | No result: a `Void` handler | Return `JsonNull` | No result: a handler that returns nothing | `null` |
+| `{"type": "boolean"}` | `true` / `false` | `Bool` | `Boolean` | `bool` | `boolean` |
+| `{"type": "integer"}` | a JSON integer | `Int` | `Int` / `Long` | `int` / `long` | `number` |
+| `{"type": "number"}` | a JSON number | `Double` | `Double` | `double` | `number` |
+| `{"type": "string"}` | a JSON string | `String` | `String` | `string` | `string` |
+| String enum | one of the listed strings | an `enum` with a `String` raw value | an `enum class` | an `enum` | a union of string literals |
+| Integer enum | one of the listed integers | an `enum` with an `Int` raw value | an `enum class` | an `enum` | a union of numeric literals |
+| Array | a JSON array | `[T]` | `List<T>` | `List<T>` / `T[]` | `T[]` |
+| Record | a JSON object with named members | a `struct: Codable` | a `data class` | a `record` / `class` | an `interface` |
+| Map | a JSON object, uniform values | `[String: T]` | `Map<String, T>` | `Dictionary<string, T>` | `Record<string, T>` |
+| Reference | (the named type) | the named type | the named type | the named type | the named type |
+| Nullable | the value or `null` | `T?` (see [§7](#7-optional-and-nullable-members): the default encoding omits `nil`, the optional kind) | `T?` | `T?` | `T \| null` |
+| Optional member | the key absent | `T?`; `nil` encodes as absent | the key absent | an ignore-null write ([§7](#7-optional-and-nullable-members)) | `member?: T` |
+
+A method that returns nothing answers with `"result": null`
+([protocol §5](protocol.md#5-responses)): the Apple and Windows adapters have
+handler overloads that return nothing, and the Android handler returns
+`JsonNull`.
+
+Conventions for what format 1 has no dedicated type for:
+
+- **Binary data**: encode it as a base64 `string` (`{"type": "string"}`). The
+  Swift `Data` Codable conformance already encodes as a base64 string by
+  default. A generator MAY offer a typed wrapper that decodes it to a
+  `Uint8Array`; that is a generator concern, not a format concern.
+- **Dates and times**: encode them as ISO 8601 strings
+  (`{"type": "string"}`), for example Swift's `Date().ISO8601Format()`.
+- **Integer widths**: the wire type is one `integer`; the platform widths
+  differ (Kotlin `Int` is 32-bit and `Long` 64-bit, Swift `Int` is 64-bit,
+  C# `int` is 32-bit and `long` 64-bit). Keep values within the JavaScript
+  safe-integer range ([§6](#6-type-expressions)).
+
+## 9. Error codes
+
+- A method's `errors` member lists the **application error codes** the method
+  may answer with: unique positive integers.
+  [Reserved codes](protocol.md#92-reserved-codes) reserve -32768 to -32000
+  for the protocol and recommend positive codes for applications, so the
+  reserved range can never appear here: the schema requires `minimum: 1`.
+- The list is a declaration of intent for consumers — a generator MAY use it,
+  for example to type the error codes of a call — not a runtime restriction:
+  the protocol does not limit what a method may answer with
+  ([Reserved codes](protocol.md#92-reserved-codes)).
+
+## 10. Placement in an app's build
+
+- **Emission**: the native tools emit `{module}.json` into their build output
+  directory (tool-specific: a KSP generated-sources directory, a macro output
+  directory).
+- **Checked-in copy**: the app copies the emitted files into a definitions
+  directory under source control — by convention, `slimbridge/` at the
+  repository root, one file per module. That directory is the generator's
+  input; the convention is a recommendation, and the generator takes the
+  directory path as its input.
+- **One file per module**: two files in one definitions directory MUST NOT
+  define the same module. An app that generates types for more than one
+  target MAY keep a definitions directory per target. Where two platform
+  codebases define the same module, their definitions SHOULD describe the
+  same surface; otherwise each target keeps its own directory.
+- **Not shipped**: definition files are build-time inputs. They are never
+  bundled into web content and never sent over the bridge; what ships is the
+  generated types.
+- **Staleness**: detecting a checked-in generated type that no longer matches
+  its definitions — regenerating in CI and diffing — is the generator's job
+  ([#56](https://github.com/ProjectFlora/SlimBridge/issues/56)).
+
+## 11. Format versioning
+
+- `format` is a positive integer. This document defines format **1**; the
+  schema requires `1`.
+- A new format version is defined only for a change that an implementation of
+  an earlier version would misread or reject: changing the meaning of a
+  member, making an optional member required, changing or removing a type
+  expression shape, or changing a name rule. The rule that
+  [Protocol versions](protocol.md#131-protocol-versions) states for the wire
+  protocol is the same one.
+- **Revisions within format 1**: new optional members in the document, a
+  method definition, or an event definition. Consumers ignore unknown members
+  there ([Document structure](#3-document-structure)), so an earlier consumer
+  keeps working. The type expression subset is closed
+  ([Type expressions](#6-type-expressions)): a change there is a new format
+  version, not a revision.
+- A consumer that does not support a file's `format` MUST report it and MUST
+  NOT process the file: never silently ignore it, and never guess.
+- The format version is independent of the protocol version
+  ([protocol §13](protocol.md#13-handshake-and-versioning)) and of the
+  package versions.
+
+## 12. Validation
+
+- [`schema/method-definition.schema.json`](schema/method-definition.schema.json)
+  (draft 2020-12) checks the structure: the envelope, the name rules, the
+  reserved module, the closed type expression subset, the positive unique
+  error codes, and `format: 1`.
+- [`tools/validate_examples.py`](tools/validate_examples.py) checks what a
+  schema cannot express, on every definition example and on the JSON code
+  blocks of this document:
+  - every `$ref` resolves to a name in the same file's `$defs`
+  - every `required` name is a key of its record's `properties`
+  - every full `module.member` name is at most 128 characters
+  - a nullable `anyOf` holds exactly one `{"type": "null"}` branch, and its
+    other branch is not itself nullable
+- [`examples/method-definitions/valid/`](examples/method-definitions/valid/)
+  holds files that MUST validate, and
+  [`examples/method-definitions/invalid/`](examples/method-definitions/invalid/)
+  holds files that MUST NOT, each for one reason. Every JSON code block in
+  this document equals one of the valid example files.
+- To check them, run [`tools/validate_examples.py`](tools/validate_examples.py)
+  (see [`README.md`](README.md)).
+
+## 13. Examples
+
+`demo.json` — a module with methods and events, named types, an optional and
+a nullable member, an enum, an array, a map, a void result, and an
+application error code:
+
+```json
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "add": {
+      "description": "Adds two integers",
+      "params": { "$ref": "#/$defs/AddParams" },
+      "result": { "type": "integer" },
+      "errors": [1]
+    },
+    "status": {
+      "description": "Reports the platform and the current time",
+      "result": { "$ref": "#/$defs/Status" }
+    },
+    "ping": {
+      "description": "A method with no result: the page gets null",
+      "result": { "type": "null" }
+    }
+  },
+  "events": {
+    "tick": {
+      "description": "Sent with the tick count and its level",
+      "data": { "$ref": "#/$defs/TickData" }
+    },
+    "appActive": {
+      "description": "Sent without a payload when the app becomes active"
+    }
+  },
+  "$defs": {
+    "AddParams": {
+      "type": "object",
+      "properties": {
+        "a": { "type": "integer" },
+        "b": { "type": "integer" }
+      },
+      "required": ["a", "b"]
+    },
+    "Status": {
+      "type": "object",
+      "properties": {
+        "platform": { "type": "string" },
+        "time": { "type": "string" },
+        "note": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
+      },
+      "required": ["platform", "time"]
+    },
+    "TickData": {
+      "type": "object",
+      "properties": {
+        "count": { "type": "integer" },
+        "level": { "$ref": "#/$defs/Level" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "labels": { "type": "object", "additionalProperties": { "type": "number" } }
+      },
+      "required": ["count", "level"]
+    },
+    "Level": {
+      "type": "string",
+      "enum": ["debug", "info", "warn", "error"]
+    }
+  }
+}
+```
+
+`sensor.json` — an events-only module with an inline record, a recursive
+nullable reference, and string and integer enums:
+
+```json
+{
+  "format": 1,
+  "module": "sensor",
+  "methods": {},
+  "events": {
+    "reading": {
+      "description": "A new reading from the sensor",
+      "data": { "$ref": "#/$defs/Reading" }
+    },
+    "battery": {
+      "description": "The battery state, as an inline record",
+      "data": {
+        "type": "object",
+        "properties": {
+          "level": { "type": "integer" },
+          "charging": { "type": "boolean" }
+        },
+        "required": ["level"]
+      }
+    },
+    "calibrationFailed": {
+      "description": "The sensor could not calibrate; no payload"
+    }
+  },
+  "$defs": {
+    "Reading": {
+      "type": "object",
+      "properties": {
+        "value": { "type": "number" },
+        "unit": { "$ref": "#/$defs/Unit" },
+        "quality": { "$ref": "#/$defs/Quality" },
+        "previous": { "anyOf": [{ "$ref": "#/$defs/Reading" }, { "type": "null" }] }
+      },
+      "required": ["value", "unit"]
+    },
+    "Unit": {
+      "type": "string",
+      "enum": ["celsius", "fahrenheit", "percent"]
+    },
+    "Quality": {
+      "type": "integer",
+      "enum": [0, 1, 2]
+    }
+  }
+}
+```
+
+`minimal.json` (in the same folder) is the smallest valid file: a module with
+no methods and no events.
