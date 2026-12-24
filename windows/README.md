@@ -48,15 +48,25 @@ of the following hold:
   ```
 
   - The origin is taken from the URL WebView2 reports as the message's
-    `Source`: its scheme, host, and port.
-  - Known limitation: WebView2 reports only the document's URL, not its
-    security origin. A top-level document that its server sandboxes with a
-    `Content-Security-Policy: sandbox` header has an opaque origin in the
-    browser, but the bridge still treats it as its URL's origin, so it can
-    call the modules that allow that origin. Apple and Android treat such a
-    document as opaque. Do not serve untrusted content as a sandboxed
-    top-level document from an allowlisted origin
-    ([#196](https://github.com/ProjectFlora/SlimBridge/issues/196)).
+    `Source`: its scheme, host, and port. WebView2 reports only the
+    document's URL, not its security origin, so the adapter reads the
+    document's response headers to catch the one case where the two differ
+    for a top-level document.
+  - A top-level document that its server sandboxes with a
+    `Content-Security-Policy: sandbox` header (without `allow-same-origin`)
+    has an opaque security origin in the browser. The bridge treats it as
+    opaque, like the Apple and Android adapters: its messages are reported
+    without an origin, so only `AllowedOrigins.Any` allows them
+    ([#196](https://github.com/ProjectFlora/SlimBridge/issues/196)). A
+    `sandbox` directive with `allow-same-origin` keeps the document's
+    origin, and only an enforcing response header can sandbox a document:
+    a `<meta>` policy and a Report-Only header cannot.
+  - Known limitation: the header check cannot see a document whose response
+    the bridge is not told about — one synthesized by a service worker, or
+    served from a cache without a response event — nor a page restored from
+    the back/forward cache after another page was visited in between. Those
+    documents keep their URL's origin. Closing them needs state per
+    document, or a Runtime security-origin API.
   - A module without an allowlist, or with an empty one, is not callable from
     any origin. `RemoveAllowedOrigins` closes a module again.
   - Entries are exact origins, written `scheme://host` or `scheme://host:port`
@@ -141,9 +151,9 @@ reach a page the app does not control:
   itself without end.
 
 The page's origin is that of the top-level document that completed the page's
-handshake, taken from its hello's `Source` like a request's origin (so the
-[#196](https://github.com/ProjectFlora/SlimBridge/issues/196) limitation above
-applies here too). A document with an opaque origin is allowed only by
+handshake, taken from its hello's `Source` like a request's origin (so a
+sandboxed top-level document's opaque origin, as described above, gates
+delivery here too). A document with an opaque origin is allowed only by
 `AllowedOrigins.Any`. The check applies where a message is sent: a message
 queued before the page's handshake completes is checked when the queue
 flushes, so an allowlist set later still covers it, and changing the
