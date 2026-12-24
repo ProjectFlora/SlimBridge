@@ -264,7 +264,7 @@ type expression itself; the cells show the idiomatic declaration.
 | Integer enum | one of the listed integers | an `enum` with an `Int` raw value | an `enum class` | an `enum` | a union of numeric literals |
 | Array | a JSON array | `[T]` | `List<T>` | `List<T>` / `T[]` | `T[]` |
 | Record | a JSON object with named members | a `struct: Codable` (a record cycle: a `final class: Codable`, below) | a `data class` | a `record` / `class` | an `interface` |
-| Map | a JSON object, uniform values | `[String: T]` | `Map<String, T>` | `Dictionary<string, T>` | `Record<string, T>` |
+| Map | a JSON object, uniform values | `[String: T]` (a recursive map: a nominal wrapper, below) | `Map<String, T>` | `Dictionary<string, T>` | `Record<string, T>` (a recursive map: an index-signature interface, below) |
 | Reference | (the named type) | the named type | the named type | the named type | the named type |
 | Nullable | the value or `null` | `T?` (see [§7](#7-optional-and-nullable-members): the default encoding omits `nil`, the optional kind) | `T?` | `T?` | `T \| null` |
 | Optional member | the key absent | `T?`; `nil` encodes as absent | the key absent | an ignore-null write ([§7](#7-optional-and-nullable-members)) | `member?: T` |
@@ -376,15 +376,47 @@ and nullable wrappers needs the reference type.
 
 A **recursive map** — one whose value type references the map itself, with
 or without `null`, like `Registry` in the `recursive-map.json` example
-([§13](#13-examples)) — must not be a TypeScript type alias: `type Loop =
-Record<string, Loop>` fails with TS2456. The generator maps it to an
-interface with an index signature:
+([§13](#13-examples)) — must not be a plain type alias in TypeScript or
+Swift: `type Loop = Record<string, Loop>` fails with TS2456, and
+`typealias Registry = [String: Registry]` fails with "type alias
+'Registry' references itself". TypeScript gets an interface with an index
+signature:
 
 ```ts
 interface Loop {
   [key: string]: Loop;
 }
 ```
+
+A Swift dictionary already breaks a record's storage cycle (the record
+cycle note above), but a named recursive map still needs a nominal
+wrapper: one whose single-value `Codable` decodes and encodes its
+`[String: Registry]` storage directly, so the wire value stays a bare
+JSON object:
+
+```swift
+struct Registry: Codable {
+    var values: [String: Registry]
+
+    init(values: [String: Registry] = [:]) {
+        self.values = values
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        values = try container.decode([String: Registry].self)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(values)
+    }
+}
+```
+
+An empty registry encodes as `{}`, and a nested one as
+`{"a":{"b":{}}}`; both decode back to the same values (verified with
+Swift 6.4.4).
 
 A recursive array needs no such rule: `type N = N[]` type-checks.
 
@@ -613,10 +645,10 @@ no methods and no events. `unknown-members.json` shows the forward
 compatibility rule of [Document structure](#3-document-structure): unknown
 members in a method or event definition are ignored, so a compatible revision
 can add optional members. `recursive-map.json` defines a recursive map — the
-case [Type mapping](#8-type-mapping) maps to an interface with an index
-signature. `integer-form.json` writes an enum value and an error code in the
-exponent form (`1e0`, `1e3`): integrality is a property of the value, not of
-the spelling ([§6](#6-type-expressions)). `mutual-recursion.json` defines two
-records referencing each other through optional members — the mutual record
-cycle that [Type mapping](#8-type-mapping) breaks with a reference type in
-Swift.
+case [Type mapping](#8-type-mapping) maps to an index-signature interface in
+TypeScript and a nominal wrapper in Swift. `integer-form.json` writes an enum
+value and an error code in the exponent form (`1e0`, `1e3`): integrality is a
+property of the value, not of the spelling ([§6](#6-type-expressions)).
+`mutual-recursion.json` defines two records referencing each other through
+optional members — the mutual record cycle that
+[Type mapping](#8-type-mapping) breaks with a reference type in Swift.
