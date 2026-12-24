@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "grade": { "result": { "type": "integer", "enum": [9007199254740992, 9007199254740993] } }
+  },
+  "events": {}
+}

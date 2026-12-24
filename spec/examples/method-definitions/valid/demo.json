@@ -1,0 +1,62 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "add": {
+      "description": "Adds two integers",
+      "params": { "$ref": "#/$defs/AddParams" },
+      "result": { "type": "integer" },
+      "errors": [1]
+    },
+    "status": {
+      "description": "Reports the platform and the current time",
+      "result": { "$ref": "#/$defs/Status" }
+    },
+    "ping": {
+      "description": "A method with no result: the page gets null",
+      "result": { "type": "null" }
+    }
+  },
+  "events": {
+    "tick": {
+      "description": "Sent with the tick count and its level",
+      "data": { "$ref": "#/$defs/TickData" }
+    },
+    "appActive": {
+      "description": "Sent without a payload when the app becomes active"
+    }
+  },
+  "$defs": {
+    "AddParams": {
+      "type": "object",
+      "properties": {
+        "a": { "type": "integer" },
+        "b": { "type": "integer" }
+      },
+      "required": ["a", "b"]
+    },
+    "Status": {
+      "type": "object",
+      "properties": {
+        "platform": { "type": "string" },
+        "time": { "type": "string" },
+        "note": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
+      },
+      "required": ["platform", "time"]
+    },
+    "TickData": {
+      "type": "object",
+      "properties": {
+        "count": { "type": "integer" },
+        "level": { "$ref": "#/$defs/Level" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "labels": { "type": "object", "additionalProperties": { "type": "number" } }
+      },
+      "required": ["count", "level"]
+    },
+    "Level": {
+      "type": "string",
+      "enum": ["debug", "info", "warn", "error"]
+    }
+  }
+}

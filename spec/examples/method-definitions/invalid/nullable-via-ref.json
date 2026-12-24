@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {},
+  "events": {
+    "maybe": {
+      "data": { "anyOf": [{ "$ref": "#/$defs/Maybe" }, { "type": "null" }] }
+    }
+  },
+  "$defs": {
+    "Maybe": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
+  }
+}

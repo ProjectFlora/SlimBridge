@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "module": "tree",
+  "methods": {},
+  "events": {
+    "registry": {
+      "description": "A recursive map: each value is itself a registry",
+      "data": { "$ref": "#/$defs/Registry" }
+    }
+  },
+  "$defs": {
+    "Registry": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/Registry" }
+    }
+  }
+}

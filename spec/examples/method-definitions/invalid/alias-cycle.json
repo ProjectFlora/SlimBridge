@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "loop": { "result": { "$ref": "#/$defs/Loop" } }
+  },
+  "events": {},
+  "$defs": {
+    "Loop": { "$ref": "#/$defs/Loop" }
+  }
+}

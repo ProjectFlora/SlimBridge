@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "go": {
+      "result": { "type": "null" },
+      "params": { "type": "string" }
+    }
+  },
+  "events": {}
+}

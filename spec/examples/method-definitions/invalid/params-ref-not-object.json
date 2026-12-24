@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "go": {
+      "result": { "type": "null" },
+      "params": { "$ref": "#/$defs/Label" }
+    }
+  },
+  "events": {},
+  "$defs": {
+    "Label": { "type": "string" }
+  }
+}
