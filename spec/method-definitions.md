@@ -264,7 +264,7 @@ type expression itself; the cells show the idiomatic declaration.
 | `{"type": "integer"}` | a JSON integer | `Int` | `Int` / `Long` | `int` / `long` | `number` |
 | `{"type": "number"}` | a JSON number | `Double` | `Double` | `double` | `number` |
 | `{"type": "string"}` | a JSON string | `String` | `String` | `string` | `string` |
-| String enum | one of the listed strings | an `enum` with a `String` raw value | an `enum class` | an `enum` with the exact-value converter (below) | a union of string literals |
+| String enum | one of the listed strings | an `enum` with a `String` raw value and an exact-value `Codable` (below) | an `enum class` | an `enum` with the exact-value converter (below) | a union of string literals |
 | Integer enum | one of the listed integers | an `enum` with an `Int` raw value | an `enum class` | an `enum` with the exact-value converter (below) | a union of numeric literals |
 | Array | a JSON array | `[T]` (a recursive array: a nominal wrapper, below) | `List<T>` | `List<T>` / `T[]` | `T[]` |
 | Record | a JSON object with named members | a `struct: Codable` (a record cycle: a `final class: Codable`, below) | a `data class` | a `record` / `class` | an `interface` |
@@ -576,6 +576,47 @@ rejected; `Quality.Q2` round-trips as `2`; `1.0`, `1e0`, and the rounding
 input `1.00000000000000001` all decode as the integer 1 they denote under
 §6's IEEE 754 semantics; `99`, `"warn"`, and `1.5` are rejected; and
 writing an undeclared value is rejected.
+
+A **string enum** in Swift also needs an explicit `Codable`: the synthesized
+decoder looks the raw value up with Swift's string equality, which is
+canonical equivalence — `"é"` and `"e\u{0301}"` (e plus a combining acute
+accent) are equal in Swift, although they are two distinct JSON strings and
+the schema accepts them as two enum members. Decoding the second spelling
+would select the first case, and re-encoding would emit the first spelling —
+the loss of exact membership the C# mapping above prevents. The Swift
+mapping compares the decoded string's UTF-8 code units against each case's
+literal, so only an exact spelling selects a case, and encoding writes each
+case's original literal:
+
+```swift
+enum Level: String, CaseIterable {
+    case precomposed = "\u{00E9}"
+    case decomposed = "e\u{0301}"
+}
+
+extension Level: Codable {
+    init(from decoder: Decoder) throws {
+        let text = try decoder.singleValueContainer().decode(String.self)
+        if let match = Self.allCases.first(where: { $0.rawValue.utf8.elementsEqual(text.utf8) }) {
+            self = match
+        } else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(codingPath: decoder.codingPath,
+                                      debugDescription: "\"\(text)\" is not a declared Level value"))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+```
+
+Verified with Swift 6.4.4: each spelling round-trips to its own member and
+back to its own literal; an enum declaring only the first spelling rejects
+decoding the second (the synthesized `Codable` accepts it as the first
+case); ordinary values like `"warn"` are unaffected.
 
 Conventions for what format 1 has no dedicated type for:
 
