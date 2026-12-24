@@ -260,7 +260,7 @@ type expression itself; the cells show the idiomatic declaration.
 | `{"type": "integer"}` | a JSON integer | `Int` | `Int` / `Long` | `int` / `long` | `number` |
 | `{"type": "number"}` | a JSON number | `Double` | `Double` | `double` | `number` |
 | `{"type": "string"}` | a JSON string | `String` | `String` | `string` | `string` |
-| String enum | one of the listed strings | an `enum` with a `String` raw value | an `enum class` | an `enum` | a union of string literals |
+| String enum | one of the listed strings | an `enum` with a `String` raw value | an `enum class` | an `enum` with a string-enum converter (below) | a union of string literals |
 | Integer enum | one of the listed integers | an `enum` with an `Int` raw value | an `enum class` | an `enum` | a union of numeric literals |
 | Array | a JSON array | `[T]` (a recursive array: a nominal wrapper, below) | `List<T>` | `List<T>` / `T[]` | `T[]` |
 | Record | a JSON object with named members | a `struct: Codable` (a record cycle: a `final class: Codable`, below) | a `data class` | a `record` / `class` | an `interface` |
@@ -447,6 +447,32 @@ struct N: Codable {
 
 Both `[]` and `[[]]` round-trip through this declaration (verified with
 Swift 6.4.4).
+
+A **string enum** in C# must not be a plain `enum`: System.Text.Json writes
+enum members as numbers by default (`Warn` becomes `2`) and rejects the
+string wire value (`"warn"` throws). The mapping is an `enum` whose members
+carry the exact declared strings — `[JsonStringEnumMemberName]` on each —
+read and written through `JsonStringEnumConverter(allowIntegerValues:
+false)`, which maps to the exact declared strings and rejects numbers, case
+variants, and undeclared strings:
+
+```csharp
+public enum Level
+{
+    [JsonStringEnumMemberName("debug")] Debug,
+    [JsonStringEnumMemberName("info")] Info,
+    [JsonStringEnumMemberName("warn")] Warn,
+    [JsonStringEnumMemberName("error")] Error
+}
+
+// options.Converters.Add(new JsonStringEnumConverter(allowIntegerValues: false));
+```
+
+With that converter, `Level.Warn` round-trips as `"warn"`, and `1`,
+`"WARN"`, and `"bogus"` are all rejected (verified with .NET 11 and
+System.Text.Json). An integer enum needs no such converter: the default
+enum converter already writes and reads the JSON numbers the wire type
+uses.
 
 Conventions for what format 1 has no dedicated type for:
 
