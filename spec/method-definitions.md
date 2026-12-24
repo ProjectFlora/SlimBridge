@@ -219,6 +219,11 @@ and for an event payload, and consumers MUST keep them apart:
   ([protocol §6](protocol.md#6-events)): absent `data` carries no payload, and
   `data` of type `null` carries the payload `null`. Generated listeners MUST
   tell the two apart where the platform API can express it.
+- An explicit `null` is not a valid state for an optional, non-nullable
+  member: its wire states are absence and the value. A decoder SHOULD reject
+  `null` there instead of reading it as absence; §8's `quality` shows the
+  check — `contains`, then `decode` when the key is present, which throws on
+  `null`.
 - How the two kinds map onto each platform:
   - **Swift**: the synthesized `Codable` conformance encodes a `nil` optional
     as an *absent* member (`encodeIfPresent`), which is exactly the optional
@@ -331,7 +336,11 @@ final class Reading: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         value = try container.decode(Double.self, forKey: .value)
         unit = try container.decode(Unit.self, forKey: .unit)
-        quality = try container.decodeIfPresent(Quality.self, forKey: .quality)
+        // quality is optional and not nullable: an explicit null is not a
+        // valid state, and decode throws on it instead of reading it as absent
+        quality = container.contains(.quality)
+            ? try container.decode(Quality.self, forKey: .quality)
+            : nil
         if container.contains(.previous) {
             previous = try container.decodeNil(forKey: .previous)
                 ? .null
