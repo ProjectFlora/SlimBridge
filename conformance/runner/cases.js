@@ -4461,7 +4461,8 @@ globalThis.__slimbridgeConformanceCases = [
             }
           }
         },
-        "withinMs": 5000
+        "withinMs": 10000,
+        "note": "The native round trip of a ~1 MiB request can take seconds on a loaded emulator; 10000 ms still fails one that never answers (#277)"
       }
     ]
   },
@@ -6983,7 +6984,8 @@ globalThis.__slimbridgeConformanceCases = [
             }
           }
         },
-        "withinMs": 5000
+        "withinMs": 10000,
+        "note": "The native round trip of a ~1 MiB request can take seconds on a loaded emulator; 10000 ms still fails one that never answers (#277)"
       },
       {
         "op": "await",
