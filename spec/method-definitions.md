@@ -262,7 +262,7 @@ type expression itself; the cells show the idiomatic declaration.
 | `{"type": "string"}` | a JSON string | `String` | `String` | `string` | `string` |
 | String enum | one of the listed strings | an `enum` with a `String` raw value | an `enum class` | an `enum` | a union of string literals |
 | Integer enum | one of the listed integers | an `enum` with an `Int` raw value | an `enum class` | an `enum` | a union of numeric literals |
-| Array | a JSON array | `[T]` | `List<T>` | `List<T>` / `T[]` | `T[]` |
+| Array | a JSON array | `[T]` (a recursive array: a nominal wrapper, below) | `List<T>` | `List<T>` / `T[]` | `T[]` |
 | Record | a JSON object with named members | a `struct: Codable` (a record cycle: a `final class: Codable`, below) | a `data class` | a `record` / `class` | an `interface` |
 | Map | a JSON object, uniform values | `[String: T]` (a recursive map: a nominal wrapper, below) | `Map<String, T>` | `Dictionary<string, T>` | `Record<string, T>` (a recursive map: an index-signature interface, below) |
 | Reference | (the named type) | the named type | the named type | the named type | the named type |
@@ -418,7 +418,35 @@ An empty registry encodes as `{}`, and a nested one as
 `{"a":{"b":{}}}`; both decode back to the same values (verified with
 Swift 6.4.4).
 
-A recursive array needs no such rule: `type N = N[]` type-checks.
+A recursive array needs no such rule in TypeScript: `type N = N[]`
+type-checks. Swift differs: `typealias N = [N]` is rejected ("type alias
+'N' references itself"), so a named recursive array uses the same nominal
+wrapper — single-value `Codable` over `[N]` instead of
+`[String: Registry]` — which keeps `[]` and `[[]]` bare JSON arrays on the
+wire:
+
+```swift
+struct N: Codable {
+    var items: [N]
+
+    init(items: [N] = []) {
+        self.items = items
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        items = try container.decode([N].self)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(items)
+    }
+}
+```
+
+Both `[]` and `[[]]` round-trip through this declaration (verified with
+Swift 6.4.4).
 
 Conventions for what format 1 has no dedicated type for:
 
