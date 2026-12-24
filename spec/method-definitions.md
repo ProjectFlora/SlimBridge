@@ -186,9 +186,13 @@ The rules:
   entry whose expression is nullable — an `anyOf`, or `{"type": "null"}`
   itself — is invalid too. The branch order does not matter. This is the only
   union the subset allows.
-- **Numbers**: `integer` is a JSON number without a fraction or an exponent;
-  `number` is any JSON number. JSON numbers are IEEE 754 double-precision
-  values, and JavaScript loses integer precision above 2^53−1
+- **Numbers**: `integer` is a JSON number whose value has no fractional part:
+  `1`, `1.0`, and `1e0` all denote the integer 1, and `1.5` does not.
+  Integrality is defined by numeric value, not by spelling: the schema
+  validates parsed values, and `JSON.parse` yields the same value for `1e0`
+  and `1`, so no consumer can consistently enforce one spelling. `number` is
+  any JSON number. JSON numbers are IEEE 754 double-precision values, and
+  JavaScript loses integer precision above 2^53−1
   (`Number.MAX_SAFE_INTEGER`): apps SHOULD keep `integer` values within that
   range on the wire.
 - **Not in the subset (format 1)**: an "any" type (an empty schema), a bare
@@ -244,7 +248,7 @@ type expression itself; the cells show the idiomatic declaration.
 | String enum | one of the listed strings | an `enum` with a `String` raw value | an `enum class` | an `enum` | a union of string literals |
 | Integer enum | one of the listed integers | an `enum` with an `Int` raw value | an `enum class` | an `enum` | a union of numeric literals |
 | Array | a JSON array | `[T]` | `List<T>` | `List<T>` / `T[]` | `T[]` |
-| Record | a JSON object with named members | a `struct: Codable` | a `data class` | a `record` / `class` | an `interface` |
+| Record | a JSON object with named members | a `struct: Codable` (a recursive record: a `final class: Codable`, below) | a `data class` | a `record` / `class` | an `interface` |
 | Map | a JSON object, uniform values | `[String: T]` | `Map<String, T>` | `Dictionary<string, T>` | `Record<string, T>` |
 | Reference | (the named type) | the named type | the named type | the named type | the named type |
 | Nullable | the value or `null` | `T?` (see [§7](#7-optional-and-nullable-members): the default encoding omits `nil`, the optional kind) | `T?` | `T?` | `T \| null` |
@@ -255,9 +259,31 @@ A method that returns nothing answers with `"result": null`
 handler overloads that return nothing, and the Android handler returns
 `JsonNull`.
 
+A **recursive record** — one whose member references the record itself, like
+`Reading.previous` in `sensor.json` — must not be a Swift `struct`:
+`struct Reading: Codable { var previous: Reading? }` is rejected, because
+`Optional<Reading>` still embeds `Reading` by value. The generator maps it
+to a reference type, which keeps the same JSON representation: `previous`
+is absent when `nil` and nested when set.
+
+```swift
+final class Reading: Codable {
+    var value: Double
+    var unit: Unit
+    var quality: Int?
+    var previous: Reading?
+}
+```
+
+Boxed or `indirect` storage works too. The other platforms need no such
+rule: a Kotlin `data class`, a C# `record` / `class`, and a TypeScript
+`interface` may reference themselves. A Swift `struct` may also reach
+itself through an array or a dictionary (`[Node]`, `[String: Reg]`), so
+only a directly recursive record needs the reference type.
+
 A **recursive map** — one whose value type references the map itself, with
 or without `null`, like `Registry` in the `recursive-map.json` example
-([§13](#13-examples)) — must not be a type alias: `type Loop =
+([§13](#13-examples)) — must not be a TypeScript type alias: `type Loop =
 Record<string, Loop>` fails with TS2456. The generator maps it to an
 interface with an index signature:
 
@@ -495,4 +521,6 @@ compatibility rule of [Document structure](#3-document-structure): unknown
 members in a method or event definition are ignored, so a compatible revision
 can add optional members. `recursive-map.json` defines a recursive map — the
 case [Type mapping](#8-type-mapping) maps to an interface with an index
-signature.
+signature. `integer-form.json` writes an enum value and an error code in the
+exponent form (`1e0`, `1e3`): integrality is a property of the value, not of
+the spelling ([§6](#6-type-expressions)).
