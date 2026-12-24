@@ -49,7 +49,10 @@ class ConformanceTests {
             val id = (result["id"] as? JsonString)?.value ?: "?"
             val failure = result["failure"] as? JsonObject
             val message = (failure?.get("message") as? JsonString)?.value ?: "failed"
+            // The runner writes failure.step as a JSON number, so read that
+            // as well as the string form.
             val step = (failure?.get("step") as? JsonString)?.value
+                ?: (failure?.get("step") as? JsonNumber)?.text
             val stepText = if (step != null && step != "null") " (step $step)" else ""
             "$id$stepText: $message"
         }
