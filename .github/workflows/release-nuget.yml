@@ -88,23 +88,48 @@ jobs:
       # windows-publish-dry-run in ci-windows.yml, run here on the packages
       # that are uploaded. Every .nupkg is checked; .snupkg symbol packages
       # are not, since nuget.org never shows them as packages.
+      # PowerShell, not bash: the windows-latest image has no unzip in its
+      # Git Bash (#272), so the bash form of this check could never run here.
+      # This reads the root LICENSE entry through .NET's ZipFile and compares
+      # its SHA-256 with the root LICENSE — what "unzip -p | cmp -s" checked.
       - name: Check the packages carry the LICENSE
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          count=0
-          for pkg in artifacts/*.nupkg; do
-            if ! unzip -p "$pkg" LICENSE | cmp -s - LICENSE; then
-              echo "::error::$pkg has no LICENSE at its root matching the root LICENSE" >&2
-              exit 1
-            fi
-            count=$((count + 1))
-          done
-          if [ "$count" -ne 2 ]; then
-            echo "::error::Expected 2 packages in artifacts/, found $count" >&2
+          $ErrorActionPreference = 'Stop'
+          $rootHash = (Get-FileHash -Algorithm SHA256 LICENSE).Hash.ToLower()
+          $count = 0
+          foreach ($pkg in Get-ChildItem artifacts -Filter *.nupkg) {
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($pkg.FullName)
+            try {
+              $entry = $zip.GetEntry('LICENSE')
+              if ($null -eq $entry) {
+                Write-Output "::error::$($pkg.Name) has no LICENSE at its root matching the root LICENSE"
+                exit 1
+              }
+              $stream = $entry.Open()
+              $sha256 = [System.Security.Cryptography.SHA256]::Create()
+              try {
+                $entryHash = (-join ($sha256.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') })).ToLower()
+              }
+              finally {
+                $sha256.Dispose()
+                $stream.Dispose()
+              }
+              if ($entryHash -ne $rootHash) {
+                Write-Output "::error::$($pkg.Name) has a LICENSE at its root that does not match the root LICENSE"
+                exit 1
+              }
+            }
+            finally {
+              $zip.Dispose()
+            }
+            $count++
+          }
+          if ($count -ne 2) {
+            Write-Output "::error::Expected 2 packages in artifacts/, found $count"
             exit 1
-          fi
-          echo "Both packages carry the LICENSE"
+          }
+          Write-Output 'Both packages carry the LICENSE'
 
       - name: Upload the packed packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
