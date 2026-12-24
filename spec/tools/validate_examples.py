@@ -206,12 +206,14 @@ def definition_semantic_errors(instance: dict) -> list[str]:
                         f"{path}: a nullable anyOf must not nest: the non-null branch is itself nullable"
                     )
                 else:
-                    # The same nesting through an alias is the same mistake:
-                    # resolve the branch before deciding.
+                    # The same nesting through an alias is the same mistake,
+                    # and so is a branch that resolves to the null type: it
+                    # would leave a union with two null alternatives.
+                    # Resolve the branch before deciding.
                     root, _ = resolve_alias(branch, defs)
-                    if isinstance(root, dict) and "anyOf" in root:
+                    if isinstance(root, dict) and ("anyOf" in root or is_null_type(root)):
                         errors.append(
-                            f"{path}: a nullable anyOf must not reference a nullable type: the non-null branch resolves to an anyOf expression"
+                            f"{path}: a nullable anyOf must not reference a nullable type: the non-null branch resolves to a nullable expression"
                         )
                 walk(branch, path)
             return

@@ -183,8 +183,9 @@ The rules:
 - **Nullable**: `anyOf` holds exactly two branches, exactly one of which is
   `{"type": "null"}`; the other is any type expression but MUST NOT itself be
   nullable, directly or through a `$ref`: a branch that references a `$defs`
-  entry whose expression is nullable is invalid too. The branch order does
-  not matter. This is the only union the subset allows.
+  entry whose expression is nullable — an `anyOf`, or `{"type": "null"}`
+  itself — is invalid too. The branch order does not matter. This is the only
+  union the subset allows.
 - **Numbers**: `integer` is a JSON number without a fraction or an exponent;
   `number` is any JSON number. JSON numbers are IEEE 754 double-precision
   values, and JavaScript loses integer precision above 2^53−1
@@ -253,6 +254,20 @@ A method that returns nothing answers with `"result": null`
 ([protocol §5](protocol.md#5-responses)): the Apple and Windows adapters have
 handler overloads that return nothing, and the Android handler returns
 `JsonNull`.
+
+A **recursive map** — one whose value type references the map itself, with
+or without `null`, like `Registry` in the `recursive-map.json` example
+([§13](#13-examples)) — must not be a type alias: `type Loop =
+Record<string, Loop>` fails with TS2456. The generator maps it to an
+interface with an index signature:
+
+```ts
+interface Loop {
+  [key: string]: Loop;
+}
+```
+
+A recursive array needs no such rule: `type N = N[]` type-checks.
 
 Conventions for what format 1 has no dedicated type for:
 
@@ -342,7 +357,8 @@ Conventions for what format 1 has no dedicated type for:
   - a reference cycle passes through a record, map, or array: a cycle of pure
     aliases and nullable wrappers is invalid
   - a nullable `anyOf` holds exactly one `{"type": "null"}` branch, and its
-    other branch is not itself nullable, directly or through a `$ref` chain
+    other branch resolves, through any `$ref` chain, to neither an `anyOf`
+    nor `{"type": "null"}`
 - [`examples/method-definitions/valid/`](examples/method-definitions/valid/)
   holds files that MUST validate, and
   [`examples/method-definitions/invalid/`](examples/method-definitions/invalid/)
@@ -477,4 +493,6 @@ nullable reference, and string and integer enums:
 no methods and no events. `unknown-members.json` shows the forward
 compatibility rule of [Document structure](#3-document-structure): unknown
 members in a method or event definition are ignored, so a compatible revision
-can add optional members.
+can add optional members. `recursive-map.json` defines a recursive map — the
+case [Type mapping](#8-type-mapping) maps to an interface with an index
+signature.
