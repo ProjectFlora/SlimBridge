@@ -79,9 +79,11 @@ internal sealed class BridgeCore
         /// <summary>
         /// Whether the page's document committed before its
         /// <c>Content-Security-Policy</c> classification was known (issue
-        /// #196): its messages are not authorized by their URL's origin, and
-        /// the delivery origin recorded from its hello is withheld, until the
-        /// transport reports the classification (<see
+        /// #196): its messages are not authorized by their URL's origin, the
+        /// delivery origin recorded from its hello is withheld, and
+        /// application-level messages wait in the page's queue — those queued
+        /// before the hello and those made after it alike, in one order —
+        /// until the transport reports the classification (<see
         /// cref="BridgeCore.DocumentClassification"/>).
         /// </summary>
         public bool ClassificationPending;
@@ -460,7 +462,14 @@ internal sealed class BridgeCore
         // protocol problem, so the event is dropped without a diagnostic.
         if (_detached) return;
         string text = BuildEvent(eventName, data);
-        if (_page.Version != null && !_page.Flushing)
+        // The immediate-send path, and the queue otherwise: a message made
+        // while the flush runs joins the queue (the comment on the hello's
+        // flush), and so does one made while the document's classification is
+        // unknown (issue #196) — delivery waits for the classification as one
+        // policy, so an event made after the hello joins the messages queued
+        // before it, instead of going out ahead of them or being refused
+        // against the origin withheld from the page.
+        if (_page.Version != null && !_page.Flushing && !_page.ClassificationPending)
         {
             // The delivery gate of spec section 12.1: a refused event is
             // dropped and reported, never sent. A queued event is checked when
@@ -594,10 +603,11 @@ internal sealed class BridgeCore
         // The delivery gate of spec section 12.1, on the immediate-send path:
         // a refused call is settled locally with -32004 before it is
         // registered, so no timeout starts and the request is never sent. A
-        // call queued before the handshake completes is checked when the
-        // queue flushes instead. A caller that already cancelled gets -32002,
-        // as on an allowed page and on the queued path, and nothing is reported.
-        if (_page.Version != null && !_page.Flushing && !DeliveryAllows(_page))
+        // call queued before the handshake completes, or while the document's
+        // classification is unknown (issue #196), is checked when the queue
+        // flushes instead. A caller that already cancelled gets -32002, as on
+        // an allowed page and on the queued path, and nothing is reported.
+        if (_page.Version != null && !_page.Flushing && !_page.ClassificationPending && !DeliveryAllows(_page))
         {
             if (cancellationToken.IsCancellationRequested) throw CancelledError();
             ReportDeliveryRefused($"the request {id}", _page);
@@ -624,7 +634,10 @@ internal sealed class BridgeCore
             timeoutSource.Token.Register(() => _post(() => SettleCall(id, generation, TimeoutError(effective))));
             timeoutSource.CancelAfter(effective);
         }
-        if (_page.Version != null && !_page.Flushing)
+        // The same one delivery policy as above: while the classification is
+        // unknown the request waits in the queue with the messages queued
+        // before the hello (issue #196), instead of going out ahead of them.
+        if (_page.Version != null && !_page.Flushing && !_page.ClassificationPending)
         {
             _page.Outstanding[id] = pending;
             pending.CallerRegistration = cancellationToken.Register(() => _post(() => SettleCall(id, generation, CancelledError())));
@@ -991,7 +1004,9 @@ internal sealed class BridgeCore
         // the queued messages, so the FIFO order is kept. While the
         // classification is unknown the flush waits for it instead: the queue
         // keeps its place and is sent when the document is classified, in
-        // order, right after the hello result (issue #196).
+        // order, right after the hello result. Messages made after the hello
+        // join the same queue until the classification arrives, so delivery
+        // follows one policy on both sides of it (issue #196).
         _page.Flushing = true;
         try
         {
@@ -1011,8 +1026,9 @@ internal sealed class BridgeCore
     /// seen, and its origin is withheld until the response is classified. A
     /// known classification ends the withholding: a sandboxed document is
     /// opaque (no origin to deliver by), and a plain one takes its URL's
-    /// origin. A page whose hello ran while the classification was unknown has
-    /// its queued messages flushed then, in order (spec section 13.6): they
+    /// origin. A page whose hello ran while the classification was unknown
+    /// has its held messages flushed then, in order (spec section 13.6) —
+    /// those queued before the hello and those made after it alike: they
     /// wait for the classification instead of being judged by an origin the
     /// document does not have yet.
     /// </summary>

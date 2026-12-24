@@ -167,9 +167,10 @@ handshake, taken from its hello's `Source` like a request's origin (so a
 sandboxed top-level document's opaque origin, as described above, gates
 delivery here too). A document whose CSP classification is unknown — one that
 committed before its response was seen — has its delivery origin withheld:
-the hello completes, the messages queued for it wait for the classification,
-and the response then records the origin (or keeps the document opaque) and
-flushes them. A document with an opaque origin is allowed only by
+the hello completes, and the messages wait for the classification in the
+page's queue — those queued before the hello and those made after it, in one
+order — and the response then records the origin (or keeps the document
+opaque) and flushes them. A document with an opaque origin is allowed only by
 `AllowedOrigins.Any`. The check applies where a message is sent: a message
 queued before the page's handshake completes is checked when the queue
 flushes, so an allowlist set later still covers it, and changing the
