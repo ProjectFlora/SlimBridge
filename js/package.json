@@ -1,6 +1,6 @@
 {
   "name": "slimbridge",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "The web-content side of SlimBridge: calls, events, and request correlation over the SlimBridge protocol",
   "keywords": [
     "webview",
