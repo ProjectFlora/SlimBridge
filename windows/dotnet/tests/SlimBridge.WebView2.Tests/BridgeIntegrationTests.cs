@@ -478,6 +478,132 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         Assert.Equal(1_048_576, Bridge.DefaultMaxMessageSize);
     }
 
+    // CSP sandbox (#196): a top-level document served with a
+    // Content-Security-Policy sandbox header (without allow-same-origin) has
+    // an opaque origin in the browser; the adapter treats it as opaque, like
+    // the Apple and Android adapters. The pages come from a local server with
+    // real response headers: a virtual-host mapping cannot set headers, and
+    // WebResourceRequested does not fire for mapped hosts.
+
+    /// <summary>
+    /// A page that calls <c>math.add</c> as it parses and records the outcome
+    /// in <c>window.__result</c>, like the iframe page above: the call is
+    /// among the first messages the document sends, so the tests cover the
+    /// ordering against the shim's hello, the first message.
+    /// </summary>
+    private const string SandboxCallPage =
+        "<!doctype html><html><head><title>SlimBridge sandbox</title><script>" +
+        "window.__result = null;" +
+        "if (!window.SlimBridge) { window.__result = 'NO SHIM'; } else {" +
+        "SlimBridge.bridge.call('math.add', { a: 1, b: 2 }).then(" +
+        "result => { window.__result = JSON.stringify({ ok: true, result: result ?? null }); }," +
+        "error => { window.__result = 'ERR ' + error.code; }); }" +
+        "</script></head><body></body></html>";
+
+    /// <summary>A page for the delivery test: it listens and handles, so the
+    /// test can check that neither reaches a sandboxed document.</summary>
+    private const string SandboxDeliveryPage =
+        "<!doctype html><html><head><title>SlimBridge sandbox delivery</title><script>" +
+        "window.__events = [];" +
+        "SlimBridge.bridge.on('page.changed', data => window.__events.push(data.step));" +
+        "SlimBridge.bridge.handle('page.greet', () => 'hello');" +
+        "</script></head><body></body></html>";
+
+    private static IReadOnlyDictionary<string, LocalServer.Page> SandboxPages =>
+        new Dictionary<string, LocalServer.Page>
+        {
+            ["/sandboxed.html"] = new(SandboxCallPage, "sandbox allow-scripts"),
+            ["/same-origin.html"] = new(SandboxCallPage, "sandbox allow-scripts allow-same-origin"),
+            ["/plain.html"] = new(SandboxCallPage, null),
+            ["/delivery.html"] = new(SandboxDeliveryPage, "sandbox allow-scripts"),
+        };
+
+    [Fact]
+    public async Task ASandboxedTopLevelDocumentIsTreatedAsOpaque()
+    {
+        // "sandbox allow-scripts" runs scripts, but the document's origin is
+        // opaque, so no exact entry allows it. The handshake is not subject
+        // to allowlists, so the page still connects.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        int calls = 0;
+        test.Bridge.Register("math.add", _ =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult<object?>(new { sum = 3 });
+        });
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/sandboxed.html");
+            Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__result"));
+            // Refused as an opaque origin, not as the document's URL.
+            Assert.Contains(test.Diagnostics, diagnostic =>
+                diagnostic.Kind == DiagnosticKind.OriginNotAllowed && diagnostic.Message.Contains("from null"));
+        });
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task ASandboxDocumentWithAllowSameOriginKeepsItsOrigin()
+    {
+        // allow-same-origin keeps the document's own origin, so the exact
+        // entry allows it.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/same-origin.html");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
+    [Fact]
+    public async Task APageWithoutASandboxHeaderIsNotTreatedAsOpaque()
+    {
+        // The control: the same server and origin without the header keep the
+        // document's URL origin, so the exact entry allows it.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/plain.html");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
+    [Fact]
+    public async Task DeliveryToASandboxedDocumentIsRefused()
+    {
+        // The delivery allowlist allows the page's origin, but the page's
+        // origin is opaque (its hello was reported without a source), so
+        // delivery is refused like for any opaque origin.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/delivery.html");
+            // The handshake completes (it is not gated).
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            // The event is dropped and reported: the page's origin is opaque.
+            test.Bridge.Emit("page.changed", JsonValue.Parse("{\"step\":1}"));
+            // The call fails with -32004 without being sent.
+            BridgeException error = await Assert.ThrowsAsync<BridgeException>(() => test.Bridge.CallAsync("page.greet"));
+            Assert.Equal(ErrorCode.NotConnected, error.Code);
+            Assert.Contains(test.Diagnostics, diagnostic =>
+                diagnostic.Kind == DiagnosticKind.DeliveryOriginNotAllowed && diagnostic.Message.Contains("(null)"));
+            // Nothing reached the page: a delivered event would have arrived
+            // by then.
+            await Task.Delay(500);
+            Assert.Equal("0", await _fixture.EvaluateAsync(webView, "window.__events.length"));
+        });
+    }
+
     // Native-to-JS delivery (#43): Emit and CallAsync over a real WebView2.
 
     [Fact]
