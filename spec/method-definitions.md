@@ -452,6 +452,21 @@ struct N: Codable {
 Both `[]` and `[[]]` round-trip through this declaration (verified with
 Swift 6.4.4).
 
+Map member names are constrained so that every platform in the table above
+can represent them: they MUST be NFC-normalized (Unicode canonical
+composition). Swift's string equality is canonical equivalence, and
+Foundation's JSON does not keep two member names that are canonically
+equivalent: with Swift 6.4.4, decoding `{"\u00e9":1,"e\u0301":2}` yields
+one key (the decoder merges the pair at parse time), and encoding two such
+keys yields one member (the encoder merges them at write time), so no
+Swift map representation — the plain `[String: T]` or the recursive
+wrapper — can round-trip both names. Distinct NFC-normalized names are
+never canonically equivalent, so an NFC-only map has pairwise-distinct keys
+on every platform in the table: the `[String: T]` mapping round-trips them
+exactly (verified with Swift 6.4.4: four distinct NFC keys, including
+non-ASCII ones, with distinct values, round-trip). Record member names are
+already restricted to ASCII lowerCamelCase (§6), so records cannot collide.
+
 C# **enums** must not rely on System.Text.Json's built-in converters: the
 default writes a string enum's members as numbers (`Warn` becomes `2`) and
 rejects the wire value `"warn"`; `JsonStringEnumConverter` trims its input
