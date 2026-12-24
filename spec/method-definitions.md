@@ -222,7 +222,14 @@ and for an event payload, and consumers MUST keep them apart:
 - How the two kinds map onto each platform:
   - **Swift**: the synthesized `Codable` conformance encodes a `nil` optional
     as an *absent* member (`encodeIfPresent`), which is exactly the optional
-    kind. A nullable member (present as `null`) needs custom encoding.
+    kind. A nullable member (present as `null`) needs custom encoding: the
+    synthesized form would omit the key when `nil`, so the encoder writes
+    `encodeNil` for the null state. An optional and nullable member has three
+    wire states — absent, `null`, and a value — and one `Optional` cannot tell
+    absent from `null`, so the member needs a representation that carries the
+    state (an enum or a flag), plus custom keyed decoding (`contains` and
+    `decodeNil`) and encoding (`encodeNil` for the explicit `null`); the
+    `Reading` declaration in §8 is the full pattern.
   - **Kotlin**: a `JsonObject` member is either absent (the key is not
     present) or present, and `JsonNull` is the present `null`. Both kinds map
     directly.
@@ -230,7 +237,10 @@ and for an event payload, and consumers MUST keep them apart:
     optional member uses an ignore-null policy (for example
     `JsonSerializerOptions.DefaultIgnoreCondition = WhenWritingNull`, or
     `[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]` on the
-    property); a nullable member writes `null`.
+    property); a nullable member writes `null`. An ignore-null policy cannot
+    tell an optional and nullable member's `null` from its absent state —
+    both are written as nothing — so preserving all three wire states needs
+    custom handling, for example a `JsonConverter<T>`, not just the policy.
   - **TypeScript**: `?` marks the optional kind, `| null` the nullable one.
 
 ## 8. Type mapping
@@ -269,8 +279,16 @@ structs referencing each other through `Optional` fields form the same
 infinite-size cycle. A generator follows the references through aliases,
 nullable wrappers, and other records, and breaks every cycle it finds
 with a reference type or indirection — breaking it at any one record is
-enough. The reference type keeps the JSON representation: a member is
-absent when `nil` and nested when set.
+enough.
+
+The declaration below maps the `Reading` record of `sensor.json`: the
+reference type breaks the storage cycle, the enums preserve the value
+constraints (`Quality` encodes as the JSON numbers 0 to 2, and decoding
+rejects an out-of-range value), and `previous` — optional and nullable, so
+its wire states are absent, `null`, and a nested object — uses the
+three-state pattern of [§7](#7-optional-and-nullable-members): an enum
+carries the state, keyed decoding tells absent from `null` with `contains`
+and `decodeNil`, and encoding writes `encodeNil` for the explicit `null`.
 
 ```swift
 enum Unit: String, Codable {
@@ -285,18 +303,63 @@ enum Quality: Int, Codable {
     case q2 = 2
 }
 
+// previous is optional and nullable: absent, null, or a Reading. One
+// Optional cannot tell absent from null, so the state needs its own type.
+enum Previous {
+    case null
+    case reading(Reading)
+}
+
 final class Reading: Codable {
     var value: Double
     var unit: Unit
     var quality: Quality?
-    var previous: Reading?
+    var previous: Previous?
+
+    init(value: Double, unit: Unit, quality: Quality? = nil, previous: Previous? = nil) {
+        self.value = value
+        self.unit = unit
+        self.quality = quality
+        self.previous = previous
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case value, unit, quality, previous
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        value = try container.decode(Double.self, forKey: .value)
+        unit = try container.decode(Unit.self, forKey: .unit)
+        quality = try container.decodeIfPresent(Quality.self, forKey: .quality)
+        if container.contains(.previous) {
+            previous = try container.decodeNil(forKey: .previous)
+                ? .null
+                : .reading(try container.decode(Reading.self, forKey: .previous))
+        } else {
+            previous = nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(value, forKey: .value)
+        try container.encode(unit, forKey: .unit)
+        try container.encodeIfPresent(quality, forKey: .quality)
+        switch previous {
+        case .none:
+            break // absent: the key is omitted
+        case .some(.null):
+            try container.encodeNil(forKey: .previous)
+        case .some(.reading(let reading)):
+            try container.encode(reading, forKey: .previous)
+        }
+    }
 }
 ```
 
-The enums preserve the value constraints of `sensor.json`: the raw values
-encode as the JSON numbers 0 to 2, and decoding rejects an out-of-range
-value. Boxed or `indirect` storage works too. The other platforms need no
-such rule: a Kotlin `data class`, a C# `record` / `class`, and a
+Boxed or `indirect` storage works too. The other platforms need no such
+rule: a Kotlin `data class`, a C# `record` / `class`, and a
 TypeScript `interface` may reference themselves. Arrays and dictionaries
 already break the Swift storage cycle (`[Node]` and `[String: Reg]`
 compile as structs), so only a by-value cycle through records, aliases,
