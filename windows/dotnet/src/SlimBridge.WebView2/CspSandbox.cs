@@ -25,37 +25,54 @@ internal static class CspSandbox
 {
     /// <summary>
     /// Whether any of the <c>Content-Security-Policy</c> header values
-    /// sandboxes the document: a <c>sandbox</c> directive without an
-    /// <c>allow-same-origin</c> token. Several headers of one response apply
-    /// as the most restrictive policy, so one sandboxing header is enough; a
-    /// directive that carries <c>allow-same-origin</c> does not sandbox into
-    /// an opaque origin by itself. Directive names and tokens are compared
-    /// case-insensitively, as CSP compares them.
+    /// sandboxes the document into an opaque origin: a <c>sandbox</c>
+    /// directive without an <c>allow-same-origin</c> token. A header value is
+    /// a policy list — comma-separated policies, all applying as the most
+    /// restrictive — and within a policy the browser applies the first
+    /// <c>sandbox</c> directive and ignores later duplicates (CSP Level 3),
+    /// so the check reads exactly those directives. Several headers of one
+    /// response also apply as the most restrictive policy, so one sandboxing
+    /// header is enough; a directive that carries <c>allow-same-origin</c>
+    /// does not sandbox into an opaque origin by itself. Directive names and
+    /// tokens are compared case-insensitively, as CSP compares them.
     /// </summary>
     public static bool Sandboxes(IEnumerable<string?> headerValues)
     {
         foreach (string? value in headerValues)
         {
             if (value is null) continue;
-            // One header value is one policy: its directives are separated
-            // by ";", and each directive is its name followed by
-            // whitespace-separated tokens.
-            foreach (string directive in value.Split(';', StringSplitOptions.TrimEntries))
+            // A header value is a policy list: comma-separated policies, all
+            // of which apply as the most restrictive (CSP3, serialized-policy-
+            // list), and each policy is a ";"-separated series of directives.
+            // A directive's name and value never contain ";" or ",", so the
+            // two separators are unambiguous.
+            foreach (string policy in value.Split(','))
             {
-                string[] tokens = directive.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                if (tokens.Length == 0 || !tokens[0].Equals("sandbox", StringComparison.OrdinalIgnoreCase)) continue;
-                // The directive sandboxes the document; only allow-same-origin
-                // keeps its own origin.
-                bool sameOrigin = false;
-                for (int i = 1; i < tokens.Length; i++)
+                // Within one policy the browser applies the first directive of
+                // a name and ignores later duplicates (CSP3, parse a
+                // serialized CSP), so only the first sandbox directive decides
+                // the policy: a duplicate that lacks allow-same-origin after
+                // an effective one does not sandbox the document further.
+                bool sandboxSeen = false;
+                foreach (string directive in policy.Split(';', StringSplitOptions.TrimEntries))
                 {
-                    if (tokens[i].Equals("allow-same-origin", StringComparison.OrdinalIgnoreCase))
+                    string[] tokens = directive.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    if (tokens.Length == 0 || !tokens[0].Equals("sandbox", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (sandboxSeen) continue;
+                    sandboxSeen = true;
+                    // The directive sandboxes the document; only allow-same-origin
+                    // keeps its own origin.
+                    bool sameOrigin = false;
+                    for (int i = 1; i < tokens.Length; i++)
                     {
-                        sameOrigin = true;
-                        break;
+                        if (tokens[i].Equals("allow-same-origin", StringComparison.OrdinalIgnoreCase))
+                        {
+                            sameOrigin = true;
+                            break;
+                        }
                     }
+                    if (!sameOrigin) return true;
                 }
-                if (!sameOrigin) return true;
             }
         }
         return false;

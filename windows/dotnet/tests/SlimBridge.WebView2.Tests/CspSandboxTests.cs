@@ -69,8 +69,37 @@ public class CspSandboxTests
     [Fact]
     public void ADuplicatedSandboxDirectiveFailsClosed()
     {
-        // The first directive sandboxes without allow-same-origin; a later
-        // one that carries the token does not undo it.
+        // The browser applies the first sandbox directive of a policy and
+        // ignores later duplicates (CSP3): the first one sandboxes without
+        // allow-same-origin, so the document is opaque.
         Assert.True(CspSandbox.Sandboxes(new[] { "sandbox; sandbox allow-same-origin" }));
     }
+
+    [Fact]
+    public void ADuplicatedSandboxDirectiveDoesNotUndoAllowSameOrigin()
+    {
+        // The first sandbox directive carries allow-same-origin; the ignored
+        // duplicate that lacks it does not make the document opaque.
+        Assert.False(CspSandbox.Sandboxes(new[] { "sandbox allow-same-origin; sandbox" }));
+    }
+
+    [Theory]
+    // A header value is a comma-separated policy list, and every policy of it
+    // applies as the most restrictive (CSP3): one sandbox policy without
+    // allow-same-origin is enough, whatever position it has in the list.
+    [InlineData("default-src 'none', sandbox")]
+    [InlineData("sandbox, default-src 'none'")]
+    [InlineData("sandbox, sandbox allow-same-origin")]
+    [InlineData("sandbox allow-same-origin, sandbox")]
+    [InlineData("sandbox allow-scripts, sandbox allow-same-origin")]
+    [InlineData("sandbox allow-same-origin , sandbox")]
+    public void ACommaSeparatedPolicyListWithABareSandboxPolicyIsSandboxed(string headerValue) =>
+        Assert.True(CspSandbox.Sandboxes(new[] { headerValue }));
+
+    [Theory]
+    // No policy of the list sandboxes into an opaque origin.
+    [InlineData("sandbox allow-same-origin, default-src 'none'")]
+    [InlineData("sandbox allow-scripts allow-same-origin, script-src 'self'")]
+    public void ACommaSeparatedPolicyListWithoutABareSandboxPolicyIsNotSandboxed(string headerValue) =>
+        Assert.False(CspSandbox.Sandboxes(new[] { headerValue }));
 }
