@@ -260,8 +260,8 @@ type expression itself; the cells show the idiomatic declaration.
 | `{"type": "integer"}` | a JSON integer | `Int` | `Int` / `Long` | `int` / `long` | `number` |
 | `{"type": "number"}` | a JSON number | `Double` | `Double` | `double` | `number` |
 | `{"type": "string"}` | a JSON string | `String` | `String` | `string` | `string` |
-| String enum | one of the listed strings | an `enum` with a `String` raw value | an `enum class` | an `enum` with a string-enum converter (below) | a union of string literals |
-| Integer enum | one of the listed integers | an `enum` with an `Int` raw value | an `enum class` | an `enum` | a union of numeric literals |
+| String enum | one of the listed strings | an `enum` with a `String` raw value | an `enum class` | an `enum` with the exact-value converter (below) | a union of string literals |
+| Integer enum | one of the listed integers | an `enum` with an `Int` raw value | an `enum class` | an `enum` with the exact-value converter (below) | a union of numeric literals |
 | Array | a JSON array | `[T]` (a recursive array: a nominal wrapper, below) | `List<T>` | `List<T>` / `T[]` | `T[]` |
 | Record | a JSON object with named members | a `struct: Codable` (a record cycle: a `final class: Codable`, below) | a `data class` | a `record` / `class` | an `interface` |
 | Map | a JSON object, uniform values | `[String: T]` (a recursive map: a nominal wrapper, below) | `Map<String, T>` | `Dictionary<string, T>` | `Record<string, T>` (a recursive map: an index-signature interface, below) |
@@ -448,15 +448,24 @@ struct N: Codable {
 Both `[]` and `[[]]` round-trip through this declaration (verified with
 Swift 6.4.4).
 
-A **string enum** in C# must not be a plain `enum`: System.Text.Json writes
-enum members as numbers by default (`Warn` becomes `2`) and rejects the
-string wire value (`"warn"` throws). The mapping is an `enum` whose members
-carry the exact declared strings — `[JsonStringEnumMemberName]` on each —
-read and written through `JsonStringEnumConverter(allowIntegerValues:
-false)`, which maps to the exact declared strings and rejects numbers, case
-variants, and undeclared strings:
+C# **enums** must not rely on System.Text.Json's built-in converters: the
+default writes a string enum's members as numbers (`Warn` becomes `2`) and
+rejects the wire value `"warn"`; `JsonStringEnumConverter` trims its input
+and accepts comma-separated lists (`" warn "` and `"debug, warn"` both
+decode as `Warn`); and for an integer enum it accepts undeclared numbers
+(`99` decodes as an unnamed value of an enum whose values are 0–2). The
+mapping is an `enum` that carries the declared values — `[JsonStringEnumMemberName]`
+for a string enum, explicit numbers for an integer enum — read and written
+through an explicit converter that compares the whole decoded value with
+the declared literals: ordinal equality for strings, membership for
+numbers. It refuses trimmed, comma-separated, and undeclared values on read,
+and an undeclared value on write:
 
 ```csharp
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 public enum Level
 {
     [JsonStringEnumMemberName("debug")] Debug,
@@ -465,14 +474,93 @@ public enum Level
     [JsonStringEnumMemberName("error")] Error
 }
 
-// options.Converters.Add(new JsonStringEnumConverter(allowIntegerValues: false));
+public enum Quality { Q0 = 0, Q1 = 1, Q2 = 2 }
+
+// Maps an enum to its declared wire values exactly. A member with
+// [JsonStringEnumMemberName] puts the enum in string mode: the wire
+// values are the exact declared strings. Members without put it in
+// integer mode: the wire values are the declared numbers. Read compares
+// the whole decoded value with the declared literals — ordinal equality
+// for strings, membership for numbers — and Write refuses an undeclared
+// value, so trimmed, comma-separated, and undeclared values never
+// cross the wire.
+sealed class ExactEnumConverter<TEnum> : JsonConverter<TEnum>
+    where TEnum : struct, Enum
+{
+    private static readonly FieldInfo[] Members =
+        typeof(TEnum).GetFields(BindingFlags.Public | BindingFlags.Static);
+
+    private static readonly bool IsString = Members
+        .Any(field => field.GetCustomAttribute<JsonStringEnumMemberNameAttribute>() is not null);
+
+    private static readonly Dictionary<string, TEnum> ByString = new(StringComparer.Ordinal);
+    private static readonly Dictionary<TEnum, string> AsString = new();
+    private static readonly Dictionary<long, TEnum> ByNumber = new();
+
+    static ExactEnumConverter()
+    {
+        foreach (var field in Members)
+        {
+            var value = (TEnum)field.GetValue(null)!;
+            if (IsString)
+            {
+                var name = field.GetCustomAttribute<JsonStringEnumMemberNameAttribute>()?.Name
+                    ?? throw new InvalidOperationException(
+                        $"{typeof(TEnum).Name}.{field.Name} needs [JsonStringEnumMemberName]");
+                ByString[name] = value;
+                AsString[value] = name;
+            }
+            else
+            {
+                ByNumber[Convert.ToInt64(value)] = value;
+            }
+        }
+    }
+
+    public override TEnum Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (IsString)
+        {
+            if (reader.TokenType == JsonTokenType.String
+                && ByString.TryGetValue(reader.GetString()!, out var byName))
+                return byName;
+            throw new JsonException($"{typeof(TEnum).Name} expects one of its declared strings");
+        }
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var number)
+            && ByNumber.TryGetValue(number, out var value))
+            return value;
+        throw new JsonException($"{typeof(TEnum).Name} expects one of its declared numbers");
+    }
+
+    public override void Write(Utf8JsonWriter writer, TEnum value, JsonSerializerOptions options)
+    {
+        if (IsString)
+        {
+            if (AsString.TryGetValue(value, out var name))
+            {
+                writer.WriteStringValue(name);
+                return;
+            }
+            throw new JsonException($"{value} is not a declared {typeof(TEnum).Name} value");
+        }
+        if (Enum.IsDefined(value))
+        {
+            writer.WriteNumberValue(Convert.ToInt64(value));
+            return;
+        }
+        throw new JsonException($"{value} is not a declared {typeof(TEnum).Name} value");
+    }
+}
+
+// Registration:
+// options.Converters.Add(new ExactEnumConverter<Level>());
+// options.Converters.Add(new ExactEnumConverter<Quality>());
 ```
 
-With that converter, `Level.Warn` round-trips as `"warn"`, and `1`,
-`"WARN"`, and `"bogus"` are all rejected (verified with .NET 11 and
-System.Text.Json). An integer enum needs no such converter: the default
-enum converter already writes and reads the JSON numbers the wire type
-uses.
+Verified with .NET 11 and System.Text.Json: `Level.Warn` round-trips as
+`"warn"`; `" warn "`, `"debug, warn"`, `"WARN"`, `1`, and `"bogus"` are
+rejected; `Quality.Q2` round-trips as `2`; `99`, `"warn"`, and `1.5` are
+rejected; and writing an undeclared value is rejected.
 
 Conventions for what format 1 has no dedicated type for:
 
