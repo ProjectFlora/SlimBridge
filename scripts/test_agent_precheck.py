@@ -183,6 +183,12 @@ class AgentPrecheckTestCase(unittest.TestCase):
                            "single_select_option": {"name": effort}})
         return result
 
+    def test_reported_pr_without_new_activity_needs_revalidation(self):
+        self.scenario(issue_labels=("agent-done",), issue_fields=self.fields())
+        result = self.run_precheck()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("needs its final report rechecked", result.stdout)
+
     def test_active_claim_with_newer_owner_comment_does_not_start_a_run(self):
         # #326: the PR scan skips the PR for the active claim, and the
         # issue-reply scan must leave the issue to the claiming run too, even

@@ -138,7 +138,7 @@ Check the following lines in the target order (see "Target order" above; by defa
    - Has unhandled feedback (including new replies on threads you already replied to)
    - Has failing CI
    - Has conflicts with the base branch
-   - Meets the final-report criteria (step 7)
+   - Meets all final-report criteria, including a [positive review on the current head](phase-pr.md#positive-review-on-the-current-head). This requirement applies only to reporting, not to the other triggers above
    → Follow [phase-pr.md](phase-pr.md) from step 6 (or go to step 7 if only the last condition applies)
 2. **Stalled work** (needs `plan` or `implement`, as below): the oldest open issue labeled `agent-in-progress` that has no open PR, and whose claim has expired or whose handoff is unfinished (both defined below)
    - Expired: the latest claim (see "Claiming an issue": the newest claim that won) is marked `claim-won`, not released, and has an `until` in the past, and the latest agent activity (agent-marker comment or commit on its issue branch `issue-{number}-*`) is either before that `until` or more than 2 hours old. Activity just after the deadline only delays recovery by up to 2 hours; it never blocks it
@@ -176,11 +176,12 @@ A final report can stop being true before I merge: a review arrives late, CI sta
 
 - Retrieve the PR state according to "Verification Rules" in [common-rules.md](common-rules.md), and compare it with the final-report criteria (step 7 in [phase-pr.md](phase-pr.md))
 - The PR has **regressed** if any of the following is true:
+  - The latest report no longer has valid positive review evidence for the current head (including dismissal, withdrawal or deletion without a new post)
   - A check on the current head failed
   - There is unhandled feedback, or an unresolved Orca Bot thread
   - It conflicts with the base branch
   - The head SHA differs from the `head` of the latest final report (see "Markers you write" in [common-rules.md](common-rules.md)), or no final-report comment can be found (the PR changed after the report)
-- Checks still pending are not a regression. Leave the PR for a later run
+- Pending checks alone are not a regression. Leave the PR for a later run only if nothing else regressed
 - If the PR regressed:
   1. Post a PR comment (with an agent marker) listing what no longer holds, with the retrieved evidence
   2. Change the issue label from `agent-done` to `agent-in-progress`
