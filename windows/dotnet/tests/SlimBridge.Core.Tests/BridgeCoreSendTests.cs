@@ -66,6 +66,12 @@ public class BridgeCoreSendTests
         public void ConnectFrom(string? sourceUrl) =>
             ReceiveFrom("{\"id\":\"js-hello\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}", sourceUrl);
 
+        /// <summary>The transport reports the document's CSP sandbox
+        /// classification to the core (issue #196): <c>null</c> is unknown —
+        /// the document committed before its response was seen.</summary>
+        public void Classify(bool? sandboxed, string? documentUrl = null) =>
+            Core.DocumentClassification(sandboxed, documentUrl, Send);
+
         public void Emit(string eventName, JsonValue? data = null) => Core.Emit(eventName, data, Send);
 
         public Task<JsonValue> Call(string method, JsonValue? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
@@ -851,6 +857,82 @@ public class BridgeCoreSendTests
         harness.Emit("page.fourth");
         Assert.Equal("{\"event\":\"page.fourth\"}", harness.Sent[^1]);
         Assert.Equal(2, harness.Kinds.Count);
+    }
+
+    // The withheld origin while the document is unclassified (issue #196)
+
+    [Fact]
+    public void DeliveryIsWithheldUntilTheDocumentsClassificationArrives()
+    {
+        // The document commits before its response is seen (no ordering
+        // guarantee): its hello runs while the classification is unknown, and
+        // the origin of its messages is withheld. An event made before the
+        // hello waits in the queue; the hello completes, but the queue is not
+        // flushed until the response classifies the document.
+        var harness = new Harness();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.changed", Params(("step", JsonNumber.Of(1))));
+        // The hello of the unclassified document: the adapter reports it
+        // without a source, like an opaque origin's.
+        harness.ConnectFrom(null);
+        // The hello result is out; the event waits — no delivery, and no
+        // refusal: it is withheld, not dropped.
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        Assert.Empty(harness.Kinds);
+        // The delayed response classifies the document as plain: its origin
+        // is its URL's, the delivery allowlist holds it, and the queue flushes.
+        harness.Classify(false, "https://app.example/index.html");
+        Assert.Equal("{\"event\":\"page.changed\",\"data\":{\"step\":1}}", harness.Sent[1]);
+        Assert.Empty(harness.Kinds);
+    }
+
+    [Fact]
+    public void AQueuedDeliveryIsRefusedWhenTheClassificationIsSandboxed()
+    {
+        // The same scenario, and the delayed response classifies the document
+        // as sandboxed into an opaque origin: the origin withheld from its
+        // hello stays withheld, and the queue flushes with the delivery gate
+        // closed, like any opaque origin's.
+        var harness = new Harness();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.changed", Params(("step", JsonNumber.Of(1))));
+        harness.ConnectFrom(null);
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        harness.Classify(true, "https://app.example/index.html");
+        // The event is dropped and reported: the document's origin is opaque.
+        Assert.Single(harness.Sent);
+        Assert.Equal(new[] { DiagnosticKind.DeliveryOriginNotAllowed }, harness.Kinds);
+        Assert.Contains("(null)", harness.Diagnostics[0].Message);
+    }
+
+    [Fact]
+    public void ARequestIsNotAuthorizedByItsOriginWhileTheClassificationIsUnknown()
+    {
+        // While the document's classification is unknown (issue #196), its
+        // requests are not authorized by their URL's origin: the previous
+        // document's classification cannot authorize them, and their own
+        // origin is not known yet. The delayed response then classifies the
+        // document, and its origin authorizes the module like any other.
+        var harness = new Harness();
+        harness.Core.Register("conformance.echo", _ => Task.FromResult<object?>(new { ok = true }));
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.ConnectFrom(null);
+        const string request = "{\"id\":\"js-1\",\"method\":\"conformance.echo\"}";
+        // The request carries its URL as the source, but the origin is
+        // withheld: -32000, reported as an opaque origin's.
+        harness.ReceiveFrom(request, "https://app.example/index.html");
+        Assert.Contains("\"code\":-32000", harness.Sent[1]);
+        Assert.Contains("Origin not allowed: null", harness.Sent[1]);
+        Assert.Equal(new[] { DiagnosticKind.OriginNotAllowed }, harness.Kinds);
+        // The delayed response classifies the document as plain: the same
+        // request is served now.
+        harness.Classify(false, "https://app.example/index.html");
+        harness.ReceiveFrom(request, "https://app.example/index.html");
+        Assert.Contains("\"result\":{\"ok\":true}", harness.Sent[2]);
+        Assert.Single(harness.Kinds);
     }
 
     /// <summary>A diagnostics hook that forwards every diagnostic to the page,

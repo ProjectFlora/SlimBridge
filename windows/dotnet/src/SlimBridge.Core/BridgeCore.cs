@@ -75,6 +75,16 @@ internal sealed class BridgeCore
         /// 12.1).
         /// </summary>
         public WebOrigin? Origin;
+
+        /// <summary>
+        /// Whether the page's document committed before its
+        /// <c>Content-Security-Policy</c> classification was known (issue
+        /// #196): its messages are not authorized by their URL's origin, and
+        /// the delivery origin recorded from its hello is withheld, until the
+        /// transport reports the classification (<see
+        /// cref="BridgeCore.DocumentClassification"/>).
+        /// </summary>
+        public bool ClassificationPending;
     }
 
     /// <summary>
@@ -909,7 +919,11 @@ internal sealed class BridgeCore
         if (!isReserved)
         {
             string module = ProtocolRules.ModuleOf(method);
-            WebOrigin? origin = WebOrigin.FromDocumentUrl(sourceUrl);
+            // While the document's CSP classification is unknown (issue
+            // #196), its messages are not authorized by their URL's origin:
+            // the document's own origin is not known yet, and the previous
+            // document's classification cannot authorize it either.
+            WebOrigin? origin = _page.ClassificationPending ? null : WebOrigin.FromDocumentUrl(sourceUrl);
             if (!_allowedOrigins.TryGetValue(module, out OriginRule? rule) || !rule.Allows(origin))
             {
                 string originText = origin?.ToString() ?? "null";
@@ -963,24 +977,89 @@ internal sealed class BridgeCore
         // The page's origin, for the delivery gate (spec section 12.1): the
         // document that completed the handshake is the one application-level
         // messages go to. Nothing application-level is delivered before this
-        // point (it waits in the queue), so the gate always has it.
-        _page.Origin = WebOrigin.FromDocumentUrl(sourceUrl);
+        // point (it waits in the queue), so the gate always has it — except
+        // while the document's CSP classification is unknown (issue #196):
+        // the hello's source cannot authorize delivery, the origin is
+        // withheld, and the classification notification records it then.
+        _page.Origin = _page.ClassificationPending ? null : WebOrigin.FromDocumentUrl(sourceUrl);
         // The page must be connected before it receives queued application
         // messages, or it would answer them with -32004 (spec sections 13.6,
         // 13.7): the hello result goes out first, then the queue, in order.
         // The flush is marked before the result is delivered: a synchronous
         // delivery failure reports a diagnostic, and a message made by the
         // diagnostic callback joins the queue instead of being sent ahead of
-        // the queued messages, so the FIFO order is kept.
+        // the queued messages, so the FIFO order is kept. While the
+        // classification is unknown the flush waits for it instead: the queue
+        // keeps its place and is sent when the document is classified, in
+        // order, right after the hello result (issue #196).
         _page.Flushing = true;
         try
         {
             Send(send, ProtocolRules.SuccessResponse(id, $"{{\"version\":{version.Value}}}"));
-            FlushQueue(send);
+            if (!_page.ClassificationPending) FlushQueue(send);
         }
         finally
         {
             _page.Flushing = false;
+        }
+    }
+
+    /// <summary>
+    /// Reports the CSP sandbox classification of the current top-level
+    /// document to the core (issue #196), as the transport observes it:
+    /// <c>null</c> is unknown — the document committed before its response was
+    /// seen, and its origin is withheld until the response is classified. A
+    /// known classification ends the withholding: a sandboxed document is
+    /// opaque (no origin to deliver by), and a plain one takes its URL's
+    /// origin. A page whose hello ran while the classification was unknown has
+    /// its queued messages flushed then, in order (spec section 13.6): they
+    /// wait for the classification instead of being judged by an origin the
+    /// document does not have yet.
+    /// </summary>
+    /// <param name="sandboxed">Whether the document is sandboxed into an
+    /// opaque origin, or <c>null</c> while its classification is unknown.</param>
+    /// <param name="documentUrl">The document's URL, which records its origin
+    /// once it is classified as not sandboxed and its handshake is already
+    /// complete. It is not used while the classification is unknown, for a
+    /// sandboxed document, or when the handshake is not complete — the hello
+    /// carries the URL then.</param>
+    /// <param name="send">Sends the queued messages the flush delivers.</param>
+    public void DocumentClassification(bool? sandboxed, string? documentUrl, Action<string> send)
+    {
+        if (_detached) return;
+        if (sandboxed == null)
+        {
+            _page.ClassificationPending = true;
+            return;
+        }
+        bool wasPending = _page.ClassificationPending;
+        _page.ClassificationPending = false;
+        if (sandboxed.Value)
+        {
+            // Sandboxed into an opaque origin: there is no origin to deliver
+            // by, whatever the hello's source was.
+            _page.Origin = null;
+        }
+        else if (_page.Version != null && _page.Origin == null)
+        {
+            // The delayed response classified a document whose hello ran while
+            // the classification was unknown: its origin is its URL's.
+            _page.Origin = WebOrigin.FromDocumentUrl(documentUrl);
+        }
+        if (wasPending && _page.Version != null)
+        {
+            // The withheld flush: the queue keeps its place from the hello and
+            // is sent now, in order, each message checked against the delivery
+            // allowlist like any flush (spec section 12.1).
+            _page.Flushing = true;
+            try
+            {
+                FlushQueue(send);
+            }
+            finally
+            {
+                _page.Flushing = false;
+            }
         }
     }
 

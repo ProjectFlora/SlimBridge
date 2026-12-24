@@ -63,12 +63,20 @@ of the following hold:
     a `<meta>` policy and a Report-Only header cannot.
   - Known limitation: the header check cannot see a document whose response
     the bridge is not told about — one synthesized by a service worker, or
-    served from a cache without a response event — nor a page restored from
-    the back/forward cache after another page was visited in between. Those
-    documents keep their URL's origin. The response event also has no
-    ordering guarantee against document loading: when it is dispatched after
-    the new document starts loading, that document keeps the previous
-    document's state until the response arrives and updates it then. Closing
+    served from a cache without a response event. Such a document is never
+    classified, and is treated as opaque for its whole life: its messages are
+    reported without an origin, so only `AllowedOrigins.Any` allows its
+    calls, and delivery is withheld (fail-closed). The response event also
+    has no ordering guarantee against document loading: when it is dispatched
+    after the new document starts loading, the new document's classification
+    is unknown until the response arrives — its messages are reported without
+    an origin like an unclassifiable document's, the previous document's
+    origin never authorizes it, and the messages queued for its hello wait
+    for the classification. The response then classifies it, updating both
+    the origin checks and the delivery origin recorded from its hello (or
+    keeping the document opaque, as above). A page restored from the
+    back/forward cache after another page was visited in between raises no
+    `ContentLoading` and is judged by the state the tracker holds. Closing
     these needs state per document, or a Runtime security-origin API.
   - A module without an allowlist, or with an empty one, is not callable from
     any origin. `RemoveAllowedOrigins` closes a module again.
@@ -156,7 +164,11 @@ reach a page the app does not control:
 The page's origin is that of the top-level document that completed the page's
 handshake, taken from its hello's `Source` like a request's origin (so a
 sandboxed top-level document's opaque origin, as described above, gates
-delivery here too). A document with an opaque origin is allowed only by
+delivery here too). A document whose CSP classification is unknown — one that
+committed before its response was seen — has its delivery origin withheld:
+the hello completes, the messages queued for it wait for the classification,
+and the response then records the origin (or keeps the document opaque) and
+flushes them. A document with an opaque origin is allowed only by
 `AllowedOrigins.Any`. The check applies where a message is sent: a message
 queued before the page's handshake completes is checked when the queue
 flushes, so an allowlist set later still covers it, and changing the

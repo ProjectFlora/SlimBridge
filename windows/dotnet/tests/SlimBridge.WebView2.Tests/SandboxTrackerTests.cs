@@ -53,13 +53,15 @@ public class SandboxTrackerTests
         // commits before its response is dispatched.
         SandboxTracker tracker = new();
         tracker.NavigationStarting("https://app.example/sandboxed.html");
+        // The committed document's classification is unknown until the
+        // response arrives: the previous document's state does not carry over.
         tracker.ContentLoading();
-        Assert.False(tracker.DocumentSandboxed);
+        Assert.Null(tracker.DocumentSandboxed);
         // The response arrives after the commit: it takes effect at once.
-        tracker.DocumentResponse(Sandboxing);
+        Assert.True(tracker.DocumentResponse(Sandboxing));
         Assert.True(tracker.DocumentSandboxed);
         // Tracking ends: a later fetch of the same URL does not change it.
-        tracker.DocumentResponse(NotSandboxing);
+        Assert.False(tracker.DocumentResponse(NotSandboxing));
         Assert.True(tracker.DocumentSandboxed);
     }
 
@@ -67,8 +69,10 @@ public class SandboxTrackerTests
     public void ACommitWithoutAResponseUpdatesWhenTheResponseArrives()
     {
         // The scenario the response event's missing ordering guarantee allows:
-        // a plain page commits after a sandboxed one and keeps its state until
-        // the delayed response arrives, then updates to it.
+        // a plain page commits after a sandboxed one. Its classification is
+        // unknown until the delayed response arrives — the sandboxed
+        // document's state does not authorize it — and the response then
+        // classifies it.
         SandboxTracker tracker = new();
         tracker.NavigationStarting("https://app.example/sandboxed.html");
         tracker.DocumentResponse(Sandboxing);
@@ -77,25 +81,33 @@ public class SandboxTrackerTests
 
         tracker.NavigationStarting("https://app.example/plain.html");
         tracker.ContentLoading();
-        Assert.True(tracker.DocumentSandboxed);
-        tracker.DocumentResponse(NotSandboxing);
+        Assert.Null(tracker.DocumentSandboxed);
+        Assert.True(tracker.DocumentResponse(NotSandboxing));
         Assert.False(tracker.DocumentSandboxed);
     }
 
     [Fact]
-    public void ACommitWithoutAResponseKeepsTheCommittedState()
+    public void ACommitWithoutAResponseStaysUnknownUntilTheResponseArrives()
     {
-        // A response the bridge is not told about — a service worker's, a
-        // cache hit — never arrives: the state keeps the committed document's,
-        // the documented gap in windows/README.md.
+        // A document that commits without its response being seen is unknown,
+        // fail-closed: it is not judged by the previous document's state, and
+        // a response the bridge is never told about — a service worker's, a
+        // cache hit — leaves it unknown for its whole life (the documented
+        // gap in windows/README.md).
         SandboxTracker tracker = new();
         tracker.NavigationStarting("https://app.example/plain.html");
+        tracker.DocumentResponse(NotSandboxing);
         tracker.ContentLoading();
         Assert.False(tracker.DocumentSandboxed);
 
         tracker.NavigationStarting("https://app.example/sandboxed.html");
         tracker.ContentLoading();
-        Assert.False(tracker.DocumentSandboxed);
+        Assert.Null(tracker.DocumentSandboxed);
+        // A response that never arrives changes nothing; the next navigation's
+        // commit starts over from unknown.
+        tracker.NavigationStarting("https://app.example/other.html");
+        tracker.ContentLoading();
+        Assert.Null(tracker.DocumentSandboxed);
     }
 
     [Fact]

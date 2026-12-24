@@ -24,11 +24,15 @@ namespace ProjectFlora.SlimBridge.WebView2;
 /// the document being left keeps its own state while a navigation is in
 /// flight.
 ///
-/// A response dispatched after the commit (no ordering guarantee) is applied
-/// at once, and until it arrives the committed document keeps the previous
-/// document's state. A response that never arrives — one synthesized by a
-/// service worker, or served from a cache without an event — leaves the state
-/// as it is: the documented gap in windows/README.md.
+/// A document whose classification is unknown — one that committed before
+/// its response was seen, the response event having no ordering guarantee —
+/// is not judged by the previous document's classification: the previous
+/// document cannot authorize it. Until its response is classified, the
+/// adapter reports its messages without an origin (issue #196). A response
+/// dispatched after the commit (no ordering guarantee) is applied at once; a
+/// response that never arrives — one synthesized by a service worker, or
+/// served from a cache without an event — leaves the document unknown for its
+/// whole life: the documented gap in windows/README.md.
 /// </summary>
 internal sealed class SandboxTracker
 {
@@ -46,9 +50,16 @@ internal sealed class SandboxTracker
 
     /// <summary>
     /// Whether the committed document is sandboxed into an opaque origin: the
-    /// state messages are judged by.
+    /// state messages are judged by. <c>null</c> while the classification is
+    /// unknown: the document committed before its response was seen, and the
+    /// previous document's classification does not carry over to it.
+    ///
+    /// It starts as <c>false</c>: a document that committed before the bridge
+    /// attached (or the initial <c>about:blank</c>) has no navigation for the
+    /// tracker to wait on, and keeps the URL-origin treatment the known
+    /// limitation of windows/README.md describes.
     /// </summary>
-    private bool _documentSandboxed;
+    private bool? _documentSandboxed = false;
 
     /// <summary>
     /// Whether a navigation has started but its document has not committed yet.
@@ -58,10 +69,11 @@ internal sealed class SandboxTracker
     /// <summary>
     /// Whether the current top-level document is sandboxed by its
     /// <c>Content-Security-Policy</c> headers into an opaque origin (issue
-    /// #196): its messages are reported to the core without a source, so they
-    /// are treated as opaque.
+    /// #196), or <c>null</c> while its classification is unknown. A document
+    /// that is not known to be plain — sandboxed or unknown — has its messages
+    /// reported to the core without a source, so they are treated as opaque.
     /// </summary>
-    public bool DocumentSandboxed => _documentSandboxed;
+    public bool? DocumentSandboxed => _documentSandboxed;
 
     /// <summary>
     /// A top-level navigation begins (<c>NavigationStarting</c>, raised again
@@ -94,33 +106,46 @@ internal sealed class SandboxTracker
     /// after the commit is applied at once and ends the tracking, so later
     /// fetches of the same URL do not change the state.
     /// </summary>
-    public void DocumentResponse(IEnumerable<string> policyValues)
+    /// <returns><c>true</c> when the response was dispatched after the commit
+    /// and its classification was applied at once — the committed document's
+    /// state changed, and the adapter reports it to the core; <c>false</c>
+    /// when the classification is only recorded as pending, or when no
+    /// navigation is being tracked.</returns>
+    public bool DocumentResponse(IEnumerable<string> policyValues)
     {
-        if (_documentUrl is null) return;
+        if (_documentUrl is null) return false;
         bool sandboxed = CspSandbox.Sandboxes(policyValues);
         if (_commitPending)
         {
             _pendingSandboxed = sandboxed;
-            return;
+            return false;
         }
         _documentSandboxed = sandboxed;
         _documentUrl = null;
+        return true;
     }
 
     /// <summary>
     /// The document begins loading (<c>ContentLoading</c>, raised before any
     /// of its content loads): bind the pending classification to the committed
-    /// document. With no response seen the classification stays unknown: the
-    /// state keeps the previous document's until a response for the tracked
-    /// URL arrives or the next navigation starts.
+    /// document. With no response seen the classification is unknown until a
+    /// response for the tracked URL arrives: the previous document's
+    /// classification does not carry over to it, and cannot authorize it
+    /// (issue #196). A <c>ContentLoading</c> with no navigation in progress —
+    /// the initial document, or one the tracker never saw start — changes
+    /// nothing.
     /// </summary>
     public void ContentLoading()
     {
-        _commitPending = false;
         if (_pendingSandboxed.HasValue)
         {
             _documentSandboxed = _pendingSandboxed.Value;
             _documentUrl = null;
         }
+        else if (_commitPending)
+        {
+            _documentSandboxed = null;
+        }
+        _commitPending = false;
     }
 }

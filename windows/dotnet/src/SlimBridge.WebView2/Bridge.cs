@@ -168,10 +168,12 @@ public sealed class Bridge : IDisposable
     /// headers and reports its messages without an origin (issue #196). The
     /// origin is otherwise taken from the document's URL, the message
     /// <c>Source</c>, because WebView2 does not report the document's
-    /// security origin: a document whose sandboxing header the adapter does
-    /// not see — one synthesized by a service worker, or restored from the
-    /// back/forward cache after another page — keeps its URL's origin
-    /// (windows/README.md, "Origins and frames").
+    /// security origin. A document the adapter cannot classify — one whose
+    /// response it is not told about, synthesized by a service worker or
+    /// served from a cache without a response event, or one that committed
+    /// before its response was seen — is reported without an origin too,
+    /// until its response classifies it: the previous document's origin never
+    /// authorizes it (windows/README.md, "Origins and frames").
     /// </summary>
     /// <exception cref="BridgeRegistrationException">With
     /// <see cref="BridgeRegistrationException.Reason.InvalidModule"/> when
@@ -523,7 +525,10 @@ public sealed class Bridge : IDisposable
         // A document sandboxed by its Content-Security-Policy header into an
         // opaque origin (issue #196) is reported without a source, like a
         // document whose URL has no origin: the core treats it as opaque.
-        if (_sandbox.DocumentSandboxed) source = null;
+        // So is a document whose classification is unknown — one that
+        // committed before its response was seen: its messages are withheld
+        // from exact-origin authorization until the response classifies it.
+        if (_sandbox.DocumentSandboxed != false) source = null;
         _core.Receive(text, source, Send);
     }
 
@@ -576,7 +581,16 @@ public sealed class Bridge : IDisposable
             // image or script at the same URL is not the document the shim
             // runs in.
             if (contentType is null || !IsHtml(contentType)) return;
-            _sandbox.DocumentResponse(policies);
+            if (_sandbox.DocumentResponse(policies))
+            {
+                // The response was dispatched after the commit (no ordering
+                // guarantee): the committed document's classification is
+                // known now. The core judges the page by it from here on, and
+                // the delivery origin withheld from its hello — if the page
+                // had already handshaked while the classification was unknown
+                // — is recorded and the held queue flushed (issue #196).
+                _core.DocumentClassification(_sandbox.DocumentSandboxed, e.Request.Uri, Send);
+            }
         }
         catch (COMException)
         {
@@ -604,11 +618,15 @@ public sealed class Bridge : IDisposable
         // their handshake.
         //
         // The new document's classification takes effect here: the tracker
-        // binds the response it recorded to the committed document, or keeps
-        // the previous document's state while no response has been seen
-        // (issue #196).
+        // binds the response it recorded to the committed document, or the
+        // classification is unknown until the response arrives — the previous
+        // document's state does not carry over (issue #196). The core judges
+        // the new page's messages by the same state: while it is unknown, the
+        // page's origin is withheld and its hello's queue waits for the
+        // classification.
         _sandbox.ContentLoading();
         _core.PageStarted();
+        _core.DocumentClassification(_sandbox.DocumentSandboxed, null, Send);
     }
 
     private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
