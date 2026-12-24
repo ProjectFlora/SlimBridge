@@ -30,7 +30,7 @@ Handle CI results and review feedback on an agent PR until it is ready to merge,
 
 Read every page of reviews and top-level PR comments for this PR. Verify the GitHub author before reading markers (see [common-rules.md](common-rules.md)). Either of these decisions qualifies:
 
-- **Orca Bot**: a submitted `COMMENTED` or `APPROVED` review or a top-level PR comment by `saitomarch` starting with the exact first line `<!-- orca-bot -->`. Require the standalone verdict line `Review OK` in Orca's own review text (typically after `🤖 **Orca Bot review**`). Ignore quotations, examples, inline replies and mere mentions. For a review, require `commit_id` equal to the full PR head SHA. A top-level comment has no review commit field, so it must explicitly identify the reviewed commit by that full SHA in its body or commit link. Never infer it from timing, the branch or the absence of later pushes.
+- **Orca Bot**: a submitted `COMMENTED` or `APPROVED` review or a top-level PR comment by `saitomarch` starting with the exact first line `<!-- orca-bot -->`. Require Orca's own explicit verdict `Review OK`, either on its own line after the optional `🤖 **Orca Bot review**` heading or with the reviewed SHA on the verdict line. Markdown emphasis around the verdict is fine. Ignore quotations, examples, inline replies and mere mentions. For a review, require `commit_id` equal to the full PR head SHA. A top-level comment has no review commit field, so it must explicitly identify the reviewed commit by that full SHA in its body or commit link. Never infer it from timing, the branch or the absence of later pushes.
 - **Copilot**: a submitted GitHub review by `copilot-pull-request-reviewer[bot]` (REST login) with `state=APPROVED` and `commit_id` equal to the full PR head SHA. Comments, summaries, quota notices and reviews in any other state do not qualify.
 
 Use the current records and check later decisions from the same reviewer across both sources. Reject deleted, edited-away, dismissed, withdrawn or superseded approvals, including a later request for changes. Never fall back to an earlier approval after a reversal. If authorship, verdict, ordering or commit association is ambiguous or contradictory, that decision cannot qualify. Re-evaluate after every push. Keep handling feedback from both reviewers in step 6 even when neither qualifies.
@@ -71,27 +71,20 @@ Where to report:
 
 ## Review Waiting Rules
 
-There are two reviewers, and they arrive at different times.
-- **Copilot**: reviews automatically when the PR is created (usually within a few minutes)
-- **Orca Bot**: starts reviewing at minute 0 of every hour
-  - It posts from the same account as the agent and me (`saitomarch`). Identify its posts by the `<!-- orca-bot -->` marker (see "Post Markers" in [common-rules.md](common-rules.md))
+Copilot usually reviews within minutes of PR creation. Orca Bot currently rotates through repositories every three hours per repository. Check the schedule for **this repository**. Orca also checks replies on its unresolved threads during its run, even without a push.
 
-How the two reviewers interact:
-- If Copilot has already reviewed the latest SHA, Orca Bot usually skips its full review of that SHA
-- Orca Bot checks new replies on its own unresolved threads every hour, even when the code has not changed
-- Handle feedback and CI failures as they arrive. Only step 7 permits a final report or `agent-done`
+A Copilot `COMMENTED` review can cause Orca to skip its full review even though Copilot did not approve. If neither decision qualifies and Orca may skip the head, **request a targeted manual Orca review** through the person running the workflow. Give the PR URL and full current head SHA and ask for a full review with an explicit verdict on that commit. The request itself never satisfies step 7.
 
 ### Waiting in manual mode
-1. After creating the PR or pushing, allow up to 15 minutes for a positive decision on the current head. If either reviewer qualifies, check all of step 7 immediately
-2. If neither qualifies, or Copilot cannot review, wait until 30 minutes past the next top of the hour for Orca Bot. Continue step 6 throughout, restarting for any new head
-3. If neither qualifies by then, report the blocker to me and end without a final report or `agent-done`
-4. After replying with "not fixed" reasoning on an Orca Bot thread, wait until 30 minutes past the next top of the hour for Orca Bot to resolve the thread or reply
-   - If neither happens, report to me and end
+1. After opening the PR or pushing, allow up to 15 minutes for Copilot. If a non-approving review may trigger the skip above, request the targeted review as soon as you know
+2. If a verdict is still needed, wait until 30 minutes after this repository's next scheduled Orca review or follow the targeted manual review through completion. If the schedule is unknown or the run skips this PR, request a targeted review. After replying with "not fixed" reasoning, use the same timing for a run that can see the reply, or request a targeted thread recheck
+3. Throughout the wait, handle feedback and CI failures as they arrive. Restart for each new head. As soon as either reviewer qualifies, check all of step 7, including unresolved threads
+4. If the applicable review window ends without a qualifying verdict or required thread response, or a needed manual review cannot be arranged, report the blocker to me without a final report or `agent-done`
 
 ### Re-review (after pushing)
 - Copilot: if no re-review of the latest SHA arrives automatically, re-request it
-- Orca Bot: wait for the next top-of-the-hour run (no re-request needed)
+- Orca Bot: apply the same schedule and skip rules to the new head
 
 ### Waiting in scheduled mode
-- Do not wait. Handle the CI results and feedback available at that moment, then end the run
+- Do not wait. Handle available CI results and feedback. If a targeted review is needed, record the request once per head in the run summary for the operator, then end the run
 - The next run picks up where you left off (see "Choosing a target" in [issue-to-pr.md](issue-to-pr.md))
