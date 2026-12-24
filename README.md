@@ -20,11 +20,12 @@ Released packages:
 | `SlimBridge` ([`apple/`](apple/)) | iOS, iPadOS, macOS | Swift Package Manager, from `0.3.0` (see [Installation](apple/README.md#installation)) |
 | `slimbridge` ([`android/`](android/)) | Android | Maven Central, `net.project-flora:slimbridge`, from `0.4.0` (see [Publishing](android/README.md#publishing)) |
 | [`SlimBridge.WebView2`](https://www.nuget.org/packages/SlimBridge.WebView2) ([`windows/`](windows/)) | Windows (WPF, WinForms) | NuGet, `dotnet add package SlimBridge.WebView2` (brings `SlimBridge.Core`), from `0.5.0` (see [Publishing](windows/README.md#publishing)) |
+| `slimbridge` (C library) ([`linux/`](linux/)) | Linux (WebKitGTK) | Source, from `0.6.0` (see [Building and testing](linux/README.md#building-and-testing)) |
 
-The Linux adapter is not released yet. See the
-[milestones](https://github.com/ProjectFlora/SlimBridge/milestones) for the
-roadmap and the [releases](https://github.com/ProjectFlora/SlimBridge/releases)
-for each package's release notes.
+See the [milestones](https://github.com/ProjectFlora/SlimBridge/milestones)
+for the roadmap and the
+[releases](https://github.com/ProjectFlora/SlimBridge/releases) for each
+package's release notes.
 
 ## Goals
 
@@ -52,7 +53,7 @@ for each package's release notes.
 | macOS | 15 |
 | Android | 10 (API level 29) |
 | Windows | Windows 10 22H2, Windows 11 (.NET 10) |
-| Linux (not released yet) | WebKitGTK 2.52 (`webkitgtk-6.0` for GTK 4, `webkit2gtk-4.1` for GTK 3) |
+| Linux | WebKitGTK 2.52 (`webkitgtk-6.0` for GTK 4, `webkit2gtk-4.1` for GTK 3) |
 
 The Apple minimums were decided in
 [#12](https://github.com/ProjectFlora/SlimBridge/issues/12) and are declared

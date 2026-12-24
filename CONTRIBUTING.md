@@ -118,8 +118,8 @@ number above both.
 
 - **One version for every package.** Each release publishes every released
   package with the same version, including a package with no changes since
-  the previous release. A package that is not released yet (Linux) joins
-  at the version of the release that first publishes it.
+  the previous release. A package that is not released yet joins at the
+  version of the release that first publishes it.
 - **Pre-1.0 semantics.** Until 1.0, a minor version (0.3.0 → 0.4.0) may make
   breaking changes to the protocol or any package's API; a patch version
   (0.3.0 → 0.3.1) does not. This applies to every package. The protocol
@@ -127,7 +127,9 @@ number above both.
   [Protocol versions and package versions](spec/protocol.md#132-protocol-versions-and-package-versions)).
 - **Tags keep their per-package prefixes.** Each package's release workflow
   triggers on its own tag, and SwiftPM resolves only `v{version}` (or a bare
-  version). A release therefore puts all of its tags on the same commit:
+  version). Linux is the exception: it has no workflow of its own and ships
+  as source in the shared `v{version}` tag. A release therefore puts all of
+  its tags on the same commit:
 
   | Package | Tag | Release procedure |
   | --- | --- | --- |
@@ -135,6 +137,7 @@ number above both.
   | `slimbridge` (npm) | `js-v{version}` | [js/README.md](js/README.md#publishing) |
   | `slimbridge` (Maven) | `maven-v{version}` | [android/README.md](android/README.md#publishing) |
   | `SlimBridge.Core`, `SlimBridge.WebView2` (NuGet) | `nuget-v{version}` | [windows/README.md](windows/README.md#publishing) |
+  | `slimbridge` (Linux) | none of its own: it ships as source in `v{version}` | No registry: build it per [linux/README.md](linux/README.md#building-and-testing) |
 
   Later packages add their own prefix on that same commit, and a row
   here.
@@ -144,11 +147,12 @@ number above both.
 To release a version:
 
 1. Merge one pull request that bumps the version in every package source
-   that records it (today the JS, Android, and Windows packages: see
+   that records it (today the JS, Android, Windows, and Linux packages: see
    [js/README.md](js/README.md#publishing),
-   [android/README.md](android/README.md#publishing), and
-   [windows/README.md](windows/README.md#publishing); the Swift package has no
-   version in its sources). Name its branch `issue-{number}-release-{version}`,
+   [android/README.md](android/README.md#publishing),
+   [windows/README.md](windows/README.md#publishing), and
+   `linux/meson.build`; the Swift package has no version in its sources).
+   Name its branch `issue-{number}-release-{version}`,
    with dashes where the version has dots (for example
    `issue-118-release-0-3-0`), following the convention above.
 2. Tag that merge commit on `main` once per package, with the same version
