@@ -79,12 +79,16 @@ internal sealed class BridgeCore
         /// <summary>
         /// Whether the page's document committed before its
         /// <c>Content-Security-Policy</c> classification was known (issue
-        /// #196): its messages are not authorized by their URL's origin, the
-        /// delivery origin recorded from its hello is withheld, and
-        /// application-level messages wait in the page's queue — those queued
-        /// before the hello and those made after it alike, in one order —
-        /// until the transport reports the classification (<see
-        /// cref="BridgeCore.DocumentClassification"/>).
+        /// #196): its messages are not authorized by their URL's origin, and
+        /// the delivery origin recorded from its hello is withheld. What the
+        /// withheld origin does to delivery depends on the delivery allowlist
+        /// (<see cref="DeliveryWaitsForClassification"/>): an allowlist that
+        /// does not allow an opaque origin holds application-level messages in
+        /// the page's queue — those queued before the hello and those made
+        /// after it alike, in one order — until the transport reports the
+        /// classification (<see cref="BridgeCore.DocumentClassification"/>);
+        /// one that allows it delivers to the document as an opaque origin's
+        /// from the start, and the classification never arrives.
         /// </summary>
         public bool ClassificationPending;
     }
@@ -335,6 +339,35 @@ internal sealed class BridgeCore
     private bool DeliveryAllows(PageState page) => _deliveryOrigins?.Allows(page.Origin) ?? false;
 
     /// <summary>
+    /// Whether delivery to <paramref name="page"/> waits for its document's
+    /// CSP classification (issue #196): the classification is unknown, so the
+    /// delivery origin is withheld, and the delivery allowlist does not allow
+    /// delivery without an origin — the withheld origin is what would decide
+    /// delivery, so messages wait for the classification that lifts it, and a
+    /// document that is never classified stays withheld for its whole life
+    /// (fail-closed). A rule that allows an opaque origin
+    /// (<see cref="AllowedOrigins.Any"/>) decides delivery without it: the
+    /// document is then opaque for delivery for good, like a classified
+    /// sandboxed one's — the gate allows its messages exactly as it allows an
+    /// opaque document's — and a classification that never arrives cannot
+    /// strand the page's queue.
+    /// </summary>
+    private bool DeliveryWaitsForClassification(PageState page) =>
+        page.ClassificationPending && !(_deliveryOrigins?.Allows(null) ?? false);
+
+    /// <summary>
+    /// Whether a message made now goes straight to the transport instead of
+    /// joining the page's queue: the handshake is complete, no flush is
+    /// running, nothing waits in the queue — a message never overtakes one
+    /// that waits (spec section 13.6), even when the delivery allowlist
+    /// changed while the page waited for its classification — and delivery
+    /// does not wait for the document's unknown CSP classification (issue
+    /// #196, <see cref="DeliveryWaitsForClassification"/>).
+    /// </summary>
+    private bool SendsImmediately(PageState page) =>
+        page.Version != null && !page.Flushing && page.Queue.Count == 0 && !DeliveryWaitsForClassification(page);
+
+    /// <summary>
     /// Reports a refused delivery of <paramref name="what"/> to
     /// <paramref name="page"/> (spec section 12.1). The refusal of a message
     /// the diagnostics hook made while reporting a refusal is not reported:
@@ -464,12 +497,15 @@ internal sealed class BridgeCore
         string text = BuildEvent(eventName, data);
         // The immediate-send path, and the queue otherwise: a message made
         // while the flush runs joins the queue (the comment on the hello's
-        // flush), and so does one made while the document's classification is
-        // unknown (issue #196) — delivery waits for the classification as one
-        // policy, so an event made after the hello joins the messages queued
-        // before it, instead of going out ahead of them or being refused
-        // against the origin withheld from the page.
-        if (_page.Version != null && !_page.Flushing && !_page.ClassificationPending)
+        // flush), and so does one made while delivery waits for the
+        // document's unknown classification (issue #196, SendsImmediately) —
+        // under an exact-origin allowlist the event then joins the messages
+        // queued before it, instead of going out ahead of them or being
+        // refused against the origin withheld from the page, and under
+        // AllowedOrigins.Any it goes out at once, as an opaque document's
+        // messages do, without waiting for a classification that may never
+        // arrive.
+        if (SendsImmediately(_page))
         {
             // The delivery gate of spec section 12.1: a refused event is
             // dropped and reported, never sent. A queued event is checked when
@@ -603,11 +639,12 @@ internal sealed class BridgeCore
         // The delivery gate of spec section 12.1, on the immediate-send path:
         // a refused call is settled locally with -32004 before it is
         // registered, so no timeout starts and the request is never sent. A
-        // call queued before the handshake completes, or while the document's
-        // classification is unknown (issue #196), is checked when the queue
-        // flushes instead. A caller that already cancelled gets -32002, as on
-        // an allowed page and on the queued path, and nothing is reported.
-        if (_page.Version != null && !_page.Flushing && !_page.ClassificationPending && !DeliveryAllows(_page))
+        // call queued before the handshake completes, or while delivery waits
+        // for the document's unknown classification (issue #196,
+        // SendsImmediately), is checked when the queue flushes instead. A
+        // caller that already cancelled gets -32002, as on an allowed page and
+        // on the queued path, and nothing is reported.
+        if (SendsImmediately(_page) && !DeliveryAllows(_page))
         {
             if (cancellationToken.IsCancellationRequested) throw CancelledError();
             ReportDeliveryRefused($"the request {id}", _page);
@@ -634,10 +671,12 @@ internal sealed class BridgeCore
             timeoutSource.Token.Register(() => _post(() => SettleCall(id, generation, TimeoutError(effective))));
             timeoutSource.CancelAfter(effective);
         }
-        // The same one delivery policy as above: while the classification is
-        // unknown the request waits in the queue with the messages queued
-        // before the hello (issue #196), instead of going out ahead of them.
-        if (_page.Version != null && !_page.Flushing && !_page.ClassificationPending)
+        // The same one delivery policy as above (SendsImmediately): under an
+        // exact-origin allowlist the request waits in the queue with the
+        // messages queued before the hello (issue #196), instead of going out
+        // ahead of them; under AllowedOrigins.Any it is sent at once, as an
+        // opaque document's calls are.
+        if (SendsImmediately(_page))
         {
             _page.Outstanding[id] = pending;
             pending.CallerRegistration = cancellationToken.Register(() => _post(() => SettleCall(id, generation, CancelledError())));
@@ -1001,17 +1040,20 @@ internal sealed class BridgeCore
         // The flush is marked before the result is delivered: a synchronous
         // delivery failure reports a diagnostic, and a message made by the
         // diagnostic callback joins the queue instead of being sent ahead of
-        // the queued messages, so the FIFO order is kept. While the
-        // classification is unknown the flush waits for it instead: the queue
-        // keeps its place and is sent when the document is classified, in
-        // order, right after the hello result. Messages made after the hello
-        // join the same queue until the classification arrives, so delivery
-        // follows one policy on both sides of it (issue #196).
+        // the queued messages, so the FIFO order is kept. While delivery
+        // waits for the classification (issue #196, an exact-origin allowlist
+        // and an unknown classification), the flush waits for it instead: the
+        // queue keeps its place and is sent when the document is classified,
+        // in order, right after the hello result. Messages made after the
+        // hello join the same queue until then, so delivery follows one policy
+        // on both sides of it. A rule that allows an opaque origin does not
+        // wait: the hello flushes the queue like any other, and the document
+        // is delivered to as an opaque origin's from here on.
         _page.Flushing = true;
         try
         {
             Send(send, ProtocolRules.SuccessResponse(id, $"{{\"version\":{version.Value}}}"));
-            if (!_page.ClassificationPending) FlushQueue(send);
+            if (!DeliveryWaitsForClassification(_page)) FlushQueue(send);
         }
         finally
         {
@@ -1026,11 +1068,16 @@ internal sealed class BridgeCore
     /// seen, and its origin is withheld until the response is classified. A
     /// known classification ends the withholding: a sandboxed document is
     /// opaque (no origin to deliver by), and a plain one takes its URL's
-    /// origin. A page whose hello ran while the classification was unknown
-    /// has its held messages flushed then, in order (spec section 13.6) —
-    /// those queued before the hello and those made after it alike: they
-    /// wait for the classification instead of being judged by an origin the
-    /// document does not have yet.
+    /// origin. A page whose hello ran while the classification was unknown, and
+    /// whose delivery the withholding holds (an allowlist that does not allow an
+    /// opaque origin, <see cref="DeliveryWaitsForClassification"/>), has its
+    /// held messages flushed then, in order (spec section 13.6) — those queued
+    /// before the hello and those made after it alike: they wait for the
+    /// classification instead of being judged by an origin the document does not
+    /// have yet. Under an allowlist that allows an opaque origin delivery does
+    /// not wait: the document was delivered to as an opaque origin's from its
+    /// hello on, and a classification arriving late — or never — changes nothing
+    /// about what the page received.
     /// </summary>
     /// <param name="sandboxed">Whether the document is sandboxed into an
     /// opaque origin, or <c>null</c> while its classification is unknown.</param>
