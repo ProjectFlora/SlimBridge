@@ -309,7 +309,11 @@ internal sealed class BridgeCore
     /// held for that classification are flushed here, in order, like
     /// <see cref="DocumentClassification"/>'s flush: a queued call whose
     /// deadline elapsed or that was cancelled is settled instead of sent, and
-    /// a classification that never arrives cannot strand the page's queue.
+    /// a classification that never arrives cannot strand the page's queue. A
+    /// diagnostic callback of a failed delivery that tightens the rule back to
+    /// a holding rule while the flush runs re-holds the unsent messages instead
+    /// of the flush refusing them: they wait for the classification, like any
+    /// held message.
     /// </summary>
     /// <param name="allowed">The delivery allowlist that replaces the previous
     /// one.</param>
@@ -805,7 +809,7 @@ internal sealed class BridgeCore
         pending.Timeout?.Dispose();
     }
 
-    /// <summary>Sends the whole queue, in order (spec section 13.6). Runs synchronously on the thread that owns the web view.</summary>
+    /// <summary>Sends the whole queue, in order (spec section 13.6). Runs synchronously on the thread that owns the web view. Every entry is rechecked before it is sent: if the delivery allowlist was tightened while the drain runs — by a diagnostic callback of a failed delivery — back to a rule that holds the page's unknown CSP classification (issue #196), the unsent entries go back to the head of the queue, ahead of the messages the callback made, and the drain ends: they wait for the classification, and its flush delivers them in order.</summary>
     private void FlushQueue(Action<string> send)
     {
         PageState page = _page;
@@ -823,6 +827,20 @@ internal sealed class BridgeCore
                     // Detached while the drain runs (by a diagnostic callback):
                     // the rest of the batch is settled as when the page went away.
                     for (int j = i; j < batch.Count; j++) SettleQueued(batch[j], "the bridge was detached");
+                    return;
+                }
+                if (DeliveryWaitsForClassification(page))
+                {
+                    // The delivery allowlist was tightened while the drain runs —
+                    // by the diagnostic callback of a failed delivery — back to a
+                    // rule that does not allow the withheld origin, while the
+                    // document's classification is still unknown: the hold is back.
+                    // The unsent entries go back to the head of the queue, ahead
+                    // of the messages the callback made, and the drain ends: like
+                    // any held message they wait for the classification, and its
+                    // flush delivers them in order, instead of the drain refusing
+                    // them against an origin the document does not have yet.
+                    page.Queue.InsertRange(0, batch.GetRange(i, batch.Count - i));
                     return;
                 }
                 switch (batch[i])
