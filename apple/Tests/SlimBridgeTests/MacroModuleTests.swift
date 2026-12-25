@@ -39,6 +39,51 @@ struct BehaviorModule: SlimBridgeModule {
     static func appActive() {}
 }
 
+/// A module whose method names are the names the generated code binds
+/// locally: `bridge`, the parameter of `register(on:)`, and `params`, the
+/// parameter of the generated closure. The generated calls are qualified
+/// with `Self.`, so they still resolve to the static functions. This module
+/// is also the compiled fixture Orca Bot asked for: it only builds if the
+/// generated code compiles.
+@SlimBridgeModule("collide")
+struct CollisionModule: SlimBridgeModule {
+    struct P: Codable, Sendable {
+        var n: Int
+    }
+
+    @SlimBridgeMethod
+    static func bridge(_ params: P) async throws -> Int {
+        params.n
+    }
+
+    @SlimBridgeMethod("params")
+    static func params(_ params: P) async throws -> Int {
+        params.n * 2
+    }
+}
+
+/// A module whose record renames its wire keys with an explicit `CodingKeys`:
+/// the generated definition must name the keys the synthesized Codable reads
+/// and writes, and a property no case names takes no part in the wire format.
+@SlimBridgeModule("keymap")
+struct KeyMapModule: SlimBridgeModule {
+    struct Summary: Codable, Sendable {
+        var count: Int
+        var note: String?
+        var hidden: Int = 0
+
+        enum CodingKeys: String, CodingKey {
+            case count = "total"
+            case note
+        }
+    }
+
+    @SlimBridgeMethod
+    static func summary(_ params: Summary) async throws -> Int {
+        params.count
+    }
+}
+
 /// The macro-declared module behaves like one registered by hand: the same
 /// calls produce the same responses (the acceptance criterion of issue #54),
 /// and the generated emit helpers deliver the events.
@@ -47,8 +92,15 @@ final class MacroModuleTests: XCTestCase {
 
     @MainActor
     private func connectedBridge() async throws -> Bridge {
+        try await connectedBridge(forModules: ["sensormap"])
+    }
+
+    @MainActor
+    private func connectedBridge(forModules modules: [String]) async throws -> Bridge {
         let bridge = Bridge()
-        try bridge.setAllowedOrigins(.origins(["https://example.com"]), forModule: "sensormap")
+        for module in modules {
+            try bridge.setAllowedOrigins(.origins(["https://example.com"]), forModule: module)
+        }
         try bridge.setDeliveryAllowedOrigins(.anyOrigin)
         let reply = await bridge.core.receive(
             #"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#,
@@ -143,5 +195,39 @@ final class MacroModuleTests: XCTestCase {
         XCTAssertEqual(messages[0], ["event": "sensormap.tick", "data": ["count": 7]])
         // An event without a payload carries no `data` member at all.
         XCTAssertEqual(messages[1], ["event": "sensormap.appActive"])
+    }
+
+    @MainActor
+    func testMethodNamesThatCollideWithTheGeneratedLocalsStillResolve() async throws {
+        // The compiled fixture is the point: CollisionModule only builds if
+        // the generated `Self.`-qualified calls resolve. These assertions
+        // check the handlers really run.
+        let bridge = try await connectedBridge(forModules: ["collide"])
+        try CollisionModule.register(on: bridge)
+
+        let viaBridge = try await call(bridge, #"{"id":"1","method":"collide.bridge","params":{"n":2}}"#)
+        XCTAssertEqual(viaBridge, ["id": "1", "result": 2])
+        let viaParams = try await call(bridge, #"{"id":"2","method":"collide.params","params":{"n":3}}"#)
+        XCTAssertEqual(viaParams, ["id": "2", "result": 6])
+    }
+
+    @MainActor
+    func testTheDefinitionNamesTheRenamedCodingKeysAndTheWireAgrees() async throws {
+        // The definition file names the keys the synthesized Codable reads
+        // and writes: `total`, not the property name `count`; the optional
+        // member keeps its key; the property a case does not name is absent.
+        XCTAssertEqual(
+            KeyMapModule.methodDefinitionJSON,
+            ##"{"format":1,"module":"keymap","methods":{"summary":{"params":{"$ref":"#/$defs/Summary"},"result":{"type":"integer"}}},"events":{},"$defs":{"Summary":{"type":"object","properties":{"total":{"type":"integer"},"note":{"type":"string"}},"required":["total"]}}}"##)
+
+        let bridge = try await connectedBridge(forModules: ["keymap"])
+        try KeyMapModule.register(on: bridge)
+
+        // The renamed key decodes, exactly as the definition advertises.
+        let renamed = try await call(bridge, #"{"id":"1","method":"keymap.summary","params":{"total":2,"note":"x"}}"#)
+        XCTAssertEqual(renamed, ["id": "1", "result": 2])
+        // The property name is not a key: -32602 at the missing renamed key.
+        let property = try await call(bridge, #"{"id":"2","method":"keymap.summary","params":{"count":2}}"#)
+        XCTAssertEqual(property, ["id": "2", "error": ["code": -32602, "message": "Invalid params", "data": ["path": "total"]]])
     }
 }

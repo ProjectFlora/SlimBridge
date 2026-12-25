@@ -1,3 +1,10 @@
+// The expansion tests drive the macro implementation directly, so they need
+// the `SlimBridgeMacroImplementation` plugin module, which only exists for the
+// host: an iOS simulator build of the test target cannot resolve it, and the
+// conformance lane builds the tests for the simulator (the umbrella scheme's
+// build-for-testing). The guard keeps the suite host-only; the conformance
+// tests, which do not import the plugin, still run everywhere.
+#if canImport(SlimBridgeMacroImplementation)
 import SwiftSyntaxMacros
 import SwiftSyntaxMacrosTestSupport
 import XCTest
@@ -58,7 +65,7 @@ final class MacroExpansionTests: XCTestCase {
 
                 @MainActor static func register(on bridge: Bridge) throws {
                     try bridge.register("math.add") { (params: AddParams) async throws -> Int in
-                        try await add(params)
+                        try await Self.add(params)
                     }
                 }
 
@@ -159,10 +166,10 @@ final class MacroExpansionTests: XCTestCase {
 
                 @MainActor static func register(on bridge: Bridge) throws {
                     try bridge.register("sensor.reading") { (params: Reading) async throws -> Reading? in
-                        try await reading(params)
+                        try await Self.reading(params)
                     }
                     try bridge.register("sensor.batch") { (params: [String: Reading]) async throws -> [Int] in
-                        try await batch(params)
+                        try await Self.batch(params)
                     }
                 }
 
@@ -203,7 +210,7 @@ final class MacroExpansionTests: XCTestCase {
 
                 @MainActor public static func register(on bridge: Bridge) throws {
                     try bridge.register("pub.ping") { () async throws in
-                        try await ping()
+                        try await Self.ping()
                     }
                 }
             }
@@ -240,7 +247,7 @@ final class MacroExpansionTests: XCTestCase {
 
                 @MainActor static func register(on bridge: Bridge) throws {
                     try bridge.register("m.ping") { () async throws -> Int in
-                        try await sendPing()
+                        try await Self.sendPing()
                     }
                 }
 
@@ -296,7 +303,7 @@ final class MacroExpansionTests: XCTestCase {
 
                 @MainActor static func register(on bridge: Bridge) throws {
                     try bridge.register("m.f") { (params: Node) async throws -> Int in
-                        try await f(params)
+                        try await Self.f(params)
                     }
                 }
             }
@@ -346,7 +353,7 @@ final class MacroExpansionTests: XCTestCase {
 
                 @MainActor static func register(on bridge: Bridge) throws {
                     try bridge.register("m.f") { (params: Link) async throws -> Int in
-                        try await f(params)
+                        try await Self.f(params)
                     }
                 }
             }
@@ -387,7 +394,7 @@ final class MacroExpansionTests: XCTestCase {
 
                 @MainActor static func register(on bridge: Bridge) throws {
                     try bridge.register("m.f") { (params: Node) async throws -> Int in
-                        try await f(params)
+                        try await Self.f(params)
                     }
                 }
             }
@@ -442,7 +449,7 @@ final class MacroExpansionTests: XCTestCase {
 
                 @MainActor static func register(on bridge: Bridge) throws {
                     try bridge.register("m.f") { (params: P) async throws -> Int in
-                        try await f(params)
+                        try await Self.f(params)
                     }
                 }
             }
@@ -851,6 +858,146 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testMapsExplicitCodingKeysToTheWireFormat() {
+        // An explicit CodingKeys renames the wire keys: the definition file
+        // must name the keys the synthesized Codable reads and writes, and a
+        // property no case names takes no part in the wire format.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("keys")
+            struct S {
+                struct Summary: Codable, Sendable {
+                    var count: Int
+                    var note: String?
+                    var hidden: Int = 0
+
+                    enum CodingKeys: String, CodingKey {
+                        case count = "total"
+                        case note
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func summary(_ params: Summary) async throws -> Int {
+                    params.count
+                }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Summary: Codable, Sendable {
+                    var count: Int
+                    var note: String?
+                    var hidden: Int = 0
+
+                    enum CodingKeys: String, CodingKey {
+                        case count = "total"
+                        case note
+                    }
+                }
+                static func summary(_ params: Summary) async throws -> Int {
+                    params.count
+                }
+
+                static var moduleName: String {
+                    "keys"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"keys\\",\\"methods\\":{\\"summary\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Summary\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Summary\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"total\\":{\\"type\\":\\"integer\\"},\\"note\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"total\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
+                        try await Self.summary(params)
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesACodingKeysWithANonStringRawType() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+
+                    enum CodingKeys: Int, CodingKey {
+                        case count = 0
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { params.count }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+
+                    enum CodingKeys: Int, CodingKey {
+                        case count = 0
+                    }
+                }
+                static func f(_ params: P) async throws -> Int { params.count }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "a CodingKeys enum must declare String as its raw type: the synthesized keys are the raw values, and the definition file names them as strings",
+                    line: 6, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesACodingKeysWithANonCaseMember() {
+        // A hand-written stringValue can transform the keys, so only a
+        // case-only enum guarantees the wire keys are the raw values.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+
+                    enum CodingKeys: String, CodingKey {
+                        case count = "total"
+                        var stringValue: String { rawValue }
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { params.count }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+
+                    enum CodingKeys: String, CodingKey {
+                        case count = "total"
+                        var stringValue: String { rawValue }
+                    }
+                }
+                static func f(_ params: P) async throws -> Int { params.count }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "a CodingKeys enum can only declare cases: another member makes the wire keys no longer the raw values the definition file can name",
+                    line: 8, column: 13),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesAnEscapedEnumRawValue() {
         // The test source carries \\u{41} so the module source contains the
         // escape sequence \u{41}: Codable encodes it as "A", while the macro
@@ -1000,3 +1147,4 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 }
+#endif

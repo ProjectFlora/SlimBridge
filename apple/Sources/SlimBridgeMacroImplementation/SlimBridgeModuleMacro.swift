@@ -261,9 +261,12 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             var callPrefix = ""
             if method.isAsync { callPrefix = method.isThrows ? "try await " : "await " }
             else if method.isThrows { callPrefix = "try " }
+            // The call is qualified with `Self.`: a method may be named
+            // `bridge` or `params`, the names the generated code binds
+            // locally, and an unqualified call would resolve to those.
             blocks.append("""
                 try bridge.register("\(fullName)") { \(parameterList) async throws\(result) in
-                    \(callPrefix)\(method.functionName)\(argument)
+                    \(callPrefix)Self.\(method.functionName)\(argument)
                 }
                 """)
         }

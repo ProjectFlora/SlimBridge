@@ -263,6 +263,12 @@ final class MethodDefinitionBuilder {
     }
 
     private func recordDefinition(_ decl: any DeclGroupSyntax) -> String? {
+        // An explicit `CodingKeys` renames the wire keys: the synthesized
+        // Codable encodes and decodes each member under its case's raw value
+        // (or the case name), and members without a case take no part in the
+        // wire format at all. `nil` means the record declares no `CodingKeys`,
+        // so the keys are the property names.
+        let keyMap = codingKeyMap(of: decl)
         var members: [String] = []
         var required: [String] = []
         for member in decl.memberBlock.members {
@@ -286,6 +292,10 @@ final class MethodDefinitionBuilder {
                     diagnose(at: pattern, "property name \(name) is not one lowerCamelCase segment (spec/method-definitions.md §6)", id: "property-name")
                     return nil
                 }
+                // With explicit CodingKeys, only the properties a case names
+                // take part in the wire format.
+                if let keyMap, keyMap[name] == nil { continue }
+                let wireKey = keyMap?[name] ?? name
                 guard let annotation = binding.typeAnnotation else {
                     diagnose(at: pattern, "property \(name) has no explicit type; the macro needs an annotation to describe it", id: "property-type")
                     return nil
@@ -308,9 +318,9 @@ final class MethodDefinitionBuilder {
                 // reaches the member type by value (an array or map inside the
                 // member type breaks it; see `typeExpression`).
                 guard let expr = typeExpression(memberType, byValue: true) else { return nil }
-                members.append("\(jsonString(name)):\(expr)")
+                members.append("\(jsonString(wireKey)):\(expr)")
                 if type.as(OptionalTypeSyntax.self) == nil {
-                    required.append(name)
+                    required.append(wireKey)
                 }
             }
         }
@@ -320,6 +330,58 @@ final class MethodDefinitionBuilder {
         }
         json += "}"
         return json
+    }
+
+    /// The wire keys of a record's explicit `CodingKeys`: each case name to the
+    /// key the synthesized Codable uses for it (the case's plain string raw
+    /// value, or the case name). `nil` when the record declares no
+    /// `CodingKeys`, so the keys are the property names. A case whose key a
+    /// macro cannot name from the source (an interpolated or escaped literal)
+    /// and any other member of the enum are diagnosed: the definition file
+    /// must name exactly the keys Codable reads and writes.
+    private func codingKeyMap(of decl: any DeclGroupSyntax) -> [String: String]? {
+        var keysDecl: EnumDeclSyntax?
+        for member in decl.memberBlock.members {
+            if let enumDecl = member.decl.as(EnumDeclSyntax.self), enumDecl.name.text == "CodingKeys" {
+                keysDecl = enumDecl
+            }
+        }
+        guard let keysDecl else { return nil }
+        guard rawKind(of: keysDecl) == .string else {
+            diagnose(at: keysDecl, "a CodingKeys enum must declare String as its raw type: the synthesized keys are the raw values, and the definition file names them as strings", id: "coding-keys")
+            return nil
+        }
+        var map: [String: String] = [:]
+        for member in keysDecl.memberBlock.members {
+            guard let caseDecl = member.decl.as(EnumCaseDeclSyntax.self) else {
+                diagnose(at: member.decl, "a CodingKeys enum can only declare cases: another member makes the wire keys no longer the raw values the definition file can name", id: "coding-keys")
+                return nil
+            }
+            for element in caseDecl.elements {
+                let caseName = element.name.text
+                let wire: String
+                if let raw = element.rawValue?.value {
+                    guard let literal = raw.as(StringLiteralExprSyntax.self),
+                          literal.segments.count == 1,
+                          let segment = literal.segments.first?.as(StringSegmentSyntax.self) else {
+                        diagnose(at: element, "the raw value of CodingKeys case \(caseName) must be a plain string literal", id: "enum-raw-value")
+                        return nil
+                    }
+                    // The definition file names the key Codable encodes, and a
+                    // macro sees the source spelling: diagnose escapes rather
+                    // than evaluate them (the same rule as an enum raw value).
+                    guard !segment.content.text.contains("\\") else {
+                        diagnose(at: element, "the raw value of CodingKeys case \(caseName) must be a plain string literal without escape sequences: the definition file names the encoded value, and a macro cannot evaluate escapes", id: "enum-raw-value")
+                        return nil
+                    }
+                    wire = segment.content.text
+                } else {
+                    wire = caseName
+                }
+                map[caseName] = wire
+            }
+        }
+        return map
     }
 
     /// Whether a binding declares a computed property. A stored property may
