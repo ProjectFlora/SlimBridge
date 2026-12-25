@@ -509,6 +509,15 @@ internal sealed class OriginRule
     /// <summary>Whether web content from <paramref name="origin"/> (<c>null</c> for an opaque origin) may call the module.</summary>
     public bool Allows(WebOrigin? origin) =>
         _origins == null || (origin != null && _origins.Contains(origin));
+
+    /// <summary>
+    /// Whether the rule allows any exact origin: it has a non-empty set of
+    /// them. <see cref="AllowedOrigins.Any"/> (no set) and an empty list (an
+    /// empty set) do not — an opaque origin matches no entry, and no origin
+    /// matches an empty one — so under either, knowing a document's origin
+    /// cannot make delivery eligible (BridgeCore, issue #196).
+    /// </summary>
+    public bool HasExactOrigins => _origins is { Count: > 0 };
 }
 
 /// <summary>

@@ -1194,6 +1194,107 @@ public class BridgeCoreSendTests
     }
 
     [Fact]
+    public async Task AnEmptyAllowlistRefusesAnUnclassifiedDocumentAtOnce()
+    {
+        // An explicitly empty allowlist is valid and allows no origin, so the
+        // classification can never make delivery eligible under it: delivery
+        // does not wait for the classification, like a closed one. The gate
+        // refuses the messages at once instead of retaining them until a
+        // response that may never arrive (issue #196, Orca Bot review
+        // 5057349879).
+        var harness = new Harness(delivery: false);
+        harness.SetDelivery(AllowedOrigins.Origins());
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.before");
+        // The hello of the unclassified document: the event queued before it
+        // is refused by the hello's flush, not held — an empty allowlist
+        // never holds the queue. No response callback runs.
+        harness.ConnectFrom(null);
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", harness.Sent[0]);
+        Assert.Single(harness.Sent);
+        Assert.Equal(new[] { DiagnosticKind.DeliveryOriginNotAllowed }, harness.Kinds);
+        Assert.Contains("the event page.before", harness.Diagnostics[0].Message);
+        // An event made after the hello is dropped and reported at once, not
+        // retained with its serialized payload.
+        harness.Emit("page.after");
+        Assert.Single(harness.Sent);
+        Assert.Equal(2, harness.Kinds.Count);
+        Assert.Contains("the event page.after", harness.Diagnostics[1].Message);
+        // A call is refused with -32004 at once: it is not left pending for
+        // its timeout, nor for a classification that cannot make delivery
+        // eligible under an allowlist that allows no origin.
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(
+            async () => await harness.Call("conformance.echo"));
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        Assert.Equal(3, harness.Kinds.Count);
+        Assert.Contains("the request native-1", harness.Diagnostics[2].Message);
+        // The refusals name the withheld origin as null, like an opaque
+        // document's.
+        Assert.Contains("(null)", harness.Diagnostics[0].Message);
+        // A classification that arrives late finds nothing to flush: delivery
+        // was never eligible under the empty allowlist.
+        harness.Classify(false, "https://app.example/index.html");
+        Assert.Single(harness.Sent);
+        Assert.Equal(3, harness.Kinds.Count);
+    }
+
+    [Fact]
+    public async Task ReplacingTheAllowlistWithAnEmptyOneSettlesTheMessagesHeldForTheClassification()
+    {
+        // The hold is active: the exact-origin allowlist does not allow the
+        // withheld origin, and the document's classification is unknown, so
+        // these messages wait in the queue. Replacing the allowlist with an
+        // explicitly empty one — valid, and allowing no origin, so the
+        // classification could never make delivery eligible under it — ends
+        // the hold as well: the held messages are settled or dropped at once,
+        // like the gate refuses them, instead of stranding them until a
+        // response that may never arrive (issue #196, Orca Bot review
+        // 5057349879).
+        var harness = new Harness();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.waiting");
+        Task<JsonValue> heldCall = harness.Call("conformance.echo");
+        harness.Emit("page.alsoWaiting");
+        harness.ConnectFrom(null);
+        // The wait holds: exact origins are not allowed the withheld origin.
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        Assert.False(heldCall.IsCompleted);
+        // The replacement settles the held queue in the order it kept: both
+        // events are dropped and reported, and the call is refused with
+        // -32004. No response callback runs.
+        harness.SetDelivery(AllowedOrigins.Origins());
+        Assert.Single(harness.Sent);
+        Assert.Equal(
+            new[]
+            {
+                DiagnosticKind.DeliveryOriginNotAllowed,
+                DiagnosticKind.DeliveryOriginNotAllowed,
+                DiagnosticKind.DeliveryOriginNotAllowed,
+            },
+            harness.Kinds);
+        Assert.Contains("the event page.waiting", harness.Diagnostics[0].Message);
+        Assert.Contains("the request native-1", harness.Diagnostics[1].Message);
+        Assert.Contains("the event page.alsoWaiting", harness.Diagnostics[2].Message);
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await heldCall);
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        // A message made after the replacement is refused like any closed
+        // delivery's — the event is dropped, the call fails with -32004 at
+        // once — and a classification that arrives late finds nothing to
+        // flush.
+        harness.Emit("page.after");
+        Assert.Equal(4, harness.Kinds.Count);
+        BridgeException later = await Assert.ThrowsAsync<BridgeException>(
+            async () => await harness.Call("conformance.echo"));
+        Assert.Equal(ErrorCode.NotConnected, later.Code);
+        Assert.Equal(5, harness.Kinds.Count);
+        harness.Classify(false, "https://app.example/index.html");
+        Assert.Single(harness.Sent);
+        Assert.Equal(5, harness.Kinds.Count);
+    }
+
+    [Fact]
     public void ARequestIsNotAuthorizedByItsOriginWhileTheClassificationIsUnknown()
     {
         // While the document's classification is unknown (issue #196), its

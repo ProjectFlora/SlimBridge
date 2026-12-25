@@ -172,34 +172,40 @@ sandboxed top-level document's opaque origin, as described above, gates
 delivery here too). A document whose CSP classification is unknown — one that
 committed before its response was seen — has its delivery origin withheld, and
 whether delivery waits for the classification depends on the allowlist: one
-that does not allow an opaque origin refuses the withheld origin, so the
-messages wait in the page's queue — those queued before the hello and those
-made after it, in one order — and the response then records the origin (or
-keeps the document opaque) and flushes them; a response that never arrives
-leaves the document withheld for its whole life (fail-closed). Delivery that
-is closed — no allowlist, or after `RemoveDeliveryAllowedOrigins` — never
-waits for the classification: the classification cannot make delivery
-eligible, so the gate refuses the messages at once, like any closed
-delivery's, and a response that never arrives strands nothing.
+that does not allow an opaque origin but can still make delivery eligible once
+the origin is known — a nonempty set of exact origins — refuses the withheld
+origin, so the messages wait in the page's queue — those queued before the
+hello and those made after it, in one order — and the response then records
+the origin (or keeps the document opaque) and flushes them; a response that
+never arrives leaves the document withheld for its whole life (fail-closed).
+Delivery that is closed — no allowlist, or after `RemoveDeliveryAllowedOrigins`
+— never waits for the classification, and neither does an explicitly empty
+list of exact origins: it allows no origin, so no classification could make
+delivery eligible under it either. The gate refuses the messages at once in
+both cases, like any closed delivery's, and a response that never arrives
+strands nothing.
 `AllowedOrigins.Any` allows the withheld origin, so delivery does not wait for
 a classification that may never arrive: the document is delivered to as an
 opaque origin's for its whole life, like a classified sandboxed one's — the
 hello flushes the queue, and later messages pass the gate as any message's —
 and one that arrives late changes nothing about what the page already
-received. Switching the allowlist to one that allows an opaque origin drains
-the held queue on the spot: the messages already waiting go first, in the
-order the queue kept, each checked against the new rule and a queued call
-whose deadline elapsed or that was cancelled settled instead of sent — a
-classification that never arrives cannot strand the page's messages. A switch
-to a stricter rule keeps the hold until the classification settles it. A
-document with an opaque origin is allowed only by `AllowedOrigins.Any`. The
-check applies where a message is sent: a message queued before the page's
-handshake completes is checked when the queue flushes, so an allowlist set
-later still covers it, and changing the allowlist applies to the next message
-sent. `RemoveDeliveryAllowedOrigins` closes delivery again, settling or
-dropping the messages the hold had left in the queue. A navigation
-starts a new page: the messages queued for the old page settle or drop as it
-goes away, and delivery to the new page follows its own origin.
+received. Switching the allowlist to one that decides delivery without the
+withheld origin — one that allows an opaque origin, or an explicitly empty
+list that allows no origin — drains the held queue on the spot: the messages
+already waiting go first, in the order the queue kept, each checked against
+the new rule (an empty list refuses them, like a closed delivery's) and a
+queued call whose deadline elapsed or that was cancelled settled instead of
+sent — a classification that never arrives cannot strand the page's messages.
+A switch to a nonempty exact-origin rule keeps the hold until the
+classification settles it. A document with an opaque origin is allowed only by
+`AllowedOrigins.Any`. The check applies where a message is sent: a message
+queued before the page's handshake completes is checked when the queue
+flushes, so an allowlist set later still covers it, and changing the allowlist
+applies to the next message sent. `RemoveDeliveryAllowedOrigins` closes
+delivery again, settling or dropping the messages the hold had left in the
+queue. A navigation starts a new page: the messages queued for the old page
+settle or drop as it goes away, and delivery to the new page follows its own
+origin.
 
 The handshake is not gated: the `slimbridge.hello` result and
 `slimbridge.ready` are delivered for any origin, so a page of any origin can

@@ -82,13 +82,17 @@ internal sealed class BridgeCore
         /// #196): its messages are not authorized by their URL's origin, and
         /// the delivery origin recorded from its hello is withheld. What the
         /// withheld origin does to delivery depends on the delivery allowlist
-        /// (<see cref="DeliveryWaitsForClassification"/>): an allowlist that
-        /// does not allow an opaque origin holds application-level messages in
-        /// the page's queue — those queued before the hello and those made
-        /// after it alike, in one order — until the transport reports the
+        /// (<see cref="DeliveryWaitsForClassification"/>): a rule that could
+        /// still make delivery eligible once the origin is known — a nonempty
+        /// set of exact origins — holds application-level messages in the
+        /// page's queue, those queued before the hello and those made after
+        /// it alike, in one order, until the transport reports the
         /// classification (<see cref="BridgeCore.DocumentClassification"/>);
-        /// one that allows it delivers to the document as an opaque origin's
-        /// from the start, and the classification never arrives.
+        /// one that allows an opaque origin delivers to the document as an
+        /// opaque origin's from the start, and one that can never allow any
+        /// origin (an empty list) refuses the messages at once, like a closed
+        /// delivery's — neither waits for a classification that cannot make
+        /// delivery eligible.
         /// </summary>
         public bool ClassificationPending;
     }
@@ -305,15 +309,17 @@ internal sealed class BridgeCore
     /// may be delivered to (spec section 12.1). It applies to the next message
     /// sent, including messages already queued. When the new rule no longer
     /// holds delivery for a connected page's unknown CSP classification
-    /// (issue #196) — one that allows an opaque origin does not — the messages
-    /// held for that classification are flushed here, in order, like
-    /// <see cref="DocumentClassification"/>'s flush: a queued call whose
-    /// deadline elapsed or that was cancelled is settled instead of sent, and
-    /// a classification that never arrives cannot strand the page's queue. A
-    /// diagnostic callback of a failed delivery that tightens the rule back to
-    /// a holding rule while the flush runs re-holds the unsent messages instead
-    /// of the flush refusing them: they wait for the classification, like any
-    /// held message.
+    /// (issue #196) — one that allows an opaque origin does not, and neither
+    /// does one that can never make delivery eligible, an explicitly empty
+    /// list of exact origins — the messages held for that classification are
+    /// flushed here, in order, like <see cref="DocumentClassification"/>'s
+    /// flush: a queued call whose deadline elapsed or that was cancelled is
+    /// settled instead of sent, a message the new rule refuses is refused like
+    /// any closed delivery's, and a classification that never arrives cannot
+    /// strand the page's queue. A diagnostic callback of a failed delivery
+    /// that tightens the rule back to a holding rule while the flush runs
+    /// re-holds the unsent messages instead of the flush refusing them: they
+    /// wait for the classification, like any held message.
     /// </summary>
     /// <param name="allowed">The delivery allowlist that replaces the previous
     /// one.</param>
@@ -335,16 +341,19 @@ internal sealed class BridgeCore
                 BridgeRegistrationException.Reason.InvalidOrigin, error.Entry, error.Message);
         }
         // The new rule can lift the hold on a page whose document's CSP
-        // classification is still unknown (issue #196): an allowlist that
-        // allows an opaque origin decides delivery without the withheld
-        // origin, so the held messages are deliverable now. Flush them, in
-        // order, like the classification's flush, instead of stranding them
-        // until a classification that may never arrive — a queued call has
-        // its deadline and cancellation rechecked by the flush like any
-        // queued message's. A queue that is not held needs no flush: messages
-        // before the hello are flushed by the hello, a running flush rechecks
-        // every message against the new rule, and otherwise the queue is
-        // empty.
+        // classification is still unknown (issue #196): a rule that decides
+        // delivery without the withheld origin — one that allows an opaque
+        // origin, or one that allows no origin at all (an explicitly empty
+        // list), so that the classification could never make delivery
+        // eligible — ends the hold, and the held messages are settled here,
+        // in order, like the classification's flush: deliverable ones are
+        // sent, refused ones are refused like any closed delivery's — a
+        // queued call has its deadline and cancellation rechecked by the
+        // flush like any queued message's — instead of stranding them until
+        // a classification that may never arrive. A queue that is not held
+        // needs no flush: messages before the hello are flushed by the hello,
+        // a running flush rechecks every message against the new rule, and
+        // otherwise the queue is empty.
         if (!_detached && _page.Version != null && !_page.Flushing && !DeliveryWaitsForClassification(_page))
         {
             _page.Flushing = true;
@@ -398,22 +407,24 @@ internal sealed class BridgeCore
     /// <summary>
     /// Whether delivery to <paramref name="page"/> waits for its document's
     /// CSP classification (issue #196): the classification is unknown, so the
-    /// delivery origin is withheld, and the delivery allowlist does not allow
-    /// delivery without an origin — the withheld origin is what would decide
-    /// delivery, so messages wait for the classification that lifts it, and a
-    /// document that is never classified stays withheld for its whole life
-    /// (fail-closed). A rule that allows an opaque origin
-    /// (<see cref="AllowedOrigins.Any"/>) decides delivery without it: the
-    /// document is then opaque for delivery for good, like a classified
+    /// delivery origin is withheld, and the delivery allowlist can still make
+    /// delivery eligible once the document's origin is known — only a rule
+    /// with a nonempty set of exact origins can. A rule that allows an opaque
+    /// origin (<see cref="AllowedOrigins.Any"/>) decides delivery without it:
+    /// the document is then opaque for delivery for good, like a classified
     /// sandboxed one's — the gate allows its messages exactly as it allows an
     /// opaque document's — and a classification that never arrives cannot
-    /// strand the page's queue. Delivery that is closed (no allowlist) never
-    /// waits either: the classification cannot make delivery eligible, so the
-    /// gate refuses the messages at once, like a classified page's, instead
-    /// of retaining them for a classification that may never arrive.
+    /// strand the page's queue. An explicitly empty list decides it the same
+    /// way for the other reason: it allows no origin at all, so no
+    /// classification could make delivery eligible under it. Delivery that is
+    /// closed (no allowlist) never waits either: the classification cannot
+    /// make delivery eligible, so the gate refuses the messages at once, like
+    /// a classified page's, instead of retaining them for a classification
+    /// that may never arrive. A document that is never classified stays
+    /// withheld for its whole life under a rule that waits (fail-closed).
     /// </summary>
     private bool DeliveryWaitsForClassification(PageState page) =>
-        _deliveryOrigins != null && page.ClassificationPending && !_deliveryOrigins.Allows(null);
+        _deliveryOrigins != null && page.ClassificationPending && _deliveryOrigins.HasExactOrigins;
 
     /// <summary>
     /// Whether a message made now goes straight to the transport instead of

@@ -197,10 +197,14 @@ public sealed class Bridge : IDisposable
     /// <see cref="CallAsync"/> may deliver to (spec section 12.1). It replaces
     /// the previous delivery allowlist and applies to the next message sent,
     /// including messages already waiting for the handshake. Switching to a
-    /// rule that allows an opaque origin also releases a connected document
-    /// whose CSP classification is unknown from the hold: the messages held
-    /// for it are flushed here, in order, like the classification's own flush
-    /// (issue #196).
+    /// rule that decides delivery without the document's withheld CSP
+    /// classification also releases a connected document whose classification
+    /// is unknown from the hold: the messages held for it are flushed here, in
+    /// order, like the classification's own flush (issue #196). A rule that
+    /// allows an opaque origin (<see cref="AllowedOrigins.Any"/>) delivers the
+    /// held messages to the document as an opaque origin's; an explicitly
+    /// empty list — which allows no origin, so no classification could make
+    /// delivery eligible under it — refuses them, like a closed delivery's.
     ///
     /// Delivery is closed by default: without a delivery allowlist, no event
     /// is delivered and every call fails with -32004 (Not connected). The
