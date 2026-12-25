@@ -1,0 +1,738 @@
+import SwiftSyntaxMacros
+import SwiftSyntaxMacrosTestSupport
+import XCTest
+import SlimBridgeMacroImplementation
+
+/// The macro expansion tests of issue #54: the generated members and the
+/// definition JSON for a module that exercises every shape the format
+/// describes, and one test per diagnostic. A module with any diagnostic is
+/// not generated at all: the expansion adds no members.
+final class MacroExpansionTests: XCTestCase {
+    private func expansionMacros() -> [String: Macro.Type] {
+        [
+            "SlimBridgeModule": SlimBridgeModuleMacro.self,
+            "SlimBridgeMethod": SlimBridgeMethodMacro.self,
+            "SlimBridgeEvent": SlimBridgeEventMacro.self,
+        ]
+    }
+
+    // MARK: - Generated members
+
+    func testGeneratesTheRegistrationHelpersAndTheDefinitionFile() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("math")
+            struct Math {
+                struct AddParams: Codable, Sendable {
+                    var a: Int
+                    var b: Int
+                }
+
+                @SlimBridgeMethod
+                static func add(_ params: AddParams) async throws -> Int {
+                    params.a + params.b
+                }
+
+                @SlimBridgeEvent("appActive")
+                static func appActive() {}
+            }
+            """,
+            expandedSource: """
+            struct Math {
+                struct AddParams: Codable, Sendable {
+                    var a: Int
+                    var b: Int
+                }
+                static func add(_ params: AddParams) async throws -> Int {
+                    params.a + params.b
+                }
+                static func appActive() {}
+
+                static var moduleName: String {
+                    "math"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"math\\",\\"methods\\":{\\"add\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/AddParams\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{\\"appActive\\":{}},\\"$defs\\":{\\"AddParams\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"a\\":{\\"type\\":\\"integer\\"},\\"b\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"a\\",\\"b\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    try bridge.register("math.add") { (params: AddParams) async throws -> Int in
+                        try await add(params)
+                    }
+                }
+
+                @MainActor static func emitAppActive(on bridge: Bridge) throws {
+                    try bridge.emit("math.appActive")
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testCoversEveryTypeShapeTheFormatDescribes() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("sensor")
+            struct Sensor {
+                struct Reading: Codable, Sendable {
+                    var value: Double
+                    var unit: Unit
+                    var quality: Quality?
+                }
+
+                enum Unit: String, Codable {
+                    case celsius
+                    case fahrenheit = "fahrenheit-degrees"
+                }
+
+                enum Quality: Int, Codable {
+                    case q0 = 0
+                    case q1 = 1
+                    case q2 = 2
+                }
+
+                struct Tick: Codable, Sendable {
+                    var count: Int
+                    var tags: [String]
+                    var labels: [String: Double]
+                }
+
+                @SlimBridgeMethod
+                static func reading(_ params: Reading) async throws -> Reading? {
+                    params
+                }
+
+                @SlimBridgeMethod("batch")
+                static func batch(_ params: [String: Reading]) async throws -> [Int] {
+                    []
+                }
+
+                @SlimBridgeEvent
+                static func tick(_ data: Tick) {}
+
+                @SlimBridgeEvent("calibrationFailed")
+                static func calibrationFailed() {}
+            }
+            """,
+            expandedSource: """
+            struct Sensor {
+                struct Reading: Codable, Sendable {
+                    var value: Double
+                    var unit: Unit
+                    var quality: Quality?
+                }
+
+                enum Unit: String, Codable {
+                    case celsius
+                    case fahrenheit = "fahrenheit-degrees"
+                }
+
+                enum Quality: Int, Codable {
+                    case q0 = 0
+                    case q1 = 1
+                    case q2 = 2
+                }
+
+                struct Tick: Codable, Sendable {
+                    var count: Int
+                    var tags: [String]
+                    var labels: [String: Double]
+                }
+                static func reading(_ params: Reading) async throws -> Reading? {
+                    params
+                }
+                static func batch(_ params: [String: Reading]) async throws -> [Int] {
+                    []
+                }
+                static func tick(_ data: Tick) {}
+                static func calibrationFailed() {}
+
+                static var moduleName: String {
+                    "sensor"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"sensor\\",\\"methods\\":{\\"reading\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Reading\\"},\\"result\\":{\\"anyOf\\":[{\\"$ref\\":\\"#/$defs/Reading\\"},{\\"type\\":\\"null\\"}]}},\\"batch\\":{\\"params\\":{\\"type\\":\\"object\\",\\"additionalProperties\\":{\\"$ref\\":\\"#/$defs/Reading\\"}},\\"result\\":{\\"type\\":\\"array\\",\\"items\\":{\\"type\\":\\"integer\\"}}}},\\"events\\":{\\"tick\\":{\\"data\\":{\\"$ref\\":\\"#/$defs/Tick\\"}},\\"calibrationFailed\\":{}},\\"$defs\\":{\\"Unit\\":{\\"type\\":\\"string\\",\\"enum\\":[\\"celsius\\",\\"fahrenheit-degrees\\"]},\\"Quality\\":{\\"type\\":\\"integer\\",\\"enum\\":[0,1,2]},\\"Reading\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"value\\":{\\"type\\":\\"number\\"},\\"unit\\":{\\"$ref\\":\\"#/$defs/Unit\\"},\\"quality\\":{\\"$ref\\":\\"#/$defs/Quality\\"}},\\"required\\":[\\"value\\",\\"unit\\"]},\\"Tick\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"count\\":{\\"type\\":\\"integer\\"},\\"tags\\":{\\"type\\":\\"array\\",\\"items\\":{\\"type\\":\\"string\\"}},\\"labels\\":{\\"type\\":\\"object\\",\\"additionalProperties\\":{\\"type\\":\\"number\\"}}},\\"required\\":[\\"count\\",\\"tags\\",\\"labels\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    try bridge.register("sensor.reading") { (params: Reading) async throws -> Reading? in
+                        try await reading(params)
+                    }
+                    try bridge.register("sensor.batch") { (params: [String: Reading]) async throws -> [Int] in
+                        try await batch(params)
+                    }
+                }
+
+                @MainActor static func emitTick(on bridge: Bridge, _ data: Tick) throws {
+                    let encoded = try JSONValue.encode(data)
+                    try bridge.emit("sensor.tick", data: encoded)
+                }
+
+                @MainActor static func emitCalibrationFailed(on bridge: Bridge) throws {
+                    try bridge.emit("sensor.calibrationFailed")
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testGeneratedMembersMirrorTheTypeAccessLevel() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("pub")
+            public struct Pub {
+                @SlimBridgeMethod
+                static func ping() async throws {}
+            }
+            """,
+            expandedSource: """
+            public struct Pub {
+                static func ping() async throws {}
+
+                public static var moduleName: String {
+                    "pub"
+                }
+
+                public static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"pub\\",\\"methods\\":{\\"ping\\":{\\"result\\":{\\"type\\":\\"null\\"}}},\\"events\\":{}}"
+                }
+
+                @MainActor public static func register(on bridge: Bridge) throws {
+                    try bridge.register("pub.ping") { () async throws in
+                        try await ping()
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testAMethodAndAnEventCanShareAMemberName() {
+        // Methods and events are separate namespaces (protocol §8).
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @SlimBridgeMethod("ping")
+                static func sendPing() async throws -> Int { 1 }
+
+                @SlimBridgeEvent("ping")
+                static func pingEvent() {}
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static func sendPing() async throws -> Int { 1 }
+                static func pingEvent() {}
+
+                static var moduleName: String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"ping\\":{\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{\\"ping\\":{}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    try bridge.register("m.ping") { () async throws -> Int in
+                        try await sendPing()
+                    }
+                }
+
+                @MainActor static func emitPing(on bridge: Bridge) throws {
+                    try bridge.emit("m.ping")
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    // MARK: - Diagnostics: the module
+
+    func testRefusesAModuleThatIsNotOneSegment() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("Bad-Name")
+            struct M {}
+            """,
+            expandedSource: "struct M {}",
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the module name \"Bad-Name\" is not one lowerCamelCase segment (protocol §8)",
+                    line: 1, column: 1),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesTheReservedModule() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("slimbridge")
+            struct M {}
+            """,
+            expandedSource: "struct M {}",
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the module \"slimbridge\" is reserved for the protocol itself (protocol §8)",
+                    line: 1, column: 1),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAMissingModuleName() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule
+            struct M {}
+            """,
+            expandedSource: "struct M {}",
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "@SlimBridgeModule takes the module name as a string literal argument: @SlimBridgeModule(\"math\")",
+                    line: 1, column: 1),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesApplicationToANonTypeDeclaration() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            protocol P {}
+            """,
+            expandedSource: "protocol P {}",
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "@SlimBridgeModule can only be applied to a struct, class, enum, or actor: it generates static members of the type",
+                    line: 1, column: 1),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAGenericModuleType() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S<T> {}
+            """,
+            expandedSource: "struct S<T> {}",
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "a module type cannot be generic: the generated members are static and the definition file describes one fixed shape",
+                    line: 1, column: 1),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    // MARK: - Diagnostics: the members
+
+    func testRefusesANonStaticMethod() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @SlimBridgeMethod
+                func f() async throws {}
+            }
+            """,
+            expandedSource: """
+            struct S {
+                func f() async throws {}
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "@SlimBridgeMethod must be applied to a static function: the generated handler is a @Sendable closure and captures no instance",
+                    line: 3, column: 5),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAnInvalidMemberName() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @SlimBridgeMethod("Bad")
+                static func f() async throws {}
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static func f() async throws {}
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the member name \"Bad\" is not one lowerCamelCase segment (protocol §8)",
+                    line: 3, column: 5),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesANameOverTheLengthLimit() {
+        let longName = String(repeating: "a", count: 127)
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @SlimBridgeMethod("\(longName)")
+                static func f() async throws {}
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static func f() async throws {}
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the name \"m.\(longName)\" is longer than 128 characters (protocol §8)",
+                    line: 3, column: 5),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesDuplicateMethodNames() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @SlimBridgeMethod("dup")
+                static func f() async throws {}
+
+                @SlimBridgeMethod("dup")
+                static func g() async throws {}
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static func f() async throws {}
+                static func g() async throws {}
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the method \"m.dup\" is declared more than once",
+                    line: 6, column: 5),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesDuplicateEventNames() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @SlimBridgeEvent("dup")
+                static func f() {}
+
+                @SlimBridgeEvent("dup")
+                static func g() {}
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static func f() {}
+                static func g() {}
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the event \"m.dup\" is declared more than once",
+                    line: 6, column: 5),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAMethodWithTwoParameters() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @SlimBridgeMethod
+                static func f(_ a: Int, _ b: Int) async throws {}
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static func f(_ a: Int, _ b: Int) async throws {}
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "a bridge method takes at most one parameter: the params value",
+                    line: 3, column: 5),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAnEventWithTwoParameters() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @SlimBridgeEvent
+                static func f(_ a: Int, _ b: Int) {}
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static func f(_ a: Int, _ b: Int) {}
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "a bridge event takes at most one parameter: the payload value",
+                    line: 3, column: 5),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    // MARK: - Diagnostics: the types
+
+    func testRefusesScalarParams() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @SlimBridgeMethod
+                static func f(_ count: Int) async throws -> Int { count }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static func f(_ count: Int) async throws -> Int { count }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the params of a bridge method must be a record (a Codable struct or class declared in the module) or a map ([String: Value]); the definition file describes an object",
+                    line: 4, column: 28),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesATypeOutsideTheModule() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @SlimBridgeMethod
+                static func f() async throws -> Date { Date() }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static func f() async throws -> Date { Date() }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "unsupported type Date: not a scalar, and no type of that name is declared inside the module (a macro only sees the declaration it is attached to)",
+                    line: 4, column: 37),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesATypeThatIsNotCodable() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P {
+                    var x: Int
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P {
+                    var x: Int
+                }
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type P must conform to Codable: the definition file describes how it encodes, and the generated handlers decode and encode it",
+                    line: 8, column: 24),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesARecordCycleThroughAStruct() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct A: Codable {
+                    var b: B?
+                }
+
+                struct B: Codable {
+                    var a: A?
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: A) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct A: Codable {
+                    var b: B?
+                }
+
+                struct B: Codable {
+                    var a: A?
+                }
+                static func f(_ p: A) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type A references itself through by-value structs, which cannot have a finite size; declare it as a final class so the reference breaks the cycle (spec/method-definitions.md §8)",
+                    line: 8, column: 16),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAnIntegerEnumWithoutRawValues() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                enum E: Int, Codable {
+                    case one
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> E { .one }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                enum E: Int, Codable {
+                    case one
+                }
+                static func f() async throws -> E { .one }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "integer enum case one must declare an explicit integer raw value",
+                    line: 4, column: 14),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesADoubleOptional() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @SlimBridgeMethod
+                static func f() async throws -> Int?? { nil }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static func f() async throws -> Int?? { nil }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "an optional cannot wrap an optional (T??); the definition format has one nullable shape",
+                    line: 4, column: 37),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAPropertyWithoutATypeAnnotation() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable {
+                    var x = 1
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable {
+                    var x = 1
+                }
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "property x has no explicit type; the macro needs an annotation to describe it",
+                    line: 4, column: 13),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAnInvalidPropertyName() {
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable {
+                    var Bad_Name: Int
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable {
+                    var Bad_Name: Int
+                }
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "property name Bad_Name is not one lowerCamelCase segment (spec/method-definitions.md §6)",
+                    line: 4, column: 13),
+            ],
+            macros: expansionMacros()
+        )
+    }
+}
