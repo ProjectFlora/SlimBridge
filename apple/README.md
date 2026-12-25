@@ -44,6 +44,12 @@ use `.upToNextMinor(from: "0.3.0")` to stay on 0.3.x.
 The page's bridge comes with the package: the adapter injects the
 [JS shim](#js-shim), so the page needs no npm package.
 
+An app that declares its modules with the macros
+([Declaring modules with macros](#declaring-modules-with-macros)) adds the
+`SlimBridgeMacros` product to the target as well; the macros are a compiler
+plugin, and only that target's dependencies build swift-syntax, never the
+`SlimBridge` library itself.
+
 ### Supported Xcode versions
 
 Xcode 26 or later (today, Xcode 26 and Xcode 27). These are the versions that
@@ -120,6 +126,85 @@ A released bridge leaves its handler names registered on the configuration.
 If the configuration will be reused, call `detach()` before releasing the
 bridge; otherwise attaching the next bridge to it raises an exception in
 WebKit.
+
+### Declaring modules with macros
+
+Instead of registering handlers one by one, an app can declare a module as an
+annotated type. The `SlimBridgeMacros` product provides the
+`@SlimBridgeModule`, `@SlimBridgeMethod`, and `@SlimBridgeEvent` macros, which
+generate the typed registration, the typed event helpers, and the module's
+method definition file from the declaration:
+
+```swift
+import SlimBridge
+import SlimBridgeMacros
+
+@SlimBridgeModule("sensor")
+struct Sensor: SlimBridgeModule {
+    // The types the declaration uses must be declared inside the module
+    // type: a macro only sees the declaration it is attached to.
+    struct Reading: Codable, Sendable {
+        var value: Double
+        var unit: Unit
+        var quality: Quality? // an optional member: absent when nil (§7)
+    }
+    enum Unit: String, Codable { case celsius, fahrenheit }
+    enum Quality: Int, Codable { case q0 = 0, q1 = 1 }
+    struct Tick: Codable, Sendable { var count: Int }
+
+    // A method: at most one parameter (the Codable params value) and a
+    // Codable result or nothing. It must be static: the generated handler is
+    // a `@Sendable` closure and captures no instance.
+    @SlimBridgeMethod
+    static func reading(_ params: Reading) async throws -> String { "ok" }
+
+    @SlimBridgeMethod
+    static func ping() async throws {}
+
+    // An event: the function name is the event member name (or the explicit
+    // argument), and its single parameter is the payload. The declared
+    // function is never called; the macro generates the typed helper instead.
+    @SlimBridgeEvent
+    static func tick(_ data: Tick) {}
+
+    @SlimBridgeEvent("calibrationFailed")
+    static func calibrationFailed() {}
+}
+
+// Setup, as with hand registration:
+try Sensor.register(on: bridge)
+try bridge.setAllowedOrigins(.origins(["https://app.example"]), forModule: "sensor")
+
+// Emitting is typed by the generated helpers:
+try Sensor.emitTick(on: bridge, Sensor.Tick(count: 1))
+try Sensor.emitCalibrationFailed(on: bridge)
+```
+
+The macros report what they cannot generate as compile-time diagnostics: a
+module or member name that is not one lowerCamelCase segment (protocol §8),
+the reserved `slimbridge` module, a name over 128 characters, duplicate names,
+a method or event that is not a static function, and types the definition
+format cannot describe — `JSONValue`, `Date`, a type declared outside the
+module, or a record cycle through `struct`s (declare a `final class` so the
+reference breaks the cycle;
+[spec/method-definitions.md](../spec/method-definitions.md) §8).
+
+The generated `methodDefinitionJSON` is the module's method definition file
+([spec/method-definitions.md](../spec/method-definitions.md), format 1), which
+the TypeScript generator (#56) reads to type the page's `call` and `on`. A
+macro cannot write files — expansion is a pure syntax transformation whose
+results the compiler caches — so the app emits the file from a build step or a
+test, into the definitions directory the generator reads (spec §10):
+
+```swift
+try Sensor.writeMethodDefinitions(to: URL(filePath: "slimbridge")) // writes slimbridge/sensor.json
+```
+
+`SlimBridgeMacros` is a compiler plugin built on
+[swift-syntax](https://github.com/swiftlang/swift-syntax): a build-time
+dependency only, never linked into the app or the `SlimBridge` library. Macros
+need a toolchain with macro support; the minimum Xcode this package builds
+with (26) has it.
 
 ### API
 
