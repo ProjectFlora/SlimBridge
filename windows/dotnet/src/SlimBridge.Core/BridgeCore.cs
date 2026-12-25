@@ -303,13 +303,22 @@ internal sealed class BridgeCore
     /// Replaces the delivery allowlist: the origins of the pages that
     /// application-level messages (<see cref="Emit"/>, <see cref="CallAsync"/>)
     /// may be delivered to (spec section 12.1). It applies to the next message
-    /// sent, including messages already queued.
+    /// sent, including messages already queued. When the new rule no longer
+    /// holds delivery for a connected page's unknown CSP classification
+    /// (issue #196) — one that allows an opaque origin does not — the messages
+    /// held for that classification are flushed here, in order, like
+    /// <see cref="DocumentClassification"/>'s flush: a queued call whose
+    /// deadline elapsed or that was cancelled is settled instead of sent, and
+    /// a classification that never arrives cannot strand the page's queue.
     /// </summary>
+    /// <param name="allowed">The delivery allowlist that replaces the previous
+    /// one.</param>
+    /// <param name="send">Sends the queued messages the flush delivers.</param>
     /// <exception cref="BridgeRegistrationException">With
     /// <see cref="BridgeRegistrationException.Reason.InvalidOrigin"/> when an
     /// entry of <paramref name="allowed"/> is not an origin. Nothing changes
     /// then.</exception>
-    public void SetDeliveryAllowedOrigins(AllowedOrigins allowed)
+    public void SetDeliveryAllowedOrigins(AllowedOrigins allowed, Action<string> send)
     {
         ArgumentNullException.ThrowIfNull(allowed);
         try
@@ -320,6 +329,29 @@ internal sealed class BridgeCore
         {
             throw new BridgeRegistrationException(
                 BridgeRegistrationException.Reason.InvalidOrigin, error.Entry, error.Message);
+        }
+        // The new rule can lift the hold on a page whose document's CSP
+        // classification is still unknown (issue #196): an allowlist that
+        // allows an opaque origin decides delivery without the withheld
+        // origin, so the held messages are deliverable now. Flush them, in
+        // order, like the classification's flush, instead of stranding them
+        // until a classification that may never arrive — a queued call has
+        // its deadline and cancellation rechecked by the flush like any
+        // queued message's. A queue that is not held needs no flush: messages
+        // before the hello are flushed by the hello, a running flush rechecks
+        // every message against the new rule, and otherwise the queue is
+        // empty.
+        if (!_detached && _page.Version != null && !_page.Flushing && !DeliveryWaitsForClassification(_page))
+        {
+            _page.Flushing = true;
+            try
+            {
+                FlushQueue(send);
+            }
+            finally
+            {
+                _page.Flushing = false;
+            }
         }
     }
 

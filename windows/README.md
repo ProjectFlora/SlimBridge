@@ -182,8 +182,12 @@ a classification that may never arrive: the document is delivered to as an
 opaque origin's for its whole life, like a classified sandboxed one's — the
 hello flushes the queue, and later messages pass the gate as any message's —
 and one that arrives late changes nothing about what the page already
-received. Switching the allowlist does not overtake messages already waiting
-in the queue: it keeps its order until the classification settles it. A
+received. Switching the allowlist to one that allows an opaque origin drains
+the held queue on the spot: the messages already waiting go first, in the
+order the queue kept, each checked against the new rule and a queued call
+whose deadline elapsed or that was cancelled settled instead of sent — a
+classification that never arrives cannot strand the page's messages. A switch
+to a stricter rule keeps the hold until the classification settles it. A
 document with an opaque origin is allowed only by `AllowedOrigins.Any`. The
 check applies where a message is sent: a message queued before the page's
 handshake completes is checked when the queue flushes, so an allowlist set

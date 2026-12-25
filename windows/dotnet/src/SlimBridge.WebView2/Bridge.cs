@@ -196,7 +196,11 @@ public sealed class Bridge : IDisposable
     /// Sets the origins of the pages that <see cref="Emit"/> and
     /// <see cref="CallAsync"/> may deliver to (spec section 12.1). It replaces
     /// the previous delivery allowlist and applies to the next message sent,
-    /// including messages already waiting for the handshake.
+    /// including messages already waiting for the handshake. Switching to a
+    /// rule that allows an opaque origin also releases a connected document
+    /// whose CSP classification is unknown from the hold: the messages held
+    /// for it are flushed here, in order, like the classification's own flush
+    /// (issue #196).
     ///
     /// Delivery is closed by default: without a delivery allowlist, no event
     /// is delivered and every call fails with -32004 (Not connected). The
@@ -210,7 +214,7 @@ public sealed class Bridge : IDisposable
     /// entry of <paramref name="allowed"/> is not an origin of the form
     /// <c>scheme://host</c> or <c>scheme://host:port</c>. The allowlist does
     /// not change then.</exception>
-    public void SetDeliveryAllowedOrigins(AllowedOrigins allowed) => _core.SetDeliveryAllowedOrigins(allowed);
+    public void SetDeliveryAllowedOrigins(AllowedOrigins allowed) => _core.SetDeliveryAllowedOrigins(allowed, Send);
 
     /// <summary>
     /// Removes the delivery allowlist: no event or call is delivered to the
