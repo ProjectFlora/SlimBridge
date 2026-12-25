@@ -1179,13 +1179,18 @@ public class BridgeCoreSendTests
         BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await heldCall);
         Assert.Equal(ErrorCode.NotConnected, error.Code);
         // A message made after the close is refused like any closed
-        // delivery's, and a classification that arrives late finds nothing
-        // to flush.
+        // delivery's — the event is dropped, the call fails with -32004 at
+        // once — and a classification that arrives late finds nothing to
+        // flush.
         harness.Emit("page.after");
         Assert.Equal(4, harness.Kinds.Count);
+        BridgeException later = await Assert.ThrowsAsync<BridgeException>(
+            async () => await harness.Call("conformance.echo"));
+        Assert.Equal(ErrorCode.NotConnected, later.Code);
+        Assert.Equal(5, harness.Kinds.Count);
         harness.Classify(false, "https://app.example/index.html");
         Assert.Single(harness.Sent);
-        Assert.Equal(4, harness.Kinds.Count);
+        Assert.Equal(5, harness.Kinds.Count);
     }
 
     [Fact]
