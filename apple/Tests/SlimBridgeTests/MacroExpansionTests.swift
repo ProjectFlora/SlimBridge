@@ -1146,5 +1146,406 @@ final class MacroExpansionTests: XCTestCase {
             macros: expansionMacros()
         )
     }
+
+    func testAcceptsAWireKeyMappedFromAnInvalidSwiftName() {
+        // The §6 rule binds the wire key, not the Swift name: a property
+        // whose own name would fail the segment rule still produces a valid
+        // definition when its CodingKeys case maps it to a valid key.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("keys")
+            struct S {
+                struct Summary: Codable, Sendable {
+                    var total_count: Int
+
+                    enum CodingKeys: String, CodingKey {
+                        case total_count = "totalCount"
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func summary(_ params: Summary) async throws -> Int {
+                    params.total_count
+                }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Summary: Codable, Sendable {
+                    var total_count: Int
+
+                    enum CodingKeys: String, CodingKey {
+                        case total_count = "totalCount"
+                    }
+                }
+                static func summary(_ params: Summary) async throws -> Int {
+                    params.total_count
+                }
+
+                static var moduleName: String {
+                    "keys"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"keys\\",\\"methods\\":{\\"summary\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Summary\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Summary\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"totalCount\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"totalCount\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
+                        try await Self.summary(params)
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testSkipsAnUnmappedPropertyBeforeValidatingItsName() {
+        // A property no CodingKeys case names takes no part in the wire
+        // format, so its Swift name is never validated: the §6 rule binds
+        // the wire keys the definition file holds.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("keys")
+            struct S {
+                struct Summary: Codable, Sendable {
+                    var count: Int
+                    var Bad_Name: Int = 0
+
+                    enum CodingKeys: String, CodingKey {
+                        case count = "total"
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func summary(_ params: Summary) async throws -> Int {
+                    params.count
+                }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Summary: Codable, Sendable {
+                    var count: Int
+                    var Bad_Name: Int = 0
+
+                    enum CodingKeys: String, CodingKey {
+                        case count = "total"
+                    }
+                }
+                static func summary(_ params: Summary) async throws -> Int {
+                    params.count
+                }
+
+                static var moduleName: String {
+                    "keys"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"keys\\",\\"methods\\":{\\"summary\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Summary\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Summary\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"total\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"total\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
+                        try await Self.summary(params)
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesACodingKeysWireKeyThatIsNotOneSegment() {
+        // The definition file names the wire key, so the §6 segment rule
+        // applies to the CodingKeys raw value: "total_count" violates it
+        // even though the property name "count" is valid.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+
+                    enum CodingKeys: String, CodingKey {
+                        case count = "total_count"
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { params.count }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+
+                    enum CodingKeys: String, CodingKey {
+                        case count = "total_count"
+                    }
+                }
+                static func f(_ params: P) async throws -> Int { params.count }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the wire key \"total_count\" of property count is not one lowerCamelCase segment (spec/method-definitions.md §6)",
+                    line: 4, column: 13),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesDuplicateCodingKeysWireKeys() {
+        // Two cases cannot rename to one key: the definition file holds one
+        // member per key, and a duplicate would emit the same member twice.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+                    var label: String
+
+                    enum CodingKeys: String, CodingKey {
+                        case count = "total"
+                        case label = "total"
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { params.count }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+                    var label: String
+
+                    enum CodingKeys: String, CodingKey {
+                        case count = "total"
+                        case label = "total"
+                    }
+                }
+                static func f(_ params: P) async throws -> Int { params.count }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the wire key \"total\" is declared more than once: two CodingKeys cases name it, and the definition file cannot hold two members under one key",
+                    line: 5, column: 13),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesARecordWithCustomCoding() {
+        // The single-value fixture: a record whose own init(from:) and
+        // encode(to:) use a single-value container encodes as a bare integer
+        // on the wire, while the synthesized shape the macro describes would
+        // be an object with a required "value" member. A client following the
+        // definition would send an object and receive -32602.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct Wrapper: Codable, Sendable {
+                    var value: Int
+
+                    init(from decoder: Decoder) throws {
+                        let container = try decoder.singleValueContainer()
+                        value = try container.decode(Int.self)
+                    }
+
+                    func encode(to encoder: Encoder) throws {
+                        var container = encoder.singleValueContainer()
+                        try container.encode(value)
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: Wrapper) async throws -> Int { params.value }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Wrapper: Codable, Sendable {
+                    var value: Int
+
+                    init(from decoder: Decoder) throws {
+                        let container = try decoder.singleValueContainer()
+                        value = try container.decode(Int.self)
+                    }
+
+                    func encode(to encoder: Encoder) throws {
+                        var container = encoder.singleValueContainer()
+                        try container.encode(value)
+                    }
+                }
+                static func f(_ params: Wrapper) async throws -> Int { params.value }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type Wrapper declares its own init(from:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole record as one bare value), which the macro cannot describe",
+                    line: 6, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesARecordWithCustomEncoding() {
+        // The encode(to:) branch of the same rule: custom encoding alone
+        // already replaces the synthesized conformance the definition file
+        // describes.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct Wrapper: Codable, Sendable {
+                    var value: Int
+
+                    func encode(to encoder: Encoder) throws {
+                        var container = encoder.singleValueContainer()
+                        try container.encode(value)
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: Wrapper) async throws -> Int { params.value }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Wrapper: Codable, Sendable {
+                    var value: Int
+
+                    func encode(to encoder: Encoder) throws {
+                        var container = encoder.singleValueContainer()
+                        try container.encode(value)
+                    }
+                }
+                static func f(_ params: Wrapper) async throws -> Int { params.value }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type Wrapper declares its own encode(to:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole record as one bare value), which the macro cannot describe",
+                    line: 6, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesACanonicallyAmbiguousEnumRawValue() {
+        // Swift's string equality is canonical equivalence: the precomposed
+        // e-acute also matches the decomposed spelling (e plus a combining
+        // acute), a JSON string the definition file does not list.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                enum E: String, Codable {
+                    case acute = "é"
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> E { .acute }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                enum E: String, Codable {
+                    case acute = "é"
+                }
+                static func f() async throws -> E { .acute }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the raw value of case acute must be the only spelling of its canonical equivalence class: Swift's string equality is canonical equivalence, so the handler would accept canonically equivalent strings the definition file does not list, and the macro cannot verify an exact-value Codable conformance declared outside the module (spec/method-definitions.md §8)",
+                    line: 4, column: 14),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesADecomposedEnumRawValue() {
+        // The same rule for the decomposed spelling of the same value: the
+        // literal is e plus U+0301 COMBINING ACUTE ACCENT, whose canonical
+        // equivalence class holds the precomposed character too.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                enum E: String, Codable {
+                    case acute = "é"
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> E { .acute }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                enum E: String, Codable {
+                    case acute = "é"
+                }
+                static func f() async throws -> E { .acute }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the raw value of case acute must be the only spelling of its canonical equivalence class: Swift's string equality is canonical equivalence, so the handler would accept canonically equivalent strings the definition file does not list, and the macro cannot verify an exact-value Codable conformance declared outside the module (spec/method-definitions.md §8)",
+                    line: 4, column: 14),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testAcceptsACanonicallyUniqueNonASCIIRawValue() {
+        // The diagnostic must not over-reach: a CJK city name has no
+        // canonical decomposition, its equivalence class holds one spelling,
+        // and the synthesized Codable matches it exactly.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                enum City: String, Codable {
+                    case tokyo = "東京"
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> City { .tokyo }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                enum City: String, Codable {
+                    case tokyo = "東京"
+                }
+                static func f() async throws -> City { .tokyo }
+
+                static var moduleName: String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"result\\":{\\"$ref\\":\\"#/$defs/City\\"}}},\\"events\\":{},\\"$defs\\":{\\"City\\":{\\"type\\":\\"string\\",\\"enum\\":[\\"東京\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    try bridge.register("m.f") { () async throws -> City in
+                        try await Self.f()
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
 }
 #endif

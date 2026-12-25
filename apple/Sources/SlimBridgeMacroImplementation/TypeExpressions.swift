@@ -48,6 +48,22 @@ func isValidDefName(_ name: String) -> Bool {
     }
 }
 
+/// Whether `text` is the only spelling of its Unicode canonical equivalence
+/// class: it is byte-identical to both its NFC and its NFD form. Swift's
+/// string equality is canonical equivalence, so a decoder that looks a raw
+/// value up with `==` accepts every spelling of the class, and the definition
+/// file can name the accepted values exactly only when the class holds one.
+/// The comparison is on UTF-8 bytes because `==` itself would call the two
+/// canonical forms of one string equal. A value that is not unique — a
+/// precomposed character with a decomposed spelling, for one — is accepted
+/// under strings the definition file does not list (spec/method-definitions.md
+/// §8).
+func isCanonicallyUnique(_ text: String) -> Bool {
+    let bytes = Array(text.utf8)
+    return Array(text.precomposedStringWithCanonicalMapping.utf8) == bytes
+        && Array(text.decomposedStringWithCanonicalMapping.utf8) == bytes
+}
+
 /// The reserved module of the protocol itself (spec §8).
 let reservedModule = "slimbridge"
 

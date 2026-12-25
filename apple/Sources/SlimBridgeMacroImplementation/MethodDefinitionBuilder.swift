@@ -253,6 +253,13 @@ final class MethodDefinitionBuilder {
             diagnose(at: node, "type \(name) must conform to Codable: the definition file describes how it encodes, and the generated handlers decode and encode it", id: "not-codable")
             return nil
         }
+        // A record's own `init(from:)` or `encode(to:)` replaces the
+        // synthesized conformance the definition file describes: the wire
+        // format is whatever the custom code produces, which the macro
+        // cannot see or describe.
+        if decl.isRecord, !recordReliesOnSynthesizedCoding(of: decl.decl, name: name) {
+            return nil
+        }
         defNames.insert(name)
         buildingStack.append(BuildingEntry(name: name, byValue: byValue))
         let json = decl.isRecord ? recordDefinition(decl.decl) : enumDefinition(decl.decl)
@@ -260,6 +267,31 @@ final class MethodDefinitionBuilder {
         guard let json else { return nil }
         defFragments.append("\(jsonString(name)):\(json)")
         return ref
+    }
+
+    /// Whether a record relies on the synthesized Codable conformance the
+    /// definition file describes, diagnosing and returning `false` when it
+    /// declares its own `init(from:)` or `encode(to:)` — each with the single
+    /// parameter the protocol requires — instead.
+    @discardableResult
+    private func recordReliesOnSynthesizedCoding(of decl: any DeclGroupSyntax, name: String) -> Bool {
+        let tail = "the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole record as one bare value), which the macro cannot describe"
+        for member in decl.memberBlock.members {
+            if let initializer = member.decl.as(InitializerDeclSyntax.self),
+               initializer.signature.parameterClause.parameters.count == 1,
+               initializer.signature.parameterClause.parameters.first?.firstName.text == "from" {
+                diagnose(at: member.decl, "type \(name) declares its own init(from:): \(tail)", id: "custom-codable")
+                return false
+            }
+            if let function = member.decl.as(FunctionDeclSyntax.self),
+               function.name.text == "encode",
+               function.signature.parameterClause.parameters.count == 1,
+               function.signature.parameterClause.parameters.first?.firstName.text == "to" {
+                diagnose(at: member.decl, "type \(name) declares its own encode(to:): \(tail)", id: "custom-codable")
+                return false
+            }
+        }
+        return true
     }
 
     private func recordDefinition(_ decl: any DeclGroupSyntax) -> String? {
@@ -271,6 +303,7 @@ final class MethodDefinitionBuilder {
         let keyMap = codingKeyMap(of: decl)
         var members: [String] = []
         var required: [String] = []
+        var wireKeys: Set<String> = []
         for member in decl.memberBlock.members {
             guard let variable = member.decl.as(VariableDeclSyntax.self) else { continue }
             if variable.modifiers.contains(where: { $0.name.text == "static" }) { continue }
@@ -288,14 +321,29 @@ final class MethodDefinitionBuilder {
                     return nil
                 }
                 let name = pattern.identifier.text
-                guard isValidNameSegment(name) else {
-                    diagnose(at: pattern, "property name \(name) is not one lowerCamelCase segment (spec/method-definitions.md §6)", id: "property-name")
-                    return nil
-                }
                 // With explicit CodingKeys, only the properties a case names
-                // take part in the wire format.
+                // take part in the wire format. A property no case names is
+                // skipped before its name is validated: the §6 rule binds the
+                // wire key, and a Swift name no case maps never reaches it.
                 if let keyMap, keyMap[name] == nil { continue }
                 let wireKey = keyMap?[name] ?? name
+                // The definition file names the wire key, so the §6
+                // lowerCamelCase segment rule applies to it: a CodingKeys raw
+                // value can rename a key to a spelling the format forbids.
+                guard isValidNameSegment(wireKey) else {
+                    let subject = wireKey == name
+                        ? "property name \(name)"
+                        : "the wire key \"\(wireKey)\" of property \(name)"
+                    diagnose(at: pattern, "\(subject) is not one lowerCamelCase segment (spec/method-definitions.md §6)", id: "property-name")
+                    return nil
+                }
+                // Two cases cannot name one key: the definition file holds
+                // one member per key, and a duplicate would emit an object
+                // with the same member twice.
+                guard wireKeys.insert(wireKey).inserted else {
+                    diagnose(at: pattern, "the wire key \"\(wireKey)\" is declared more than once: two CodingKeys cases name it, and the definition file cannot hold two members under one key", id: "wire-key-duplicate")
+                    return nil
+                }
                 guard let annotation = binding.typeAnnotation else {
                     diagnose(at: pattern, "property \(name) has no explicit type; the macro needs an annotation to describe it", id: "property-type")
                     return nil
@@ -442,6 +490,18 @@ final class MethodDefinitionBuilder {
                         value = segment.content.text
                     } else {
                         value = caseName
+                    }
+                    // Swift's string equality is canonical equivalence: a raw
+                    // value with a canonically equivalent alternative spelling
+                    // (a decomposed accent, for one) matches JSON strings the
+                    // definition file does not list, and the macro cannot see
+                    // an exact-value Codable conformance declared outside the
+                    // module to know the handler compares bytes instead
+                    // (spec/method-definitions.md §8). The declared value must
+                    // be the only spelling of its equivalence class.
+                    guard isCanonicallyUnique(value) else {
+                        diagnose(at: element, "the raw value of case \(caseName) must be the only spelling of its canonical equivalence class: Swift's string equality is canonical equivalence, so the handler would accept canonically equivalent strings the definition file does not list, and the macro cannot verify an exact-value Codable conformance declared outside the module (spec/method-definitions.md §8)", id: "enum-canonical")
+                        return nil
                     }
                     guard seen.insert(value).inserted else {
                         diagnose(at: element, "string enum value \(jsonString(value)) is declared more than once", id: "enum-duplicate")
