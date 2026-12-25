@@ -253,11 +253,13 @@ final class MethodDefinitionBuilder {
             diagnose(at: node, "type \(name) must conform to Codable: the definition file describes how it encodes, and the generated handlers decode and encode it", id: "not-codable")
             return nil
         }
-        // A record's own `init(from:)` or `encode(to:)` replaces the
+        // A type's own `init(from:)` or `encode(to:)` replaces the
         // synthesized conformance the definition file describes: the wire
         // format is whatever the custom code produces, which the macro
-        // cannot see or describe.
-        if decl.isRecord, !recordReliesOnSynthesizedCoding(of: decl.decl, name: name) {
+        // cannot see or describe. An enum's `init(rawValue:)` is the lookup
+        // the synthesized conformance routes raw values through, so a custom
+        // one decides which wire strings select which case the same way.
+        if !typeReliesOnSynthesizedCoding(of: decl, name: name) {
             return nil
         }
         defNames.insert(name)
@@ -269,29 +271,79 @@ final class MethodDefinitionBuilder {
         return ref
     }
 
-    /// Whether a record relies on the synthesized Codable conformance the
+    /// Whether a type relies on the synthesized Codable conformance the
     /// definition file describes, diagnosing and returning `false` when it
-    /// declares its own `init(from:)` or `encode(to:)` — each with the single
-    /// parameter the protocol requires — instead.
+    /// declares a coding customization instead: its own `init(from:)` or
+    /// `encode(to:)` with the single parameter the protocol requires and the
+    /// parameter type the protocol names, or — for an enum — an
+    /// `init(rawValue:)` with one of the raw types the definition format
+    /// supports. A macro cannot resolve a typealias, so only the spelled-out
+    /// protocol names (`Decoder`, `Encoder`, `any`-applied) count as the
+    /// witness: a record with an `init(from: Int)` overload still synthesizes
+    /// `init(from: Decoder)` and must not be diagnosed.
     @discardableResult
-    private func recordReliesOnSynthesizedCoding(of decl: any DeclGroupSyntax, name: String) -> Bool {
-        let tail = "the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole record as one bare value), which the macro cannot describe"
-        for member in decl.memberBlock.members {
+    private func typeReliesOnSynthesizedCoding(of decl: ModuleTypeDecl, name: String) -> Bool {
+        let tail = "the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe"
+        for member in decl.decl.memberBlock.members {
             if let initializer = member.decl.as(InitializerDeclSyntax.self),
                initializer.signature.parameterClause.parameters.count == 1,
-               initializer.signature.parameterClause.parameters.first?.firstName.text == "from" {
-                diagnose(at: member.decl, "type \(name) declares its own init(from:): \(tail)", id: "custom-codable")
-                return false
+               let parameter = initializer.signature.parameterClause.parameters.first {
+                if parameter.firstName.text == "from", isDecoderType(parameter.type) {
+                    diagnose(at: member.decl, "type \(name) declares its own init(from:): \(tail)", id: "custom-codable")
+                    return false
+                }
+                if !decl.isRecord, parameter.firstName.text == "rawValue",
+                   let rawType = rawTypeName(of: decl.decl), isNamedType(parameter.type, rawType) {
+                    diagnose(at: member.decl, "type \(name) declares its own init(rawValue:): \(tail)", id: "custom-codable")
+                    return false
+                }
             }
             if let function = member.decl.as(FunctionDeclSyntax.self),
                function.name.text == "encode",
                function.signature.parameterClause.parameters.count == 1,
-               function.signature.parameterClause.parameters.first?.firstName.text == "to" {
+               let parameter = function.signature.parameterClause.parameters.first,
+               parameter.firstName.text == "to", isEncoderType(parameter.type) {
                 diagnose(at: member.decl, "type \(name) declares its own encode(to:): \(tail)", id: "custom-codable")
                 return false
             }
         }
         return true
+    }
+
+    /// Whether `type` is the `Decoder` the Codable protocol names for
+    /// `init(from:)`, spelled plainly or with the `any` existential marker.
+    private func isDecoderType(_ type: TypeSyntax) -> Bool {
+        if let someOrAny = type.as(SomeOrAnyTypeSyntax.self) {
+            return someOrAny.someOrAnySpecifier.text == "any"
+                && isNamedType(someOrAny.constraint, "Decoder")
+        }
+        return isNamedType(type, "Decoder")
+    }
+
+    /// Whether `type` is the `Encoder` the Codable protocol names for
+    /// `encode(to:)`, spelled plainly or with the `any` existential marker.
+    private func isEncoderType(_ type: TypeSyntax) -> Bool {
+        if let someOrAny = type.as(SomeOrAnyTypeSyntax.self) {
+            return someOrAny.someOrAnySpecifier.text == "any"
+                && isNamedType(someOrAny.constraint, "Encoder")
+        }
+        return isNamedType(type, "Encoder")
+    }
+
+    /// The raw type name of an enum the definition format supports (`String`
+    /// or an integer scalar), matching `rawKind`, or `nil` for anything else.
+    private func rawTypeName(of decl: any DeclGroupSyntax) -> String? {
+        guard let inheritance = decl.inheritanceClause else { return nil }
+        for inherited in inheritance.inheritedTypes {
+            guard let name = inherited.type.as(IdentifierTypeSyntax.self)?.name.text else { continue }
+            if name == "String" || scalarJSONTypes[name] == "integer" { return name }
+        }
+        return nil
+    }
+
+    /// Whether `type` is the named type `name`, spelled plainly.
+    private func isNamedType(_ type: TypeSyntax, _ name: String) -> Bool {
+        type.as(IdentifierTypeSyntax.self)?.name.text == name
     }
 
     private func recordDefinition(_ decl: any DeclGroupSyntax) -> String? {
@@ -493,13 +545,14 @@ final class MethodDefinitionBuilder {
                     }
                     // Swift's string equality is canonical equivalence: a raw
                     // value with a canonically equivalent alternative spelling
-                    // (a decomposed accent, for one) matches JSON strings the
+                    // (a decomposed accent, a KELVIN SIGN "K", a reordered
+                    // combining mark, for one) matches JSON strings the
                     // definition file does not list, and the macro cannot see
                     // an exact-value Codable conformance declared outside the
                     // module to know the handler compares bytes instead
                     // (spec/method-definitions.md §8). The declared value must
                     // be the only spelling of its equivalence class.
-                    guard isCanonicallyUnique(value) else {
+                    guard isUniquelySpelled(value) else {
                         diagnose(at: element, "the raw value of case \(caseName) must be the only spelling of its canonical equivalence class: Swift's string equality is canonical equivalence, so the handler would accept canonically equivalent strings the definition file does not list, and the macro cannot verify an exact-value Codable conformance declared outside the module (spec/method-definitions.md §8)", id: "enum-canonical")
                         return nil
                     }

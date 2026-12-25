@@ -1390,7 +1390,7 @@ final class MacroExpansionTests: XCTestCase {
             """,
             diagnostics: [
                 DiagnosticSpec(
-                    message: "type Wrapper declares its own init(from:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole record as one bare value), which the macro cannot describe",
+                    message: "type Wrapper declares its own init(from:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
                     line: 6, column: 9),
             ],
             macros: expansionMacros()
@@ -1433,7 +1433,7 @@ final class MacroExpansionTests: XCTestCase {
             """,
             diagnostics: [
                 DiagnosticSpec(
-                    message: "type Wrapper declares its own encode(to:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole record as one bare value), which the macro cannot describe",
+                    message: "type Wrapper declares its own encode(to:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
                     line: 6, column: 9),
             ],
             macros: expansionMacros()
@@ -1540,6 +1540,364 @@ final class MacroExpansionTests: XCTestCase {
                 @MainActor static func register(on bridge: Bridge) throws {
                     try bridge.register("m.f") { () async throws -> City in
                         try await Self.f()
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    // MARK: - Canonical spelling: alias spellings and mark reordering
+
+    func testRefusesAKelvinSignAliasEnumRawValue() {
+        // The equivalence class of "K" (U+004B) holds a second spelling:
+        // U+212A KELVIN SIGN, whose canonical decomposition is "K" under both
+        // NFC and NFD, so "K" passes the fixed-point check alone. Swift's
+        // string equality is canonical equivalence, so the synthesized Codable
+        // lookup accepts the wire string U+212A for the case while the
+        // definition file lists only "K".
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                enum E: String, Codable {
+                    case k = "K"
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> E { .k }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                enum E: String, Codable {
+                    case k = "K"
+                }
+                static func f() async throws -> E { .k }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the raw value of case k must be the only spelling of its canonical equivalence class: Swift's string equality is canonical equivalence, so the handler would accept canonically equivalent strings the definition file does not list, and the macro cannot verify an exact-value Codable conformance declared outside the module (spec/method-definitions.md §8)",
+                    line: 4, column: 14),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAnOhmSignAliasEnumRawValue() {
+        // The same class for "Ω" (U+03A9 GREEK CAPITAL LETTER OMEGA):
+        // U+2126 OHM SIGN has exactly that scalar as its canonical
+        // decomposition, so the decoder accepts U+2126 for the case.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                enum E: String, Codable {
+                    case omega = "Ω"
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> E { .omega }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                enum E: String, Codable {
+                    case omega = "Ω"
+                }
+                static func f() async throws -> E { .omega }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the raw value of case omega must be the only spelling of its canonical equivalence class: Swift's string equality is canonical equivalence, so the handler would accept canonically equivalent strings the definition file does not list, and the macro cannot verify an exact-value Codable conformance declared outside the module (spec/method-definitions.md §8)",
+                    line: 4, column: 14),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAReorderableMarkEnumRawValue() {
+        // "x" + U+0323 COMBINING DOT BELOW + U+0302 COMBINING CIRCUMFLEX is
+        // an NFC and NFD fixed point, but canonical ordering reorders
+        // combining marks within their segment: the swapped spelling
+        // "x" U+0302 U+0323 is a different string Swift considers equal, so
+        // the decoder accepts it while the definition file lists only the
+        // original order.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                enum E: String, Codable {
+                    case marks = "x\u{0323}\u{0302}"
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> E { .marks }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                enum E: String, Codable {
+                    case marks = "x\u{0323}\u{0302}"
+                }
+                static func f() async throws -> E { .marks }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the raw value of case marks must be the only spelling of its canonical equivalence class: Swift's string equality is canonical equivalence, so the handler would accept canonically equivalent strings the definition file does not list, and the macro cannot verify an exact-value Codable conformance declared outside the module (spec/method-definitions.md §8)",
+                    line: 4, column: 14),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesANonComposableDecompositionEnumRawValue() {
+        // U+05D0 HEBREW LETTER ALEF + U+05B7 HEBREW POINT PATAH is an NFC and
+        // NFD fixed point, but U+FB2E HEBREW LETTER ALEF PAH HAS THAT PAIR AS
+        // ITS CANONICAL DECOMPOSITION and NFC cannot compose the pair back
+        // into a single scalar: the two strings are Swift-equal, so the
+        // decoder accepts U+FB2E while the definition file lists only the
+        // pair.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                enum E: String, Codable {
+                    case pair = "\u{05D0}\u{05B7}"
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> E { .pair }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                enum E: String, Codable {
+                    case pair = "\u{05D0}\u{05B7}"
+                }
+                static func f() async throws -> E { .pair }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the raw value of case pair must be the only spelling of its canonical equivalence class: Swift's string equality is canonical equivalence, so the handler would accept canonically equivalent strings the definition file does not list, and the macro cannot verify an exact-value Codable conformance declared outside the module (spec/method-definitions.md §8)",
+                    line: 4, column: 14),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    // MARK: - Custom coding on enums
+
+    func testRefusesAnEnumWithCustomDecoding() {
+        // The custom-codable rule the records follow applies to enums too:
+        // the definition file describes the raw values, and an enum's own
+        // init(from:) decides which wire strings select which case.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                enum E: String, Codable {
+                    case first = "a"
+                    init(from decoder: Decoder) throws { self = .first }
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> E { .first }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                enum E: String, Codable {
+                    case first = "a"
+                    init(from decoder: Decoder) throws { self = .first }
+                }
+                static func f() async throws -> E { .first }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type E declares its own init(from:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 5, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAnEnumWithCustomEncoding() {
+        // The encode(to:) branch of the same rule for enums: custom encoding
+        // can write values other than the case raw values the definition
+        // file lists.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                enum E: String, Codable {
+                    case first = "a"
+                    func encode(to encoder: Encoder) throws {
+                        try encoder.singleValueContainer().encode("b")
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> E { .first }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                enum E: String, Codable {
+                    case first = "a"
+                    func encode(to encoder: Encoder) throws {
+                        try encoder.singleValueContainer().encode("b")
+                    }
+                }
+                static func f() async throws -> E { .first }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type E declares its own encode(to:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 5, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAnEnumWithCustomRawValueLookup() {
+        // The synthesized conformance looks raw values up through
+        // init(rawValue:), so a custom one of it decides the decoded wire
+        // values exactly like a custom init(from:) would.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                enum E: String, Codable {
+                    case first = "a"
+                    init?(rawValue: String) { self = .first }
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> E { .first }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                enum E: String, Codable {
+                    case first = "a"
+                    init?(rawValue: String) { self = .first }
+                }
+                static func f() async throws -> E { .first }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type E declares its own init(rawValue:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 5, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesADecoderAppliedExistentially() {
+        // `any Decoder` is the parameter type the Codable protocol names, so
+        // the witness check accepts the spelled-out existential marker too.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct Wrapper: Codable, Sendable {
+                    var value: Int
+                    init(from decoder: any Decoder) throws {
+                        value = 0
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: Wrapper) async throws -> Int {
+                    params.value
+                }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Wrapper: Codable, Sendable {
+                    var value: Int
+                    init(from decoder: any Decoder) throws {
+                        value = 0
+                    }
+                }
+                static func f(_ params: Wrapper) async throws -> Int {
+                    params.value
+                }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type Wrapper declares its own init(from:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 5, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    // MARK: - Coding-shaped overloads are not witnesses
+
+    func testAcceptsARecordWithUnrelatedCodingShapedOverloads() {
+        // `init(from: Int)` and `encode(to: Int)` are overloads, not Codable
+        // witnesses: the parameter types are not Decoder and Encoder, so the
+        // record still synthesizes both conformances and the module
+        // generates. The macro cannot resolve a typealias, so only the
+        // spelled-out protocol names count as the witness.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct Wrapper: Codable, Sendable {
+                    var value: Int
+                    init(from source: Int) {
+                        value = source
+                    }
+                    func encode(to target: Int) {
+                        value = target
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: Wrapper) async throws -> Int {
+                    params.value
+                }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Wrapper: Codable, Sendable {
+                    var value: Int
+                    init(from source: Int) {
+                        value = source
+                    }
+                    func encode(to target: Int) {
+                        value = target
+                    }
+                }
+                static func f(_ params: Wrapper) async throws -> Int {
+                    params.value
+                }
+
+                static var moduleName: String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Wrapper\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Wrapper\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"value\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"value\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    try bridge.register("m.f") { (params: Wrapper) async throws -> Int in
+                        try await Self.f(params)
                     }
                 }
             }
