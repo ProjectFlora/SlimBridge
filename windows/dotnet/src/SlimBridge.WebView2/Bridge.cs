@@ -173,7 +173,11 @@ public sealed class Bridge : IDisposable
     /// served from a cache without a response event, or one that committed
     /// before its response was seen — is reported without an origin too,
     /// until its response classifies it: the previous document's origin never
-    /// authorizes it (windows/README.md, "Origins and frames").
+    /// authorizes it. A document that committed before the bridge attached is
+    /// the exception: its response arrived before the bridge subscribed, and
+    /// WebView2 offers no API to classify it after the fact, so it keeps the
+    /// URL-origin treatment until the next observed navigation classifies its
+    /// own document (windows/README.md, "Origins and frames").
     /// </summary>
     /// <exception cref="BridgeRegistrationException">With
     /// <see cref="BridgeRegistrationException.Reason.InvalidModule"/> when

@@ -81,8 +81,17 @@ of the following hold:
     checks and the delivery origin recorded from its hello (or keeping the
     document opaque, as above). A page restored from the back/forward cache after another page
     was visited in between raises no `ContentLoading` and is judged by the
-    state the tracker holds. Closing these needs state per document, or a
-    Runtime security-origin API.
+    state the tracker holds. A document that committed before the bridge
+    attached is an exception to the opaque treatment: its navigation and
+    response happened before the bridge subscribed, and WebView2 offers no
+    API to classify a document after the fact, so it keeps the URL-origin
+    treatment until the next observed navigation classifies its own document.
+    The conformance suite's late-attachment contract depends on this (see
+    [Late attachment](../conformance/README.md#late-attachment)): a page
+    loaded before the attach must stay usable with exact-origin allowlists,
+    as it is on the platforms that read the frame's real security origin per
+    message. Closing these needs state per document, or a Runtime
+    security-origin API.
   - A module without an allowlist, or with an empty one, is not callable from
     any origin. `RemoveAllowedOrigins` closes a module again.
   - Entries are exact origins, written `scheme://host` or `scheme://host:port`

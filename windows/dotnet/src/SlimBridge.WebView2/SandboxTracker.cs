@@ -56,8 +56,11 @@ internal sealed class SandboxTracker
     ///
     /// It starts as <c>false</c>: a document that committed before the bridge
     /// attached (or the initial <c>about:blank</c>) has no navigation for the
-    /// tracker to wait on, and keeps the URL-origin treatment the known
-    /// limitation of windows/README.md describes.
+    /// tracker to wait on, and WebView2 offers no API to classify a document
+    /// after the fact, so it keeps the URL-origin treatment until the next
+    /// observed navigation classifies its own document — the documented
+    /// exception in windows/README.md ("Origins and frames"), which the
+    /// conformance suite's late-attachment contract depends on.
     /// </summary>
     private bool? _documentSandboxed = false;
 
