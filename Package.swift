@@ -16,9 +16,12 @@ import CompilerPluginSupport
 // live under `apple/Tests/` and include a WKWebView-backed integration test
 // that runs on macOS.
 //
-// The `SlimBridgeMacros` target holds the declaration macros of issue #54.
-// A macro is a compiler plugin: swift-syntax below is a build-time dependency
-// only and is never linked into the `SlimBridge` product.
+// The `SlimBridgeMacros` product is the interface of the declaration macros
+// of issue #54: it declares the `@SlimBridgeModule`, `@SlimBridgeMethod`, and
+// `@SlimBridgeEvent` attributes and wires them to the `SlimBridgeMacroImplementation`
+// macro target, which is a compiler plugin: swift-syntax below is a
+// build-time dependency only and is never linked into the `SlimBridge`
+// product. An app that declares no module with macros never builds it.
 let package = Package(
     name: "SlimBridge",
     platforms: [
@@ -45,20 +48,29 @@ let package = Package(
             // The injectable JS shim, generated from js/ (npm run build:shim).
             resources: [.copy("Resources/slimbridge.js")]
         ),
-        .macro(
+        // The macro declarations an app imports (`import SlimBridgeMacros`).
+        // The dependency on the implementation target is what loads the
+        // plugin into the compilations of the apps that use the attributes.
+        .target(
             name: "SlimBridgeMacros",
+            dependencies: ["SlimBridgeMacroImplementation"],
+            path: "apple/Sources/SlimBridgeMacros"
+        ),
+        .macro(
+            name: "SlimBridgeMacroImplementation",
             dependencies: [
                 .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
                 .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
                 .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
             ],
-            path: "apple/Sources/SlimBridgeMacros"
+            path: "apple/Sources/SlimBridgeMacroImplementation"
         ),
         .testTarget(
             name: "SlimBridgeTests",
             dependencies: [
                 "SlimBridge",
                 "SlimBridgeMacros",
+                "SlimBridgeMacroImplementation",
                 .product(name: "SwiftSyntaxMacrosTestSupport", package: "swift-syntax"),
             ],
             path: "apple/Tests/SlimBridgeTests"
