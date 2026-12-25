@@ -362,12 +362,33 @@ internal sealed class BridgeCore
     /// <summary>
     /// Removes the delivery allowlist: no application-level message is
     /// delivered until <see cref="SetDeliveryAllowedOrigins"/> sets one again.
-    /// Returns whether there was one.
+    /// Returns whether there was one. The messages a holding rule left in the
+    /// queue — waiting for a classification that can no longer make delivery
+    /// eligible — are settled or dropped here, like the gate refuses them,
+    /// instead of stranding them until the page goes away.
     /// </summary>
     public bool RemoveDeliveryAllowedOrigins()
     {
         if (_deliveryOrigins == null) return false;
         _deliveryOrigins = null;
+        // Closing delivery ends the hold: the classification cannot make
+        // delivery eligible any more, so the held messages are refused like
+        // the gate refuses any message of a closed delivery, in the order the
+        // queue kept. A queue that is not held is empty where it matters: a
+        // message queued before the hello waits for the handshake, and the
+        // hello's flush gates it under the rule that stands then, so an
+        // allowlist set later still covers it; a running flush rechecks every
+        // message against the closed allowlist itself.
+        if (!_detached && _page.Version != null && !_page.Flushing && _page.Queue.Count > 0)
+        {
+            List<QueuedMessage> held = _page.Queue;
+            _page.Queue = new List<QueuedMessage>();
+            foreach (QueuedMessage message in held)
+            {
+                if (message is QueuedCall call && SettleCancelledOrExpiredCall(call)) continue;
+                RefuseQueued(message, _page);
+            }
+        }
         return true;
     }
 
@@ -386,10 +407,13 @@ internal sealed class BridgeCore
     /// document is then opaque for delivery for good, like a classified
     /// sandboxed one's — the gate allows its messages exactly as it allows an
     /// opaque document's — and a classification that never arrives cannot
-    /// strand the page's queue.
+    /// strand the page's queue. Delivery that is closed (no allowlist) never
+    /// waits either: the classification cannot make delivery eligible, so the
+    /// gate refuses the messages at once, like a classified page's, instead
+    /// of retaining them for a classification that may never arrive.
     /// </summary>
     private bool DeliveryWaitsForClassification(PageState page) =>
-        page.ClassificationPending && !(_deliveryOrigins?.Allows(null) ?? false);
+        _deliveryOrigins != null && page.ClassificationPending && !_deliveryOrigins.Allows(null);
 
     /// <summary>
     /// Whether a message made now goes straight to the transport instead of
@@ -487,6 +511,47 @@ internal sealed class BridgeCore
     {
         if (message is QueuedCall call) Settle(call.Pending, NotConnected(reason));
         else Report(DiagnosticKind.EventDropped, $"Dropped the event {((QueuedEvent)message).Name}: {reason}");
+    }
+
+    /// <summary>
+    /// Settles a queued call whose caller cancelled it or whose deadline
+    /// elapsed while it waited, like every flush recheck does (spec section
+    /// 9.3). Returns whether the call was settled here, so that its delivery
+    /// gate is not consulted.
+    /// </summary>
+    private static bool SettleCancelledOrExpiredCall(QueuedCall call)
+    {
+        if (call.Pending.CallerToken.IsCancellationRequested)
+        {
+            Settle(call.Pending, CancelledError());
+            return true;
+        }
+        if (call.Pending.Deadline != 0 && Stopwatch.GetTimestamp() >= call.Pending.Deadline)
+        {
+            Settle(call.Pending, TimeoutError(call.Pending.EffectiveTimeout));
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Applies the delivery gate of spec section 12.1 to one queued message
+    /// the gate refuses: the call is settled with the -32004 of a refused
+    /// delivery, the event is dropped, and both are reported — unless the
+    /// message made the refusal quiet.
+    /// </summary>
+    private void RefuseQueued(QueuedMessage message, PageState page)
+    {
+        if (message is QueuedCall call)
+        {
+            ReportDeliveryRefused($"the request {call.Id}", page, call.QuietRefusal);
+            Settle(call.Pending, DeliveryRefused());
+        }
+        else
+        {
+            QueuedEvent queuedEvent = (QueuedEvent)message;
+            ReportDeliveryRefused($"the event {queuedEvent.Name}", page, queuedEvent.QuietRefusal);
+        }
     }
 
     /// <summary>
@@ -851,22 +916,12 @@ internal sealed class BridgeCore
                         // may have elapsed, while it waited for the handshake. Such
                         // a call is settled here instead, so the page does not run a
                         // request that is cancelled or expired.
-                        if (call.Pending.CallerToken.IsCancellationRequested)
-                        {
-                            Settle(call.Pending, CancelledError());
-                            break;
-                        }
-                        if (call.Pending.Deadline != 0 && Stopwatch.GetTimestamp() >= call.Pending.Deadline)
-                        {
-                            Settle(call.Pending, TimeoutError(call.Pending.EffectiveTimeout));
-                            break;
-                        }
+                        if (SettleCancelledOrExpiredCall(call)) break;
                         // Each queued message is checked against the delivery
                         // allowlist when it leaves the queue (spec section 12.1).
                         if (!DeliveryAllows(page))
                         {
-                            ReportDeliveryRefused($"the request {call.Id}", page, call.QuietRefusal);
-                            Settle(call.Pending, DeliveryRefused());
+                            RefuseQueued(call, page);
                             break;
                         }
                         page.Outstanding[call.Id] = call.Pending;
@@ -880,7 +935,7 @@ internal sealed class BridgeCore
                     case QueuedEvent queuedEvent:
                         if (!DeliveryAllows(page))
                         {
-                            ReportDeliveryRefused($"the event {queuedEvent.Name}", page, queuedEvent.QuietRefusal);
+                            RefuseQueued(queuedEvent, page);
                             break;
                         }
                         // Fire and forget: a delivery failure is reported as DeliveryError.

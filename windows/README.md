@@ -176,7 +176,11 @@ that does not allow an opaque origin refuses the withheld origin, so the
 messages wait in the page's queue — those queued before the hello and those
 made after it, in one order — and the response then records the origin (or
 keeps the document opaque) and flushes them; a response that never arrives
-leaves the document withheld for its whole life (fail-closed).
+leaves the document withheld for its whole life (fail-closed). Delivery that
+is closed — no allowlist, or after `RemoveDeliveryAllowedOrigins` — never
+waits for the classification: the classification cannot make delivery
+eligible, so the gate refuses the messages at once, like any closed
+delivery's, and a response that never arrives strands nothing.
 `AllowedOrigins.Any` allows the withheld origin, so delivery does not wait for
 a classification that may never arrive: the document is delivered to as an
 opaque origin's for its whole life, like a classified sandboxed one's — the
@@ -192,7 +196,8 @@ document with an opaque origin is allowed only by `AllowedOrigins.Any`. The
 check applies where a message is sent: a message queued before the page's
 handshake completes is checked when the queue flushes, so an allowlist set
 later still covers it, and changing the allowlist applies to the next message
-sent. `RemoveDeliveryAllowedOrigins` closes delivery again. A navigation
+sent. `RemoveDeliveryAllowedOrigins` closes delivery again, settling or
+dropping the messages the hold had left in the queue. A navigation
 starts a new page: the messages queued for the old page settle or drop as it
 goes away, and delivery to the new page follows its own origin.
 

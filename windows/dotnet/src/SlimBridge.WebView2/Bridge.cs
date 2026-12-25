@@ -219,7 +219,10 @@ public sealed class Bridge : IDisposable
     /// <summary>
     /// Removes the delivery allowlist: no event or call is delivered to the
     /// page anymore, until <see cref="SetDeliveryAllowedOrigins"/> sets one
-    /// again. Returns whether the bridge had a delivery allowlist.
+    /// again. The messages held for the page's unknown CSP classification are
+    /// settled or dropped here, like the gate refuses them, instead of
+    /// waiting for a classification that can no longer make delivery
+    /// eligible. Returns whether the bridge had a delivery allowlist.
     /// </summary>
     public bool RemoveDeliveryAllowedOrigins() => _core.RemoveDeliveryAllowedOrigins();
 
