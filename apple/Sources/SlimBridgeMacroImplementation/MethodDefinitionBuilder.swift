@@ -5,9 +5,10 @@
 //
 // A named type a method or event references becomes a `$defs` entry, and the
 // types that entry references are collected the same way, so `$defs` holds
-// exactly the reachable types. A reference cycle through by-value `struct`s is
-// reported (§8 requires a `final class` to break it); a cycle through a
-// `class` is a reference cycle and is fine.
+// exactly the reachable types. A reference cycle is reported only when every
+// edge of it embeds its target by value: such a cycle has no finite Swift
+// storage. One class reference or array/map indirection in the cycle breaks
+// it, as the record-cycle rule of spec/method-definitions.md requires.
 //
 // The JSON is built as compact text with the members in a fixed order, so the
 // output is deterministic and the generated `methodDefinitionJSON` and the
@@ -46,7 +47,8 @@ struct CollectedEvent {
 struct ModuleTypeDecl {
     /// `true` for a struct or class (a record), `false` for an enum.
     let isRecord: Bool
-    /// `true` for a class: reference storage, so a cycle through it is fine.
+    /// `true` for a class or an enum: an edge that references the type is not
+    /// a by-value storage edge, so a cycle through it can have finite storage.
     let isReference: Bool
     let decl: any DeclGroupSyntax
 }
@@ -55,6 +57,16 @@ struct ModuleTypeDecl {
 private enum RawKind {
     case string
     case integer
+}
+
+/// A type on the build stack, with the edge that reached it. `byValue` is
+/// `true` when that edge embeds the type by value: a struct reached directly
+/// or through an inline optional. It is `false` for a class or enum target
+/// (a reference edge) and for a target behind an array or map (an
+/// indirection).
+private struct BuildingEntry {
+    let name: String
+    let byValue: Bool
 }
 
 /// Builds one module's definition JSON. Holds the diagnostics context, the
@@ -68,8 +80,9 @@ final class MethodDefinitionBuilder {
     /// `$defs` entries as `"Name":{...}` fragments, in completion order.
     private var defFragments: [String] = []
     private var defNames: Set<String> = []
-    /// The record types currently being built, for cycle detection.
-    private var buildingStack: [String] = []
+    /// The record types currently being built, for cycle detection, each with
+    /// the edge that reached it (see `BuildingEntry`).
+    private var buildingStack: [BuildingEntry] = []
     private(set) var failed = false
 
     init(
@@ -115,7 +128,7 @@ final class MethodDefinitionBuilder {
         }
         let resultExpr: String
         if let resultType = method.resultType {
-            guard let expr = typeExpression(resultType) else { return nil }
+            guard let expr = typeExpression(resultType, byValue: false) else { return nil }
             resultExpr = expr
         } else {
             resultExpr = nullTypeExpression
@@ -126,7 +139,7 @@ final class MethodDefinitionBuilder {
 
     private func eventDefinition(_ event: CollectedEvent) -> String? {
         guard let payloadType = event.payloadType else { return "{}" }
-        guard let dataExpr = typeExpression(payloadType) else { return nil }
+        guard let dataExpr = typeExpression(payloadType, byValue: false) else { return nil }
         return "{\"data\":\(dataExpr)}"
     }
 
@@ -138,11 +151,11 @@ final class MethodDefinitionBuilder {
                 diagnose(at: paramsType, "the params map must have String keys", id: "params-map-key")
                 return nil
             }
-            return typeExpression(paramsType)
+            return typeExpression(paramsType, byValue: false)
         }
         if let identifier = paramsType.as(IdentifierTypeSyntax.self),
            let decl = typeDecls[identifier.name.text], decl.isRecord {
-            return typeExpression(paramsType)
+            return typeExpression(paramsType, byValue: false)
         }
         diagnose(
             at: paramsType,
@@ -154,21 +167,25 @@ final class MethodDefinitionBuilder {
     // MARK: - Type expressions
 
     /// The type expression of `type`, adding every named type it references to
-    /// `$defs`. Returns `nil` after diagnosing when `type` is not supported.
-    func typeExpression(_ type: TypeSyntax) -> String? {
+    /// `$defs`. `byValue` says whether this expression is stored by value in
+    /// the parent: an optional wraps inline, so the edge reaches the wrapped
+    /// type the same way, while an array or map element sits behind an
+    /// indirection. Returns `nil` after diagnosing when `type` is not
+    /// supported.
+    func typeExpression(_ type: TypeSyntax, byValue: Bool) -> String? {
         if let identifier = type.as(IdentifierTypeSyntax.self) {
-            return identifierTypeExpression(identifier)
+            return identifierTypeExpression(identifier, byValue: byValue)
         }
         if let optional = type.as(OptionalTypeSyntax.self) {
             if optional.wrappedType.as(OptionalTypeSyntax.self) != nil {
                 diagnose(at: type, "an optional cannot wrap an optional (T??); the definition format has one nullable shape", id: "double-optional")
                 return nil
             }
-            guard let inner = typeExpression(optional.wrappedType) else { return nil }
+            guard let inner = typeExpression(optional.wrappedType, byValue: byValue) else { return nil }
             return "{\"anyOf\":[" + inner + ",{\"type\":\"null\"}]}"
         }
         if let array = type.as(ArrayTypeSyntax.self) {
-            guard let element = typeExpression(array.element) else { return nil }
+            guard let element = typeExpression(array.element, byValue: false) else { return nil }
             return "{\"type\":\"array\",\"items\":" + element + "}"
         }
         if let dictionary = type.as(DictionaryTypeSyntax.self) {
@@ -176,14 +193,14 @@ final class MethodDefinitionBuilder {
                 diagnose(at: type, "a map key must be String", id: "map-key")
                 return nil
             }
-            guard let value = typeExpression(dictionary.value) else { return nil }
+            guard let value = typeExpression(dictionary.value, byValue: false) else { return nil }
             return "{\"type\":\"object\",\"additionalProperties\":" + value + "}"
         }
         diagnose(at: type, "unsupported type \(type.trimmed.description): the definition format maps scalars, arrays, maps, optionals, and Codable types declared inside the module", id: "unsupported-type")
         return nil
     }
 
-    private func identifierTypeExpression(_ identifier: IdentifierTypeSyntax) -> String? {
+    private func identifierTypeExpression(_ identifier: IdentifierTypeSyntax, byValue: Bool) -> String? {
         if identifier.genericArgumentClause != nil {
             diagnose(at: identifier, "unsupported type \(identifier.trimmed.description): a generic instantiation has no type expression in the definition format", id: "unsupported-type")
             return nil
@@ -199,17 +216,27 @@ final class MethodDefinitionBuilder {
                 id: "unknown-type")
             return nil
         }
-        return reference(name: name, decl: decl, at: identifier)
+        // A class or enum target is a reference edge, never by value; a struct
+        // target is by value when the whole path to it is inline.
+        return reference(name: name, decl: decl, at: identifier, byValue: byValue && !decl.isReference)
     }
 
     // MARK: - $defs
 
-    /// The `$ref` to `name`, building its definition the first time. A cycle
-    /// through a struct is an error; through a class it is a reference cycle.
-    private func reference(name: String, decl: ModuleTypeDecl, at node: some SyntaxProtocol) -> String? {
+    /// The `$ref` to `name`, building its definition the first time.
+    /// `byValue` says whether this edge embeds `decl` by value. A cycle is an
+    /// error only when every edge of it embeds its target by value: such a
+    /// cycle cannot have a finite Swift storage. One class reference or
+    /// array/map indirection anywhere in the cycle breaks it.
+    private func reference(name: String, decl: ModuleTypeDecl, at node: some SyntaxProtocol, byValue: Bool) -> String? {
         let ref = "{\"$ref\":\"#/$defs/" + name + "\"}"
         if defNames.contains(name) {
-            if buildingStack.contains(name), !decl.isReference {
+            // The cycle runs from `name` down the build stack to the type
+            // being built and back through this edge: the edges above `name`
+            // on the stack, plus this one. It is by-value only when all of
+            // them are.
+            if let index = buildingStack.firstIndex(where: { $0.name == name }),
+               byValue, buildingStack[(index + 1)...].allSatisfy(\.byValue) {
                 diagnose(
                     at: node,
                     "type \(name) references itself through by-value structs, which cannot have a finite size; declare it as a final class so the reference breaks the cycle (spec/method-definitions.md §8)",
@@ -227,7 +254,7 @@ final class MethodDefinitionBuilder {
             return nil
         }
         defNames.insert(name)
-        buildingStack.append(name)
+        buildingStack.append(BuildingEntry(name: name, byValue: byValue))
         let json = decl.isRecord ? recordDefinition(decl.decl) : enumDefinition(decl.decl)
         buildingStack.removeLast()
         guard let json else { return nil }
@@ -246,7 +273,10 @@ final class MethodDefinitionBuilder {
                 return nil
             }
             for binding in variable.bindings {
-                if binding.accessorBlock != nil { continue }  // computed: not encoded
+                // A computed property is not encoded. A stored property with
+                // `willSet`/`didSet` observers is: the observers do not change
+                // the storage, and the synthesized Codable encodes it.
+                if isComputed(binding) { continue }
                 guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else {
                     diagnose(at: binding, "only named properties can be members of a record", id: "bad-pattern")
                     return nil
@@ -261,10 +291,23 @@ final class MethodDefinitionBuilder {
                     return nil
                 }
                 let type = annotation.type
+                // A double optional has no shape the format can name, and the
+                // synthesized decoder reads the member with decodeIfPresent,
+                // which cannot tell a missing key from an explicit null: the
+                // emitted definition would advertise a distinction the handler
+                // cannot observe.
+                if let optional = type.as(OptionalTypeSyntax.self),
+                   optional.wrappedType.as(OptionalTypeSyntax.self) != nil {
+                    diagnose(at: pattern, "an optional member cannot wrap an optional (T??); the definition format has one nullable shape, and the synthesized decoder cannot tell a missing key from an explicit null", id: "double-optional")
+                    return nil
+                }
                 // An optional member is absent when nil (§7), so its type
                 // expression is the wrapped type and its name is not required.
                 let memberType = type.as(OptionalTypeSyntax.self)?.wrappedType ?? type
-                guard let expr = typeExpression(memberType) else { return nil }
+                // The member is stored inline in the record, so the edge
+                // reaches the member type by value (an array or map inside the
+                // member type breaks it; see `typeExpression`).
+                guard let expr = typeExpression(memberType, byValue: true) else { return nil }
                 members.append("\(jsonString(name)):\(expr)")
                 if type.as(OptionalTypeSyntax.self) == nil {
                     required.append(name)
@@ -277,6 +320,27 @@ final class MethodDefinitionBuilder {
         }
         json += "}"
         return json
+    }
+
+    /// Whether a binding declares a computed property. A stored property may
+    /// carry `willSet`/`didSet` observers and still take part in the
+    /// synthesized `Codable`; a `get`, `set`, `_read`, or `modify` accessor
+    /// makes the property computed.
+    private func isComputed(_ binding: PatternBindingSyntax) -> Bool {
+        guard let accessorBlock = binding.accessorBlock else { return false }
+        switch accessorBlock.accessors {
+        case .getter:
+            // The `{ expr }` shorthand is a computed property.
+            return true
+        case .accessors(let accessors):
+            for accessor in accessors {
+                let specifier = accessor.accessorSpecifier.text
+                if specifier != "willSet" && specifier != "didSet" {
+                    return true
+                }
+            }
+            return false
+        }
     }
 
     private func enumDefinition(_ decl: any DeclGroupSyntax) -> String? {
@@ -301,6 +365,16 @@ final class MethodDefinitionBuilder {
                               literal.segments.count == 1,
                               let segment = literal.segments.first?.as(StringSegmentSyntax.self) else {
                             diagnose(at: element, "the raw value of case \(caseName) must be a plain string literal", id: "enum-raw-value")
+                            return nil
+                        }
+                        // The definition file names the value Codable encodes,
+                        // and a macro sees the source spelling: an escape
+                        // sequence like `"\u{41}"` would advertise the
+                        // backslash sequence instead of the encoded value
+                        // "A". Diagnose rather than evaluate escapes a macro
+                        // cannot run.
+                        guard !segment.content.text.contains("\\") else {
+                            diagnose(at: element, "the raw value of case \(caseName) must be a plain string literal without escape sequences: the definition file names the encoded value, and a macro cannot evaluate escapes", id: "enum-raw-value")
                             return nil
                         }
                         value = segment.content.text

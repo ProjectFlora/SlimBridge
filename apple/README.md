@@ -185,8 +185,8 @@ module or member name that is not one lowerCamelCase segment (protocol §8),
 the reserved `slimbridge` module, a name over 128 characters, duplicate names,
 a method or event that is not a static function, and types the definition
 format cannot describe — `JSONValue`, `Date`, a type declared outside the
-module, or a record cycle through `struct`s (declare a `final class` so the
-reference breaks the cycle;
+module, or a record cycle whose every edge embeds its target by value (one
+`final class` or array/map indirection breaks the cycle;
 [spec/method-definitions.md](../spec/method-definitions.md) §8).
 
 The generated `methodDefinitionJSON` is the module's method definition file

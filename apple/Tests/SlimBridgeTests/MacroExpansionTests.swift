@@ -253,6 +253,204 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testAcceptsAMixedStructClassCycleReachedFromTheStruct() {
+        // The cycle struct -> class -> struct embeds the struct by value in
+        // the class but holds the class as a reference, so its Swift storage
+        // is finite: only cycles whose every edge is by value are rejected
+        // (spec/method-definitions.md, record cycles). Here the module
+        // reaches the cycle from the struct.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct Node: Codable {
+                    var link: Link?
+                }
+
+                final class Link: Codable {
+                    var back: Node?
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: Node) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Node: Codable {
+                    var link: Link?
+                }
+
+                final class Link: Codable {
+                    var back: Node?
+                }
+                static func f(_ p: Node) async throws -> Int { 1 }
+
+                static var moduleName: String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Node\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Link\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"back\\":{\\"$ref\\":\\"#/$defs/Node\\"}}},\\"Node\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"link\\":{\\"$ref\\":\\"#/$defs/Link\\"}}}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    try bridge.register("m.f") { (params: Node) async throws -> Int in
+                        try await f(params)
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testAcceptsAMixedStructClassCycleReachedFromTheClass() {
+        // The same cycle as the test above, reached from the class: the
+        // definition does not depend on which type the module references
+        // first.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct Node: Codable {
+                    var link: Link?
+                }
+
+                final class Link: Codable {
+                    var back: Node?
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: Link) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Node: Codable {
+                    var link: Link?
+                }
+
+                final class Link: Codable {
+                    var back: Node?
+                }
+                static func f(_ p: Link) async throws -> Int { 1 }
+
+                static var moduleName: String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Link\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Node\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"link\\":{\\"$ref\\":\\"#/$defs/Link\\"}}},\\"Link\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"back\\":{\\"$ref\\":\\"#/$defs/Node\\"}}}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    try bridge.register("m.f") { (params: Link) async throws -> Int in
+                        try await f(params)
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testAcceptsARecursiveArrayMember() {
+        // An array element sits behind an indirection, so a struct holding
+        // `[Self]` has finite storage and the cycle is fine.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct Node: Codable {
+                    var children: [Node]
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: Node) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Node: Codable {
+                    var children: [Node]
+                }
+                static func f(_ p: Node) async throws -> Int { 1 }
+
+                static var moduleName: String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Node\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Node\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"children\\":{\\"type\\":\\"array\\",\\"items\\":{\\"$ref\\":\\"#/$defs/Node\\"}}},\\"required\\":[\\"children\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    try bridge.register("m.f") { (params: Node) async throws -> Int in
+                        try await f(params)
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testKeepsStoredPropertiesWithObserversInRecordDefinitions() {
+        // A stored property with willSet/didSet observers takes part in the
+        // synthesized Codable: the definition lists it like any other stored
+        // member, required exactly when the decoder would require it (a
+        // non-optional member).
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable {
+                    var count: Int = 0 {
+                        didSet { }
+                    }
+
+                    var label: String? = nil {
+                        willSet { }
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable {
+                    var count: Int = 0 {
+                        didSet { }
+                    }
+
+                    var label: String? = nil {
+                        willSet { }
+                    }
+                }
+                static func f(_ p: P) async throws -> Int { 1 }
+
+                static var moduleName: String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/P\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"P\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"count\\":{\\"type\\":\\"integer\\"},\\"label\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"count\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    try bridge.register("m.f") { (params: P) async throws -> Int in
+                        try await f(params)
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
     // MARK: - Diagnostics: the module
 
     func testRefusesAModuleThatIsNotOneSegment() {
@@ -653,6 +851,39 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesAnEscapedEnumRawValue() {
+        // The test source carries \\u{41} so the module source contains the
+        // escape sequence \u{41}: Codable encodes it as "A", while the macro
+        // sees the source spelling, so the definition cannot name the value.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                enum E: String, Codable {
+                    case a = "\\u{41}"
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> E { .a }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                enum E: String, Codable {
+                    case a = "\\u{41}"
+                }
+                static func f() async throws -> E { .a }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the raw value of case a must be a plain string literal without escape sequences: the definition file names the encoded value, and a macro cannot evaluate escapes",
+                    line: 4, column: 14),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesADoubleOptional() {
         assertMacroExpansion(
             """
@@ -671,6 +902,39 @@ final class MacroExpansionTests: XCTestCase {
                 DiagnosticSpec(
                     message: "an optional cannot wrap an optional (T??); the definition format has one nullable shape",
                     line: 4, column: 37),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesADoubleOptionalRecordMember() {
+        // The synthesized decoder reads an optional member with
+        // decodeIfPresent, which cannot tell a missing key from an explicit
+        // null: a T?? member has no wire shape the definition could name.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable {
+                    var x: Int??
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable {
+                    var x: Int??
+                }
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "an optional member cannot wrap an optional (T??); the definition format has one nullable shape, and the synthesized decoder cannot tell a missing key from an explicit null",
+                    line: 4, column: 13),
             ],
             macros: expansionMacros()
         )
