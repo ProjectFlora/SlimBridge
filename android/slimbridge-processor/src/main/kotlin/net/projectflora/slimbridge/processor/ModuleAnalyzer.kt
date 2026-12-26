@@ -24,16 +24,12 @@ import com.google.devtools.ksp.symbol.ClassKind
 import com.google.devtools.ksp.symbol.Modifier
 
 /**
- * The diagnostics of one analysis, counted so the caller knows whether the
- * module being analyzed generates no code.
+ * The diagnostics of one analysis. Every diagnostic is an error: a module
+ * whose analysis reports one generates no code (the analyzer returns null
+ * for it).
  */
 internal class Diagnostics(private val logger: KSPLogger) {
-    /** How many diagnostics were reported. */
-    var count = 0
-        private set
-
     private fun error(message: String, symbol: KSNode?) {
-        count++
         logger.error(message, symbol)
     }
 
