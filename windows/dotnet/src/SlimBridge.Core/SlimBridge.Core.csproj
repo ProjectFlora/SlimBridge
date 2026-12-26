@@ -48,6 +48,10 @@
     <InternalsVisibleTo Include="SlimBridge.WebView2" />
     <InternalsVisibleTo Include="SlimBridge.Core.Tests" />
     <InternalsVisibleTo Include="SlimBridge.Conformance.Tests" />
+    <!-- The adapter's integration tests inject the shim themselves, as the
+         conformance harness does, to load a page before the bridge attaches
+         (the late-attachment cases of issue #196). -->
+    <InternalsVisibleTo Include="SlimBridge.WebView2.Tests" />
   </ItemGroup>
 
 </Project>
