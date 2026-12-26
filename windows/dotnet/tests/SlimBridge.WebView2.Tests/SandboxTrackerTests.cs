@@ -147,6 +147,28 @@ public class SandboxTrackerTests
         Assert.False(tracker.DocumentSandboxed);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ConflictingResponsesBeforeTheCommitKeepTheSandbox(bool firstSandboxes, bool secondSandboxes)
+    {
+        // The event also covers other resources, so a fetch of the same URL
+        // can match the tracked navigation too. Nothing tells the two
+        // responses apart: whatever their order, one that sandboxes wins.
+        SandboxTracker tracker = new();
+        tracker.NavigationStarting("https://app.example/document.html");
+        tracker.DocumentResponse(firstSandboxes ? Sandboxing : NotSandboxing);
+        tracker.DocumentResponse(secondSandboxes ? Sandboxing : NotSandboxing);
+        tracker.ContentLoading();
+        Assert.True(tracker.DocumentSandboxed);
+
+        // The restriction ends with its navigation.
+        tracker.NavigationStarting("https://app.example/document.html");
+        tracker.DocumentResponse(NotSandboxing);
+        tracker.ContentLoading();
+        Assert.False(tracker.DocumentSandboxed);
+    }
+
     [Fact]
     public void OnlyTheTrackedUrlsResponseIsAccepted()
     {

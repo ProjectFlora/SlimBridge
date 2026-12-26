@@ -116,7 +116,10 @@ internal sealed class SandboxTracker
     /// dispatched after the commit is ignored — the commit ends the tracking:
     /// the event has no ordering guarantee, and the API offers no evidence that
     /// a late same-URL response belongs to the top-level navigation, so it
-    /// must not classify the committed document (issue #196).
+    /// must not classify the committed document (issue #196). For the same
+    /// reason, several responses can match one navigation hop before the
+    /// commit: a restriction one of them carries is kept, whatever their
+    /// order, so that an unrelated response cannot lift it.
     /// </summary>
     public void DocumentResponse(IEnumerable<string> policyValues)
     {
@@ -124,7 +127,7 @@ internal sealed class SandboxTracker
         // the response is not the committed document's, or comes too late to
         // classify it — ignored.
         if (_documentUrl is null || !_commitPending) return;
-        _pendingSandboxed = CspSandbox.Sandboxes(policyValues);
+        _pendingSandboxed = _pendingSandboxed == true || CspSandbox.Sandboxes(policyValues);
     }
 
     /// <summary>

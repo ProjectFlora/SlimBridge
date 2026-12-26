@@ -86,6 +86,10 @@ of the following hold:
     document as an opaque origin's, as described under Delivery). A normal
     page load has its response seen before the commit — a repeated-load check
     on the CI windows job pins that ordering — so this gap stays theoretical.
+    Before the commit, a response to another request for the same URL can
+    match the navigation too. When the responses disagree, the sandbox wins,
+    whatever their order. If the document's own response is never reported,
+    such a response alone classifies the document.
     A page restored from the back/forward cache after another page was
     visited in between raises no `ContentLoading` and is judged by the state
     the tracker holds. Closing these needs state per document, or a Runtime

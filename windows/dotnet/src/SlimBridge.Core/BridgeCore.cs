@@ -542,7 +542,10 @@ internal sealed class BridgeCore
             Settle(call.Pending, CancelledError());
             return true;
         }
-        if (call.Pending.Deadline != 0 && Stopwatch.GetTimestamp() >= call.Pending.Deadline)
+        // The timer can fire slightly before the timestamp reaches the
+        // deadline: a timeout that already fired counts as elapsed too.
+        if (call.Pending.Timeout is { IsCancellationRequested: true }
+            || (call.Pending.Deadline != 0 && Stopwatch.GetTimestamp() >= call.Pending.Deadline))
         {
             Settle(call.Pending, TimeoutError(call.Pending.EffectiveTimeout));
             return true;
@@ -921,7 +924,12 @@ internal sealed class BridgeCore
                     // any held message they wait for the classification, and its
                     // flush delivers them in order, instead of the drain refusing
                     // them against an origin the document does not have yet.
-                    page.Queue.InsertRange(0, batch.GetRange(i, batch.Count - i));
+                    // A call cancelled or expired while it was in the batch is
+                    // settled first: its callback may have run already and
+                    // found it nowhere, so nothing else would settle it.
+                    batch.RemoveRange(0, i);
+                    batch.RemoveAll(message => message is QueuedCall call && SettleCancelledOrExpiredCall(call));
+                    page.Queue.InsertRange(0, batch);
                     return;
                 }
                 switch (batch[i])

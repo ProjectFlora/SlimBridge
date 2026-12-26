@@ -1107,6 +1107,49 @@ public class BridgeCoreSendTests
     }
 
     [Fact]
+    public async Task ACallCancelledOrExpiredDuringTheDrainIsSettledWhenTheHoldReturns()
+    {
+        // While the drain runs, the unsent messages are in neither the queue
+        // nor the outstanding calls, so a cancellation or a timeout that fires
+        // then finds nothing to settle. When the diagnostic callback also
+        // restores the exact-origin rule, those calls must be settled as the
+        // hold returns: their callbacks have already run, and would leave a
+        // call without a deadline pending for good.
+        var harness = new Harness();
+        using var cancellation = new CancellationTokenSource();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.first");
+        Task<JsonValue> liveCall = harness.Call("conformance.echo", timeout: TimeSpan.Zero);
+        Task<JsonValue> cancelledCall = harness.Call("conformance.echo", timeout: TimeSpan.Zero, cancellationToken: cancellation.Token);
+        Task<JsonValue> expiredCall = harness.Call("conformance.echo", timeout: TimeSpan.FromMilliseconds(200));
+        harness.Emit("page.second");
+        harness.ConnectFrom(null);
+        harness.FailSendContaining = "page.first";
+        harness.OnReported = _ =>
+        {
+            harness.SetDelivery(AllowedOrigins.Origins("https://app.example"));
+            cancellation.Cancel();
+            Thread.Sleep(400);
+        };
+        harness.SetDelivery(AllowedOrigins.Any);
+        // Both are settled before any classification or later drain.
+        Assert.True(cancelledCall.IsCompleted);
+        Assert.True(expiredCall.IsCompleted);
+        Assert.Equal(ErrorCode.Cancelled, (await Assert.ThrowsAsync<BridgeException>(() => cancelledCall)).Code);
+        Assert.Equal(ErrorCode.Timeout, (await Assert.ThrowsAsync<BridgeException>(() => expiredCall)).Code);
+        Assert.False(liveCall.IsCompleted);
+        Assert.Equal(2, harness.Sent.Count);
+        // The live messages kept their order.
+        harness.Classify(false, "https://app.example/index.html");
+        Assert.Equal(4, harness.Sent.Count);
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"conformance.echo\"}", harness.Sent[2]);
+        Assert.Equal("{\"event\":\"page.second\"}", harness.Sent[3]);
+        harness.Answer("native-1", "{\"ok\":true}");
+        Assert.Equal("{\"ok\":true}", (await liveCall).ToJsonText());
+    }
+
+    [Fact]
     public async Task AClosedDeliveryRefusesAnUnclassifiedDocumentAtOnce()
     {
         // No delivery allowlist: delivery is closed. The document commits
