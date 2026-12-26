@@ -404,6 +404,12 @@ final class MethodDefinitionBuilder {
         // wire format at all. `nil` means the record declares no `CodingKeys`,
         // so the keys are the property names.
         let keyMap = codingKeyMap(of: decl)
+        // A typealias declared in the record's own member block shadows
+        // every name the definition resolves inside the record — a module
+        // type or a scalar — and the macro cannot resolve what the alias
+        // names: the same rule as a module-level alias, in the record's
+        // lexical scope.
+        let recordAliases = recordAliasNames(of: decl)
         var members: [String] = []
         var required: [String] = []
         var wireKeys: Set<String> = []
@@ -465,6 +471,12 @@ final class MethodDefinitionBuilder {
                     return nil
                 }
                 let type = annotation.type
+                // A record-local alias shadows the name here: diagnose before
+                // the double-optional and the scalar fallback would describe
+                // the wire type the alias replaced.
+                if diagnoseRecordAliasUses(type, aliases: recordAliases) {
+                    return nil
+                }
                 // A double optional has no shape the format can name, and the
                 // synthesized decoder reads the member with decodeIfPresent,
                 // which cannot tell a missing key from an explicit null: the
@@ -786,6 +798,42 @@ final class MethodDefinitionBuilder {
             at: node,
             "type \(name) is a typealias declared inside the module: the macro cannot resolve what the alias names (a macro only sees the declaration it is attached to), so the wire type behind the use is unknowable; use the aliased type directly, or declare that type inside the module",
             id: "typealias")
+    }
+
+    /// The typealias names declared in the record's own member block: they
+    /// shadow the names the record's members resolve, and a member typed with
+    /// one of them is diagnosed (see `diagnoseRecordAliasUses`).
+    private func recordAliasNames(of decl: any DeclGroupSyntax) -> Set<String> {
+        var names: Set<String> = []
+        for member in decl.memberBlock.members {
+            if let alias = member.decl.as(TypeAliasDeclSyntax.self) {
+                names.insert(alias.name.text)
+            }
+        }
+        return names
+    }
+
+    /// Whether any name in `type` is one of the record's own alias names,
+    /// diagnosing the first use. The walk covers every position of the type
+    /// expression — optionals, array elements, and dictionary keys and
+    /// values: a shadowed name is a shadowed name wherever it appears.
+    private func diagnoseRecordAliasUses(_ type: TypeSyntax, aliases: Set<String>) -> Bool {
+        if let identifier = type.as(IdentifierTypeSyntax.self) {
+            guard aliases.contains(identifier.name.text) else { return false }
+            diagnoseTypealiasUse(identifier.name.text, at: identifier)
+            return true
+        }
+        if let optional = type.as(OptionalTypeSyntax.self) {
+            return diagnoseRecordAliasUses(optional.wrappedType, aliases: aliases)
+        }
+        if let array = type.as(ArrayTypeSyntax.self) {
+            return diagnoseRecordAliasUses(array.element, aliases: aliases)
+        }
+        if let dictionary = type.as(DictionaryTypeSyntax.self) {
+            if diagnoseRecordAliasUses(dictionary.key, aliases: aliases) { return true }
+            return diagnoseRecordAliasUses(dictionary.value, aliases: aliases)
+        }
+        return false
     }
 
     /// The diagnostic for a declaration wrapped in conditional compilation

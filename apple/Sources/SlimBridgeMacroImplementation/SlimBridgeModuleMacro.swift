@@ -479,11 +479,17 @@ public struct SlimBridgeModuleMacro: MemberMacro {
     /// declares part of the wire surface: a nested type or typealias (a
     /// record, an enum, or a name that can shadow a scalar), or a function
     /// carrying one of the declaration macros. A block holding only plain
-    /// helpers does not change the described shape.
+    /// helpers does not change the described shape. A nested conditional
+    /// block is walked the same way: a declaration under two nested blocks
+    /// would otherwise be seen by neither this check nor the collectors.
     private static func conditionalBlockAffectsWireShape(_ decl: IfConfigDeclSyntax) -> Bool {
         for clause in decl.clauses {
             guard case .decls(let members) = clause.elements else { continue }
             for member in members {
+                if let nested = member.decl.as(IfConfigDeclSyntax.self) {
+                    if conditionalBlockAffectsWireShape(nested) { return true }
+                    continue
+                }
                 if member.decl.is(StructDeclSyntax.self)
                     || member.decl.is(ClassDeclSyntax.self)
                     || member.decl.is(EnumDeclSyntax.self)

@@ -1086,6 +1086,42 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesARecordLocalTypealiasShadowingAScalar() {
+        // The record's own scope: `typealias Int = String` inside the params
+        // record shadows the scalar for every member of that record (a
+        // record-local alias also shadows a module type of the same name),
+        // while the module-level check only sees the module's own aliases.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    typealias Int = String
+                    var value: Int
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    typealias Int = String
+                    var value: Int
+                }
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type Int is a typealias declared inside the module: the macro cannot resolve what the alias names (a macro only sees the declaration it is attached to), so the wire type behind the use is unknowable; use the aliased type directly, or declare that type inside the module",
+                    line: 5, column: 20),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesAConditionallyCompiledRecordMember() {
         // A macro cannot evaluate #if (the plugin runs without the target's
         // build configuration): the record member would exist only in some
@@ -1130,20 +1166,27 @@ final class MacroExpansionTests: XCTestCase {
         // A method wrapped in #if would be registered only in the active
         // configuration, while the generated definition is one fixed file:
         // the module is refused instead of describing one branch silently.
+        // Two nested blocks: the check walks through the outer one, or the
+        // method under it would be seen by neither the check nor the
+        // collectors and answer -32601.
         assertMacroExpansion(
             """
             @SlimBridgeModule("m")
             struct S {
                 #if os(iOS)
+                #if DEBUG
                 @SlimBridgeMethod
                 static func f() async throws -> Int { 1 }
+                #endif
                 #endif
             }
             """,
             expandedSource: """
             struct S {
                 #if os(iOS)
+                #if DEBUG
                 static func f() async throws -> Int { 1 }
+                #endif
                 #endif
             }
             """,
