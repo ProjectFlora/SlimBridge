@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "module": "numeric",
+  "methods": {
+    "grade": {
+      "description": "An integer enum and an error code in the exponent form: 1e0 is the integer 1, and 1e3 is 1000",
+      "result": { "type": "integer", "enum": [0, 1e0, 2] },
+      "errors": [1e3]
+    }
+  },
+  "events": {}
+}

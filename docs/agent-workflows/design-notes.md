@@ -21,7 +21,9 @@ Example: Claude takes Urgent and High work and every issue with Very High effort
 
 ### Precheck
 
-Set the automation's precheck to `scripts/agent-precheck.sh` with the same phases and filters as its prompt. It skips the run when there is clearly no matching work, among the issues whose Priority and Effort pass the filters: no issue to start, no agent PR in the PR phase (its linked issue labeled `agent-in-progress`, or `agent-ready` for a legacy pause; see "Pauses posted before the phase split"), no other agent PR with failing checks, conflicts, or new activity, no reported PR that regressed, and no stalled issue.
+Set the automation's precheck to `scripts/agent-precheck.sh` with the same phases and filters as its prompt. It skips the run when there is clearly no matching work, among the issues whose Priority and Effort pass the filters: no issue to start, no agent PR in the PR phase (its linked issue labeled `agent-in-progress`, or `agent-ready` for a legacy pause; see "Pauses posted before the phase split"), no other agent PR with failing checks, conflicts, or new activity, no open reported PR, and no stalled issue.
+
+A reported PR also starts a run because a dismissal or deleted verdict can invalidate the report without new activity.
 
 The precheck errs toward starting the run: a run that finds nothing to do is acceptable, but a run must never be skipped while work is waiting. It checks only what is cheap to read, and leaves the full rules (handled feedback IDs, the final-report criteria) to the run. A PR in the PR phase therefore starts the run, even while it waits for CI or a review, unless another run holds an active claim on its issue (see "Claiming an issue", item 8); a claim that cannot be read never skips the run.
 

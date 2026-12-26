@@ -190,20 +190,6 @@ newest_post() {
   printf '%s\n' "$issue_comments" "$review_comments" "$reviews" | sort | tail -n 1
 }
 
-# Prints one line per unresolved review thread that Orca Bot opened (agent
-# account, orca-bot marker) on a PR, across every page. Fails on a read error.
-orca_open_threads() {
-  gh api graphql --paginate -F owner="${repo%%/*}" -F name="${repo#*/}" -F number="$1" \
-    -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
-      repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-        reviewThreads(first: 100, after: $endCursor) {
-          nodes { isResolved comments(first: 1) { nodes { author { login } body } } }
-          pageInfo { hasNextPage endCursor } } } } }' \
-    --jq ".data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not)
-      | select(.comments.nodes[0] | (.author.login // \"\") == \"$agent_login\"
-        and ((.body // \"\") | startswith(\"<!-- orca-bot -->\"))) | \"open\""
-}
-
 # active_claim <issue>: succeeds when the latest claim on the issue (agent
 # post, not withdrawn) is neither released nor expired, so another run is
 # working on it ("Claiming an issue" in issue-to-pr.md). Any read failure
@@ -260,6 +246,12 @@ if has_phase pr && [ -n "$prs" ]; then
         continue
       fi
       case ",$issue_labels," in
+        # A dismissal or deleted Review OK can invalidate a report without
+        # new activity. Let the workflow revalidate the decision.
+        *,agent-done,*)
+          pr_candidate "$number" "$issue" "PR #$number needs its final report rechecked"
+          continue
+          ;;
         *,agent-in-progress,*|*,agent-ready,*)
           pr_candidate "$number" "$issue" "PR #$number may be in the PR phase (issue #$issue: $issue_labels)"
           continue
@@ -289,50 +281,6 @@ if has_phase pr && [ -n "$prs" ]; then
     if [ -n "$last_other" ] && [[ "$last_other" > "$last_agent" ]]; then
       pr_candidate "$number" "$issue" "PR #$number has activity after the last agent post"
       continue
-    fi
-    # A reported PR (agent-done) also regresses without a new post
-    # ("Rechecking reported PRs" in issue-to-pr.md): its head changed after
-    # the final report, or an Orca Bot thread was reopened. A lookup that
-    # fails wakes the run, so that a broken call cannot skip the recheck.
-    case ",$issue_labels," in
-      *,agent-done,*) ;;
-      *) continue ;;
-    esac
-    head_sha="$(gh api "repos/$repo/pulls/$number" --jq '.head.sha' 2>/dev/null)"
-    if ! [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
-      pr_candidate "$number" "$issue" "PR #$number: the head SHA could not be read"
-      continue
-    fi
-    # One "created_at head" line per final report (common-rules.md), across
-    # all pages; the newest one is the latest final report.
-    if ! reports="$(gh api --paginate "repos/$repo/issues/$number/comments?per_page=100" \
-      --jq ".[] | select($is_agent)"' | select(.body | startswith("<!-- agent-workflow:final-report "))
-        | "\(.created_at) \((.body | capture("^<!-- agent-workflow:final-report head=(?<h>[0-9a-f]{40}) -->") | .h) // "unreadable")"' \
-      2>/dev/null)"; then
-      pr_candidate "$number" "$issue" "PR #$number: the comments could not be read to recheck the report"
-      continue
-    fi
-    latest_report="$(sort <<< "$reports" | tail -n 1)"
-    report_time="$(awk '{ print $1 }' <<< "$latest_report")"
-    reported_head="$(awk '{ print $2 }' <<< "$latest_report")"
-    if [ "$reported_head" != "$head_sha" ]; then
-      pr_candidate "$number" "$issue" "PR #$number: the head $head_sha differs from the latest final report (${reported_head:-none found})"
-      continue
-    fi
-    # Feedback that arrived after the report may still be unhandled even when
-    # a later agent post (such as a "could not confirm" note) hides it from
-    # the activity check above; the run checks the Handled: lines. A post in
-    # the same second as the report counts too (timestamps have 1 s steps).
-    if [ -n "$last_other" ] && ! [[ "$last_other" < "$report_time" ]]; then
-      pr_candidate "$number" "$issue" "PR #$number has a post at or after its latest final report"
-      continue
-    fi
-    if ! orca_threads="$(orca_open_threads "$number")"; then
-      pr_candidate "$number" "$issue" "PR #$number: the review threads could not be read"
-      continue
-    fi
-    if [ -n "$orca_threads" ]; then
-      pr_candidate "$number" "$issue" "PR #$number was reported, but has an unresolved Orca Bot thread"
     fi
   done <<< "$prs"
 fi

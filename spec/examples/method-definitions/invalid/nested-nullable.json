@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "go": {
+      "result": { "type": "null" },
+      "params": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "anyOf": [
+              { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+              { "type": "null" }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "events": {}
+}

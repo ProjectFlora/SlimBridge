@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "go": {
+      "result": { "type": "null" },
+      "params": {
+        "type": "object",
+        "properties": { "note": { "type": ["string", "null"] } }
+      }
+    }
+  },
+  "events": {}
+}

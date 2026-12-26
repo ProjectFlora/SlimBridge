@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {},
+  "events": {
+    "nothing": {
+      "data": { "anyOf": [{ "$ref": "#/$defs/Nothing" }, { "type": "null" }] }
+    }
+  },
+  "$defs": {
+    "Nothing": { "type": "null" }
+  }
+}

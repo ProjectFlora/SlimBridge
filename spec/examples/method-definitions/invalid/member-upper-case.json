@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "Add": { "result": { "type": "null" } }
+  },
+  "events": {}
+}
