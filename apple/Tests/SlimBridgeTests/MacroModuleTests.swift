@@ -254,6 +254,39 @@ struct EscapedKeysModule: SlimBridgeModule {
     }
 }
 
+/// A module whose nested records are named `Bridge` and `JSONValue`: the
+/// generated registration and emit helper reference the runtime types, so
+/// they qualify them with the module name — the nested records would
+/// shadow the unqualified names inside the module. The compiled fixture is
+/// the point: the generated code only builds if the references resolve to
+/// the library types.
+@SlimBridgeModule("shadows")
+struct ShadowRuntimeModule: SlimBridgeModule {
+    struct Bridge: Codable, Sendable {
+        var n: Int
+    }
+
+    struct JSONValue: Codable, Sendable {
+        var flag: Bool
+    }
+
+    struct EchoParams: Codable, Sendable {
+        var n: Int
+    }
+
+    struct PingPayload: Codable, Sendable {
+        var flag: Bool
+    }
+
+    @SlimBridgeMethod
+    static func echo(_ params: EchoParams) async throws -> Int {
+        params.n
+    }
+
+    @SlimBridgeEvent("ping")
+    static func ping(_ data: PingPayload) {}
+}
+
 /// The same-file caller of the access fixture: it can name the private type,
 /// so it must be able to call both generated helpers.
 @MainActor
@@ -456,6 +489,36 @@ final class MacroModuleTests: XCTestCase {
         XCTAssertEqual(renamed, ["id": "1", "result": 2])
         let property = try await call(bridge, #"{"id":"2","method":"escapedkeys.summary","params":{"count":2}}"#)
         XCTAssertEqual(property, ["id": "2", "error": ["code": -32602, "message": "Invalid params", "data": ["path": "total"]]])
+    }
+
+    @MainActor
+    func testNestedRecordsNamedBridgeAndJSONValueDoNotShadowTheRuntimeTypes() async throws {
+        // The compiled fixture is the point: ShadowRuntimeModule declares
+        // nested records named Bridge and JSONValue, and the generated
+        // registration and emit helper only build if their runtime-type
+        // references are qualified with the module name. The assertions
+        // check the handler and the helper really run.
+        let bridge = try await connectedBridge(forModules: ["shadows"])
+        try ShadowRuntimeModule.register(on: bridge)
+        let echoed = try await call(bridge, #"{"id":"1","method":"shadows.echo","params":{"n":2}}"#)
+        XCTAssertEqual(echoed, ["id": "1", "result": 2])
+
+        @MainActor final class Transport {
+            var delivered: [String] = []
+            func install(into core: BridgeCore) {
+                core.deliver = { [weak self] text, _, _, completion in
+                    self?.delivered.append(text)
+                    completion(true, nil)
+                }
+            }
+        }
+        let transport = Transport()
+        transport.install(into: bridge.core)
+
+        try ShadowRuntimeModule.emitPing(on: bridge, ShadowRuntimeModule.PingPayload(flag: true))
+
+        let delivered = try transport.delivered.map { try JSONParser.parse($0) }
+        XCTAssertEqual(delivered, [["event": "shadows.ping", "data": ["flag": true]]])
     }
 
     @MainActor

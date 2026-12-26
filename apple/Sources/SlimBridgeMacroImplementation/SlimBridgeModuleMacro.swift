@@ -314,6 +314,9 @@ public struct SlimBridgeModuleMacro: MemberMacro {
 
     /// The `register(on:)` function: one `bridge.register` call per method, in
     /// declaration order, each forwarding to the declared static function.
+    /// The runtime type in the signature is qualified with the module name:
+    /// a module may declare a nested record named `Bridge`, which would
+    /// shadow the unqualified name inside the module.
     /// The registrations are all-or-nothing: a name that already has a
     /// handler throws partway through the list, and the handlers installed
     /// before it are unregistered again, so the bridge stays as it was before
@@ -355,13 +358,13 @@ public struct SlimBridgeModuleMacro: MemberMacro {
         }
         guard !blocks.isEmpty else {
             return """
-                @MainActor \(accessPrefix)static func register(on bridge: Bridge) throws {
+                @MainActor \(accessPrefix)static func register(on bridge: SlimBridge.Bridge) throws {
                 }
                 """
         }
         let body = blocks.joined(separator: "\n")
         return """
-            @MainActor \(accessPrefix)static func register(on bridge: Bridge) throws {
+            @MainActor \(accessPrefix)static func register(on bridge: SlimBridge.Bridge) throws {
             var installed: [String] = []
             do {
             \(body)
@@ -376,7 +379,10 @@ public struct SlimBridgeModuleMacro: MemberMacro {
     }
 
     /// One typed emit helper per event: the declared function is never called,
-    /// the helper is the API.
+    /// the helper is the API. The runtime types are qualified with the module
+    /// name: a module may declare nested records named `Bridge` or
+    /// `JSONValue`, which would shadow the unqualified names inside the
+    /// module.
     private static func emitHelperSource(
         for event: CollectedEvent, moduleName: String, accessPrefix: String,
         typeDecls: [String: ModuleTypeDecl]
@@ -387,14 +393,14 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             let access = emitHelperAccess(
                 payloadType: payloadType, typeDecls: typeDecls, accessPrefix: accessPrefix)
             return """
-                @MainActor \(access)static func \(helperName)(on bridge: Bridge, _ data: \(payloadType.trimmed)) throws {
-                    let encoded = try JSONValue.encode(data)
+                @MainActor \(access)static func \(helperName)(on bridge: SlimBridge.Bridge, _ data: \(payloadType.trimmed)) throws {
+                    let encoded = try SlimBridge.JSONValue.encode(data)
                     try bridge.emit("\(fullName)", data: encoded)
                 }
                 """
         }
         return """
-            @MainActor \(accessPrefix)static func \(helperName)(on bridge: Bridge) throws {
+            @MainActor \(accessPrefix)static func \(helperName)(on bridge: SlimBridge.Bridge) throws {
                 try bridge.emit("\(fullName)")
             }
             """
