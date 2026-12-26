@@ -86,10 +86,16 @@ of the following hold:
     document as an opaque origin's, as described under Delivery). A normal
     page load has its response seen before the commit — a repeated-load check
     on the CI windows job pins that ordering — so this gap stays theoretical.
-    Before the commit, a response to another request for the same URL can
-    match the navigation too. When the responses disagree, the sandbox wins,
-    whatever their order. If the document's own response is never reported,
-    such a response alone classifies the document.
+    Before the commit, only the response to a top-level navigation request
+    classifies the document: the browser's `Sec-Fetch-Dest: document` request
+    header identifies it, so a fetch, an iframe, or a prefetch of the same URL
+    does not. WebView2 reports no `Sec-Fetch-*` headers for virtual hosts,
+    requests a service worker handles, and plain `http://` to a host other
+    than the local one. There, `Upgrade-Insecure-Requests` rules out an
+    ordinary fetch, but an iframe with the document's own URL looks the same:
+    it could classify the document if the document's own response were never
+    reported. When several responses match, the sandbox wins, whatever their
+    order.
     A page restored from the back/forward cache after another page was
     visited in between raises no `ContentLoading` and is judged by the state
     the tracker holds. Closing these needs state per document, or a Runtime

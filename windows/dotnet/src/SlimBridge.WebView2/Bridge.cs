@@ -618,7 +618,7 @@ public sealed class Bridge : IDisposable
             // The classification is recorded as pending for the document: it
             // takes effect when the document commits (ContentLoading). A
             // response dispatched after the commit is ignored by the tracker.
-            _sandbox.DocumentResponse(policies);
+            _sandbox.DocumentResponse(e.Request.Headers, policies);
         }
         catch (COMException)
         {

@@ -46,7 +46,7 @@ internal sealed class SandboxTracker
 {
     /// <summary>
     /// The URL of the navigation whose document response is still being waited
-    /// for, or null when there is none.
+    /// for, without its fragment, or null when there is none.
     /// </summary>
     private string? _documentUrl;
 
@@ -95,7 +95,10 @@ internal sealed class SandboxTracker
     /// </summary>
     public void NavigationStarting(string url)
     {
-        _documentUrl = url;
+        // The request is made without the fragment, and its response is
+        // reported without it.
+        int fragment = url.IndexOf('#');
+        _documentUrl = fragment < 0 ? url : url[..fragment];
         _pendingSandboxed = null;
         _commitPending = true;
     }
@@ -119,15 +122,42 @@ internal sealed class SandboxTracker
     /// must not classify the committed document (issue #196). For the same
     /// reason, several responses can match one navigation hop before the
     /// commit: a restriction one of them carries is kept, whatever their
-    /// order, so that an unrelated response cannot lift it.
+    /// order, so that an unrelated response cannot lift it. A response whose
+    /// request is not a top-level navigation (<see cref="IsDocumentRequest"/>)
+    /// is ignored.
     /// </summary>
-    public void DocumentResponse(IEnumerable<string> policyValues)
+    public void DocumentResponse(IEnumerable<KeyValuePair<string, string>> requestHeaders, IEnumerable<string> policyValues)
     {
         // Not tracked, or the commit already happened and ended the tracking:
         // the response is not the committed document's, or comes too late to
         // classify it — ignored.
         if (_documentUrl is null || !_commitPending) return;
+        if (!IsDocumentRequest(requestHeaders)) return;
         _pendingSandboxed = _pendingSandboxed == true || CspSandbox.Sandboxes(policyValues);
+    }
+
+    /// <summary>
+    /// Whether the request headers are those of a top-level navigation, and
+    /// not of a fetch, an iframe, or a prefetch of the same URL.
+    ///
+    /// <c>Sec-Fetch-Dest</c> decides it: the browser sets it, and a page
+    /// cannot. WebView2 reports no Sec-Fetch headers for a virtual host, a
+    /// request a service worker handles, and plain HTTP to a host other than
+    /// the local one. There, <c>Upgrade-Insecure-Requests</c> tells a
+    /// navigation from an ordinary fetch, but not from an iframe
+    /// (windows/README.md, "Origins and frames").
+    /// </summary>
+    private static bool IsDocumentRequest(IEnumerable<KeyValuePair<string, string>> requestHeaders)
+    {
+        string? destination = null;
+        bool upgradesInsecureRequests = false;
+        foreach ((string name, string value) in requestHeaders)
+        {
+            if (name.Equals("Sec-Purpose", StringComparison.OrdinalIgnoreCase)) return false;
+            if (name.Equals("Sec-Fetch-Dest", StringComparison.OrdinalIgnoreCase)) destination = value;
+            else if (name.Equals("Upgrade-Insecure-Requests", StringComparison.OrdinalIgnoreCase)) upgradesInsecureRequests = value == "1";
+        }
+        return destination is null ? upgradesInsecureRequests : destination == "document";
     }
 
     /// <summary>

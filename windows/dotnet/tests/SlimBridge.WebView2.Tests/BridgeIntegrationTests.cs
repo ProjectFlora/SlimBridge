@@ -582,6 +582,40 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         });
     }
 
+    [Theory]
+    [InlineData("/plain.html#/route", "\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"")]
+    [InlineData("/sandboxed.html#/route", "\"ERR -32000\"")]
+    public async Task ADocumentLoadedWithAFragmentIsClassified(string path, string expected)
+    {
+        // A hash-routed page: the navigation's URL carries the fragment, and
+        // the response's does not.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, server.Origin + path);
+            Assert.Equal(expected, await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
+    [Fact]
+    public async Task AVirtualHostDocumentIsClassified()
+    {
+        // A mapped host's requests carry no Sec-Fetch headers: its documents
+        // must still keep their origin.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins("https://app.example"));
+        _fixture.WriteContent("classified.html", SandboxCallPage);
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, "https://app.example/classified.html");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
     [Fact]
     public async Task TheSandboxedStateFollowsConsecutiveNavigations()
     {
