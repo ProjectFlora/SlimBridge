@@ -291,7 +291,7 @@ internal sealed class ConformanceHarness
                     if (attach is "beforeLoad" or "afterLoad")
                     {
                         bridge = new Bridge();
-                        ConformanceNative.Register(bridge, Origin);
+                        ConformanceNative.Register(bridge, Origin, attach == "afterLoad");
                     }
                     if (attach == "beforeLoad")
                     {

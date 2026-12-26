@@ -48,15 +48,91 @@ of the following hold:
   ```
 
   - The origin is taken from the URL WebView2 reports as the message's
-    `Source`: its scheme, host, and port.
-  - Known limitation: WebView2 reports only the document's URL, not its
-    security origin. A top-level document that its server sandboxes with a
-    `Content-Security-Policy: sandbox` header has an opaque origin in the
-    browser, but the bridge still treats it as its URL's origin, so it can
-    call the modules that allow that origin. Apple and Android treat such a
-    document as opaque. Do not serve untrusted content as a sandboxed
-    top-level document from an allowlisted origin
-    ([#196](https://github.com/ProjectFlora/SlimBridge/issues/196)).
+    `Source`: its scheme, host, and port. WebView2 reports only the
+    document's URL, not its security origin, so the adapter reads the
+    document's response headers to catch the one case where the two differ
+    for a top-level document.
+  - A top-level document that its server sandboxes with a
+    `Content-Security-Policy: sandbox` header (without `allow-same-origin`)
+    has an opaque security origin in the browser. The bridge treats it as
+    opaque, like the Apple and Android adapters: its messages are reported
+    without an origin, so only `AllowedOrigins.Any` allows them
+    ([#196](https://github.com/ProjectFlora/SlimBridge/issues/196)). A
+    `sandbox` directive with `allow-same-origin` keeps the document's
+    origin, and only an enforcing response header can sandbox a document:
+    a `<meta>` policy and a Report-Only header cannot.
+  - Known limitation: the header check cannot see a document whose response
+    the bridge is not told about — one synthesized by a service worker, or
+    served from a cache without a response event. Such a document is never
+    classified, and is treated as opaque for its whole life: its messages are
+    reported without an origin, so only `AllowedOrigins.Any` allows its
+    calls. Under a nonempty exact-origin delivery allowlist, delivery is held
+    rather than refused: events and calls stay in the page's queue and are
+    not sent, so a call fails with -32001 (Timeout) at its deadline, not with
+    an immediate -32004, and neither is reported as
+    `DeliveryOriginNotAllowed` while it waits (see
+    [Delivery allowlist](#delivery-allowlist)). `AllowedOrigins.Any` delivers
+    to it as to any opaque document, without waiting for a classification
+    that may never arrive. The response event also has no ordering guarantee
+    against document loading: when it is dispatched after the new document
+    starts loading (`ContentLoading`), it can no longer classify the document — a response
+    that arrives after the commit is ignored, because the event has no
+    ordering guarantee and the API offers no evidence that the response
+    belongs to the top-level navigation; a same-URL fetch or prefetch would
+    otherwise classify the committed document. The document stays unknown for
+    its life, like an unclassifiable one's: its messages are reported without
+    an origin, and the messages queued for its hello wait for a classification
+    under an exact-origin allowlist (`AllowedOrigins.Any` delivers to the
+    document as an opaque origin's, as described under Delivery). A normal
+    page load has its response seen before the commit — a repeated-load check
+    on the CI windows job pins that ordering — so this gap stays theoretical.
+    Before the commit, only the response to a top-level navigation request
+    classifies the document: the browser's `Sec-Fetch-Dest: document` request
+    header identifies it, so a fetch, an iframe, or a prefetch of the same URL
+    does not. WebView2 reports no `Sec-Fetch-*` headers for virtual hosts,
+    requests a service worker handles, and plain `http://` to a host other
+    than the local one. There, `Upgrade-Insecure-Requests` identifies a
+    navigation. A page of another origin that sets it in a fetch is recognized
+    by the `Origin` header. Iframe navigations are counted as they start, and
+    as many responses for the same URL are not accepted as evidence that the
+    document is plain. If the response to one of them is never reported (the
+    iframe was removed while it loaded, for example), a navigation of the page
+    to that same URL leaves the new document unknown. So does a form POST from
+    another origin to one of these URLs.
+    Navigations can overlap, and the response event has no navigation id. A
+    commit takes the classification of its own navigation, and a response that
+    may belong to another navigation to the same URL is no evidence that the
+    document is plain: an older one still waiting for its response, or the
+    previous document when it committed without one. In the second case, one
+    more reload recovers. A navigation that was aborted does not count: a test
+    on the CI windows job pins that WebView2 does not report its response
+    later. When several responses match, the sandbox wins, whatever their
+    order.
+    Accepted limitation: two response events for the same URL have to be
+    missing or late in consecutive navigations, and the server has to change
+    the `sandbox` directive between them, for a document to be taken as plain
+    from another one's response. The event does not identify its navigation,
+    so this adapter cannot rule that out. It was not observed.
+    A page restored from the back/forward cache raises no `ContentLoading`.
+    It is unknown from the moment its navigation completes, until the next
+    navigation; a message it sends before that is judged by the previous
+    page's classification.
+  - A document that committed before the bridge attached — a page that loaded
+    first, and the bridge attached to it afterwards — is unknown too, until
+    the next observed navigation classifies its own document: its navigation
+    and response happened before the bridge subscribed, and WebView2 offers
+    no API to classify a document after the fact. Its messages are reported
+    without an origin (only `AllowedOrigins.Any` allows its calls, and
+    delivery waits under an exact-origin allowlist), and a later navigation —
+    a reload, or any other — recovers it: the new document's response is
+    observed, and the page keeps working with exact-origin allowlists.
+    Attaching to an already loaded page is therefore for hosts that attach
+    before loading or reload after attaching; the page also needs the shim
+    the adapter injects at `AddScriptToExecuteOnDocumentCreatedAsync`, which
+    an already loaded document does not have. The conformance suite's
+    late-attachment case (`attach: afterLoad`) runs against such a document
+    with `AllowedOrigins.Any` (see
+    [Late attachment](../conformance/README.md#late-attachment)).
   - A module without an allowlist, or with an empty one, is not callable from
     any origin. `RemoveAllowedOrigins` closes a module again.
   - Entries are exact origins, written `scheme://host` or `scheme://host:port`
@@ -141,16 +217,49 @@ reach a page the app does not control:
   itself without end.
 
 The page's origin is that of the top-level document that completed the page's
-handshake, taken from its hello's `Source` like a request's origin (so the
-[#196](https://github.com/ProjectFlora/SlimBridge/issues/196) limitation above
-applies here too). A document with an opaque origin is allowed only by
+handshake, taken from its hello's `Source` like a request's origin (so a
+sandboxed top-level document's opaque origin, as described above, gates
+delivery here too). A document whose CSP classification is unknown — one that
+committed before its response was seen, or before the bridge attached — has
+its delivery origin withheld, and whether delivery waits for the classification
+depends on the allowlist: one that does not allow an opaque origin but can
+still make delivery eligible once the origin is known — a nonempty set of
+exact origins — refuses the withheld origin, so the messages wait in the
+page's queue — those queued before the hello and those made after it, in one
+order — and a classification then records the origin (or keeps the document
+opaque) and flushes them; a classification that never arrives leaves the
+document withheld for its whole life (fail-closed), and a response dispatched
+after the commit cannot classify the document at all (it is ignored, as
+described above), so under an exact-origin allowlist the hold ends only with
+a new document, a change of the allowlist, or a close. Delivery that is
+closed — no allowlist, or after `RemoveDeliveryAllowedOrigins` — never waits
+for the classification, and neither does an explicitly empty list of exact
+origins: it allows no origin, so no classification could make delivery
+eligible under it either. The gate refuses the messages at once in both
+cases, like any closed delivery's, and a response that never arrives strands
+nothing.
+`AllowedOrigins.Any` allows the withheld origin, so delivery does not wait for
+a classification that may never arrive: the document is delivered to as an
+opaque origin's for its whole life, like a classified sandboxed one's — the
+hello flushes the queue, and later messages pass the gate as any message's —
+and one that arrives late changes nothing about what the page already
+received. Switching the allowlist to one that decides delivery without the
+withheld origin — one that allows an opaque origin, or an explicitly empty
+list that allows no origin — drains the held queue on the spot: the messages
+already waiting go first, in the order the queue kept, each checked against
+the new rule (an empty list refuses them, like a closed delivery's) and a
+queued call whose deadline elapsed or that was cancelled settled instead of
+sent — a classification that never arrives cannot strand the page's messages.
+A switch to a nonempty exact-origin rule keeps the hold until the
+classification settles it. A document with an opaque origin is allowed only by
 `AllowedOrigins.Any`. The check applies where a message is sent: a message
 queued before the page's handshake completes is checked when the queue
-flushes, so an allowlist set later still covers it, and changing the
-allowlist applies to the next message sent. `RemoveDeliveryAllowedOrigins`
-closes delivery again. A navigation starts a new page: the messages queued
-for the old page settle or drop as it goes away, and delivery to the new page
-follows its own origin.
+flushes, so an allowlist set later still covers it, and changing the allowlist
+applies to the next message sent. `RemoveDeliveryAllowedOrigins` closes
+delivery again, settling or dropping the messages the hold had left in the
+queue. A navigation starts a new page: the messages queued for the old page
+settle or drop as it goes away, and delivery to the new page follows its own
+origin.
 
 The handshake is not gated: the `slimbridge.hello` result and
 `slimbridge.ready` are delivered for any origin, so a page of any origin can
@@ -197,7 +306,10 @@ with its `slimbridge.ready` held back (`Bridge.AttachForConformanceAsync` and
 `SendReadyForConformance`, test-only hooks) once the page has loaded, waits
 for the case transport to find the channel, and then releases the ready
 signal. That is the WebView2 analogue of the Apple adapter's `sendReady()`
-hold.
+hold. For an `afterLoad` case the native test API allows
+`AllowedOrigins.Any` for the conformance module and delivery: the document
+committed before the attach is unknown until the next observed navigation
+(issue #196), so no exact origin can match it.
 
 The suite offers neither the `nativeEvents` nor the `nativeVersions`
 [capability](../conformance/README.md#capabilities): the adapter has no native

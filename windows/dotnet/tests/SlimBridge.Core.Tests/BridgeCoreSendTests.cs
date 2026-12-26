@@ -37,7 +37,7 @@ public class BridgeCoreSendTests
         {
             Core = new BridgeCore(ProtocolRules.MinimumMaxMessageSize, Report, action => action());
             Core.SetAllowedOrigins("conformance", AllowedOrigins.Origins("https://app.example"));
-            if (delivery) Core.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://app.example"));
+            if (delivery) Core.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://app.example"), Send);
         }
 
         private void Report(Diagnostic diagnostic)
@@ -65,6 +65,20 @@ public class BridgeCoreSendTests
         /// <summary>The page at <paramref name="sourceUrl"/> sends the hello, and the handshake completes.</summary>
         public void ConnectFrom(string? sourceUrl) =>
             ReceiveFrom("{\"id\":\"js-hello\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}", sourceUrl);
+
+        /// <summary>The transport reports the document's CSP sandbox
+        /// classification to the core (issue #196): <c>null</c> is unknown —
+        /// the document committed before its response was seen.</summary>
+        public void Classify(bool? sandboxed, string? documentUrl = null) =>
+            Core.DocumentClassification(sandboxed, documentUrl, Send);
+
+        /// <summary>The app replaces the delivery allowlist (spec section
+        /// 12.1), with the harness's send for a flush the switch releases.</summary>
+        public void SetDelivery(AllowedOrigins allowed) => Core.SetDeliveryAllowedOrigins(allowed, Send);
+
+        /// <summary>The app removes the delivery allowlist, with the harness's
+        /// send for a message a diagnostic callback makes deliverable again.</summary>
+        public bool RemoveDelivery() => Core.RemoveDeliveryAllowedOrigins(Send);
 
         public void Emit(string eventName, JsonValue? data = null) => Core.Emit(eventName, data, Send);
 
@@ -731,7 +745,7 @@ public class BridgeCoreSendTests
         foreach (string? source in new[] { null, "about:blank" })
         {
             var harness = new Harness(delivery: false);
-            harness.Core.SetDeliveryAllowedOrigins(AllowedOrigins.Any);
+            harness.SetDelivery(AllowedOrigins.Any);
             harness.ConnectFrom(source);
             harness.Emit("page.changed");
             Assert.Equal("{\"event\":\"page.changed\"}", harness.Sent[1]);
@@ -794,23 +808,23 @@ public class BridgeCoreSendTests
         Assert.Single(harness.Sent);
         // An invalid entry throws and changes nothing.
         BridgeRegistrationException invalid = Assert.Throws<BridgeRegistrationException>(
-            () => harness.Core.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("not an origin")));
+            () => harness.SetDelivery(AllowedOrigins.Origins("not an origin")));
         Assert.Equal(BridgeRegistrationException.Reason.InvalidOrigin, invalid.Kind);
         harness.Emit("page.changed");
         Assert.Single(harness.Sent);
         // Setting an allowlist that holds the page's origin delivers.
-        harness.Core.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://app.example"));
+        harness.SetDelivery(AllowedOrigins.Origins("https://app.example"));
         harness.Emit("page.changed");
         Assert.Equal(2, harness.Sent.Count);
         // Replacing it with one that does not hold the page's origin refuses.
-        harness.Core.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://other.example"));
+        harness.SetDelivery(AllowedOrigins.Origins("https://other.example"));
         harness.Emit("page.changed");
         Assert.Equal(2, harness.Sent.Count);
         // Removing it closes delivery; only the first removal reports that
         // there was an allowlist.
-        harness.Core.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://app.example"));
-        Assert.True(harness.Core.RemoveDeliveryAllowedOrigins());
-        Assert.False(harness.Core.RemoveDeliveryAllowedOrigins());
+        harness.SetDelivery(AllowedOrigins.Origins("https://app.example"));
+        Assert.True(harness.RemoveDelivery());
+        Assert.False(harness.RemoveDelivery());
         harness.Emit("page.changed");
         Assert.Equal(2, harness.Sent.Count);
         Assert.Equal(4, harness.Kinds.Count(kind => kind == DiagnosticKind.DeliveryOriginNotAllowed));
@@ -821,7 +835,7 @@ public class BridgeCoreSendTests
     {
         var harness = new Harness(delivery: false);
         harness.Emit("page.changed");
-        harness.Core.SetDeliveryAllowedOrigins(AllowedOrigins.Origins("https://app.example"));
+        harness.SetDelivery(AllowedOrigins.Origins("https://app.example"));
         harness.Connect();
         Assert.Equal("{\"event\":\"page.changed\"}", harness.Sent[1]);
         Assert.Empty(harness.Kinds);
@@ -851,6 +865,543 @@ public class BridgeCoreSendTests
         harness.Emit("page.fourth");
         Assert.Equal("{\"event\":\"page.fourth\"}", harness.Sent[^1]);
         Assert.Equal(2, harness.Kinds.Count);
+    }
+
+    // The withheld origin while the document is unclassified (issue #196)
+
+    [Fact]
+    public async Task DeliveryIsWithheldUntilTheDocumentsClassificationArrives()
+    {
+        // The document commits before its response is seen (no ordering
+        // guarantee): its hello runs while the classification is unknown, and
+        // the origin of its messages is withheld. An event made before the
+        // hello waits in the queue; the hello completes, but the queue is not
+        // flushed until the response classifies the document.
+        var harness = new Harness();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.changed", Params(("step", JsonNumber.Of(1))));
+        // The hello of the unclassified document: the adapter reports it
+        // without a source, like an opaque origin's.
+        harness.ConnectFrom(null);
+        // The hello result is out; the event waits — no delivery, and no
+        // refusal: it is withheld, not dropped.
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        Assert.Empty(harness.Kinds);
+        // An event and a call made after the hello, while the classification
+        // is still unknown, join the same queue: one delivery policy waits
+        // for it, so they are neither sent ahead of the queued event nor
+        // refused against the withheld origin.
+        harness.Emit("page.after");
+        Task<JsonValue> call = harness.Call("conformance.echo");
+        Assert.Single(harness.Sent);
+        Assert.Empty(harness.Kinds);
+        Assert.False(call.IsCompleted);
+        // The delayed response classifies the document as plain: its origin
+        // is its URL's, the delivery allowlist holds it, and the queue flushes.
+        harness.Classify(false, "https://app.example/index.html");
+        // The flush keeps the one order: the event queued before the hello,
+        // then the event and the call made after it.
+        Assert.Equal("{\"event\":\"page.changed\",\"data\":{\"step\":1}}", harness.Sent[1]);
+        Assert.Equal("{\"event\":\"page.after\"}", harness.Sent[2]);
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"conformance.echo\"}", harness.Sent[3]);
+        Assert.Empty(harness.Kinds);
+        // The call runs like any queued call: its timeout ran from when it was
+        // made, and the page's answer settles it.
+        harness.Answer("native-1", "{\"ok\":true}");
+        Assert.Equal("{\"ok\":true}", (await call).ToJsonText());
+    }
+
+    [Fact]
+    public async Task AQueuedDeliveryIsRefusedWhenTheClassificationIsSandboxed()
+    {
+        // The same scenario, and the delayed response classifies the document
+        // as sandboxed into an opaque origin: the origin withheld from its
+        // hello stays withheld, and the queue flushes with the delivery gate
+        // closed, like any opaque origin's. A message made after the hello
+        // waits in the same queue and is refused with it.
+        var harness = new Harness();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.changed", Params(("step", JsonNumber.Of(1))));
+        harness.ConnectFrom(null);
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        harness.Emit("page.after");
+        Task<JsonValue> call = harness.Call("conformance.echo");
+        harness.Classify(true, "https://app.example/index.html");
+        // Both events are dropped and reported, in queue order: the document's
+        // origin is opaque.
+        Assert.Single(harness.Sent);
+        Assert.Equal(3, harness.Kinds.Count(kind => kind == DiagnosticKind.DeliveryOriginNotAllowed));
+        Assert.Contains("the event page.changed", harness.Diagnostics[0].Message);
+        Assert.Contains("the event page.after", harness.Diagnostics[1].Message);
+        Assert.Contains("the request native-1", harness.Diagnostics[2].Message);
+        Assert.Contains("(null)", harness.Diagnostics[0].Message);
+        // The call is refused with -32004, like a queued call of an opaque page.
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+    }
+
+    [Fact]
+    public async Task AnyDeliveryReachesThePageWithoutAClassificationThatNeverArrives()
+    {
+        // The document commits before its response is seen, and the response
+        // never arrives — a document served from a cache or synthesized by a
+        // service worker has no response event. AllowedOrigins.Any allows the
+        // withheld origin either way, so delivery does not wait for the
+        // classification: the document is opaque for delivery for good, like
+        // a classified sandboxed one's, and the absent callback strands
+        // nothing.
+        var harness = new Harness();
+        harness.SetDelivery(AllowedOrigins.Any);
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.before");
+        // The hello of the unclassified document completes, and the queue
+        // flushes right after its result: no classification callback ran.
+        harness.ConnectFrom(null);
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", harness.Sent[0]);
+        Assert.Equal("{\"event\":\"page.before\"}", harness.Sent[1]);
+        // An event and a call made after the hello pass the delivery gate like
+        // any message's, and reach the page without the classification.
+        harness.Emit("page.after");
+        Task<JsonValue> call = harness.Call("conformance.echo");
+        Assert.Equal("{\"event\":\"page.after\"}", harness.Sent[2]);
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"conformance.echo\"}", harness.Sent[3]);
+        Assert.Empty(harness.Kinds);
+        // The call runs like any call of an allowed page: the page's answer
+        // settles it.
+        harness.Answer("native-1", "{\"ok\":true}");
+        Assert.Equal("{\"ok\":true}", (await call).ToJsonText());
+        // A classification that arrives late changes nothing about what the
+        // page received: it records the origin, and the queue — empty, the
+        // page got every message as it was made — is not flushed a second time.
+        harness.Classify(false, "https://app.example/index.html");
+        Assert.Equal(4, harness.Sent.Count);
+        Assert.Empty(harness.Kinds);
+    }
+
+    [Fact]
+    public void AnAllowlistChangedToAnyDoesNotOvertakeMessagesAlreadyWaitingForTheClassification()
+    {
+        // The delivery allowlist is exact while the document is unclassified,
+        // so its messages wait in the queue. Switching the allowlist to
+        // AllowedOrigins.Any mid-wait drains the held queue on the spot: the
+        // messages already waiting go first, in the order the queue kept, and
+        // a message made after the switch follows them instead of overtaking
+        // them. A classification that arrives later finds the queue drained
+        // and changes nothing about what the page received.
+        var harness = new Harness();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.waiting");
+        harness.ConnectFrom(null);
+        // The wait holds: exact origins are not allowed the withheld origin.
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        // The switch releases the hold and drains the queue: the waiting
+        // event goes out, and the message made after it follows.
+        harness.SetDelivery(AllowedOrigins.Any);
+        Assert.Equal("{\"event\":\"page.waiting\"}", harness.Sent[1]);
+        harness.Emit("page.after");
+        Assert.Equal("{\"event\":\"page.after\"}", harness.Sent[2]);
+        Assert.Equal(3, harness.Sent.Count);
+        // The classification arrives: it records the origin, and the drained
+        // queue is not flushed a second time.
+        harness.Classify(false, "https://app.example/index.html");
+        Assert.Equal(3, harness.Sent.Count);
+        Assert.Empty(harness.Kinds);
+    }
+
+    [Fact]
+    public async Task AnAllowlistChangedToAnyDrainsTheHeldQueueWithoutAClassification()
+    {
+        // The same switch as the overtake test, with no classification
+        // callback: AllowedOrigins.Any decides delivery without the withheld
+        // origin, so the switch itself drains the held queue instead of
+        // stranding it until a classification that may never arrive. The
+        // queued event and the queued call reach the page in the order the
+        // queue kept — the call is answered like any call's, its deadline and
+        // cancellation rechecked by the drain — and the messages made after
+        // the switch follow.
+        var harness = new Harness();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.waiting");
+        Task<JsonValue> heldCall = harness.Call("conformance.echo");
+        harness.ConnectFrom(null);
+        // The wait holds: exact origins are not allowed the withheld origin.
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        // The switch drains the held queue, in the order it kept: the waiting
+        // event first, the waiting call after it. No classification callback
+        // ran, and none is needed.
+        harness.SetDelivery(AllowedOrigins.Any);
+        Assert.Equal("{\"event\":\"page.waiting\"}", harness.Sent[1]);
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"conformance.echo\"}", harness.Sent[2]);
+        // The drained call reached the page while it waited in the queue, and
+        // the page's answer settles it like any call's.
+        harness.Answer("native-1", "{\"ok\":true}");
+        Assert.Equal("{\"ok\":true}", (await heldCall).ToJsonText());
+        // The messages made after the switch follow the drained ones, in
+        // order: the event goes out at once, and the call with it.
+        harness.Emit("page.after");
+        Task<JsonValue> laterCall = harness.Call("conformance.echo");
+        Assert.Equal("{\"event\":\"page.after\"}", harness.Sent[3]);
+        Assert.Equal("{\"id\":\"native-2\",\"method\":\"conformance.echo\"}", harness.Sent[4]);
+        harness.Answer("native-2", "{\"ok\":true}");
+        Assert.Equal("{\"ok\":true}", (await laterCall).ToJsonText());
+        Assert.Equal(5, harness.Sent.Count);
+        Assert.Empty(harness.Kinds);
+    }
+
+    [Fact]
+    public async Task AnAllowlistTightenedDuringTheDrainHoldsTheQueueAgainForTheClassification()
+    {
+        // The hold is active: the document's classification is unknown, and the
+        // delivery allowlist is exact origins, which does not allow the withheld
+        // origin. Switching to AllowedOrigins.Any releases the hold and drains
+        // the queue — and a failed delivery's diagnostic callback restores the
+        // exact-origin rule mid-drain. The drain does not refuse the unsent
+        // messages against the origin withheld from the document: the hold is
+        // back, and they wait for the classification. A delayed response
+        // classifying the document as plain delivers them in order — the unsent
+        // entries ahead of the event the callback made.
+        var harness = new Harness();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.first");
+        Task<JsonValue> heldCall = harness.Call("conformance.echo");
+        harness.Emit("page.second");
+        harness.ConnectFrom(null);
+        // The wait holds: exact origins are not allowed the withheld origin.
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        // The first delivery of the drain fails, and the app — reacting to the
+        // failed delivery from the diagnostic callback — restores the
+        // exact-origin rule and makes an event of its own.
+        harness.FailSendContaining = "page.first";
+        harness.OnReported = _ =>
+        {
+            harness.SetDelivery(AllowedOrigins.Origins("https://app.example"));
+            harness.Emit("page.duringCallback");
+        };
+        harness.SetDelivery(AllowedOrigins.Any);
+        // The failed event is reported as a delivery error and dropped. The rest
+        // of the queue is not refused: the hold is back, and the messages wait
+        // for the classification — the call is not settled.
+        Assert.Equal(2, harness.Sent.Count);
+        Assert.Equal(new[] { DiagnosticKind.DeliveryError }, harness.Kinds);
+        Assert.False(heldCall.IsCompleted);
+        // The delayed response classifies the document as plain: its origin is
+        // its URL's, the exact-origin rule allows it, and the held messages are
+        // delivered in the order the queue kept — the held call, then the second
+        // event, then the event the callback made.
+        harness.Classify(false, "https://app.example/index.html");
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"conformance.echo\"}", harness.Sent[2]);
+        Assert.Equal("{\"event\":\"page.second\"}", harness.Sent[3]);
+        Assert.Equal("{\"event\":\"page.duringCallback\"}", harness.Sent[4]);
+        Assert.Equal(5, harness.Sent.Count);
+        Assert.Equal(new[] { DiagnosticKind.DeliveryError }, harness.Kinds);
+        // The held call runs like any queued call: its timeout ran from when it
+        // was made, and the page's answer settles it.
+        harness.Answer("native-1", "{\"ok\":true}");
+        Assert.Equal("{\"ok\":true}", (await heldCall).ToJsonText());
+    }
+
+    [Fact]
+    public async Task ACallCancelledOrExpiredDuringTheDrainIsSettledWhenTheHoldReturns()
+    {
+        // While the drain runs, the unsent messages are in neither the queue
+        // nor the outstanding calls, so a cancellation or a timeout that fires
+        // then finds nothing to settle. When the diagnostic callback also
+        // restores the exact-origin rule, those calls must be settled as the
+        // hold returns: their callbacks have already run, and would leave a
+        // call without a deadline pending for good.
+        var harness = new Harness();
+        using var cancellation = new CancellationTokenSource();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.first");
+        Task<JsonValue> liveCall = harness.Call("conformance.echo", timeout: TimeSpan.Zero);
+        Task<JsonValue> cancelledCall = harness.Call("conformance.echo", timeout: TimeSpan.Zero, cancellationToken: cancellation.Token);
+        Task<JsonValue> expiredCall = harness.Call("conformance.echo", timeout: TimeSpan.FromMilliseconds(200));
+        harness.Emit("page.second");
+        harness.ConnectFrom(null);
+        harness.FailSendContaining = "page.first";
+        harness.OnReported = _ =>
+        {
+            harness.SetDelivery(AllowedOrigins.Origins("https://app.example"));
+            cancellation.Cancel();
+            Thread.Sleep(400);
+        };
+        harness.SetDelivery(AllowedOrigins.Any);
+        // Both are settled before any classification or later drain.
+        Assert.True(cancelledCall.IsCompleted);
+        Assert.True(expiredCall.IsCompleted);
+        Assert.Equal(ErrorCode.Cancelled, (await Assert.ThrowsAsync<BridgeException>(() => cancelledCall)).Code);
+        Assert.Equal(ErrorCode.Timeout, (await Assert.ThrowsAsync<BridgeException>(() => expiredCall)).Code);
+        Assert.False(liveCall.IsCompleted);
+        Assert.Equal(2, harness.Sent.Count);
+        // The live messages kept their order.
+        harness.Classify(false, "https://app.example/index.html");
+        Assert.Equal(4, harness.Sent.Count);
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"conformance.echo\"}", harness.Sent[2]);
+        Assert.Equal("{\"event\":\"page.second\"}", harness.Sent[3]);
+        harness.Answer("native-1", "{\"ok\":true}");
+        Assert.Equal("{\"ok\":true}", (await liveCall).ToJsonText());
+    }
+
+    [Fact]
+    public async Task AClosedDeliveryRefusesAnUnclassifiedDocumentAtOnce()
+    {
+        // No delivery allowlist: delivery is closed. The document commits
+        // before its response is seen, and the response never arrives, so the
+        // classification stays unknown. A closed delivery does not wait for
+        // the classification: the classification cannot make delivery
+        // eligible, so the gate refuses the messages at once, like any closed
+        // delivery's, instead of retaining them until the navigation or the
+        // detach.
+        var harness = new Harness(delivery: false);
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.before");
+        // The hello of the unclassified document: the event queued before it
+        // is refused by the hello's flush, not held — a closed allowlist
+        // never holds the queue.
+        harness.ConnectFrom(null);
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", harness.Sent[0]);
+        Assert.Single(harness.Sent);
+        Assert.Equal(new[] { DiagnosticKind.DeliveryOriginNotAllowed }, harness.Kinds);
+        Assert.Contains("the event page.before", harness.Diagnostics[0].Message);
+        // An event made after the hello is dropped and reported at once, not
+        // retained with its serialized payload.
+        harness.Emit("page.after");
+        Assert.Single(harness.Sent);
+        Assert.Equal(2, harness.Kinds.Count);
+        Assert.Contains("the event page.after", harness.Diagnostics[1].Message);
+        // A call is refused with -32004 at once: it is not left pending for
+        // its timeout, nor for a classification that may never arrive.
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(
+            async () => await harness.Call("conformance.echo"));
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        Assert.Equal(3, harness.Kinds.Count);
+        Assert.Contains("the request native-1", harness.Diagnostics[2].Message);
+        // The refusals name the withheld origin as null, like an opaque
+        // document's.
+        Assert.Contains("(null)", harness.Diagnostics[0].Message);
+    }
+
+    [Fact]
+    public async Task RemovingTheAllowlistSettlesTheMessagesHeldForTheClassification()
+    {
+        // The hold is active: the exact-origin allowlist does not allow the
+        // withheld origin, and the document's classification is unknown, so
+        // these messages wait in the queue. Removing the allowlist closes
+        // delivery: the classification can no longer make delivery eligible,
+        // so the held messages are settled or dropped at once, like the gate
+        // refuses them, instead of stranding them until the page goes away.
+        var harness = new Harness();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.waiting");
+        Task<JsonValue> heldCall = harness.Call("conformance.echo");
+        harness.Emit("page.alsoWaiting");
+        harness.ConnectFrom(null);
+        // The wait holds: exact origins are not allowed the withheld origin.
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        Assert.False(heldCall.IsCompleted);
+        // The close settles the held queue in the order it kept: both events
+        // are dropped and reported, and the call is refused with -32004.
+        Assert.True(harness.RemoveDelivery());
+        Assert.Single(harness.Sent);
+        Assert.Equal(
+            new[]
+            {
+                DiagnosticKind.DeliveryOriginNotAllowed,
+                DiagnosticKind.DeliveryOriginNotAllowed,
+                DiagnosticKind.DeliveryOriginNotAllowed,
+            },
+            harness.Kinds);
+        Assert.Contains("the event page.waiting", harness.Diagnostics[0].Message);
+        Assert.Contains("the request native-1", harness.Diagnostics[1].Message);
+        Assert.Contains("the event page.alsoWaiting", harness.Diagnostics[2].Message);
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await heldCall);
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        // A message made after the close is refused like any closed
+        // delivery's — the event is dropped, the call fails with -32004 at
+        // once — and a classification that arrives late finds nothing to
+        // flush.
+        harness.Emit("page.after");
+        Assert.Equal(4, harness.Kinds.Count);
+        BridgeException later = await Assert.ThrowsAsync<BridgeException>(
+            async () => await harness.Call("conformance.echo"));
+        Assert.Equal(ErrorCode.NotConnected, later.Code);
+        Assert.Equal(5, harness.Kinds.Count);
+        harness.Classify(false, "https://app.example/index.html");
+        Assert.Single(harness.Sent);
+        Assert.Equal(5, harness.Kinds.Count);
+    }
+
+    [Fact]
+    public async Task AnAllowlistRestoredDuringTheRemovalDeliversTheRemainingHeldMessages()
+    {
+        // Removing the allowlist refuses the held messages one by one, and each
+        // refusal runs the diagnostic callback. When that callback restores a
+        // rule that allows the page, the remaining messages follow the rule
+        // that stands now: they are delivered, in order, ahead of the event the
+        // callback made, instead of being refused under the removed rule.
+        var harness = new Harness();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.first");
+        Task<JsonValue> heldCall = harness.Call("conformance.echo");
+        harness.Emit("page.second");
+        harness.ConnectFrom(null);
+        // The wait holds: exact origins are not allowed the withheld origin.
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        harness.OnReported = _ =>
+        {
+            harness.SetDelivery(AllowedOrigins.Any);
+            harness.Emit("page.duringCallback");
+        };
+        Assert.True(harness.RemoveDelivery());
+        // Only the first message met the closed delivery.
+        Assert.Equal(new[] { DiagnosticKind.DeliveryOriginNotAllowed }, harness.Kinds);
+        Assert.Contains("the event page.first", harness.Diagnostics[0].Message);
+        Assert.Equal(4, harness.Sent.Count);
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"conformance.echo\"}", harness.Sent[1]);
+        Assert.Equal("{\"event\":\"page.second\"}", harness.Sent[2]);
+        Assert.Equal("{\"event\":\"page.duringCallback\"}", harness.Sent[3]);
+        // The delivered call is settled by the page's answer.
+        harness.Answer("native-1", "{\"ok\":true}");
+        Assert.Equal("{\"ok\":true}", (await heldCall).ToJsonText());
+    }
+
+    [Fact]
+    public async Task AnEmptyAllowlistRefusesAnUnclassifiedDocumentAtOnce()
+    {
+        // An explicitly empty allowlist is valid and allows no origin, so the
+        // classification can never make delivery eligible under it: delivery
+        // does not wait for the classification, like a closed one. The gate
+        // refuses the messages at once instead of retaining them until a
+        // response that may never arrive (issue #196, Orca Bot review
+        // 5057349879).
+        var harness = new Harness(delivery: false);
+        harness.SetDelivery(AllowedOrigins.Origins());
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.before");
+        // The hello of the unclassified document: the event queued before it
+        // is refused by the hello's flush, not held — an empty allowlist
+        // never holds the queue. No response callback runs.
+        harness.ConnectFrom(null);
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", harness.Sent[0]);
+        Assert.Single(harness.Sent);
+        Assert.Equal(new[] { DiagnosticKind.DeliveryOriginNotAllowed }, harness.Kinds);
+        Assert.Contains("the event page.before", harness.Diagnostics[0].Message);
+        // An event made after the hello is dropped and reported at once, not
+        // retained with its serialized payload.
+        harness.Emit("page.after");
+        Assert.Single(harness.Sent);
+        Assert.Equal(2, harness.Kinds.Count);
+        Assert.Contains("the event page.after", harness.Diagnostics[1].Message);
+        // A call is refused with -32004 at once: it is not left pending for
+        // its timeout, nor for a classification that cannot make delivery
+        // eligible under an allowlist that allows no origin.
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(
+            async () => await harness.Call("conformance.echo"));
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        Assert.Equal(3, harness.Kinds.Count);
+        Assert.Contains("the request native-1", harness.Diagnostics[2].Message);
+        // The refusals name the withheld origin as null, like an opaque
+        // document's.
+        Assert.Contains("(null)", harness.Diagnostics[0].Message);
+        // A classification that arrives late finds nothing to flush: delivery
+        // was never eligible under the empty allowlist.
+        harness.Classify(false, "https://app.example/index.html");
+        Assert.Single(harness.Sent);
+        Assert.Equal(3, harness.Kinds.Count);
+    }
+
+    [Fact]
+    public async Task ReplacingTheAllowlistWithAnEmptyOneSettlesTheMessagesHeldForTheClassification()
+    {
+        // The hold is active: the exact-origin allowlist does not allow the
+        // withheld origin, and the document's classification is unknown, so
+        // these messages wait in the queue. Replacing the allowlist with an
+        // explicitly empty one — valid, and allowing no origin, so the
+        // classification could never make delivery eligible under it — ends
+        // the hold as well: the held messages are settled or dropped at once,
+        // like the gate refuses them, instead of stranding them until a
+        // response that may never arrive (issue #196, Orca Bot review
+        // 5057349879).
+        var harness = new Harness();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.waiting");
+        Task<JsonValue> heldCall = harness.Call("conformance.echo");
+        harness.Emit("page.alsoWaiting");
+        harness.ConnectFrom(null);
+        // The wait holds: exact origins are not allowed the withheld origin.
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        Assert.False(heldCall.IsCompleted);
+        // The replacement settles the held queue in the order it kept: both
+        // events are dropped and reported, and the call is refused with
+        // -32004. No response callback runs.
+        harness.SetDelivery(AllowedOrigins.Origins());
+        Assert.Single(harness.Sent);
+        Assert.Equal(
+            new[]
+            {
+                DiagnosticKind.DeliveryOriginNotAllowed,
+                DiagnosticKind.DeliveryOriginNotAllowed,
+                DiagnosticKind.DeliveryOriginNotAllowed,
+            },
+            harness.Kinds);
+        Assert.Contains("the event page.waiting", harness.Diagnostics[0].Message);
+        Assert.Contains("the request native-1", harness.Diagnostics[1].Message);
+        Assert.Contains("the event page.alsoWaiting", harness.Diagnostics[2].Message);
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await heldCall);
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        // A message made after the replacement is refused like any closed
+        // delivery's — the event is dropped, the call fails with -32004 at
+        // once — and a classification that arrives late finds nothing to
+        // flush.
+        harness.Emit("page.after");
+        Assert.Equal(4, harness.Kinds.Count);
+        BridgeException later = await Assert.ThrowsAsync<BridgeException>(
+            async () => await harness.Call("conformance.echo"));
+        Assert.Equal(ErrorCode.NotConnected, later.Code);
+        Assert.Equal(5, harness.Kinds.Count);
+        harness.Classify(false, "https://app.example/index.html");
+        Assert.Single(harness.Sent);
+        Assert.Equal(5, harness.Kinds.Count);
+    }
+
+    [Fact]
+    public void ARequestIsNotAuthorizedByItsOriginWhileTheClassificationIsUnknown()
+    {
+        // While the document's classification is unknown (issue #196), its
+        // requests are not authorized by their URL's origin: the previous
+        // document's classification cannot authorize them, and their own
+        // origin is not known yet. The delayed response then classifies the
+        // document, and its origin authorizes the module like any other.
+        var harness = new Harness();
+        harness.Core.Register("conformance.echo", _ => Task.FromResult<object?>(new { ok = true }));
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.ConnectFrom(null);
+        const string request = "{\"id\":\"js-1\",\"method\":\"conformance.echo\"}";
+        // The request carries its URL as the source, but the origin is
+        // withheld: -32000, reported as an opaque origin's.
+        harness.ReceiveFrom(request, "https://app.example/index.html");
+        Assert.Contains("\"code\":-32000", harness.Sent[1]);
+        Assert.Contains("Origin not allowed: null", harness.Sent[1]);
+        Assert.Equal(new[] { DiagnosticKind.OriginNotAllowed }, harness.Kinds);
+        // The delayed response classifies the document as plain: the same
+        // request is served now.
+        harness.Classify(false, "https://app.example/index.html");
+        harness.ReceiveFrom(request, "https://app.example/index.html");
+        Assert.Contains("\"result\":{\"ok\":true}", harness.Sent[2]);
+        Assert.Single(harness.Kinds);
     }
 
     /// <summary>A diagnostics hook that forwards every diagnostic to the page,

@@ -125,10 +125,12 @@ public sealed class WebView2Fixture : IAsyncLifetime
     /// </summary>
     public void WriteContent(string name, string html) => File.WriteAllText(Path.Combine(_contentFolder, name), html);
 
-    /// <summary>Navigates the web view to <paramref name="url"/> and waits for it to load.</summary>
-    public async Task NavigateToUrlAsync(CoreWebView2 webView, string url)
+    /// <summary>Navigates the web view to <paramref name="url"/> and waits for
+    /// it to load. With <paramref name="ignoreAborted"/>, an earlier navigation
+    /// that this one aborts does not end the wait.</summary>
+    public async Task NavigateToUrlAsync(CoreWebView2 webView, string url, bool ignoreAborted = false)
     {
-        Task<bool> loaded = WaitForLoadAsync(webView);
+        Task<bool> loaded = WaitForLoadAsync(webView, ignoreAborted);
         await RunOnUiAsync(() =>
         {
             webView.Navigate(url);
@@ -138,11 +140,12 @@ public sealed class WebView2Fixture : IAsyncLifetime
             throw new TimeoutException($"{url} did not load in time");
     }
 
-    private static Task<bool> WaitForLoadAsync(CoreWebView2 webView)
+    private static Task<bool> WaitForLoadAsync(CoreWebView2 webView, bool ignoreAborted = false)
     {
         var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Handler(object? sender, CoreWebView2NavigationCompletedEventArgs e)
         {
+            if (ignoreAborted && !e.IsSuccess) return;
             webView.NavigationCompleted -= Handler;
             loaded.TrySetResult(e.IsSuccess);
         }

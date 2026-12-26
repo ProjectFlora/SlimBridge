@@ -478,6 +478,429 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         Assert.Equal(1_048_576, Bridge.DefaultMaxMessageSize);
     }
 
+    // CSP sandbox (#196): a top-level document served with a
+    // Content-Security-Policy sandbox header (without allow-same-origin) has
+    // an opaque origin in the browser; the adapter treats it as opaque, like
+    // the Apple and Android adapters. The pages come from a local server with
+    // real response headers: a virtual-host mapping cannot set headers, and
+    // WebResourceRequested does not fire for mapped hosts.
+
+    /// <summary>Yields a value only once the page's bridge is connected:
+    /// <c>PollAsync</c> returns the first non-null result, so polling the bare
+    /// state could return <c>connecting</c>.</summary>
+    private const string ConnectedState =
+        "SlimBridge.bridge.state === 'connected' ? SlimBridge.bridge.state : null";
+
+    /// <summary>
+    /// A page that calls <c>math.add</c> as it parses and records the outcome
+    /// in <c>window.__result</c>, like the iframe page above: the call is
+    /// among the first messages the document sends, so the tests cover the
+    /// ordering against the shim's hello, the first message.
+    /// </summary>
+    private const string SandboxCallPage =
+        "<!doctype html><html><head><title>SlimBridge sandbox</title><script>" +
+        "window.__result = null;" +
+        "if (!window.SlimBridge) { window.__result = 'NO SHIM'; } else {" +
+        "SlimBridge.bridge.call('math.add', { a: 1, b: 2 }).then(" +
+        "result => { window.__result = JSON.stringify({ ok: true, result: result ?? null }); }," +
+        "error => { window.__result = 'ERR ' + error.code; }); }" +
+        "</script></head><body></body></html>";
+
+    /// <summary>A page for the delivery test: it listens and handles, so the
+    /// test can check that neither reaches a sandboxed document.</summary>
+    private const string SandboxDeliveryPage =
+        "<!doctype html><html><head><title>SlimBridge sandbox delivery</title><script>" +
+        "window.__events = [];" +
+        "SlimBridge.bridge.on('page.changed', data => window.__events.push(data.step));" +
+        "SlimBridge.bridge.handle('page.greet', () => 'hello');" +
+        "</script></head><body></body></html>";
+
+    private static IReadOnlyDictionary<string, LocalServer.Page> SandboxPages =>
+        new Dictionary<string, LocalServer.Page>
+        {
+            ["/sandboxed.html"] = new(SandboxCallPage, "sandbox allow-scripts"),
+            ["/same-origin.html"] = new(SandboxCallPage, "sandbox allow-scripts allow-same-origin"),
+            ["/plain.html"] = new(SandboxCallPage, null),
+            ["/delivery.html"] = new(SandboxDeliveryPage, "sandbox allow-scripts"),
+        };
+
+    [Fact]
+    public async Task ASandboxedTopLevelDocumentIsTreatedAsOpaque()
+    {
+        // "sandbox allow-scripts" runs scripts, but the document's origin is
+        // opaque, so no exact entry allows it. The handshake is not subject
+        // to allowlists, so the page still connects.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        int calls = 0;
+        test.Bridge.Register("math.add", _ =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult<object?>(new { sum = 3 });
+        });
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/sandboxed.html");
+            Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__result"));
+            // Refused as an opaque origin, not as the document's URL.
+            Assert.Contains(test.Diagnostics, diagnostic =>
+                diagnostic.Kind == DiagnosticKind.OriginNotAllowed && diagnostic.Message.Contains("from null"));
+        });
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task ASandboxDocumentWithAllowSameOriginKeepsItsOrigin()
+    {
+        // allow-same-origin keeps the document's own origin, so the exact
+        // entry allows it.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/same-origin.html");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
+    [Fact]
+    public async Task APageWithoutASandboxHeaderIsNotTreatedAsOpaque()
+    {
+        // The control: the same server and origin without the header keep the
+        // document's URL origin, so the exact entry allows it.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/plain.html");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
+    [Theory]
+    [InlineData("/plain.html#/route", "\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"")]
+    [InlineData("/sandboxed.html#/route", "\"ERR -32000\"")]
+    public async Task ADocumentLoadedWithAFragmentIsClassified(string path, string expected)
+    {
+        // A hash-routed page: the navigation's URL carries the fragment, and
+        // the response's does not.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, server.Origin + path);
+            Assert.Equal(expected, await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
+    [Fact]
+    public async Task AVirtualHostDocumentIsClassified()
+    {
+        // A mapped host's requests carry no Sec-Fetch headers: its documents
+        // must still keep their origin.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins("https://app.example"));
+        _fixture.WriteContent("classified.html", SandboxCallPage);
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            const string Ok = "\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"";
+            await _fixture.NavigateToUrlAsync(webView, "https://app.example/classified.html");
+            Assert.Equal(Ok, await _fixture.PollAsync(webView, "window.__result"));
+
+            // An iframe that loaded the same URL, whose request looks the
+            // same, does not keep the next document from being classified.
+            await _fixture.EvaluateAsync(webView,
+                "const frame = document.createElement('iframe'); frame.onload = () => { window.__frame = 'loaded'; };" +
+                "frame.src = '/classified.html'; document.body.append(frame); 'ok';");
+            Assert.Equal("\"loaded\"", await _fixture.PollAsync(webView, "window.__frame"));
+            await _fixture.NavigateToUrlAsync(webView, "https://app.example/classified.html");
+            Assert.Equal(Ok, await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
+    [Fact]
+    public async Task TheSandboxedStateFollowsConsecutiveNavigations()
+    {
+        // One bridge, three documents in a row — sandboxed, plain, sandboxed
+        // again: each page calls math.add as it parses, and the allowlist
+        // covers the server's origin, so only the sandboxed documents are
+        // refused and the state follows every navigation.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/sandboxed.html");
+            Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__result"));
+
+            // The plain page on the same origin keeps its origin again.
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/plain.html");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+
+            // And the sandboxed document is opaque again, not left at the
+            // plain page's state.
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/sandboxed.html");
+            Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
+    [Fact]
+    public async Task DeliveryToASandboxedDocumentIsRefused()
+    {
+        // The delivery allowlist allows the page's origin, but the page's
+        // origin is opaque (its hello was reported without a source), so
+        // delivery is refused like for any opaque origin.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/delivery.html");
+            // The handshake completes (it is not gated).
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, ConnectedState));
+            // The event is dropped and reported: the page's origin is opaque.
+            test.Bridge.Emit("page.changed", JsonValue.Parse("{\"step\":1}"));
+            // The call fails with -32004 without being sent.
+            BridgeException error = await Assert.ThrowsAsync<BridgeException>(() => test.Bridge.CallAsync("page.greet"));
+            Assert.Equal(ErrorCode.NotConnected, error.Code);
+            Assert.Contains(test.Diagnostics, diagnostic =>
+                diagnostic.Kind == DiagnosticKind.DeliveryOriginNotAllowed && diagnostic.Message.Contains("(null)"));
+            // Nothing reached the page: a delivered event would have arrived
+            // by then.
+            await Task.Delay(500);
+            Assert.Equal("0", await _fixture.EvaluateAsync(webView, "window.__events.length"));
+        });
+    }
+
+    // Late attachment and the response ordering (issue #196, decisions): a
+    // document that committed before the attach is unknown — judged by no
+    // origin — until the next observed navigation, and a response dispatched
+    // after the commit never classifies the document. The conformance
+    // harness's afterLoad case runs with AllowedOrigins.Any for the same
+    // reason; these tests pin the exact-origin behavior the decisions chose.
+
+    /// <summary>A page for the late-attachment test: it calls
+    /// <c>math.add</c> as it parses, listens and handles so the test can
+    /// check that neither an event nor a call reaches the unknown document,
+    /// fetches its own URL (the unrelated same-URL response the P1 asks
+    /// about), and can call again on demand.</summary>
+    private const string LateAttachPage =
+        "<!doctype html><html><head><title>SlimBridge late attach</title><script>" +
+        "window.__result = null; window.__call2 = null; window.__fetched = null;" +
+        "window.__events = [];" +
+        "if (!window.SlimBridge) { window.__result = 'NO SHIM'; } else {" +
+        "SlimBridge.bridge.on('page.changed', data => window.__events.push(data.step));" +
+        "SlimBridge.bridge.handle('page.greet', () => 'hello');" +
+        "SlimBridge.bridge.call('math.add', { a: 1, b: 2 }).then(" +
+        "result => { window.__result = JSON.stringify({ ok: true, result: result ?? null }); }," +
+        "error => { window.__result = 'ERR ' + error.code; });" +
+        "window.__callAgain = () => { window.__call2 = null;" +
+        "SlimBridge.bridge.call('math.add', { a: 9, b: 9 }).then(" +
+        "result => { window.__call2 = 'ok'; }, error => { window.__call2 = 'ERR ' + error.code; }); };" +
+        "window.__fetchSelf = () => { window.__fetched = null;" +
+        "fetch(window.location.href, { cache: 'reload' }).then(" +
+        "() => { window.__fetched = 'done'; }, error => { window.__fetched = 'ERR ' + error; }); };" +
+        "} </script></head><body></body></html>";
+
+    [Fact]
+    public async Task ALateAttachmentLeavesTheCommittedDocumentUnknownUntilANavigation()
+    {
+        // The page commits before the bridge attaches: its classification is
+        // unknown until the next observed navigation. With exact-origin
+        // allowlists, module access is refused and delivery waits for the
+        // classification that cannot arrive; a reload recovers both. The
+        // unrelated same-URL response (a fetch of the document's own URL,
+        // the P1's scenario) must not open either gate while the
+        // classification is pending.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        int calls = 0;
+        test.Bridge.Register("math.add", _ =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult<object?>(new { sum = 3 });
+        });
+        using var server = new LocalServer(new Dictionary<string, LocalServer.Page>
+        {
+            ["/late.html"] = new(LateAttachPage, null),
+        });
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        test.Bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            // The page loads with the shim before the bridge attaches: the
+            // document commits before the subscriptions exist, and its
+            // parse-time call waits for the handshake.
+            await webView.AddScriptToExecuteOnDocumentCreatedAsync(Shim.Load());
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/late.html");
+
+            // The attach sees an already loaded page: it reports the unknown
+            // classification to the core and sends ready, and the page's
+            // bridge handshakes through it.
+            await test.Bridge.AttachAsync(webView);
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, ConnectedState));
+
+            // Module access is refused: the document is unknown, its messages
+            // are reported without an origin, so the exact entry does not
+            // allow it.
+            Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__result"));
+            Assert.Contains(test.Diagnostics, diagnostic =>
+                diagnostic.Kind == DiagnosticKind.OriginNotAllowed && diagnostic.Message.Contains("from null"));
+            Assert.Equal(0, calls);
+
+            // An unrelated same-URL response while the classification is
+            // pending does not open either gate: the fetch's HTML response
+            // is not evidence that it belongs to the top-level navigation,
+            // and it is ignored.
+            await _fixture.EvaluateAsync(webView, "window.__fetchSelf()");
+            Assert.Equal("\"done\"", await _fixture.PollAsync(webView, "window.__fetched"));
+            await _fixture.EvaluateAsync(webView, "window.__callAgain()");
+            Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__call2"));
+            Assert.Equal(0, calls);
+
+            // Native delivery is held: the event waits in the queue for the
+            // classification — reported nowhere until the queue settles — and
+            // the call is not sent: it times out instead of being refused.
+            test.Bridge.Emit("page.changed", JsonValue.Parse("{\"step\":1}"));
+            BridgeException error = await Assert.ThrowsAsync<BridgeException>(
+                () => test.Bridge.CallAsync("page.greet", null, TimeSpan.FromMilliseconds(1000)));
+            Assert.Equal(ErrorCode.Timeout, error.Code);
+            await Task.Delay(500);
+            Assert.Equal("0", await _fixture.EvaluateAsync(webView, "window.__events.length"));
+            Assert.DoesNotContain(test.Diagnostics, diagnostic =>
+                diagnostic.Kind == DiagnosticKind.DeliveryOriginNotAllowed);
+
+            // A reload recovers both: the new document's response is
+            // observed, the document keeps its URL origin, and the exact
+            // entries allow it.
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/late.html");
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, ConnectedState));
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+            test.Bridge.Emit("page.changed", JsonValue.Parse("{\"step\":2}"));
+            // Only the event emitted after the reload: the held one went away
+            // with the old document.
+            Assert.Equal("[2]", await _fixture.PollAsync(webView, "window.__events.length >= 1 ? window.__events : null"));
+            JsonValue greeting = await test.Bridge.CallAsync("page.greet");
+            Assert.Equal("\"hello\"", greeting.ToJsonText());
+        }, attach: false);
+        // The handler ran only for the delivered call after the reload: the
+        // refused calls never reached it.
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task ANormalLoadAlwaysHasItsDocumentResponseSeenBeforeTheCommit()
+    {
+        // The response event has no ordering guarantee against
+        // ContentLoading, and a response dispatched after the commit never
+        // classifies the document (issue #196, decision): the document stays
+        // unknown for its life, and an exact-origin module refuses it. That
+        // is safe only while a normal page load always has its response seen
+        // before the commit. This test repeats normal loads on the CI windows
+        // job to pin that ordering: every load must classify its document, or
+        // its parse-time call is refused. If this ever fails, the Runtime's
+        // ordering changed — stop and report instead of merging (the
+        // maintainer's decision); the rule must not be relaxed to make it
+        // pass.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            const string Ok = "\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"";
+            for (int run = 0; run < 10; run++)
+            {
+                // A distinct URL per run: a cached document raises no
+                // response event, and the check is about the event's ordering
+                // against the commit, not about the cache.
+                await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/plain.html?run={run}");
+                // The parse-time call succeeds only if the document was
+                // classified plain before the call was sent: the response
+                // must have been seen before the commit.
+                Assert.Equal(Ok, await _fixture.PollAsync(webView, "window.__result"));
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData("/plain.html")]
+    [InlineData("/slow.html")]
+    public async Task OverlappingNavigationsToTheSameUrlAreClassified(string path)
+    {
+        // A second navigation starts while the first one is in progress, like
+        // a double reload. The response event has no navigation id, so the
+        // tracker relies on two things WebView2 does: every document that
+        // commits has its response reported first, and a navigation that is
+        // aborted has none reported. If this fails, the Runtime's behavior
+        // changed: do not relax the tracker to make it pass.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(new Dictionary<string, LocalServer.Page>
+        {
+            ["/plain.html"] = new(SandboxCallPage, null),
+            ["/slow.html"] = new(SandboxCallPage, null, DelayMs: 60),
+        });
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            int responses = 0, commits = 0, aborted = 0;
+            webView.WebResourceResponseReceived += (_, e) => { if (e.Request.Uri == server.Origin + path) responses++; };
+            webView.ContentLoading += (_, _) => commits++;
+            webView.NavigationCompleted += (_, e) => { if (!e.IsSuccess) aborted++; };
+            foreach (int gapMs in new[] { 0, 0, 0, 1, 2, 5, 10, 20 })
+            {
+                webView.Navigate(server.Origin + path);
+                if (gapMs > 0) await Task.Delay(gapMs);
+                await _fixture.NavigateToUrlAsync(webView, server.Origin + path, ignoreAborted: true);
+                Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+            }
+            await Task.Delay(300);
+            Assert.True(aborted > 0, "no navigation was aborted, so the test checked nothing");
+            Assert.Equal(commits, responses);
+        });
+    }
+
+    [Theory]
+    [InlineData("location.href = '/none'")]
+    [InlineData("location.href = '/download'")]
+    [InlineData("location.hash = '#/route'")]
+    [InlineData("history.pushState(null, '', '/pushed'); history.back()")]
+    [InlineData("location.hash = '#/route'; setTimeout(() => history.back(), 100)")]
+    public async Task ADocumentThatStaysKeepsItsClassification(string script)
+    {
+        // These navigations end without a new document. They must not be
+        // taken for a restore from the back/forward cache, which leaves the
+        // page unknown.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(new Dictionary<string, LocalServer.Page>
+        {
+            ["/late.html"] = new(LateAttachPage, null),
+            ["/none"] = new("", null, StatusCode: 204),
+            ["/download"] = new("x", null, Download: true),
+        });
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            webView.DownloadStarting += (_, e) => { e.Cancel = true; e.Handled = true; };
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/late.html");
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, ConnectedState));
+            await _fixture.EvaluateAsync(webView, script + "; 'ok';");
+            await Task.Delay(700);
+            await _fixture.EvaluateAsync(webView, "window.__callAgain(); 'ok';");
+            Assert.Equal("\"ok\"", await _fixture.PollAsync(webView, "window.__call2"));
+        });
+    }
+
     // Native-to-JS delivery (#43): Emit and CallAsync over a real WebView2.
 
     [Fact]
