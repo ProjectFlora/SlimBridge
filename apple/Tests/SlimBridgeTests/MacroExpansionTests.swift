@@ -1046,6 +1046,171 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesAUseOfAModuleLocalTypealias() {
+        // A typealias declared inside the module shadows the scalar the name
+        // matches: `typealias Int = String` makes `var value: Int` decode a
+        // string, while the name matches the integer scalar. The macro cannot
+        // resolve what the alias names, so the use is diagnosed instead of
+        // emitting the scalar the name matches (the compiled counterpart of
+        // the nested-struct shadowing fixture in MacroModuleTests).
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                typealias Int = String
+
+                struct P: Codable, Sendable {
+                    var value: Int
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                typealias Int = String
+
+                struct P: Codable, Sendable {
+                    var value: Int
+                }
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type Int is a typealias declared inside the module: the macro cannot resolve what the alias names (a macro only sees the declaration it is attached to), so the wire type behind the use is unknowable; use the aliased type directly, or declare that type inside the module",
+                    line: 6, column: 20),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAConditionallyCompiledRecordMember() {
+        // A macro cannot evaluate #if (the plugin runs without the target's
+        // build configuration): the record member would exist only in some
+        // configurations, so the required wire keys would differ between them
+        // and one fixed definition file could not describe the record.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    var id: Int
+                    #if os(iOS)
+                    var count: Int
+                    #endif
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    var id: Int
+                    #if os(iOS)
+                    var count: Int
+                    #endif
+                }
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "a declaration inside a conditional compilation block (#if) makes the module's wire shape depend on the build configuration, but the definition file describes one fixed shape and the macro cannot evaluate #if: move the declaration out of the conditional block",
+                    line: 5, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAConditionallyCompiledMethod() {
+        // A method wrapped in #if would be registered only in the active
+        // configuration, while the generated definition is one fixed file:
+        // the module is refused instead of describing one branch silently.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                #if os(iOS)
+                @SlimBridgeMethod
+                static func f() async throws -> Int { 1 }
+                #endif
+            }
+            """,
+            expandedSource: """
+            struct S {
+                #if os(iOS)
+                static func f() async throws -> Int { 1 }
+                #endif
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "a declaration inside a conditional compilation block (#if) makes the module's wire shape depend on the build configuration, but the definition file describes one fixed shape and the macro cannot evaluate #if: move the declaration out of the conditional block",
+                    line: 3, column: 5),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testAnEmitHelperWithAPrivatePayloadIsPrivate() {
+        // Swift rejects a signature that exposes a type less visible than the
+        // declaration: the helper with the `private` payload takes the
+        // payload's access, while the payload-free helper keeps the access
+        // the module's own visibility gives it. The compiled fixture is
+        // PrivateTickModule in MacroModuleTests, which calls the private
+        // helper from inside the module.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("priv")
+            private struct Priv {
+                private struct Tick: Codable, Sendable {
+                    var count: Int
+                }
+
+                @SlimBridgeEvent("tick")
+                private static func tick(_ data: Tick) {}
+
+                @SlimBridgeEvent("ping")
+                static func ping() {}
+            }
+            """,
+            expandedSource: """
+            private struct Priv {
+                private struct Tick: Codable, Sendable {
+                    var count: Int
+                }
+                private static func tick(_ data: Tick) {}
+                static func ping() {}
+
+                fileprivate static var moduleName: String {
+                    "priv"
+                }
+
+                fileprivate static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"priv\\",\\"methods\\":{},\\"events\\":{\\"tick\\":{\\"data\\":{\\"$ref\\":\\"#/$defs/Tick\\"}},\\"ping\\":{}},\\"$defs\\":{\\"Tick\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"count\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"count\\"]}}}"
+                }
+
+                @MainActor fileprivate static func register(on bridge: Bridge) throws {
+                }
+
+                @MainActor private static func emitTick(on bridge: Bridge, _ data: Tick) throws {
+                    let encoded = try JSONValue.encode(data)
+                    try bridge.emit("priv.tick", data: encoded)
+                }
+
+                @MainActor fileprivate static func emitPing(on bridge: Bridge) throws {
+                    try bridge.emit("priv.ping")
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesATypeThatIsNotCodable() {
         assertMacroExpansion(
             """

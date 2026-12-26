@@ -18,6 +18,13 @@
 import SwiftSyntax
 import SwiftSyntaxMacros
 
+/// The diagnostic for a declaration wrapped in conditional compilation: the
+/// macro cannot evaluate `#if` (the plugin runs without the target's build
+/// configuration), so a wire member that would differ between configurations
+/// cannot be described. Shared by the module-level check in
+/// `SlimBridgeModuleMacro` and the definition walks in this file.
+let conditionalDeclarationMessage = "a declaration inside a conditional compilation block (#if) makes the module's wire shape depend on the build configuration, but the definition file describes one fixed shape and the macro cannot evaluate #if: move the declaration out of the conditional block"
+
 /// A method collected from the module declaration, ready to become a definition
 /// entry. The macro validates the declaration (static, names, parameter count)
 /// and hands the types here for analysis.
@@ -76,6 +83,10 @@ final class MethodDefinitionBuilder {
     private let context: any MacroExpansionContext
     private let moduleName: String
     private let typeDecls: [String: ModuleTypeDecl]
+    /// The names of the `typealias` declarations inside the module: a use of
+    /// one of these names resolves to the alias, not to the scalar the name
+    /// matches, and the macro cannot resolve what the alias names.
+    private let aliasNames: Set<String>
 
     /// `$defs` entries as `"Name":{...}` fragments, in completion order.
     private var defFragments: [String] = []
@@ -92,11 +103,13 @@ final class MethodDefinitionBuilder {
     init(
         context: any MacroExpansionContext,
         moduleName: String,
-        typeDecls: [String: ModuleTypeDecl]
+        typeDecls: [String: ModuleTypeDecl],
+        aliasNames: Set<String>
     ) {
         self.context = context
         self.moduleName = moduleName
         self.typeDecls = typeDecls
+        self.aliasNames = aliasNames
     }
 
     /// Builds the whole file. Returns `nil` after diagnosing when anything is
@@ -169,6 +182,11 @@ final class MethodDefinitionBuilder {
            let decl = typeDecls[identifier.name.text], decl.isRecord {
             return typeExpression(paramsType, byValue: false)
         }
+        if let identifier = paramsType.as(IdentifierTypeSyntax.self),
+           aliasNames.contains(identifier.name.text) {
+            diagnoseTypealiasUse(identifier.name.text, at: paramsType)
+            return nil
+        }
         diagnose(
             at: paramsType,
             "the params of a bridge method must be a record (a Codable struct or class declared in the module) or a map ([String: Value]); the definition file describes an object",
@@ -226,6 +244,16 @@ final class MethodDefinitionBuilder {
             // A class or enum target is a reference edge, never by value; a struct
             // target is by value when the whole path to it is inline.
             return reference(name: name, decl: decl, at: identifier, byValue: byValue && !decl.isReference)
+        }
+        // A typealias declared inside the module shadows the scalar the name
+        // matches: `typealias Int = String` makes a member of type `Int`
+        // decode a string, while the name matches the integer scalar. The
+        // macro cannot resolve what the alias names, so the wire type behind
+        // the use is unknowable: diagnose the use instead of emitting the
+        // scalar the name matches.
+        if aliasNames.contains(name) {
+            diagnoseTypealiasUse(name, at: identifier)
+            return nil
         }
         if let scalar = scalarJSONTypes[name] {
             return "{\"type\":\"\(scalar)\"}"
@@ -380,6 +408,13 @@ final class MethodDefinitionBuilder {
         var required: [String] = []
         var wireKeys: Set<String> = []
         for member in decl.memberBlock.members {
+            // A conditional member would exist only in some build
+            // configurations: the required wire keys would differ between
+            // them, while the definition file describes one fixed shape.
+            if let conditional = member.decl.as(IfConfigDeclSyntax.self) {
+                diagnoseConditionalDeclaration(conditional)
+                return nil
+            }
             guard let variable = member.decl.as(VariableDeclSyntax.self) else { continue }
             if variable.modifiers.contains(where: { $0.name.text == "static" }) { continue }
             if !variable.attributes.isEmpty {
@@ -496,6 +531,10 @@ final class MethodDefinitionBuilder {
         }
         var map: [String: String] = [:]
         for member in keysDecl.memberBlock.members {
+            if let conditional = member.decl.as(IfConfigDeclSyntax.self) {
+                diagnoseConditionalDeclaration(conditional)
+                return nil
+            }
             guard let caseDecl = member.decl.as(EnumCaseDeclSyntax.self) else {
                 diagnose(at: member.decl, "a CodingKeys enum can only declare cases: another member makes the wire keys no longer the raw values the definition file can name", id: "coding-keys")
                 return nil
@@ -616,6 +655,13 @@ final class MethodDefinitionBuilder {
         var seen = Set<String>()
         var caseCount = 0
         for member in decl.memberBlock.members {
+            // A conditional case would carry its wire value only in some
+            // build configurations: the enum's values would differ between
+            // them, while the definition file describes one fixed set.
+            if let conditional = member.decl.as(IfConfigDeclSyntax.self) {
+                diagnoseConditionalDeclaration(conditional)
+                return nil
+            }
             guard let caseDecl = member.decl.as(EnumCaseDeclSyntax.self) else { continue }
             for element in caseDecl.elements {
                 caseCount += 1
@@ -731,6 +777,21 @@ final class MethodDefinitionBuilder {
             }
         }
         return names.contains("Codable") || (names.contains("Decodable") && names.contains("Encodable"))
+    }
+
+    /// The diagnostic for a use of a module-local `typealias` (see
+    /// `identifierTypeExpression` and `paramsExpression`).
+    private func diagnoseTypealiasUse(_ name: String, at node: some SyntaxProtocol) {
+        diagnose(
+            at: node,
+            "type \(name) is a typealias declared inside the module: the macro cannot resolve what the alias names (a macro only sees the declaration it is attached to), so the wire type behind the use is unknowable; use the aliased type directly, or declare that type inside the module",
+            id: "typealias")
+    }
+
+    /// The diagnostic for a declaration wrapped in conditional compilation
+    /// (see `recordDefinition`, `enumDefinition`, and `codingKeyMap`).
+    private func diagnoseConditionalDeclaration(_ conditional: IfConfigDeclSyntax) {
+        diagnose(at: conditional, conditionalDeclarationMessage, id: "conditional-declaration")
     }
 
     private func diagnose(at node: some SyntaxProtocol, _ message: String, id: String) {

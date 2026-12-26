@@ -68,9 +68,30 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             moduleName = name
         }
 
+        // MARK: - Conditional compilation
+
+        // A macro cannot evaluate `#if`: the plugin runs without the target's
+        // build configuration, so which branch is active is unknown here. A
+        // conditional block that declares part of the wire surface — a nested
+        // type, a typealias (whose name can shadow a scalar), or a function
+        // carrying one of the declaration macros — would make the described
+        // shape depend on the configuration: diagnose it instead of silently
+        // describing one branch. A block holding only plain helpers does not
+        // change the shape and stays. The walks below skip the block either
+        // way; the definition walks in `MethodDefinitionBuilder` diagnose a
+        // conditional member inside a record, an enum, or `CodingKeys`.
+        for member in declaration.memberBlock.members {
+            guard let conditional = member.decl.as(IfConfigDeclSyntax.self),
+                  conditionalBlockAffectsWireShape(conditional) else { continue }
+            diagnoseSlimBridge(
+                context, at: conditional, conditionalDeclarationMessage, id: "conditional-declaration")
+            failed = true
+        }
+
         // MARK: - The nested types
 
         var typeDecls: [String: ModuleTypeDecl] = [:]
+        var aliasNames: Set<String> = []
         for member in declaration.memberBlock.members {
             let typeName: String
             let collected: ModuleTypeDecl
@@ -83,6 +104,11 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             } else if let enumDecl = member.decl.as(EnumDeclSyntax.self) {
                 typeName = enumDecl.name.text
                 collected = ModuleTypeDecl(isRecord: false, isReference: true, decl: enumDecl)
+            } else if let aliasDecl = member.decl.as(TypeAliasDeclSyntax.self) {
+                // The alias is not a type the definition file can describe;
+                // a use of its name is diagnosed in the builder.
+                aliasNames.insert(aliasDecl.name.text)
+                continue
             } else {
                 continue
             }
@@ -211,7 +237,7 @@ public struct SlimBridgeModuleMacro: MemberMacro {
         // MARK: - The definition file
 
         let builder = MethodDefinitionBuilder(
-            context: context, moduleName: moduleName, typeDecls: typeDecls)
+            context: context, moduleName: moduleName, typeDecls: typeDecls, aliasNames: aliasNames)
         guard let definitionJSON = builder.build(methods: methods, events: events), !failed else {
             return []
         }
@@ -234,7 +260,7 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             methods: methods, moduleName: moduleName, accessPrefix: accessPrefix)))
         for event in events {
             members.append(DeclSyntax(stringLiteral: emitHelperSource(
-                for: event, moduleName: moduleName, accessPrefix: accessPrefix)))
+                for: event, moduleName: moduleName, accessPrefix: accessPrefix, typeDecls: typeDecls)))
         }
         return members
     }
@@ -307,13 +333,16 @@ public struct SlimBridgeModuleMacro: MemberMacro {
     /// One typed emit helper per event: the declared function is never called,
     /// the helper is the API.
     private static func emitHelperSource(
-        for event: CollectedEvent, moduleName: String, accessPrefix: String
+        for event: CollectedEvent, moduleName: String, accessPrefix: String,
+        typeDecls: [String: ModuleTypeDecl]
     ) -> String {
         let fullName = moduleName + "." + event.memberName
         let helperName = "emit" + event.memberName.prefix(1).uppercased() + event.memberName.dropFirst()
         if let payloadType = event.payloadType {
+            let access = emitHelperAccess(
+                payloadType: payloadType, typeDecls: typeDecls, accessPrefix: accessPrefix)
             return """
-                @MainActor \(accessPrefix)static func \(helperName)(on bridge: Bridge, _ data: \(payloadType.trimmed)) throws {
+                @MainActor \(access)static func \(helperName)(on bridge: Bridge, _ data: \(payloadType.trimmed)) throws {
                     let encoded = try JSONValue.encode(data)
                     try bridge.emit("\(fullName)", data: encoded)
                 }
@@ -324,6 +353,71 @@ public struct SlimBridgeModuleMacro: MemberMacro {
                 try bridge.emit("\(fullName)")
             }
             """
+    }
+
+    /// The access of a generated emit helper that takes a payload: the
+    /// module's own access, narrowed by every module-declared type the payload
+    /// exposes. Swift rejects a declaration whose signature exposes a type
+    /// less visible than itself — a `fileprivate` helper cannot take a
+    /// `private` payload, a `public` helper an `internal` one — so the helper
+    /// takes the narrower of the two. A payload of scalars, arrays, maps, and
+    /// optionals of them imposes no bound beyond the module's own access.
+    private static func emitHelperAccess(
+        payloadType: TypeSyntax, typeDecls: [String: ModuleTypeDecl], accessPrefix: String
+    ) -> String {
+        var level = accessLevel(ofModifierText: accessPrefix.trimmingCharacters(in: .whitespaces))
+        var names: Set<String> = []
+        collectTypeNames(payloadType, into: &names)
+        for name in names.sorted() {
+            if let decl = typeDecls[name] {
+                level = min(level, accessLevel(ofModifiers: decl.decl.modifiers))
+            }
+        }
+        switch level {
+        case 0: return "private "
+        case 1: return "fileprivate "
+        case 3: return "package "
+        case 4, 5: return "public "
+        default: return ""
+        }
+    }
+
+    /// The access level of a declaration from one modifier's text: `""` is the
+    /// implicit internal. The levels match Swift's order, narrowest first:
+    /// private, fileprivate, internal, package, public, open.
+    private static func accessLevel(ofModifierText text: String) -> Int {
+        switch text {
+        case "private": return 0
+        case "fileprivate": return 1
+        case "package": return 3
+        case "public", "open": return 4
+        default: return 2
+        }
+    }
+
+    /// The access level of a declaration from its modifiers: the explicit one,
+    /// or internal when it declares none.
+    private static func accessLevel(ofModifiers modifiers: DeclModifierListSyntax) -> Int {
+        let texts = modifiers.map(\.name.text)
+        for (level, candidate) in ["private", "fileprivate", "internal", "package", "public", "open"].enumerated() {
+            if texts.contains(candidate) { return level }
+        }
+        return 2
+    }
+
+    /// The names of the identifier types `type` mentions, looking through
+    /// optionals, arrays, and maps: those wrappers do not change what the
+    /// helper's signature exposes.
+    private static func collectTypeNames(_ type: TypeSyntax, into names: inout Set<String>) {
+        if let identifier = type.as(IdentifierTypeSyntax.self) {
+            names.insert(identifier.name.text)
+        } else if let optional = type.as(OptionalTypeSyntax.self) {
+            collectTypeNames(optional.wrappedType, into: &names)
+        } else if let array = type.as(ArrayTypeSyntax.self) {
+            collectTypeNames(array.element, into: &names)
+        } else if let dictionary = type.as(DictionaryTypeSyntax.self) {
+            collectTypeNames(dictionary.value, into: &names)
+        }
     }
 
     // MARK: - Declaration facts
@@ -379,6 +473,41 @@ public struct SlimBridgeModuleMacro: MemberMacro {
         let text = attribute.attributeName.trimmed.description
         guard let last = text.split(separator: ".").last else { return text }
         return last.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Whether a conditional compilation block in the module's member list
+    /// declares part of the wire surface: a nested type or typealias (a
+    /// record, an enum, or a name that can shadow a scalar), or a function
+    /// carrying one of the declaration macros. A block holding only plain
+    /// helpers does not change the described shape.
+    private static func conditionalBlockAffectsWireShape(_ decl: IfConfigDeclSyntax) -> Bool {
+        for clause in decl.clauses {
+            guard case .decls(let members) = clause.elements else { continue }
+            for member in members {
+                if member.decl.is(StructDeclSyntax.self)
+                    || member.decl.is(ClassDeclSyntax.self)
+                    || member.decl.is(EnumDeclSyntax.self)
+                    || member.decl.is(ActorDeclSyntax.self)
+                    || member.decl.is(TypeAliasDeclSyntax.self) {
+                    return true
+                }
+                if let function = member.decl.as(FunctionDeclSyntax.self),
+                   hasDeclarationMacroAttribute(function) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Whether the function carries one of the declaration macros.
+    private static func hasDeclarationMacroAttribute(_ function: FunctionDeclSyntax) -> Bool {
+        for attribute in function.attributes {
+            guard let attribute = attribute.as(AttributeSyntax.self) else { continue }
+            let name = macroAttributeName(of: attribute)
+            if name == "SlimBridgeMethod" || name == "SlimBridgeEvent" { return true }
+        }
+        return false
     }
 }
 

@@ -183,11 +183,20 @@ try Sensor.emitCalibrationFailed(on: bridge)
 The macros report what they cannot generate as compile-time diagnostics: a
 module or member name that is not one lowerCamelCase segment (protocol §8),
 the reserved `slimbridge` module, a name over 128 characters, duplicate names,
-a method or event that is not a static function, and types the definition
-format cannot describe — `JSONValue`, `Date`, a type declared outside the
-module, or a record cycle whose every edge embeds its target by value (one
-`final class` or array/map indirection breaks the cycle;
+a method or event that is not a static function, a declaration wrapped in a
+conditional compilation (`#if`) block — the macros cannot evaluate them, and
+wire members that would differ between build configurations cannot be
+described by the one fixed definition — a use of a `typealias` declared inside
+the module (the macros cannot resolve what the alias names), and types the
+definition format cannot describe — `JSONValue`, `Date`, a type declared
+outside the module, or a record cycle whose every edge embeds its target by
+value (one `final class` or array/map indirection breaks the cycle;
 [spec/method-definitions.md](../spec/method-definitions.md) §8).
+
+A generated emit helper carries the narrower of the module's own access and
+the payload type's access — Swift rejects a signature that exposes a less
+visible type — so a helper with a `private` payload is `private`, reachable
+only from inside the module.
 
 The generated `methodDefinitionJSON` is the module's method definition file
 ([spec/method-definitions.md](../spec/method-definitions.md), format 1), which

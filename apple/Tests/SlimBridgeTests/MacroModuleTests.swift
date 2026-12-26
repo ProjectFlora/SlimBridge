@@ -172,6 +172,46 @@ private struct PrivateModule: SlimBridgeModule {
     static func ping() {}
 }
 
+/// A module whose event payload is `private`: the generated emit helper
+/// exposes the payload in its signature, so Swift bounds the helper's access
+/// to the payload's (`private`), narrower than the module's own access gives
+/// the other helpers. The compiled fixture is the point: the module only
+/// builds if the helper's access is legal, and `emitTickFromInside` only
+/// compiles if the private helper is reachable from inside the module — the
+/// only scope that can name the private payload.
+@SlimBridgeModule("privatetick")
+private struct PrivateTickModule: SlimBridgeModule {
+    private struct Tick: Codable, Sendable {
+        var count: Int
+    }
+
+    @SlimBridgeEvent("tick")
+    private static func tick(_ data: Tick) {}
+
+    @MainActor
+    static func emitTickFromInside(on bridge: Bridge) throws {
+        try emitTick(on: bridge, Tick(count: 7))
+    }
+}
+
+/// A module whose handler throws a `BridgeError`: the parity test compares how
+/// the thrown error reaches the page on both bridges, which the successful
+/// calls alone cannot show.
+@SlimBridgeModule("boom")
+struct ThrowModule: SlimBridgeModule {
+    struct RunParams: Codable, Sendable {
+        var fail: Bool
+    }
+
+    @SlimBridgeMethod
+    static func run(_ params: RunParams) async throws -> Int {
+        if params.fail {
+            throw BridgeError(code: 7, message: "Failed on purpose", data: ["reason": "test"])
+        }
+        return 1
+    }
+}
+
 /// The same-file caller of the access fixture: it can name the private type,
 /// so it must be able to call both generated helpers.
 @MainActor
@@ -236,12 +276,21 @@ final class MacroModuleTests: XCTestCase {
     func testTheSameSurfaceAnswersIdenticallyByHandAndByMacro() async throws {
         // The acceptance criterion of issue #54: a module declared with the
         // macros passes the same tests as one registered by hand. The same
-        // requests go to both bridges, and the answers must be identical.
-        let macro = try await connectedBridge()
+        // requests go to both bridges, and the answers must be identical —
+        // and must be the expected ones: a change both bridges share together
+        // still has to fail the test. The requests cover a successful call, a
+        // missing field, a field of the wrong type, a void call, a
+        // no-argument call that carries params, and a handler that throws a
+        // `BridgeError` (the error has to reach the page with its code,
+        // message, and data on both bridges).
+        let macro = try await connectedBridge(forModules: ["sensormap", "boom"])
         try BehaviorModule.register(on: macro)
+        try ThrowModule.register(on: macro)
 
         let manual = Bridge()
-        try manual.setAllowedOrigins(.origins(["https://example.com"]), forModule: "sensormap")
+        for module in ["sensormap", "boom"] {
+            try manual.setAllowedOrigins(.origins(["https://example.com"]), forModule: module)
+        }
         try manual.setDeliveryAllowedOrigins(.anyOrigin)
         let hello = await manual.core.receive(
             #"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#,
@@ -252,17 +301,38 @@ final class MacroModuleTests: XCTestCase {
         }
         try manual.register("sensormap.ping") { () async throws in
         }
+        try manual.register("boom.run") { (params: ThrowModule.RunParams) async throws -> Int in
+            if params.fail {
+                throw BridgeError(code: 7, message: "Failed on purpose", data: ["reason": "test"])
+            }
+            return 1
+        }
 
-        let requests = [
-            #"{"id":"1","method":"sensormap.add","params":{"a":2,"b":3}}"#,
-            #"{"id":"2","method":"sensormap.add","params":{"a":1}}"#,
-            #"{"id":"3","method":"sensormap.ping"}"#,
+        let requests: [(request: String, expected: JSONValue)] = [
+            (#"{"id":"1","method":"sensormap.add","params":{"a":2,"b":3}}"#,
+             ["id": "1", "result": 5]),
+            (#"{"id":"2","method":"sensormap.add","params":{"a":1}}"#,
+             ["id": "2", "error": ["code": -32602, "message": "Invalid params", "data": ["path": "b"]]]),
+            (#"{"id":"3","method":"sensormap.ping"}"#,
+             ["id": "3", "result": .null]),
+            (#"{"id":"4","method":"sensormap.add","params":{"a":"x","b":3}}"#,
+             ["id": "4", "error": ["code": -32602, "message": "Invalid params", "data": ["path": "a"]]]),
+            (#"{"id":"5","method":"sensormap.ping","params":{"extra":1}}"#,
+             ["id": "5", "result": .null]),
+            (#"{"id":"6","method":"boom.run","params":{"fail":true}}"#,
+             ["id": "6", "error": ["code": 7, "message": "Failed on purpose", "data": ["reason": "test"]]]),
+            (#"{"id":"7","method":"boom.run","params":{"fail":false}}"#,
+             ["id": "7", "result": 1]),
         ]
-        for request in requests {
-            let byMacro = await macro.core.receive(request, isMainFrame: true, origin: Self.origin)
-            let byHand = await manual.core.receive(request, isMainFrame: true, origin: Self.origin)
+        for entry in requests {
+            let byMacro = await macro.core.receive(entry.request, isMainFrame: true, origin: Self.origin)
+            let byHand = await manual.core.receive(entry.request, isMainFrame: true, origin: Self.origin)
             XCTAssertEqual(byMacro, byHand)
-            XCTAssertNotNil(byMacro)
+            guard let byMacro else {
+                XCTFail("no answer to \(entry.request)")
+                continue
+            }
+            XCTAssertEqual(try JSONParser.parse(byMacro), entry.expected)
         }
     }
 
@@ -445,6 +515,33 @@ final class MacroModuleTests: XCTestCase {
         XCTAssertEqual(delivered, [["event": "privatemod.ping"]])
         let doubled = try await call(bridge, #"{"id":"1","method":"privatemod.double","params":{"n":2}}"#)
         XCTAssertEqual(doubled, ["id": "1", "result": 4])
+    }
+
+    @MainActor
+    func testAPrivatePayloadHelperIsCallableFromInsideTheModule() async throws {
+        // The compiled fixture is the point: PrivateTickModule only builds if
+        // the generated emit helper's access is legal for a `private` payload
+        // (a `fileprivate` helper cannot expose the type in its signature),
+        // and emitTickFromInside only compiles if the private helper is
+        // reachable from inside the module. The assertion checks the event is
+        // really delivered.
+        let bridge = try await connectedBridge(forModules: ["privatetick"])
+        @MainActor final class Transport {
+            var delivered: [String] = []
+            func install(into core: BridgeCore) {
+                core.deliver = { [weak self] text, _, _, completion in
+                    self?.delivered.append(text)
+                    completion(true, nil)
+                }
+            }
+        }
+        let transport = Transport()
+        transport.install(into: bridge.core)
+
+        try PrivateTickModule.emitTickFromInside(on: bridge)
+
+        let delivered = try transport.delivered.map { try JSONParser.parse($0) }
+        XCTAssertEqual(delivered, [["event": "privatetick.tick", "data": ["count": 7]]])
     }
 
     /// The member `key` of `value`, when `value` is an object.
