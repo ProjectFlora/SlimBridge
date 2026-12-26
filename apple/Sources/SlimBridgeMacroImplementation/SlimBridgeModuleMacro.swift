@@ -92,6 +92,8 @@ public struct SlimBridgeModuleMacro: MemberMacro {
 
         var typeDecls: [String: ModuleTypeDecl] = [:]
         var aliasNames: Set<String> = []
+        var decoderAliasNames: Set<String> = []
+        var encoderAliasNames: Set<String> = []
         for member in declaration.memberBlock.members {
             let typeName: String
             let collected: ModuleTypeDecl
@@ -108,8 +110,17 @@ public struct SlimBridgeModuleMacro: MemberMacro {
                 // The alias is not a type the definition file can describe;
                 // a use of its name is diagnosed in the builder. Compared
                 // bare: a backticked alias names the type the bare uses
-                // refer to.
-                aliasNames.insert(unescapedIdentifier(aliasDecl.name.text))
+                // refer to. An alias for a coding protocol is the protocol:
+                // the witness check must recognize it (see `codingProtocol`).
+                let aliasName = unescapedIdentifier(aliasDecl.name.text)
+                aliasNames.insert(aliasName)
+                if let protocolName = codingProtocol(of: aliasDecl) {
+                    if protocolName == "Decoder" {
+                        decoderAliasNames.insert(aliasName)
+                    } else {
+                        encoderAliasNames.insert(aliasName)
+                    }
+                }
                 continue
             } else {
                 continue
@@ -270,7 +281,8 @@ public struct SlimBridgeModuleMacro: MemberMacro {
         // MARK: - The definition file
 
         let builder = MethodDefinitionBuilder(
-            context: context, moduleName: moduleName, typeDecls: typeDecls, aliasNames: aliasNames)
+            context: context, moduleName: moduleName, typeDecls: typeDecls, aliasNames: aliasNames,
+            decoderAliasNames: decoderAliasNames, encoderAliasNames: encoderAliasNames)
         guard let definitionJSON = builder.build(methods: methods, events: events), !failed else {
             return []
         }

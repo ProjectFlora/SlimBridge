@@ -2461,6 +2461,159 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesAEscapedEncodeWitness() {
+        // `` func `encode`(to:) `` declares the same witness the bare name
+        // declares: the token text keeps the backticks, the witness does
+        // not. The escaped spelling must not bypass the custom-coding
+        // check, or the definition describes the synthesized shape while
+        // the wire carries the custom one.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    func `encode`(to encoder: Encoder) throws { }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    func `encode`(to encoder: Encoder) throws { }
+                }
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type P declares its own encode(to:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 4, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAEscapedFromInitializer() {
+        // `` init(`from`:) `` declares the same witness: the escaped label
+        // must not bypass the custom-coding check either.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    var value: Int
+
+                    init(`from` decoder: Decoder) throws { }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    var value: Int
+
+                    init(`from` decoder: Decoder) throws { }
+                }
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type P declares its own init(from:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 6, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAModuleEncoderAliasWitness() {
+        // A module-level typealias for Encoder is the protocol: a witness
+        // spelled through it satisfies Encodable, and the check must
+        // recognize the alias instead of treating the record as synthesized.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                typealias Enc = Encoder
+
+                struct P: Codable, Sendable {
+                    var value: Int
+
+                    func encode(to encoder: Enc) throws { }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                typealias Enc = Encoder
+
+                struct P: Codable, Sendable {
+                    var value: Int
+
+                    func encode(to encoder: Enc) throws { }
+                }
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type P declares its own encode(to:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 8, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesARecordLocalEncoderAliasWitness() {
+        // The record's own typealias for Encoder works the same way: the
+        // witness spelled through it is the protocol witness, in the
+        // record's lexical scope.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    typealias Enc = Encoder
+
+                    var value: Int
+
+                    func encode(to encoder: Enc) throws { }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    typealias Enc = Encoder
+
+                    var value: Int
+
+                    func encode(to encoder: Enc) throws { }
+                }
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type P declares its own encode(to:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 8, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesACanonicallyAmbiguousEnumRawValue() {
         // Swift's string equality is canonical equivalence: the precomposed
         // e-acute also matches the decomposed spelling (e plus a combining

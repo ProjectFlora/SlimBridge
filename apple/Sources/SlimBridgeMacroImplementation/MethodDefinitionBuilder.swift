@@ -25,6 +25,27 @@ import SwiftSyntaxMacros
 /// `SlimBridgeModuleMacro` and the definition walks in this file.
 let conditionalDeclarationMessage = "a declaration inside a conditional compilation block (#if) makes the module's wire shape depend on the build configuration, but the definition file describes one fixed shape and the macro cannot evaluate #if: move the declaration out of the conditional block"
 
+/// The coding protocol a `typealias` names, when the alias is a plain,
+/// `any`-applied, or `Swift`-qualified spelling of `Decoder` or `Encoder`
+/// (matched bare, like every other type-name check): a typealias to a coding
+/// protocol is the protocol, so a witness spelled through the alias satisfies
+/// the protocol requirement and the witness check must recognize it.
+func codingProtocol(of alias: TypeAliasDeclSyntax) -> String? {
+    let value = alias.initializer.value
+    let name: String?
+    if let someOrAny = value.as(SomeOrAnyTypeSyntax.self),
+       someOrAny.someOrAnySpecifier.text == "any" {
+        name = someOrAny.constraint.as(IdentifierTypeSyntax.self)?.name.text
+    } else if let member = value.as(MemberTypeSyntax.self),
+              member.baseType.as(IdentifierTypeSyntax.self)?.name.text == "Swift" {
+        name = member.name.text
+    } else {
+        name = value.as(IdentifierTypeSyntax.self)?.name.text
+    }
+    guard let bare = name.map({ unescapedIdentifier($0) }) else { return nil }
+    return bare == "Decoder" || bare == "Encoder" ? bare : nil
+}
+
 /// A method collected from the module declaration, ready to become a definition
 /// entry. The macro validates the declaration (static, names, parameter count)
 /// and hands the types here for analysis.
@@ -87,6 +108,12 @@ final class MethodDefinitionBuilder {
     /// one of these names resolves to the alias, not to the scalar the name
     /// matches, and the macro cannot resolve what the alias names.
     private let aliasNames: Set<String>
+    /// The names of the module-level `typealias` declarations for `Decoder`
+    /// and `Encoder`: a typealias to a coding protocol is the protocol, so
+    /// a witness spelled through the alias satisfies the protocol requirement
+    /// and the witness check must recognize it (see `isNamedType`).
+    private let decoderAliasNames: Set<String>
+    private let encoderAliasNames: Set<String>
 
     /// `$defs` entries as `"Name":{...}` fragments, in completion order.
     private var defFragments: [String] = []
@@ -104,12 +131,16 @@ final class MethodDefinitionBuilder {
         context: any MacroExpansionContext,
         moduleName: String,
         typeDecls: [String: ModuleTypeDecl],
-        aliasNames: Set<String>
+        aliasNames: Set<String>,
+        decoderAliasNames: Set<String>,
+        encoderAliasNames: Set<String>
     ) {
         self.context = context
         self.moduleName = moduleName
         self.typeDecls = typeDecls
         self.aliasNames = aliasNames
+        self.decoderAliasNames = decoderAliasNames
+        self.encoderAliasNames = encoderAliasNames
     }
 
     /// Builds the whole file. Returns `nil` after diagnosing when anything is
@@ -329,25 +360,44 @@ final class MethodDefinitionBuilder {
     @discardableResult
     private func typeReliesOnSynthesizedCoding(of decl: ModuleTypeDecl, name: String) -> Bool {
         let tail = "the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe"
+        // The coding-protocol aliases in scope: the module's, passed to the
+        // builder, and the record's own typealiases. A witness parameter
+        // spelled through an alias is the protocol itself.
+        var decoderAliases = decoderAliasNames
+        var encoderAliases = encoderAliasNames
+        for member in decl.decl.memberBlock.members {
+            guard let alias = member.decl.as(TypeAliasDeclSyntax.self),
+                  let protocolName = codingProtocol(of: alias) else { continue }
+            let aliasName = unescapedIdentifier(alias.name.text)
+            if protocolName == "Decoder" {
+                decoderAliases.insert(aliasName)
+            } else if protocolName == "Encoder" {
+                encoderAliases.insert(aliasName)
+            }
+        }
         for member in decl.decl.memberBlock.members {
             if let initializer = member.decl.as(InitializerDeclSyntax.self),
                initializer.signature.parameterClause.parameters.count == 1,
                let parameter = initializer.signature.parameterClause.parameters.first {
-                if parameter.firstName.text == "from", isDecoderType(parameter.type) {
+                // An escaped witness name declares the same witness: the
+                // token text keeps the backticks, the witness does not.
+                if unescapedIdentifier(parameter.firstName.text) == "from",
+                   isDecoderType(parameter.type, aliases: decoderAliases) {
                     diagnose(at: member.decl, "type \(name) declares its own init(from:): \(tail)", id: "custom-codable")
                     return false
                 }
-                if !decl.isRecord, parameter.firstName.text == "rawValue",
-                   let rawType = rawTypeName(of: decl.decl), isNamedType(parameter.type, rawType) {
+                if !decl.isRecord, unescapedIdentifier(parameter.firstName.text) == "rawValue",
+                   let rawType = rawTypeName(of: decl.decl), isNamedType(parameter.type, rawType, aliases: []) {
                     diagnose(at: member.decl, "type \(name) declares its own init(rawValue:): \(tail)", id: "custom-codable")
                     return false
                 }
             }
             if let function = member.decl.as(FunctionDeclSyntax.self),
-               function.name.text == "encode",
+               unescapedIdentifier(function.name.text) == "encode",
                function.signature.parameterClause.parameters.count == 1,
                let parameter = function.signature.parameterClause.parameters.first,
-               parameter.firstName.text == "to", isEncoderType(parameter.type) {
+               unescapedIdentifier(parameter.firstName.text) == "to",
+               isEncoderType(parameter.type, aliases: encoderAliases) {
                 diagnose(at: member.decl, "type \(name) declares its own encode(to:): \(tail)", id: "custom-codable")
                 return false
             }
@@ -356,23 +406,25 @@ final class MethodDefinitionBuilder {
     }
 
     /// Whether `type` is the `Decoder` the Codable protocol names for
-    /// `init(from:)`, spelled plainly or with the `any` existential marker.
-    private func isDecoderType(_ type: TypeSyntax) -> Bool {
+    /// `init(from:)`, spelled plainly, with the `any` existential marker, or
+    /// through one of the coding-protocol aliases in scope.
+    private func isDecoderType(_ type: TypeSyntax, aliases: Set<String>) -> Bool {
         if let someOrAny = type.as(SomeOrAnyTypeSyntax.self) {
             return someOrAny.someOrAnySpecifier.text == "any"
-                && isNamedType(someOrAny.constraint, "Decoder")
+                && isNamedType(someOrAny.constraint, "Decoder", aliases: aliases)
         }
-        return isNamedType(type, "Decoder")
+        return isNamedType(type, "Decoder", aliases: aliases)
     }
 
     /// Whether `type` is the `Encoder` the Codable protocol names for
-    /// `encode(to:)`, spelled plainly or with the `any` existential marker.
-    private func isEncoderType(_ type: TypeSyntax) -> Bool {
+    /// `encode(to:)`, spelled plainly, with the `any` existential marker, or
+    /// through one of the coding-protocol aliases in scope.
+    private func isEncoderType(_ type: TypeSyntax, aliases: Set<String>) -> Bool {
         if let someOrAny = type.as(SomeOrAnyTypeSyntax.self) {
             return someOrAny.someOrAnySpecifier.text == "any"
-                && isNamedType(someOrAny.constraint, "Encoder")
+                && isNamedType(someOrAny.constraint, "Encoder", aliases: aliases)
         }
-        return isNamedType(type, "Encoder")
+        return isNamedType(type, "Encoder", aliases: aliases)
     }
 
     /// The raw type name of an enum the definition format supports (`String`
@@ -388,13 +440,20 @@ final class MethodDefinitionBuilder {
 
     /// Whether `type` is the named type `name`, spelled plainly or qualified
     /// with the `Swift` module (`Swift.Decoder`): both spellings name the same
-    /// type, and the qualified one is a valid witness the same way.
-    private func isNamedType(_ type: TypeSyntax, _ name: String) -> Bool {
+    /// type, and the qualified one is a valid witness the same way. A name in
+    /// `aliases` — a module- or record-local `typealias` for the coding
+    /// protocols — is the protocol itself. Uses are compared bare: a
+    /// backticked spelling names the same type.
+    private func isNamedType(_ type: TypeSyntax, _ name: String, aliases: Set<String>) -> Bool {
         if let member = type.as(MemberTypeSyntax.self) {
             return member.baseType.as(IdentifierTypeSyntax.self)?.name.text == "Swift"
                 && member.name.text == name
         }
-        return type.as(IdentifierTypeSyntax.self)?.name.text == name
+        if let identifier = type.as(IdentifierTypeSyntax.self) {
+            let bare = unescapedIdentifier(identifier.name.text)
+            return bare == name || aliases.contains(bare)
+        }
+        return false
     }
 
     private func recordDefinition(_ decl: any DeclGroupSyntax, recordName: String) -> String? {
