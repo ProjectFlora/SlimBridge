@@ -408,7 +408,10 @@ app's runtime — and runs over the app's sources with
 
 ```kotlin
 // settings.gradle.kts: include the processor from a composite build, until
-// it is published (its publication is tracked like the library's was, #39/#177)
+// it is published (its publication is tracked like the library's was, #39/#177).
+// The dependencies below then resolve to the included build: Gradle
+// substitutes its own projects for these coordinates, so nothing is
+// downloaded for them and the versions do not matter.
 includeBuild("path/to/slimbridge/android")
 
 // app/build.gradle.kts
@@ -418,10 +421,14 @@ plugins {
 }
 
 dependencies {
-    implementation("net.project-flora:slimbridge")
-    ksp(project(":slimbridge-processor"))
+    implementation("net.project-flora:slimbridge:0.6.0")
+    ksp("net.project-flora:slimbridge-processor:0.6.0")
 }
 ```
+
+A `project(":slimbridge-processor")` dependency does not work here: it names
+a subproject of the app's own build, which the composite build does not have.
+The coordinate form above is what the included build substitutes.
 
 The generated registration object is compiled with the app; call
 `SensorModuleSlimbridge.register(bridge)` where the hand-registered module

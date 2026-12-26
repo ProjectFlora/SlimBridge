@@ -13,6 +13,13 @@ plugins {
     id("signing")
 }
 
+// The composite-build coordinates (android/README.md, "Applying the processor
+// in an app build"): an app that includeBuild's this android build can depend
+// on the library as net.project-flora:slimbridge and Gradle substitutes these
+// coordinates for the included project. The publication sets its own groupId
+// below, so this does not change the published artifacts.
+group = "net.project-flora"
+
 android {
     namespace = "net.projectflora.slimbridge"
     compileSdk = 37

@@ -15,6 +15,12 @@ plugins {
     id("org.jetbrains.kotlin.jvm")
 }
 
+// The composite-build coordinates (android/README.md, "Applying the
+// processor in an app build"): an app that includeBuild's this android build
+// depends on the processor as net.project-flora:slimbridge-processor, and
+// Gradle substitutes these coordinates for the included project.
+group = "net.project-flora"
+
 kotlin {
     jvmToolchain(17)
     compilerOptions {

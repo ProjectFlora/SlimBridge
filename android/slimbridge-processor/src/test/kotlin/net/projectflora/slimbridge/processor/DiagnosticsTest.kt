@@ -170,6 +170,14 @@ class DiagnosticsTest {
     fun refusesASetMember() = assertUnsupportedMember("Set<String>")
 
     @Test
+    fun refusesANullableMapKey() = assertDiagnostic(
+        module("""
+            @SlimBridgeMethod fun f(): Map<String?, Int> = emptyMap()
+        """.trimIndent()),
+        "map key must not be nullable",
+    )
+
+    @Test
     fun refusesANonDataClassRecord() = assertDiagnostic(
         module("""
             class P(val x: Int)
@@ -211,6 +219,36 @@ class DiagnosticsTest {
             @SlimBridgeMethod fun f(params: P): String = "x"
         """.trimIndent()),
         "not a valid member name for a record property",
+    )
+
+    @Test
+    fun refusesANonAsciiDefName() = assertDiagnostic(
+        module("""
+            data class Café(val x: Int)
+
+            @SlimBridgeMethod fun f(params: Café): String = "x"
+        """.trimIndent()),
+        "not a valid \$defs name",
+    )
+
+    @Test
+    fun refusesARecordWithTooManyOptionalMembers() = assertDiagnostic(
+        module("""
+            data class P(
+                val opt1: Int = 1,
+                val opt2: Int = 2,
+                val opt3: Int = 3,
+                val opt4: Int = 4,
+                val opt5: Int = 5,
+                val opt6: Int = 6,
+                val opt7: Int = 7,
+                val opt8: Int = 8,
+                val opt9: Int = 9,
+            )
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent()),
+        "optional members",
     )
 
     // ------------------------------------------------------------------ enums

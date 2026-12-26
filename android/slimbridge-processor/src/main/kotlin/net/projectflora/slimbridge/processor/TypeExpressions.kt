@@ -83,7 +83,8 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
     private fun resolveNonNull(type: KSType, position: TypePosition): TypeExpr? {
         val declaration = type.declaration
         return when (declaration.qualifiedName?.asString()) {
-            "kotlin.Int", "kotlin.Long" -> TypeExpr.Integer
+            "kotlin.Int" -> TypeExpr.Integer(long = false)
+            "kotlin.Long" -> TypeExpr.Integer(long = true)
             "kotlin.Double" -> TypeExpr.Number
             "kotlin.String" -> TypeExpr.String
             "kotlin.Boolean" -> TypeExpr.Boolean
@@ -105,6 +106,14 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
                 val value = arguments.getOrNull(1)?.type?.resolve()
                 if (arguments.size != 2 || key?.declaration?.qualifiedName?.asString() != "kotlin.String") {
                     return unsupported(type)
+                }
+                if (key.isMarkedNullable) {
+                    // The key type's declaration is kotlin.String either way;
+                    // the nullability lives on the type. A nullable key would
+                    // generate put(key, ...) into a buildMap<String, JsonValue>,
+                    // which cannot compile.
+                    diagnostics.unsupportedType(type, "a map key must not be nullable")
+                    return null
                 }
                 val values = resolve(value, position) ?: return null
                 TypeExpr.MapType(values)
@@ -189,6 +198,11 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
                     kotlinType = renderKotlinType(parameter.type.resolve()),
                 ),
             )
+        }
+        val optionalCount = props.count { !it.required }
+        if (optionalCount > MAX_OPTIONAL_MEMBERS) {
+            diagnostics.tooManyOptionalMembers(declaration, optionalCount)
+            return null
         }
         return DefModel.Record(declaration.qualifiedName?.asString() ?: simpleName, props)
     }
@@ -289,9 +303,24 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
     }
 
     companion object {
-        /** `$defs` names are PascalCase (spec section 6). */
+        /**
+         * `$defs` names are PascalCase ASCII (spec section 6): they match
+         * `^[A-Z][A-Za-z0-9]*$`. Non-ASCII letters are not digits of the
+         * format's alphabet — `Café` would pass a Unicode letter check but is
+         * rejected when the file is validated for TypeScript generation.
+         */
         fun isDefName(name: String): Boolean =
-            name.isNotEmpty() && name[0] in 'A'..'Z' && name.all { it.isLetterOrDigit() }
+            name.isNotEmpty() && name[0] in 'A'..'Z' &&
+                name.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' }
+
+        /**
+         * The most optional members one record may declare. The generated
+         * decoder answers every subset of the present optional members (one
+         * constructor branch each, so the constructor's own defaults apply to
+         * the members it leaves out), and the branches of a larger record do
+         * not fit into one JVM method.
+         */
+        const val MAX_OPTIONAL_MEMBERS = 8
 
         /** The safe-integer bound of spec section 6 (2^53 - 1). */
         const val MAX_SAFE_INTEGER = 9007199254740991L

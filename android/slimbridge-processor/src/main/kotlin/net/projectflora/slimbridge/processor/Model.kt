@@ -35,9 +35,17 @@ internal data class ModuleModel(
     val types: Map<String, DefModel>,
 )
 
-/** One `@SlimBridgeMethod` function. [params] is null when the method takes none. */
+/**
+ * One `@SlimBridgeMethod` function. [params] is null when the method takes
+ * none. [member] is the wire name and [declarationName] the Kotlin function's
+ * own name: they differ when the annotation renames the method, and the
+ * generated handler calls the function by its declaration name (the wire name
+ * may not exist in Kotlin, and overload resolution targets the annotated
+ * signature's parameter types).
+ */
 internal data class MethodModel(
     val member: String,
+    val declarationName: String,
     val params: TypeExpr?,
     val result: TypeExpr,
 ) {
@@ -65,7 +73,18 @@ internal data class EventModel(
 internal sealed interface TypeExpr {
     data object Null : TypeExpr
     data object Boolean : TypeExpr
-    data object Integer : TypeExpr
+
+    /**
+     * The format's single integer type expression. [long] is the declared
+     * Kotlin type's width: true for a `Long` member, false for an `Int`. The
+     * wire format does not distinguish them, but the generated decoders must
+     * (`Int` narrows through `toIntOrNull`, `Long` through `toLongOrNull`; a
+     * generic cast decoder would erase to one and accept the wrong width).
+     * The type is `kotlin.Boolean`: the [Boolean] object below shadows the
+     * built-in name inside this interface (as [Ref.name]'s comment records).
+     */
+    data class Integer(val long: kotlin.Boolean) : TypeExpr
+
     data object Number : TypeExpr
     data object String : TypeExpr
     data class ArrayType(val items: TypeExpr) : TypeExpr

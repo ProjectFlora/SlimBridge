@@ -92,6 +92,32 @@ class AnnotatedModuleTest {
             """{"id":"8","method":"parity.greet","params":{"message":null}}""",
             invalid("8", "message"),
         ),
+        // The wire name differs from the declaration name: parity.sum calls add.
+        Entry(
+            """{"id":"9","method":"parity.sum","params":{"count":5,"total":9007199254740991}}""",
+            """{"id":"9","result":"5/9007199254740991"}""",
+        ),
+        // An Int member rejects a value over its range (2^31), with the path.
+        Entry(
+            """{"id":"10","method":"parity.sum","params":{"count":2147483648,"total":1}}""",
+            invalid("10", "count"),
+        ),
+        // A Long member keeps a value in its range, and a small one decodes
+        // as the declared Long (not as the Int a generic cast would erase to).
+        Entry(
+            """{"id":"11","method":"parity.sum","params":{"count":7,"total":42}}""",
+            """{"id":"11","result":"7/42"}""",
+        ),
+        Entry(
+            """{"id":"12","method":"parity.echo","params":{"value":1.5}}""",
+            """{"id":"12","result":1.5}""",
+        ),
+        // A Double member rejects a value too large for a finite Double
+        // (1e999 overflows toDouble to infinity) before the method runs.
+        Entry(
+            """{"id":"13","method":"parity.echo","params":{"value":1e999}}""",
+            invalid("13", "value"),
+        ),
     )
 
     private fun invalid(id: String, path: String) =
@@ -158,10 +184,14 @@ class AnnotatedModuleTest {
             """"greet":{"params":{"${'$'}ref":"#/${'$'}defs/Greeting"},"result":{"type":"string"}},""" +
             """"voidMethod":{"result":{"type":"null"}},""" +
             """"noArgs":{"result":{"type":"integer"}},""" +
-            """"failing":{"params":{"${'$'}ref":"#/${'$'}defs/Greeting"},"result":{"type":"string"}}},""" +
+            """"failing":{"params":{"${'$'}ref":"#/${'$'}defs/Greeting"},"result":{"type":"string"}},""" +
+            """"sum":{"params":{"${'$'}ref":"#/${'$'}defs/Numbers"},"result":{"type":"string"}},""" +
+            """"echo":{"params":{"${'$'}ref":"#/${'$'}defs/Reading"},"result":{"type":"number"}}},""" +
             """"events":{"greeted":{"data":{"type":"string"}},"ping":{}},""" +
             """"${'$'}defs":{"Greeting":{"type":"object","properties":{"message":{"type":"string"},""" +
-            """"times":{"type":"integer"}},"required":["message"]}}}"""
+            """"times":{"type":"integer"}},"required":["message"]},""" +
+            """"Numbers":{"type":"object","properties":{"count":{"type":"integer"},"total":{"type":"integer"}},"required":["count","total"]},""" +
+            """"Reading":{"type":"object","properties":{"value":{"type":"number"}},"required":["value"]}}}"""
 
     // ------------------------------------------------------ hand-written side
 
@@ -187,6 +217,20 @@ class AnnotatedModuleTest {
             // The function throws before it answers; the call is here for the
             // same decode contract the generated handler has.
             JsonString(ParityModule.failing(ParityModule.Greeting(message, decodeTimes(params))))
+        }
+        core.register("parity.sum") { params ->
+            val count = params["count"] as? JsonNumber ?: throw invalidParams("count")
+            val countLong = count.toLongOrNull() ?: throw invalidParams("count")
+            if (countLong < Int.MIN_VALUE || countLong > Int.MAX_VALUE) throw invalidParams("count")
+            val total = params["total"] as? JsonNumber ?: throw invalidParams("total")
+            val totalLong = total.toLongOrNull() ?: throw invalidParams("total")
+            JsonString(ParityModule.add(ParityModule.Numbers(countLong.toInt(), totalLong)))
+        }
+        core.register("parity.echo") { params ->
+            val number = params["value"] as? JsonNumber ?: throw invalidParams("value")
+            val value = number.toDouble()
+            if (!value.isFinite()) throw invalidParams("value")
+            JsonNumber.of(ParityModule.echo(ParityModule.Reading(value)))
         }
     }
 

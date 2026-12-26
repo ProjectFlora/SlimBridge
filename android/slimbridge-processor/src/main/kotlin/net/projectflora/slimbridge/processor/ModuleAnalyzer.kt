@@ -92,7 +92,7 @@ internal class Diagnostics(private val logger: KSPLogger) {
 
     fun defName(symbol: KSDeclaration) =
         error(
-            "\"${symbol.simpleName.asString()}\" is not a valid \$defs name: PascalCase, letters and digits (method-definitions.md section 6)",
+            "\"${symbol.simpleName.asString()}\" is not a valid \$defs name: PascalCase ASCII, matching ^[A-Z][A-Za-z0-9]*\$ (method-definitions.md section 6)",
             symbol,
         )
 
@@ -104,6 +104,13 @@ internal class Diagnostics(private val logger: KSPLogger) {
 
     fun recordBodyProperty(symbol: KSDeclaration, property: String) =
         error("a record must describe its data only: the body property \"$property\" has no place in the file", symbol)
+
+    fun tooManyOptionalMembers(symbol: KSDeclaration, count: Int) =
+        error(
+            "a record has $count optional members: the generated decoder answers every subset of them, " +
+                "and more than ${TypeResolver.MAX_OPTIONAL_MEMBERS} do not fit into one method",
+            symbol,
+        )
 
     fun recordMemberName(name: String, symbol: KSDeclaration) =
         error(
@@ -268,7 +275,7 @@ internal class ModuleAnalyzer(private val diagnostics: Diagnostics) {
             expr
         }
         val result = resolver.resolve(function.returnType?.resolve(), TypePosition.RESULT) ?: return null
-        return MethodModel(memberName, params, result)
+        return MethodModel(memberName, function.simpleName.asString(), params, result)
     }
 
     private fun analyzeEvent(

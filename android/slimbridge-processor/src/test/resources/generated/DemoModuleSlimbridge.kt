@@ -39,7 +39,7 @@ public object DemoModuleSlimbridge {
 
     internal suspend fun handleDescribe(params: JsonObject): JsonValue = JsonString(demo.DemoModule.describe(decodeReading(params, "")))
 
-    internal suspend fun handleEverything(params: JsonObject): JsonValue = encodeGrade(demo.DemoModule.everything(decodeBox(params, "")))
+    internal suspend fun handleEverything(params: JsonObject): JsonValue = encodeGrade(demo.DemoModule.computeEverything(decodeBox(params, "")))
 
     internal suspend fun handlePing(@Suppress("UNUSED_PARAMETER") params: JsonObject): JsonValue {
         demo.DemoModule.ping()
@@ -48,7 +48,7 @@ public object DemoModuleSlimbridge {
 
     internal suspend fun handleStatus(@Suppress("UNUSED_PARAMETER") params: JsonObject): JsonValue = JsonNumber.of(demo.DemoModule.status())
 
-    internal suspend fun handleAdd(params: JsonObject): JsonValue = JsonNumber.of(demo.DemoModule.add(params.entries.associate { (_key1, _value1) -> _key1 to (asInteger(_value1, childPath("", _key1))) }))
+    internal suspend fun handleAdd(params: JsonObject): JsonValue = JsonNumber.of(demo.DemoModule.add(params.entries.associate { (_key1, _value1) -> _key1 to (asLong(_value1, childPath("", _key1))) }))
 
     internal fun decodeBox(_source: JsonValue, _path: String): demo.DemoModule.Box {
         val _obj = _source as? JsonObject ?: throw invalidParams(_path)
@@ -149,17 +149,20 @@ public object DemoModuleSlimbridge {
     internal fun asString(value: JsonValue, path: String): String =
         (value as? JsonString)?.value ?: throw invalidParams(path)
 
-    internal fun asDouble(value: JsonValue, path: String): Double =
-        (value as? JsonNumber)?.toDouble() ?: throw invalidParams(path)
+    internal fun asDouble(value: JsonValue, path: String): Double {
+        val number = value as? JsonNumber ?: throw invalidParams(path)
+        val result = number.toDouble()
+        if (!result.isFinite()) throw invalidParams(path)
+        return result
+    }
 
     internal fun asArray(value: JsonValue, path: String): JsonArray =
         value as? JsonArray ?: throw invalidParams(path)
 
-    @Suppress("UNCHECKED_CAST")
-    internal fun <T> asInteger(value: JsonValue, path: String): T {
-        val number = value as? JsonNumber ?: throw invalidParams(path)
-        val long = number.toLongOrNull() ?: throw invalidParams(path)
-        return (long.takeIf { it >= Int.MIN_VALUE && it <= Int.MAX_VALUE }?.toInt() as? T) ?: (long as? T) ?: throw invalidParams(path)
-    }
+    internal fun asInteger(value: JsonValue, path: String): Int =
+        (value as? JsonNumber)?.toIntOrNull() ?: throw invalidParams(path)
+
+    internal fun asLong(value: JsonValue, path: String): Long =
+        (value as? JsonNumber)?.toLongOrNull() ?: throw invalidParams(path)
 
 }

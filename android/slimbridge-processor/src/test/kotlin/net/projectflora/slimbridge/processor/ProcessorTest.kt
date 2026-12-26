@@ -71,7 +71,7 @@ internal val RICH_MODULE = """
         fun describe(params: Reading): String = "describe"
 
         @SlimBridgeMethod("everything")
-        fun everything(params: Box): Grade = Grade.LOW
+        fun computeEverything(params: Box): Grade = Grade.LOW
 
         @SlimBridgeMethod
         fun ping() {}
@@ -104,6 +104,135 @@ class ProcessorTest {
         val definition = File(compilation.kspSourcesDir, "resources/slimbridge/demo.json")
         assertTrue("definition file missing: $definition", definition.isFile)
         assertGolden("golden/demo.json", definition.readText())
+    }
+
+    @Test
+    fun compilesAMapOnlyModuleWithEveryHelperItCalls() {
+        // A module whose only method takes a map: the generated code calls
+        // childPath (the member paths), asString (the values), and
+        // invalidParams (reached through asString). Every helper the calls
+        // reach must be emitted — kctfork compiles the generated code, so a
+        // missing helper fails this test.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("maponly")
+            object MapOnlyModule {
+                @SlimBridgeMethod
+                fun echo(params: Map<String, String>): String = params.values.joinToString()
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/MapOnlyModuleSlimbridge.kt").readText()
+        assertTrue(generated.contains("internal fun childPath"))
+        assertTrue(generated.contains("internal fun invalidParams"))
+        assertTrue(generated.contains("internal fun asString"))
+    }
+
+    @Test
+    fun escapesControlCharactersInEnumWireValues() {
+        // The annotation values carry real control characters (the source's
+        // \n and \t escapes): the definition file escapes them as JSON, and
+        // the generated Kotlin literals must escape them as Kotlin, or the
+        // generated source does not compile.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeEnumValue
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("escaped")
+            object EscapedModule {
+                enum class Line {
+                    @SlimBridgeEnumValue("line\nfeed") NEWLINE,
+                    @SlimBridgeEnumValue("tab\there") TAB,
+                }
+
+                data class P(val line: Line)
+
+                @SlimBridgeMethod
+                fun f(params: P): String = params.line.name
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/EscapedModuleSlimbridge.kt").readText()
+        assertTrue("newline not escaped for Kotlin:\n$generated", generated.contains("\"line\\nfeed\""))
+        assertTrue("tab not escaped for Kotlin:\n$generated", generated.contains("\"tab\\there\""))
+        val definition = File(compilation.kspSourcesDir, "resources/slimbridge/escaped.json").readText()
+        assertTrue("newline not escaped as JSON: $definition", definition.contains("\"line\\nfeed\""))
+    }
+
+    @Test
+    fun quotesKotlinKeywordsUsedAsIdentifiers() {
+        // A record property, an enum entry, and their wire keys may carry a
+        // keyword's name (valid Kotlin with backticks, valid lowerCamelCase
+        // wire segments). The generated locals, named arguments, property
+        // accesses, and enum entry references must quote them; the wire
+        // values stay bare.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeEnumValue
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("quoted")
+            object QuotedModule {
+                enum class Keyword {
+                    @SlimBridgeEnumValue("in") `in`,
+                }
+
+                data class P(val `in`: String, val `is`: Int, val kw: Keyword)
+
+                @SlimBridgeMethod
+                fun f(params: P): String = params.`in`
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/QuotedModuleSlimbridge.kt").readText()
+        assertTrue("local not quoted:\n$generated", generated.contains("val `in`: kotlin.String"))
+        assertTrue("named argument not quoted:\n$generated", generated.contains("`in` = `in`"))
+        assertTrue("property access not quoted:\n$generated", generated.contains("_value.`in`"))
+        assertTrue("enum entry not quoted:\n$generated", generated.contains("Keyword.`in`"))
+        assertTrue("wire value quoted:\n$generated", generated.contains("\"in\" to (JsonString(_value.`in`))"))
+    }
+
+    @Test
+    fun compilesARecordAtTheOptionalMemberLimit() {
+        // TypeResolver.MAX_OPTIONAL_MEMBERS (8) optional members: the
+        // generated decoder answers every subset (255 constructor branches)
+        // and still compiles into one method.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("capped")
+            object CappedModule {
+                data class P(val required: Int, val opt1: Int = 1, val opt2: Int = 2, val opt3: Int = 3, val opt4: Int = 4, val opt5: Int = 5, val opt6: Int = 6, val opt7: Int = 7, val opt8: Int = 8)
+
+                @SlimBridgeMethod
+                fun f(params: P): Int = params.required
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
     }
 
     private fun assertGolden(resource: String, actual: String) {

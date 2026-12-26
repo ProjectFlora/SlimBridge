@@ -148,6 +148,9 @@ private class Writer(private val module: ModuleModel) {
             params == null -> ""
             params is TypeExpr.Ref -> "decode${params.name}(params, \"\")"
             params is TypeExpr.MapType -> {
+                // The generated text names childPath for the member paths; the
+                // decoder of the value type registers the value helpers.
+                markHelper("childPath")
                 // The parentheses keep a nullable decode (an if-expression)
                 // out of the `to` infix's precedence.
                 "params.entries.associate { (_key1, _value1) -> _key1 to (" +
@@ -156,7 +159,12 @@ private class Writer(private val module: ModuleModel) {
             }
             else -> error("params must be a record or a map: $params")
         }
-        return "${module.moduleType}.${method.member}($args)"
+        // The call names the Kotlin declaration, not the wire member: an
+        // annotation may rename the method, and the wire name need not exist
+        // in Kotlin (or may name another function of an overload set). The
+        // decoded params' types carry the overload resolution to the
+        // annotated signature.
+        return "${module.moduleType}.${method.declarationName}($args)"
     }
 
     // ----------------------------------------------------------- named types
@@ -187,12 +195,12 @@ private class Writer(private val module: ModuleModel) {
                 1,
             )
             if (prop.required) {
-                out.append("        val ").append(prop.name).append(": ").append(prop.kotlinType)
+                out.append("        val ").append(quote(prop.name)).append(": ").append(prop.kotlinType)
                 out.append(" = ").append(decode).append("\n")
             } else {
                 out.append("        val _has").append(capitalize(prop.name))
                 out.append(" = _obj.containsKey(\"").append(prop.name).append("\")\n")
-                out.append("        val ").append(prop.name).append(": ").append(nullableType(prop.kotlinType))
+                out.append("        val ").append(quote(prop.name)).append(": ").append(nullableType(prop.kotlinType))
                 out.append(" = if (_has").append(capitalize(prop.name)).append(") ").append(decode)
                 out.append(" else null\n")
             }
@@ -220,15 +228,17 @@ private class Writer(private val module: ModuleModel) {
         out.append("    }\n\n")
     }
 
-    /** The named constructor arguments: `name = name`, with `!!` for a present non-nullable optional. */
+    /** The named constructor arguments: `` `name` = `name` ``, with `!!` for a present non-nullable optional. */
     private fun constructorArgs(required: List<PropModel>, presentOptional: List<PropModel>): String {
         val args = ArrayList<String>()
         for (prop in required) {
-            args.add("${prop.name} = ${prop.name}")
+            val quoted = quote(prop.name)
+            args.add("$quoted = $quoted")
         }
         for (prop in presentOptional) {
-            val value = if (prop.kotlinType.endsWith("?")) prop.name else "${prop.name}!!"
-            args.add("${prop.name} = $value")
+            val quoted = quote(prop.name)
+            val value = if (prop.kotlinType.endsWith("?")) quoted else "$quoted!!"
+            args.add("$quoted = $value")
         }
         return "(" + args.joinToString(", ") + ")"
     }
@@ -245,7 +255,7 @@ private class Writer(private val module: ModuleModel) {
                 out.append("        return when (_text.value) {\n")
                 for (entry in def.entries) {
                     out.append("            \"").append(escape(entry.value)).append("\" -> ")
-                    out.append(def.qualifiedName).append(".").append(entry.entryName).append("\n")
+                    out.append(def.qualifiedName).append(".").append(quote(entry.entryName)).append("\n")
                 }
                 out.append("            else -> throw invalidParams(_path)\n")
             }
@@ -256,7 +266,7 @@ private class Writer(private val module: ModuleModel) {
                 out.append("        return when (_long) {\n")
                 for (entry in def.entries) {
                     out.append("            ").append(entry.value).append("L -> ")
-                    out.append(def.qualifiedName).append(".").append(entry.entryName).append("\n")
+                    out.append(def.qualifiedName).append(".").append(quote(entry.entryName)).append("\n")
                 }
                 out.append("            else -> throw invalidParams(_path)\n")
             }
@@ -280,7 +290,7 @@ private class Writer(private val module: ModuleModel) {
         out.append("(_value: ").append(def.qualifiedName).append("): JsonValue = JsonObject(\n")
         for (prop in def.props) {
             out.append("        \"").append(escape(prop.name)).append("\" to (")
-            out.append(encodeExpression(prop.type, "_value." + prop.name, 1))
+            out.append(encodeExpression(prop.type, "_value." + quote(prop.name), 1))
             out.append("),\n")
         }
         out.append("    )\n\n")
@@ -293,14 +303,14 @@ private class Writer(private val module: ModuleModel) {
             is DefModel.StringEnum -> {
                 use("JsonString")
                 for (entry in def.entries) {
-                    out.append("        ").append(def.qualifiedName).append(".").append(entry.entryName)
+                    out.append("        ").append(def.qualifiedName).append(".").append(quote(entry.entryName))
                     out.append(" -> JsonString(\"").append(escape(entry.value)).append("\")\n")
                 }
             }
             is DefModel.IntEnum -> {
                 use("JsonNumber")
                 for (entry in def.entries) {
-                    out.append("        ").append(def.qualifiedName).append(".").append(entry.entryName)
+                    out.append("        ").append(def.qualifiedName).append(".").append(quote(entry.entryName))
                     out.append(" -> JsonNumber.of(").append(entry.value).append("L)\n")
                 }
             }
@@ -322,7 +332,7 @@ private class Writer(private val module: ModuleModel) {
             use("JsonBool")
             "JsonBool.of($value)"
         }
-        TypeExpr.Integer, TypeExpr.Number -> {
+        is TypeExpr.Integer, is TypeExpr.Number -> {
             use("JsonNumber")
             "JsonNumber.of($value)"
         }
@@ -364,9 +374,17 @@ private class Writer(private val module: ModuleModel) {
             markHelper("asBoolean")
             "asBoolean($value, $path)"
         }
-        TypeExpr.Integer -> {
-            markHelper("asInteger")
-            "asInteger($value, $path)"
+        is TypeExpr.Integer -> {
+            // Int and Long decode through their own helper: the widths differ
+            // (Int narrows, Long accepts the full range), and a generic cast
+            // decoder erases to one and accepts the wrong width.
+            if (expr.long) {
+                markHelper("asLong")
+                "asLong($value, $path)"
+            } else {
+                markHelper("asInteger")
+                "asInteger($value, $path)"
+            }
         }
         TypeExpr.Number -> {
             markHelper("asDouble")
@@ -414,6 +432,32 @@ private class Writer(private val module: ModuleModel) {
      * mistyped param.
      */
     private fun writeSharedHelpers(out: StringBuilder) {
+        // The helpers other helpers call: complete the used set before
+        // emitting any of them, so a helper is never emitted calling one that
+        // was not emitted. (Marking a dependency while emitting it would land
+        // after that dependency's own emission check — a map-only module, for
+        // example, reaches invalidParams only through asString.)
+        val dependencies = mapOf(
+            "memberValue" to listOf("childPath", "invalidParams"),
+            "asObject" to listOf("invalidParams"),
+            "asString" to listOf("invalidParams"),
+            "asBoolean" to listOf("invalidParams"),
+            "asDouble" to listOf("invalidParams"),
+            "asArray" to listOf("invalidParams"),
+            "asInteger" to listOf("invalidParams"),
+            "asLong" to listOf("invalidParams"),
+        )
+        var expanding = true
+        while (expanding) {
+            expanding = false
+            for ((helper, needed) in dependencies) {
+                if (helper in usedHelpers) {
+                    for (dependency in needed) {
+                        if (usedHelpers.add(dependency)) expanding = true
+                    }
+                }
+            }
+        }
         if ("childPath" in usedHelpers) {
             out.append("    internal fun childPath(path: String, name: String): String = ")
             out.append("if (path.isEmpty()) name else \"\$path.\$name\"\n\n")
@@ -429,7 +473,6 @@ private class Writer(private val module: ModuleModel) {
         if ("memberValue" in usedHelpers) {
             use("JsonObject")
             use("JsonValue")
-            markHelper("invalidParams")
             out.append("    internal fun memberValue(json: JsonObject, name: String, path: String): JsonValue {\n")
             out.append("        val child = childPath(path, name)\n")
             out.append("        return json[name] ?: throw invalidParams(child)\n")
@@ -438,54 +481,53 @@ private class Writer(private val module: ModuleModel) {
         if ("asObject" in usedHelpers) {
             use("JsonObject")
             use("JsonValue")
-            markHelper("invalidParams")
             out.append("    internal fun asObject(value: JsonValue, path: String): JsonObject =\n")
             out.append("        value as? JsonObject ?: throw invalidParams(path)\n\n")
         }
         if ("asString" in usedHelpers) {
             use("JsonString")
             use("JsonValue")
-            markHelper("invalidParams")
             out.append("    internal fun asString(value: JsonValue, path: String): String =\n")
             out.append("        (value as? JsonString)?.value ?: throw invalidParams(path)\n\n")
         }
         if ("asBoolean" in usedHelpers) {
             use("JsonBool")
             use("JsonValue")
-            markHelper("invalidParams")
             out.append("    internal fun asBoolean(value: JsonValue, path: String): Boolean =\n")
             out.append("        (value as? JsonBool)?.value ?: throw invalidParams(path)\n\n")
         }
         if ("asDouble" in usedHelpers) {
             use("JsonNumber")
             use("JsonValue")
-            markHelper("invalidParams")
-            out.append("    internal fun asDouble(value: JsonValue, path: String): Double =\n")
-            out.append("        (value as? JsonNumber)?.toDouble() ?: throw invalidParams(path)\n\n")
+            out.append("    internal fun asDouble(value: JsonValue, path: String): Double {\n")
+            out.append("        val number = value as? JsonNumber ?: throw invalidParams(path)\n")
+            out.append("        val result = number.toDouble()\n")
+            // toDouble overflows to infinity for a huge JSON number: the
+            // annotated method must not run with a value it cannot encode
+            // back (JsonNumber.of rejects it, after the call's side effect).
+            out.append("        if (!result.isFinite()) throw invalidParams(path)\n")
+            out.append("        return result\n")
+            out.append("    }\n\n")
         }
         if ("asArray" in usedHelpers) {
             use("JsonArray")
             use("JsonValue")
-            markHelper("invalidParams")
             out.append("    internal fun asArray(value: JsonValue, path: String): JsonArray =\n")
             out.append("        value as? JsonArray ?: throw invalidParams(path)\n\n")
         }
         if ("asInteger" in usedHelpers) {
             use("JsonNumber")
             use("JsonValue")
-            markHelper("invalidParams")
-            // Int and Long share one decoder: the call sites carry the
-            // expected type (a local's declared type, or the type the decoded
-            // value flows into), so T resolves there, and this narrows the
-            // number's exact value to it. (Kotlin has no Long.toIntOrNull;
-            // the range check is the narrowing.)
-            out.append("    @Suppress(\"UNCHECKED_CAST\")\n")
-            out.append("    internal fun <T> asInteger(value: JsonValue, path: String): T {\n")
-            out.append("        val number = value as? JsonNumber ?: throw invalidParams(path)\n")
-            out.append("        val long = number.toLongOrNull() ?: throw invalidParams(path)\n")
-            out.append("        return (long.takeIf { it >= Int.MIN_VALUE && it <= Int.MAX_VALUE }?.toInt() as? T)")
-            out.append(" ?: (long as? T) ?: throw invalidParams(path)\n")
-            out.append("    }\n\n")
+            // Int: the number must be an integer in the Int range. A generic
+            // cast decoder would erase to one width and accept the other.
+            out.append("    internal fun asInteger(value: JsonValue, path: String): Int =\n")
+            out.append("        (value as? JsonNumber)?.toIntOrNull() ?: throw invalidParams(path)\n\n")
+        }
+        if ("asLong" in usedHelpers) {
+            use("JsonNumber")
+            use("JsonValue")
+            out.append("    internal fun asLong(value: JsonValue, path: String): Long =\n")
+            out.append("        (value as? JsonNumber)?.toLongOrNull() ?: throw invalidParams(path)\n\n")
         }
     }
 
@@ -502,10 +544,36 @@ private class Writer(private val module: ModuleModel) {
         if (kotlinType.endsWith("?")) kotlinType else "$kotlinType?"
 
     /** A string literal's body, escaped as Kotlin writes it. */
-    private fun escape(text: String): String = text
-        .replace("\\", "\\\\")
-        .replace("\"", "\\\"")
-        .replace("$", "\\$")
+    private fun escape(text: String): String {
+        val out = StringBuilder(text.length + 2)
+        for (char in text) {
+            when {
+                char == '\\' -> out.append("\\\\")
+                char == '"' -> out.append("\\\"")
+                char == '$' -> out.append("\\$")
+                char == '\n' -> out.append("\\n")
+                char == '\r' -> out.append("\\r")
+                char == '\t' -> out.append("\\t")
+                char == '\b' -> out.append("\\b")
+                // Kotlin has no short escape for form feed, and a literal control
+                // character (a newline above all) breaks the generated string
+                // literal: every remaining control character goes as \uXXXX.
+                char < ' ' -> out.append("\\u").append(char.code.toString(16).padStart(4, '0'))
+                else -> out.append(char)
+            }
+        }
+        return out.toString()
+    }
+
+    /**
+     * [name] as a source identifier, backtick-quoted when Kotlin reads it as
+     * a keyword: a record property may carry a keyword's name (``val `in`:
+     * String`` is valid Kotlin whose wire key is `in`), and the generated
+     * locals, named arguments, property accesses, and enum entry references
+     * must quote it. The wire value stays bare — quoting is for the generated
+     * source only, and quoting any identifier is always valid.
+     */
+    private fun quote(name: String): String = if (name in SOURCE_KEYWORDS) "`$name`" else name
 
     private fun use(libraryType: String) {
         imports.add("net.projectflora.slimbridge.$libraryType")
@@ -515,3 +583,18 @@ private class Writer(private val module: ModuleModel) {
         usedHelpers.add(name)
     }
 }
+
+/**
+ * The Kotlin keywords a generated identifier must not use bare: the hard
+ * keywords and the reserved `typeof`. Soft keywords (`value`, `get`, `init`,
+ * …) are identifiers in every position the generated code writes them in (a
+ * function-body local, a named argument, a member access, an enum entry
+ * reference), so they stay bare — quoting them would only add noise to common
+ * names like `value`.
+ */
+private val SOURCE_KEYWORDS = setOf(
+    "as", "break", "class", "continue", "do", "else", "false", "for", "fun",
+    "if", "in", "interface", "is", "null", "object", "package", "return",
+    "super", "this", "throw", "true", "try", "typealias", "typeof", "val",
+    "var", "when", "while",
+)

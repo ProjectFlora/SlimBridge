@@ -12,9 +12,9 @@ class DefinitionWriterTest {
             moduleType = "com.example.Demo",
             generatedName = "DemoSlimbridge",
             methods = listOf(
-                MethodModel("add", TypeExpr.Ref("AddParams"), TypeExpr.Integer),
-                MethodModel("ping", null, TypeExpr.Null),
-                MethodModel("status", null, TypeExpr.Ref("Status")),
+                MethodModel("add", "add", TypeExpr.Ref("AddParams"), TypeExpr.Integer(long = false)),
+                MethodModel("ping", "ping", null, TypeExpr.Null),
+                MethodModel("status", "status", null, TypeExpr.Ref("Status")),
             ),
             events = listOf(
                 EventModel("tick", TypeExpr.Ref("Level"), "com.example.Level"),
@@ -24,8 +24,8 @@ class DefinitionWriterTest {
                 "AddParams" to DefModel.Record(
                     "com.example.AddParams",
                     listOf(
-                        PropModel("a", TypeExpr.Integer, required = true, kotlinType = "kotlin.Int"),
-                        PropModel("b", TypeExpr.Integer, required = true, kotlinType = "kotlin.Int"),
+                        PropModel("a", TypeExpr.Integer(long = false), required = true, kotlinType = "kotlin.Int"),
+                        PropModel("b", TypeExpr.Integer(long = false), required = true, kotlinType = "kotlin.Int"),
                     ),
                 ),
                 "Status" to DefModel.Record(
@@ -70,6 +70,7 @@ class DefinitionWriterTest {
             generatedName = "KindsSlimbridge",
             methods = listOf(
                 MethodModel(
+                    "everything",
                     "everything",
                     TypeExpr.MapType(TypeExpr.ArrayType(TypeExpr.String)),
                     TypeExpr.ArrayType(TypeExpr.Ref("Grade")),
