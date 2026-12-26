@@ -7,7 +7,10 @@ namespace SlimBridge.WebView2.Tests;
 /// The sandbox state machine of the adapter (issue #196): the classification
 /// of a document's response is tracked separately from the state of the
 /// committed document, because WebView2 raises the response event with no
-/// ordering guarantee against the other navigation events.
+/// ordering guarantee against the other navigation events. A response
+/// dispatched after the commit never classifies the document, and a document
+/// that committed before the attach is unknown until the next observed
+/// navigation.
 /// </summary>
 public class SandboxTrackerTests
 {
@@ -15,14 +18,27 @@ public class SandboxTrackerTests
     private static readonly string[] NotSandboxing = { "default-src 'none'" };
 
     [Fact]
+    public void AFreshTrackerTreatsTheCommittedDocumentAsUnknown()
+    {
+        // The document that committed before the bridge attached — the
+        // initial document has none the tracker could see either: no
+        // navigation to wait on, and WebView2 offers no API to classify a
+        // document after the fact, so it is unknown, judged by no origin,
+        // until the next observed navigation classifies its own document
+        // (issue #196, decision).
+        SandboxTracker tracker = new();
+        Assert.Null(tracker.DocumentSandboxed);
+    }
+
+    [Fact]
     public void TheClassificationTakesEffectWhenTheDocumentCommits()
     {
         SandboxTracker tracker = new();
         tracker.NavigationStarting("https://app.example/sandboxed.html");
         // The response arrives before the commit: it is only pending, the
-        // state still is the committed document's.
+        // state still is the committed document's — none yet, so unknown.
         tracker.DocumentResponse(Sandboxing);
-        Assert.False(tracker.DocumentSandboxed);
+        Assert.Null(tracker.DocumentSandboxed);
         tracker.ContentLoading();
         Assert.True(tracker.DocumentSandboxed);
     }
@@ -47,32 +63,36 @@ public class SandboxTrackerTests
     }
 
     [Fact]
-    public void AResponseDispatchedAfterTheCommitIsAppliedAtOnce()
+    public void AResponseDispatchedAfterTheCommitIsIgnored()
     {
         // WebResourceResponseReceived has no ordering guarantee: the document
-        // commits before its response is dispatched.
+        // commits before its response is dispatched. The response can no
+        // longer classify the document — the API offers no evidence that it
+        // belongs to the top-level navigation, and a same-URL fetch or
+        // prefetch would otherwise classify the committed document — so the
+        // document stays unknown for its life (issue #196, decision).
         SandboxTracker tracker = new();
-        tracker.NavigationStarting("https://app.example/sandboxed.html");
-        // The committed document's classification is unknown until the
-        // response arrives: the previous document's state does not carry over.
+        tracker.NavigationStarting("https://app.example/document.html");
+        // The committed document's classification is unknown: the response
+        // was not seen before the commit.
         tracker.ContentLoading();
         Assert.Null(tracker.DocumentSandboxed);
-        // The response arrives after the commit: it takes effect at once.
-        Assert.True(tracker.DocumentResponse(Sandboxing));
-        Assert.True(tracker.DocumentSandboxed);
-        // Tracking ends: a later fetch of the same URL does not change it.
-        Assert.False(tracker.DocumentResponse(NotSandboxing));
-        Assert.True(tracker.DocumentSandboxed);
+        // The response arrives after the commit: it is ignored, in both
+        // directions — it opens no access, and it closes none either.
+        tracker.DocumentResponse(NotSandboxing);
+        Assert.Null(tracker.DocumentSandboxed);
+        tracker.DocumentResponse(Sandboxing);
+        Assert.Null(tracker.DocumentSandboxed);
     }
 
     [Fact]
-    public void ACommitWithoutAResponseUpdatesWhenTheResponseArrives()
+    public void ACommitWithoutAResponseStaysUnknownWhenTheResponseArrivesLate()
     {
         // The scenario the response event's missing ordering guarantee allows:
-        // a plain page commits after a sandboxed one. Its classification is
-        // unknown until the delayed response arrives — the sandboxed
-        // document's state does not authorize it — and the response then
-        // classifies it.
+        // a plain page commits after a sandboxed one, and its response is
+        // dispatched late. The sandboxed document's state does not authorize
+        // it, and the late response cannot classify it: the document stays
+        // unknown for its life, like one whose response never arrives.
         SandboxTracker tracker = new();
         tracker.NavigationStarting("https://app.example/sandboxed.html");
         tracker.DocumentResponse(Sandboxing);
@@ -82,12 +102,14 @@ public class SandboxTrackerTests
         tracker.NavigationStarting("https://app.example/plain.html");
         tracker.ContentLoading();
         Assert.Null(tracker.DocumentSandboxed);
-        Assert.True(tracker.DocumentResponse(NotSandboxing));
-        Assert.False(tracker.DocumentSandboxed);
+        // The delayed response arrives after the commit: ignored — the
+        // document stays unknown, and exact-origin access stays closed.
+        tracker.DocumentResponse(NotSandboxing);
+        Assert.Null(tracker.DocumentSandboxed);
     }
 
     [Fact]
-    public void ACommitWithoutAResponseStaysUnknownUntilTheResponseArrives()
+    public void ACommitWithoutAResponseLeavesTheDocumentUnknownForItsWholeLife()
     {
         // A document that commits without its response being seen is unknown,
         // fail-closed: it is not judged by the previous document's state, and
@@ -134,10 +156,11 @@ public class SandboxTrackerTests
         Assert.True(tracker.IsTrackedUrl("https://app.example/document.html"));
 
         // Between navigations there is nothing to track, and a response that
-        // arrives without a tracked navigation changes nothing.
+        // arrives without a tracked navigation changes nothing: the document
+        // (unknown, like the initial one's) stays as it is.
         SandboxTracker idle = new();
         Assert.False(idle.IsTrackedUrl("https://app.example/document.html"));
         idle.DocumentResponse(Sandboxing);
-        Assert.False(idle.DocumentSandboxed);
+        Assert.Null(idle.DocumentSandboxed);
     }
 }

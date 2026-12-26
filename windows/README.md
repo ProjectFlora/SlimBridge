@@ -70,28 +70,38 @@ of the following hold:
     refuses it (fail-closed), and `AllowedOrigins.Any` delivers to it as to
     any opaque document, without waiting for a classification that may never
     arrive. The response event also has no ordering guarantee against document
-    loading: when it is dispatched after the new document starts loading, the
-    new document's classification is unknown until the response arrives — its
-    messages are reported without an origin like an unclassifiable
-    document's, the previous document's origin never authorizes it, and the
-    messages queued for its hello wait for the classification under an
-    allowlist that does not allow opaque origins (`AllowedOrigins.Any`
-    delivers to the document as an opaque origin's, as described under
-    Delivery). The response then classifies it, updating both the origin
-    checks and the delivery origin recorded from its hello (or keeping the
-    document opaque, as above). A page restored from the back/forward cache after another page
-    was visited in between raises no `ContentLoading` and is judged by the
-    state the tracker holds. A document that committed before the bridge
-    attached is an exception to the opaque treatment: its navigation and
-    response happened before the bridge subscribed, and WebView2 offers no
-    API to classify a document after the fact, so it keeps the URL-origin
-    treatment until the next observed navigation classifies its own document.
-    The conformance suite's late-attachment contract depends on this (see
-    [Late attachment](../conformance/README.md#late-attachment)): a page
-    loaded before the attach must stay usable with exact-origin allowlists,
-    as it is on the platforms that read the frame's real security origin per
-    message. Closing these needs state per document, or a Runtime
+    loading: when it is dispatched after the new document starts loading
+    (`ContentLoading`), it can no longer classify the document — a response
+    that arrives after the commit is ignored, because the event has no
+    ordering guarantee and the API offers no evidence that the response
+    belongs to the top-level navigation; a same-URL fetch or prefetch would
+    otherwise classify the committed document. The document stays unknown for
+    its life, like an unclassifiable one's: its messages are reported without
+    an origin, and the messages queued for its hello wait for a classification
+    under an exact-origin allowlist (`AllowedOrigins.Any` delivers to the
+    document as an opaque origin's, as described under Delivery). A normal
+    page load has its response seen before the commit — a repeated-load check
+    on the CI windows job pins that ordering — so this gap stays theoretical.
+    A page restored from the back/forward cache after another page was
+    visited in between raises no `ContentLoading` and is judged by the state
+    the tracker holds. Closing these needs state per document, or a Runtime
     security-origin API.
+  - A document that committed before the bridge attached — a page that loaded
+    first, and the bridge attached to it afterwards — is unknown too, until
+    the next observed navigation classifies its own document: its navigation
+    and response happened before the bridge subscribed, and WebView2 offers
+    no API to classify a document after the fact. Its messages are reported
+    without an origin (only `AllowedOrigins.Any` allows its calls, and
+    delivery waits under an exact-origin allowlist), and a later navigation —
+    a reload, or any other — recovers it: the new document's response is
+    observed, and the page keeps working with exact-origin allowlists.
+    Attaching to an already loaded page is therefore for hosts that attach
+    before loading or reload after attaching; the page also needs the shim
+    the adapter injects at `AddScriptToExecuteOnDocumentCreatedAsync`, which
+    an already loaded document does not have. The conformance suite's
+    late-attachment case (`attach: afterLoad`) runs against such a document
+    with `AllowedOrigins.Any` (see
+    [Late attachment](../conformance/README.md#late-attachment)).
   - A module without an allowlist, or with an empty one, is not callable from
     any origin. `RemoveAllowedOrigins` closes a module again.
   - Entries are exact origins, written `scheme://host` or `scheme://host:port`
@@ -179,20 +189,24 @@ The page's origin is that of the top-level document that completed the page's
 handshake, taken from its hello's `Source` like a request's origin (so a
 sandboxed top-level document's opaque origin, as described above, gates
 delivery here too). A document whose CSP classification is unknown — one that
-committed before its response was seen — has its delivery origin withheld, and
-whether delivery waits for the classification depends on the allowlist: one
-that does not allow an opaque origin but can still make delivery eligible once
-the origin is known — a nonempty set of exact origins — refuses the withheld
-origin, so the messages wait in the page's queue — those queued before the
-hello and those made after it, in one order — and the response then records
-the origin (or keeps the document opaque) and flushes them; a response that
-never arrives leaves the document withheld for its whole life (fail-closed).
-Delivery that is closed — no allowlist, or after `RemoveDeliveryAllowedOrigins`
-— never waits for the classification, and neither does an explicitly empty
-list of exact origins: it allows no origin, so no classification could make
-delivery eligible under it either. The gate refuses the messages at once in
-both cases, like any closed delivery's, and a response that never arrives
-strands nothing.
+committed before its response was seen, or before the bridge attached — has
+its delivery origin withheld, and whether delivery waits for the classification
+depends on the allowlist: one that does not allow an opaque origin but can
+still make delivery eligible once the origin is known — a nonempty set of
+exact origins — refuses the withheld origin, so the messages wait in the
+page's queue — those queued before the hello and those made after it, in one
+order — and a classification then records the origin (or keeps the document
+opaque) and flushes them; a classification that never arrives leaves the
+document withheld for its whole life (fail-closed), and a response dispatched
+after the commit cannot classify the document at all (it is ignored, as
+described above), so under an exact-origin allowlist the hold ends only with
+a new document, a change of the allowlist, or a close. Delivery that is
+closed — no allowlist, or after `RemoveDeliveryAllowedOrigins` — never waits
+for the classification, and neither does an explicitly empty list of exact
+origins: it allows no origin, so no classification could make delivery
+eligible under it either. The gate refuses the messages at once in both
+cases, like any closed delivery's, and a response that never arrives strands
+nothing.
 `AllowedOrigins.Any` allows the withheld origin, so delivery does not wait for
 a classification that may never arrive: the document is delivered to as an
 opaque origin's for its whole life, like a classified sandboxed one's — the
@@ -261,7 +275,10 @@ with its `slimbridge.ready` held back (`Bridge.AttachForConformanceAsync` and
 `SendReadyForConformance`, test-only hooks) once the page has loaded, waits
 for the case transport to find the channel, and then releases the ready
 signal. That is the WebView2 analogue of the Apple adapter's `sendReady()`
-hold.
+hold. For an `afterLoad` case the native test API allows
+`AllowedOrigins.Any` for the conformance module and delivery: the document
+committed before the attach is unknown until the next observed navigation
+(issue #196), so no exact origin can match it.
 
 The suite offers neither the `nativeEvents` nor the `nativeVersions`
 [capability](../conformance/README.md#capabilities): the adapter has no native

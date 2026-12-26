@@ -171,13 +171,15 @@ public sealed class Bridge : IDisposable
     /// security origin. A document the adapter cannot classify — one whose
     /// response it is not told about, synthesized by a service worker or
     /// served from a cache without a response event, or one that committed
-    /// before its response was seen — is reported without an origin too,
-    /// until its response classifies it: the previous document's origin never
-    /// authorizes it. A document that committed before the bridge attached is
-    /// the exception: its response arrived before the bridge subscribed, and
-    /// WebView2 offers no API to classify it after the fact, so it keeps the
-    /// URL-origin treatment until the next observed navigation classifies its
-    /// own document (windows/README.md, "Origins and frames").
+    /// before its response was seen — is reported without an origin for its
+    /// whole life: a response dispatched after the commit is ignored, because
+    /// the event has no ordering guarantee and the API offers no evidence
+    /// that the response belongs to the top-level navigation, and the previous
+    /// document's origin never authorizes it. A document that committed before
+    /// the bridge attached is unknown too — its response arrived before the
+    /// bridge subscribed, and WebView2 offers no API to classify it after the
+    /// fact — until the next observed navigation classifies its own document
+    /// (windows/README.md, "Origins and frames").
     /// </summary>
     /// <exception cref="BridgeRegistrationException">With
     /// <see cref="BridgeRegistrationException.Reason.InvalidModule"/> when
@@ -383,7 +385,21 @@ public sealed class Bridge : IDisposable
             if (_state != State.Detached) _state = State.New;
             throw new WebView2NotSupportedException(error);
         }
-        if (pageLoaded && _state == State.Attached && !_readyHeld) _core.SendReady(Send);
+        if (pageLoaded && _state == State.Attached)
+        {
+            // The page was loaded before the attach: its navigation and
+            // response happened before the subscriptions, and WebView2 offers
+            // no API to classify a document after the fact, so its
+            // classification is unknown until the next observed navigation
+            // classifies its own document (issue #196). The core is told so:
+            // the document's messages are reported without an origin, and
+            // delivery waits for the classification under an exact-origin
+            // allowlist. The tracker is fresh at every attach, so this reports
+            // the unknown state; a document observed from its start is
+            // classified at its ContentLoading instead.
+            _core.DocumentClassification(_sandbox.DocumentSandboxed, null, Send);
+            if (!_readyHeld) _core.SendReady(Send);
+        }
     }
 
     /// <summary>
@@ -541,8 +557,9 @@ public sealed class Bridge : IDisposable
         // opaque origin (issue #196) is reported without a source, like a
         // document whose URL has no origin: the core treats it as opaque.
         // So is a document whose classification is unknown — one that
-        // committed before its response was seen: its messages are withheld
-        // from exact-origin authorization until the response classifies it.
+        // committed before its response was seen, or before the bridge
+        // attached: its messages are reported without an origin until the
+        // next observed navigation classifies a document.
         if (_sandbox.DocumentSandboxed != false) source = null;
         _core.Receive(text, source, Send);
     }
@@ -567,8 +584,10 @@ public sealed class Bridge : IDisposable
     /// (issue #196). The event is raised when the response headers have been
     /// read, before the body, but with no ordering guarantee against the other
     /// navigation events: the tracker binds the classification to the
-    /// committed document, and applies a response dispatched after the commit
-    /// at once. Responses that are not the document's do not change the state.
+    /// committed document. A response dispatched after the commit is ignored —
+    /// the commit ends the tracking, and the API offers no evidence that a
+    /// late same-URL response belongs to the top-level navigation. Responses
+    /// that are not the document's do not change the state.
     /// </summary>
     private void OnWebResourceResponseReceived(object? sender, CoreWebView2WebResourceResponseReceivedEventArgs e)
     {
@@ -596,16 +615,10 @@ public sealed class Bridge : IDisposable
             // image or script at the same URL is not the document the shim
             // runs in.
             if (contentType is null || !IsHtml(contentType)) return;
-            if (_sandbox.DocumentResponse(policies))
-            {
-                // The response was dispatched after the commit (no ordering
-                // guarantee): the committed document's classification is
-                // known now. The core judges the page by it from here on, and
-                // the delivery origin withheld from its hello — if the page
-                // had already handshaked while the classification was unknown
-                // — is recorded and the held queue flushed (issue #196).
-                _core.DocumentClassification(_sandbox.DocumentSandboxed, e.Request.Uri, Send);
-            }
+            // The classification is recorded as pending for the document: it
+            // takes effect when the document commits (ContentLoading). A
+            // response dispatched after the commit is ignored by the tracker.
+            _sandbox.DocumentResponse(policies);
         }
         catch (COMException)
         {
@@ -634,7 +647,8 @@ public sealed class Bridge : IDisposable
         //
         // The new document's classification takes effect here: the tracker
         // binds the response it recorded to the committed document, or the
-        // classification is unknown until the response arrives — the previous
+        // classification is unknown for the document's whole life — a
+        // response dispatched after the commit is ignored, and the previous
         // document's state does not carry over (issue #196). The core judges
         // the new page's messages by the same state: while it is unknown, the
         // page's origin is withheld and its hello's queue waits for the

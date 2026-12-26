@@ -27,12 +27,20 @@ namespace ProjectFlora.SlimBridge.WebView2;
 /// A document whose classification is unknown — one that committed before
 /// its response was seen, the response event having no ordering guarantee —
 /// is not judged by the previous document's classification: the previous
-/// document cannot authorize it. Until its response is classified, the
-/// adapter reports its messages without an origin (issue #196). A response
-/// dispatched after the commit (no ordering guarantee) is applied at once; a
-/// response that never arrives — one synthesized by a service worker, or
-/// served from a cache without an event — leaves the document unknown for its
-/// whole life: the documented gap in windows/README.md.
+/// document cannot authorize it. It stays unknown for its whole life: a
+/// response dispatched after the commit is ignored, because the event has no
+/// ordering guarantee and the API offers no evidence that the response
+/// belongs to the top-level navigation — a same-URL fetch or prefetch would
+/// otherwise classify the committed document. A response that never arrives —
+/// one synthesized by a service worker, or served from a cache without an
+/// event — leaves the document unknown for its whole life: the documented gap
+/// in windows/README.md.
+///
+/// A document that committed before the bridge attached is unknown for the
+/// same reason — its navigation and response happened before the
+/// subscriptions, and WebView2 offers no API to classify a document after the
+/// fact — until the next observed navigation classifies its own document
+/// (windows/README.md, "Origins and frames").
 /// </summary>
 internal sealed class SandboxTracker
 {
@@ -51,18 +59,17 @@ internal sealed class SandboxTracker
     /// <summary>
     /// Whether the committed document is sandboxed into an opaque origin: the
     /// state messages are judged by. <c>null</c> while the classification is
-    /// unknown: the document committed before its response was seen, and the
-    /// previous document's classification does not carry over to it.
+    /// unknown: the document committed before its response was seen, or before
+    /// the bridge attached, and the previous document's classification does
+    /// not carry over to it.
     ///
-    /// It starts as <c>false</c>: a document that committed before the bridge
-    /// attached (or the initial <c>about:blank</c>) has no navigation for the
-    /// tracker to wait on, and WebView2 offers no API to classify a document
-    /// after the fact, so it keeps the URL-origin treatment until the next
-    /// observed navigation classifies its own document — the documented
-    /// exception in windows/README.md ("Origins and frames"), which the
-    /// conformance suite's late-attachment contract depends on.
+    /// It starts as <c>null</c>: the initial document — or one that committed
+    /// before the bridge attached — has no navigation for the tracker to wait
+    /// on, and WebView2 offers no API to classify a document after the fact,
+    /// so it stays unknown until the next observed navigation classifies its
+    /// own document (windows/README.md, "Origins and frames").
     /// </summary>
-    private bool? _documentSandboxed = false;
+    private bool? _documentSandboxed;
 
     /// <summary>
     /// Whether a navigation has started but its document has not committed yet.
@@ -103,52 +110,44 @@ internal sealed class SandboxTracker
 
     /// <summary>
     /// The tracked document's response arrived: record its classification from
-    /// the response's <c>Content-Security-Policy</c> values. Before the
-    /// document commits, the classification is only pending — the document
-    /// being left keeps its own state until the commit. A response dispatched
-    /// after the commit is applied at once and ends the tracking, so later
-    /// fetches of the same URL do not change the state.
+    /// the response's <c>Content-Security-Policy</c> values. The classification
+    /// is only pending until the document commits (<see cref="ContentLoading"/>);
+    /// the document being left keeps its own state until then. A response
+    /// dispatched after the commit is ignored — the commit ends the tracking:
+    /// the event has no ordering guarantee, and the API offers no evidence that
+    /// a late same-URL response belongs to the top-level navigation, so it
+    /// must not classify the committed document (issue #196).
     /// </summary>
-    /// <returns><c>true</c> when the response was dispatched after the commit
-    /// and its classification was applied at once — the committed document's
-    /// state changed, and the adapter reports it to the core; <c>false</c>
-    /// when the classification is only recorded as pending, or when no
-    /// navigation is being tracked.</returns>
-    public bool DocumentResponse(IEnumerable<string> policyValues)
+    public void DocumentResponse(IEnumerable<string> policyValues)
     {
-        if (_documentUrl is null) return false;
-        bool sandboxed = CspSandbox.Sandboxes(policyValues);
-        if (_commitPending)
-        {
-            _pendingSandboxed = sandboxed;
-            return false;
-        }
-        _documentSandboxed = sandboxed;
-        _documentUrl = null;
-        return true;
+        // Not tracked, or the commit already happened and ended the tracking:
+        // the response is not the committed document's, or comes too late to
+        // classify it — ignored.
+        if (_documentUrl is null || !_commitPending) return;
+        _pendingSandboxed = CspSandbox.Sandboxes(policyValues);
     }
 
     /// <summary>
     /// The document begins loading (<c>ContentLoading</c>, raised before any
     /// of its content loads): bind the pending classification to the committed
-    /// document. With no response seen the classification is unknown until a
-    /// response for the tracked URL arrives: the previous document's
-    /// classification does not carry over to it, and cannot authorize it
-    /// (issue #196). A <c>ContentLoading</c> with no navigation in progress —
+    /// document. With no response seen the classification is unknown for the
+    /// document's whole life: the previous document's classification does not
+    /// carry over to it, and cannot authorize it (issue #196), and a response
+    /// dispatched after the commit is ignored. The tracking ends here either
+    /// way. A <c>ContentLoading</c> with no navigation in progress —
     /// the initial document, or one the tracker never saw start — changes
     /// nothing.
     /// </summary>
     public void ContentLoading()
     {
-        if (_pendingSandboxed.HasValue)
+        if (_commitPending)
         {
-            _documentSandboxed = _pendingSandboxed.Value;
-            _documentUrl = null;
+            // The response was seen: the document takes its classification.
+            // It was not: the document stays unknown, fail-closed.
+            _documentSandboxed = _pendingSandboxed;
         }
-        else if (_commitPending)
-        {
-            _documentSandboxed = null;
-        }
+        _documentUrl = null;
+        _pendingSandboxed = null;
         _commitPending = false;
     }
 }
