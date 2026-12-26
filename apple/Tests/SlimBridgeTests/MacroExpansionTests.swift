@@ -2658,6 +2658,95 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesAnAliasChainToACodingProtocolWitness() {
+        // The witness is spelled through the second alias of a chain: the
+        // first names the protocol (with the `any` marker and the module
+        // qualification), the second names the first. The check follows the
+        // chain of local aliases, so a witness hidden behind an intermediate
+        // alias is not missed. A cycle guard keeps a cyclic chain from
+        // looping; Swift rejects such a declaration anyway.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                typealias BaseEncoder = any Swift.Encoder
+                typealias WireEncoder = BaseEncoder
+
+                struct P: Codable, Sendable {
+                    var value: Int
+
+                    func encode(to encoder: WireEncoder) throws { }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                typealias BaseEncoder = any Swift.Encoder
+                typealias WireEncoder = BaseEncoder
+
+                struct P: Codable, Sendable {
+                    var value: Int
+
+                    func encode(to encoder: WireEncoder) throws { }
+                }
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type P declares its own encode(to:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 9, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesARecordLocalAliasChainToACodingProtocolWitness() {
+        // The same chain declared inside the record: the record's aliases
+        // shadow the module's names in its scope, and the chain resolves
+        // within the record's own scope.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    typealias BaseEncoder = any Swift.Encoder
+                    typealias WireEncoder = BaseEncoder
+
+                    var value: Int
+
+                    func encode(to encoder: WireEncoder) throws { }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    typealias BaseEncoder = any Swift.Encoder
+                    typealias WireEncoder = BaseEncoder
+
+                    var value: Int
+
+                    func encode(to encoder: WireEncoder) throws { }
+                }
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type P declares its own encode(to:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 9, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesACanonicallyAmbiguousEnumRawValue() {
         // Swift's string equality is canonical equivalence: the precomposed
         // e-acute also matches the decomposed spelling (e plus a combining
