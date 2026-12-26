@@ -247,6 +247,219 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testGeneratedMembersOfAPrivateTypeAreFileprivate() {
+        // A file-scope `private` type is nameable by declarations elsewhere
+        // in the file, but its `private` members are not accessible to them:
+        // the generated helpers carry `fileprivate`, the access the type's
+        // own visibility gives its callers. The compiled fixture is
+        // PrivateModule in MacroModuleTests, which calls the helpers from a
+        // same-file function.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("priv")
+            private struct Priv {
+                @SlimBridgeMethod
+                static func ping() async throws {}
+            }
+            """,
+            expandedSource: """
+            private struct Priv {
+                static func ping() async throws {}
+
+                fileprivate static var moduleName: String {
+                    "priv"
+                }
+
+                fileprivate static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"priv\\",\\"methods\\":{\\"ping\\":{\\"result\\":{\\"type\\":\\"null\\"}}},\\"events\\":{}}"
+                }
+
+                @MainActor fileprivate static func register(on bridge: Bridge) throws {
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("priv.ping") { () async throws in
+                            try await Self.ping()
+                        }
+                        installed.append("priv.ping")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testTheImplicitRawValueOfABackedCaseNameIsTheBareIdentifier() {
+        // Swift synthesizes the raw value of a backticked case from the bare
+        // identifier: the backticks are source escaping, not part of the value
+        // Codable encodes, so the definition names "default" (the compiled
+        // fixture is EscapedModule in MacroModuleTests, which compares the
+        // definition with the value the encoder writes).
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                enum E: String, Codable {
+                    case `default`
+                    case other = "other-value"
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> E { .default }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                enum E: String, Codable {
+                    case `default`
+                    case other = "other-value"
+                }
+                static func f() async throws -> E { .default }
+
+                static var moduleName: String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"result\\":{\\"$ref\\":\\"#/$defs/E\\"}}},\\"events\\":{},\\"$defs\\":{\\"E\\":{\\"type\\":\\"string\\",\\"enum\\":[\\"default\\",\\"other-value\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("m.f") { () async throws -> E in
+                            try await Self.f()
+                        }
+                        installed.append("m.f")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testTheImplicitWireKeyOfABackedPropertyAndCaseIsTheBareIdentifier() {
+        // The same escaping rule for the record wire keys: a backticked
+        // property and its CodingKeys case name the key "default", the value
+        // the synthesized Codable reads and writes, not the source spelling.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("keys")
+            struct S {
+                struct Summary: Codable, Sendable {
+                    var `default`: Int
+                    var label: String
+
+                    enum CodingKeys: String, CodingKey {
+                        case `default`
+                        case label
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func summary(_ params: Summary) async throws -> Int {
+                    params.`default`
+                }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Summary: Codable, Sendable {
+                    var `default`: Int
+                    var label: String
+
+                    enum CodingKeys: String, CodingKey {
+                        case `default`
+                        case label
+                    }
+                }
+                static func summary(_ params: Summary) async throws -> Int {
+                    params.`default`
+                }
+
+                static var moduleName: String {
+                    "keys"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"keys\\",\\"methods\\":{\\"summary\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Summary\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Summary\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"default\\":{\\"type\\":\\"integer\\"},\\"label\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"default\\",\\"label\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
+                            try await Self.summary(params)
+                        }
+                        installed.append("keys.summary")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testTheImplicitMemberNameOfABackedFunctionNameIsTheBareIdentifier() {
+        // The same escaping rule for the member name taken from a backticked
+        // function name: the wire name is "default", while the generated call
+        // keeps the escaping (Self.`default`() is how Swift names it).
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @SlimBridgeMethod
+                static func `default`() async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static func `default`() async throws -> Int { 1 }
+
+                static var moduleName: String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"default\\":{\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("m.default") { () async throws -> Int in
+                            try await Self.`default`()
+                        }
+                        installed.append("m.default")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
     func testAMethodAndAnEventCanShareAMemberName() {
         // Methods and events are separate namespaces (protocol §8).
         assertMacroExpansion(

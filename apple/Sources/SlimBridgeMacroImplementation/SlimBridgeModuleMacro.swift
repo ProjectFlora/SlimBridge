@@ -126,7 +126,12 @@ public struct SlimBridgeModuleMacro: MemberMacro {
                 let memberName: String
                 switch stringArgument(of: attribute) {
                 case .absent:
-                    memberName = function.name.text
+                    // The implicit member name is the bare identifier: the
+                    // wire name follows the §8 segment rule, and the generated
+                    // call keeps the function's source spelling (with its
+                    // escaping) through `functionName`, which is how Swift
+                    // names the call.
+                    memberName = unescapedIdentifier(function.name.text)
                 case .value(let name):
                     memberName = name
                 case .invalid:
@@ -339,13 +344,20 @@ public struct SlimBridgeModuleMacro: MemberMacro {
     }
 
     /// The type's own access level, for the generated members: `open` becomes
-    /// `public`, because a static member cannot be `open`. No explicit level
-    /// gives `""` (internal).
+    /// `public`, because a static member cannot be `open`. `private` becomes
+    /// `fileprivate`: a file-scope `private` type is nameable by declarations
+    /// elsewhere in the same file, but its `private` members are not
+    /// accessible to them, so the generated helpers would be unreachable from
+    /// exactly the callers the type's own visibility allows. (For a `private`
+    /// type nested in another type, `fileprivate` is no wider in effect: the
+    /// type itself bounds what callers can name.) No explicit level gives
+    /// `""` (internal).
     private static func accessModifier(of declaration: some DeclGroupSyntax) -> String? {
         let texts = declaration.modifiers.map(\.name.text)
-        for candidate in ["public", "package", "internal", "fileprivate", "private"] {
+        for candidate in ["public", "package", "internal", "fileprivate"] {
             if texts.contains(candidate) { return candidate }
         }
+        if texts.contains("private") { return "fileprivate" }
         if texts.contains("open") { return "public" }
         return nil
     }

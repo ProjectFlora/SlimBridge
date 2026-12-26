@@ -131,6 +131,55 @@ struct LazyWireModule: SlimBridgeModule {
     }
 }
 
+/// A module whose String enum escapes a case name with backticks: Swift's
+/// synthesized raw value is the bare identifier, so the definition must name
+/// the value the encoder actually writes. The test compares the definition
+/// with the encoded values — the compiled fixture is the point: the module
+/// only builds if the generated code compiles.
+@SlimBridgeModule("escaped")
+struct EscapedModule: SlimBridgeModule {
+    enum Mode: String, Codable {
+        case `default`
+        case custom = "custom-value"
+    }
+
+    struct Payload: Codable, Sendable {
+        var mode: Mode
+    }
+
+    @SlimBridgeMethod
+    static func describe(_ params: Payload) async throws -> Payload {
+        params
+    }
+}
+
+/// A file-scope `private` module: declarations elsewhere in the file can name
+/// the type, but its `private` members are not accessible to them, so the
+/// generated helpers carry `fileprivate`. The fixture only builds — and the
+/// same-file caller below only compiles — if the helpers are reachable.
+@SlimBridgeModule("privatemod")
+private struct PrivateModule: SlimBridgeModule {
+    struct Params: Codable, Sendable {
+        var n: Int
+    }
+
+    @SlimBridgeMethod
+    static func double(_ params: Params) async throws -> Int {
+        params.n * 2
+    }
+
+    @SlimBridgeEvent("ping")
+    static func ping() {}
+}
+
+/// The same-file caller of the access fixture: it can name the private type,
+/// so it must be able to call both generated helpers.
+@MainActor
+private func registerPrivateModule(on bridge: Bridge) throws {
+    try PrivateModule.register(on: bridge)
+    try PrivateModule.emitPing(on: bridge)
+}
+
 /// The macro-declared module behaves like one registered by hand: the same
 /// calls produce the same responses (the acceptance criterion of issue #54),
 /// and the generated emit helpers deliver the events.
@@ -341,5 +390,66 @@ final class MacroModuleTests: XCTestCase {
         // The params decode ignores the lazy member's key.
         let echoed = try await call(bridge, #"{"id":"2","method":"lazywire.echo","params":{"n":2,"memo":99}}"#)
         XCTAssertEqual(echoed, ["id": "2", "result": 2])
+    }
+
+    @MainActor
+    func testTheDefinitionNamesTheBareCaseNameTheEncoderWrites() async throws {
+        // The compiled fixture is the point: the definition must name the
+        // value the encoder writes for the backticked case — the bare
+        // identifier "default", not the source spelling with its escaping.
+        // The comparison is against what JSONEncoder actually produces, not
+        // against another expected string.
+        let encoder = JSONEncoder()
+        var written: [JSONValue] = []
+        for mode in [EscapedModule.Mode.default, .custom] {
+            let data = try encoder.encode(mode)
+            written.append(try JSONParser.parse(String(decoding: data, as: UTF8.self)))
+        }
+        XCTAssertEqual(written, [.string("default"), .string("custom-value")])
+
+        let definition = try JSONParser.parse(EscapedModule.methodDefinitionJSON)
+        let listed = member("enum", of: member("Mode", of: member("$defs", of: definition) ?? .null) ?? .null)
+        XCTAssertEqual(listed, JSONValue.array(written))
+
+        // And the registered handler decodes and answers with the same wire
+        // value the definition names.
+        let bridge = try await connectedBridge(forModules: ["escaped"])
+        try EscapedModule.register(on: bridge)
+        let described = try await call(bridge, #"{"id":"1","method":"escaped.describe","params":{"mode":"default"}}"#)
+        XCTAssertEqual(described, ["id": "1", "result": ["mode": "default"]])
+    }
+
+    @MainActor
+    func testAPrivateModuleRegistersThroughASameFileCaller() async throws {
+        // The compiled fixture is the point: PrivateModule and its same-file
+        // caller only build if the generated helpers carry an access the
+        // caller can reach — a file-scope `private` type is nameable in the
+        // file, but its `private` members are not. The assertions check both
+        // helpers really run.
+        let bridge = try await connectedBridge(forModules: ["privatemod"])
+        @MainActor final class Transport {
+            var delivered: [String] = []
+            func install(into core: BridgeCore) {
+                core.deliver = { [weak self] text, _, _, completion in
+                    self?.delivered.append(text)
+                    completion(true, nil)
+                }
+            }
+        }
+        let transport = Transport()
+        transport.install(into: bridge.core)
+
+        try registerPrivateModule(on: bridge)
+
+        let delivered = try transport.delivered.map { try JSONParser.parse($0) }
+        XCTAssertEqual(delivered, [["event": "privatemod.ping"]])
+        let doubled = try await call(bridge, #"{"id":"1","method":"privatemod.double","params":{"n":2}}"#)
+        XCTAssertEqual(doubled, ["id": "1", "result": 4])
+    }
+
+    /// The member `key` of `value`, when `value` is an object.
+    private func member(_ key: String, of value: JSONValue) -> JSONValue? {
+        guard case .object(let members) = value else { return nil }
+        return members[JSONValue.Key(key)]
     }
 }

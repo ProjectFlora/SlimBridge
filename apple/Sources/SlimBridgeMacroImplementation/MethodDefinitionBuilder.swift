@@ -401,7 +401,7 @@ final class MethodDefinitionBuilder {
                     diagnose(at: binding, "only named properties can be members of a record", id: "bad-pattern")
                     return nil
                 }
-                let name = pattern.identifier.text
+                let name = unescapedIdentifier(pattern.identifier.text)
                 // With explicit CodingKeys, only the properties a case names
                 // take part in the wire format. A property no case names is
                 // skipped before its name is validated: the §6 rule binds the
@@ -501,7 +501,7 @@ final class MethodDefinitionBuilder {
                 return nil
             }
             for element in caseDecl.elements {
-                let caseName = element.name.text
+                let caseName = unescapedIdentifier(element.name.text)
                 let wire: String
                 if let raw = element.rawValue?.value {
                     guard let literal = raw.as(StringLiteralExprSyntax.self),
@@ -551,7 +551,7 @@ final class MethodDefinitionBuilder {
                 for binding in variable.bindings {
                     if isComputed(binding) { continue }
                     guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else { continue }
-                    if let caseNames, !caseNames.contains(pattern.identifier.text) { continue }
+                    if let caseNames, !caseNames.contains(unescapedIdentifier(pattern.identifier.text)) { continue }
                     if let annotation = binding.typeAnnotation {
                         collectInputTypeNames(annotation.type)
                     }
@@ -578,7 +578,7 @@ final class MethodDefinitionBuilder {
             for caseMember in enumDecl.memberBlock.members {
                 guard let caseDecl = caseMember.decl.as(EnumCaseDeclSyntax.self) else { continue }
                 for element in caseDecl.elements {
-                    names.insert(element.name.text)
+                    names.insert(unescapedIdentifier(element.name.text))
                 }
             }
             caseNames = names
@@ -619,7 +619,7 @@ final class MethodDefinitionBuilder {
             guard let caseDecl = member.decl.as(EnumCaseDeclSyntax.self) else { continue }
             for element in caseDecl.elements {
                 caseCount += 1
-                let caseName = element.name.text
+                let caseName = unescapedIdentifier(element.name.text)
                 if kind == .string {
                     let value: String
                     if let raw = element.rawValue?.value {
@@ -737,4 +737,15 @@ final class MethodDefinitionBuilder {
         failed = true
         diagnoseSlimBridge(context, at: node, message, id: id)
     }
+}
+
+/// The identifier as Swift names it, without source escaping: a backticked
+/// identifier (`` `default` ``) declares the same case or property as the bare
+/// one, and the synthesized raw values and wire keys use the bare spelling
+/// (verified: `JSONEncoder` writes `"default"` for `case `default``, and the
+/// wire key of `` var `default` `` is `"default"`). The token text keeps the
+/// backticks, so an implicit value taken from a name must drop them too.
+func unescapedIdentifier(_ text: String) -> String {
+    guard text.count > 1, text.hasPrefix("`"), text.hasSuffix("`") else { return text }
+    return String(text.dropFirst().dropLast())
 }
