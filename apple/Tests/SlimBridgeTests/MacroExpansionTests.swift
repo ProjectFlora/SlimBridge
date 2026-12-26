@@ -3027,6 +3027,54 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesAnAliasedRawValueInitializer() {
+        // `typealias Code = String` + `init?(rawValue: Code)`: the custom
+        // raw-value lookup is a witness the check must recognize through the
+        // alias — resolved in the scope the alias is declared — or it accepts
+        // raw values outside the cases the generated definition advertises.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                typealias Code = String
+
+                enum Mode: String, Codable {
+                    case a
+                    case b
+
+                    init?(rawValue: Code) {
+                        self = .a
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> Mode { .a }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                typealias Code = String
+
+                enum Mode: String, Codable {
+                    case a
+                    case b
+
+                    init?(rawValue: Code) {
+                        self = .a
+                    }
+                }
+                static func f() async throws -> Mode { .a }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type Mode declares its own init(rawValue:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 9, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesACanonicallyAmbiguousEnumRawValue() {
         // Swift's string equality is canonical equivalence: the precomposed
         // e-acute also matches the decomposed spelling (e plus a combining
