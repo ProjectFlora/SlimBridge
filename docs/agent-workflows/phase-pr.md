@@ -71,7 +71,7 @@ Where to report:
 
 ## Review Waiting Rules
 
-Copilot usually reviews within minutes of PR creation. Orca Bot currently rotates through repositories every three hours per repository. Check the schedule for **this repository**. Orca also checks replies on its unresolved threads during its run, even without a push.
+Copilot usually reviews within minutes of PR creation. Check **this repository's** current Orca Bot schedule for the next configured review. If you cannot determine the next run, follow the rules below for an unknown schedule. Orca also checks replies on its unresolved threads during its run, even without a push.
 
 A Copilot `COMMENTED` review can cause Orca to skip its full review even though Copilot did not approve. If neither decision qualifies and Orca may skip the head, **request a targeted manual Orca review** through the person running the workflow. Give the PR URL and full current head SHA and ask for a full review with an explicit verdict on that commit. The request itself never satisfies step 7.
 
