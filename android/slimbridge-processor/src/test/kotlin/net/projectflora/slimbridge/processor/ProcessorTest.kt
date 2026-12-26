@@ -211,6 +211,33 @@ class ProcessorTest {
     }
 
     @Test
+    fun quotesAKeywordDeclarationNameAtTheCallSite() {
+        // The generated handler calls the Kotlin declaration, which may carry
+        // a keyword's name (backticked in the source) while the wire name
+        // differs ("ping" here); the call site must quote it, or the
+        // generated source does not compile. kctfork compiles the generated
+        // code, so this fixture proves the quoting.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("keywordcall")
+            object KeywordCallModule {
+                @SlimBridgeMethod("ping")
+                fun `when`(): String = "pong"
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/KeywordCallModuleSlimbridge.kt").readText()
+        assertTrue("call not quoted:\n$generated", generated.contains("KeywordCallModule.`when`()"))
+    }
+
+    @Test
     fun compilesARecordAtTheOptionalMemberLimit() {
         // TypeResolver.MAX_OPTIONAL_MEMBERS (8) optional members: the
         // generated decoder answers every subset (255 constructor branches)

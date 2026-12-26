@@ -42,6 +42,12 @@ internal class Diagnostics(private val logger: KSPLogger) {
             symbol,
         )
 
+    fun functionNotCallable(symbol: KSNode) =
+        error(
+            "the annotated function must not be private or protected: the generated file is a different file and cannot call it",
+            symbol,
+        )
+
     fun moduleNameInvalid(name: String, symbol: KSNode) =
         error(
             "\"$name\" is not a valid module name: one lowerCamelCase segment, and never \"slimbridge\" (protocol section 8)",
@@ -260,6 +266,13 @@ internal class ModuleAnalyzer(private val diagnostics: Diagnostics) {
         memberName: String,
         resolver: TypeResolver,
     ): MethodModel? {
+        if (Modifier.PRIVATE in function.modifiers || Modifier.PROTECTED in function.modifiers) {
+            // The generated object is a different file: it cannot call a
+            // private or protected member. An event function is never called
+            // by the generated code, so only methods carry this check.
+            diagnostics.functionNotCallable(function)
+            return null
+        }
         val parameters = function.parameters
         if (parameters.size > 1) {
             diagnostics.tooManyParameters(function)

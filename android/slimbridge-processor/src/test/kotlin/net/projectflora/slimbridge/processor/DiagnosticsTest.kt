@@ -49,6 +49,14 @@ class DiagnosticsTest {
         assertDiagnostic(annotated("@SlimBridgeModule(\"demo\") private object Demo"), "must not be private or local")
 
     @Test
+    fun refusesAPrivateMethod() = assertDiagnostic(
+        module("""
+            @SlimBridgeMethod private fun ping() {}
+        """.trimIndent()),
+        "must not be private or protected",
+    )
+
+    @Test
     fun refusesAMethodOutsideAModuleObject() = assertDiagnostic(
         annotated(
             """
@@ -175,6 +183,22 @@ class DiagnosticsTest {
             @SlimBridgeMethod fun f(): Map<String?, Int> = emptyMap()
         """.trimIndent()),
         "map key must not be nullable",
+    )
+
+    @Test
+    fun refusesAUnitListItemOfAResult() = assertDiagnostic(
+        module("""
+            @SlimBridgeMethod fun values(): List<Unit> = emptyList<Unit>()
+        """.trimIndent()),
+        "never an item of one",
+    )
+
+    @Test
+    fun refusesAUnitMapValueOfAResult() = assertDiagnostic(
+        module("""
+            @SlimBridgeMethod fun values(): Map<String, Unit> = emptyMap()
+        """.trimIndent()),
+        "never an item of one",
     )
 
     @Test

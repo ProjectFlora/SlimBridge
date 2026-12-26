@@ -57,9 +57,18 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
     /**
      * The type expression of [type] in [position], or null when the type is
      * not describable (a diagnostic is reported then). `Unit` is allowed only
-     * in the [TypePosition.RESULT] position.
+     * as the outermost method result: nested in a list or a map it has no
+     * wire shape, and the generated code could not encode it.
      */
-    fun resolve(type: KSType?, position: TypePosition): TypeExpr? {
+    fun resolve(type: KSType?, position: TypePosition): TypeExpr? =
+        resolveNested(type, position, rootResult = position == TypePosition.RESULT)
+
+    /**
+     * [resolve] with the outermost-result flag: [rootResult] is true only for
+     * the type a method returns directly, and false for everything nested in
+     * it (list items, map values, and the types those wrap).
+     */
+    private fun resolveNested(type: KSType?, position: TypePosition, rootResult: Boolean): TypeExpr? {
         if (type == null) {
             // A type that does not resolve is a compile error anyway; report
             // it here so the module never fails silently.
@@ -69,7 +78,7 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
         if (type.isMarkedNullable) {
             // A nullable wraps any describable type; the wrapper itself is
             // never nullable (the format's anyOf has exactly one null branch).
-            val inner = resolve(type.makeNotNullable(), position) ?: return null
+            val inner = resolveNested(type.makeNotNullable(), position, rootResult) ?: return null
             if (inner == TypeExpr.Null) {
                 // A nullable Unit (as a result or anywhere else) has no shape.
                 diagnostics.unsupportedType(type, null)
@@ -77,10 +86,10 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
             }
             return TypeExpr.Nullable(inner)
         }
-        return resolveNonNull(type, position)
+        return resolveNonNull(type, position, rootResult)
     }
 
-    private fun resolveNonNull(type: KSType, position: TypePosition): TypeExpr? {
+    private fun resolveNonNull(type: KSType, position: TypePosition, rootResult: Boolean): TypeExpr? {
         val declaration = type.declaration
         return when (declaration.qualifiedName?.asString()) {
             "kotlin.Int" -> TypeExpr.Integer(long = false)
@@ -88,16 +97,20 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
             "kotlin.Double" -> TypeExpr.Number
             "kotlin.String" -> TypeExpr.String
             "kotlin.Boolean" -> TypeExpr.Boolean
-            "kotlin.Unit" ->
-                if (position == TypePosition.RESULT) {
-                    TypeExpr.Null
-                } else {
+            "kotlin.Unit" -> when {
+                rootResult -> TypeExpr.Null
+                position == TypePosition.RESULT -> {
+                    diagnostics.unsupportedType(type, "Unit is only the method's own result, never an item of one")
+                    null
+                }
+                else -> {
                     diagnostics.unsupportedType(type, "Unit is only a method result")
                     null
                 }
+            }
             "kotlin.collections.List" -> {
                 val argument = type.arguments.singleOrNull() ?: return unsupported(type)
-                val items = resolve(argument.type?.resolve(), position) ?: return null
+                val items = resolveNested(argument.type?.resolve(), position, rootResult = false) ?: return null
                 TypeExpr.ArrayType(items)
             }
             "kotlin.collections.Map" -> {
@@ -115,7 +128,7 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
                     diagnostics.unsupportedType(type, "a map key must not be nullable")
                     return null
                 }
-                val values = resolve(value, position) ?: return null
+                val values = resolveNested(value, position, rootResult = false) ?: return null
                 TypeExpr.MapType(values)
             }
             else -> {

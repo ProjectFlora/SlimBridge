@@ -357,6 +357,7 @@ module's method definition file
 ```kotlin
 @SlimBridgeModule("sensor")
 object SensorModule {
+    enum class Unit { CELSIUS, FAHRENHEIT }
     data class Reading(val value: Double, val unit: Unit)
 
     @SlimBridgeMethod
@@ -382,8 +383,9 @@ in the module's package, with the module type's visibility:
 
 The module must be an `object` that is not `private` or local (the generated
 handlers capture no instance, and the generated file must be able to name the
-module), and methods and events are its member functions. A method takes no
-parameter or exactly one — a record (a `data class`) or a map; an event
+module), and methods and events are its member functions; a method must not be
+`private` or `protected`, which the generated file cannot call. A method takes
+no parameter or exactly one — a record (a `data class`) or a map; an event
 function returns `Unit` and takes no parameter or one payload. Member names
 follow the protocol's rules, and a type the method definition format cannot
 describe is a compile-time error, so a malformed declaration never reaches the

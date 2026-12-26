@@ -163,8 +163,9 @@ private class Writer(private val module: ModuleModel) {
         // annotation may rename the method, and the wire name need not exist
         // in Kotlin (or may name another function of an overload set). The
         // decoded params' types carry the overload resolution to the
-        // annotated signature.
-        return "${module.moduleType}.${method.declarationName}($args)"
+        // annotated signature. The declaration may carry a keyword's name
+        // (backticked in the source), so the call site quotes it.
+        return "${module.moduleType}.${quote(method.declarationName)}($args)"
     }
 
     // ----------------------------------------------------------- named types
