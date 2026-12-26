@@ -27,6 +27,8 @@ internal data class ModuleModel(
     val packageName: String,
     val moduleType: String,
     val generatedName: String,
+    /** The module type's visibility: the generated object mirrors it. */
+    val visibility: String = "public",
     val methods: List<MethodModel>,
     val events: List<EventModel>,
     /** The named types (records and enums), keyed by their simple name. */
@@ -75,8 +77,17 @@ internal sealed interface TypeExpr {
     data class Nullable(val inner: TypeExpr) : TypeExpr
 }
 
-/** A record member: [required] is false when the property has a default value. */
-internal data class PropModel(val name: String, val type: TypeExpr, val required: Boolean)
+/**
+ * A record member: [required] is false when the property has a default value.
+ * [kotlinType] is the property's Kotlin type as written (the writer needs it
+ * to tell Int from Long, and to type the generated decoder's local).
+ */
+internal data class PropModel(
+    val name: String,
+    val type: TypeExpr,
+    val required: Boolean,
+    val kotlinType: String,
+)
 
 /** One enum entry: its Kotlin [entryName] and its wire [value]. */
 internal data class WireValue<T>(val entryName: String, val value: T)

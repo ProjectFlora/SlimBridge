@@ -24,15 +24,15 @@ class DefinitionWriterTest {
                 "AddParams" to DefModel.Record(
                     "com.example.AddParams",
                     listOf(
-                        PropModel("a", TypeExpr.Integer, required = true),
-                        PropModel("b", TypeExpr.Integer, required = true),
+                        PropModel("a", TypeExpr.Integer, required = true, kotlinType = "kotlin.Int"),
+                        PropModel("b", TypeExpr.Integer, required = true, kotlinType = "kotlin.Int"),
                     ),
                 ),
                 "Status" to DefModel.Record(
                     "com.example.Status",
                     listOf(
-                        PropModel("online", TypeExpr.Boolean, required = true),
-                        PropModel("note", TypeExpr.Nullable(TypeExpr.String), required = false),
+                        PropModel("online", TypeExpr.Boolean, required = true, kotlinType = "kotlin.Boolean"),
+                        PropModel("note", TypeExpr.Nullable(TypeExpr.String), required = false, kotlinType = "kotlin.String?"),
                     ),
                 ),
                 "Level" to DefModel.StringEnum(
