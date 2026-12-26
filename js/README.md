@@ -525,6 +525,59 @@ in practice, and the package build of `src/` loads no Node types at all
 polyfill built-ins at any target, so an out-of-target built-in that did
 reach a bundle would fail at runtime on the affected engines.
 
+## Generating types from method definitions
+
+The [method definition format](../spec/method-definitions.md) describes one
+native module — its methods, their params and results, its events — as a JSON
+file per module, emitted by the native tools at build time.
+[`scripts/generate.ts`](scripts/generate.ts) reads a definitions directory
+and writes one typed TypeScript wrapper per module: the named types from the
+file's `$defs`, a facade interface with one typed method per native method
+and one typed listener per event, and a factory that wraps a bridge with
+them — the typed wrappers for `bridge.call` and `bridge.on` the format
+foresees.
+
+```sh
+node scripts/generate.ts --definitions <dir> --out <dir> [--check] [--import-source <spec>]
+```
+
+- `--definitions`: the directory with the `{module}.json` files (spec §10's
+  recommended `slimbridge/` directory of an app; one file per module).
+- `--out`: where the `{module}.ts` wrappers are written.
+- `--check`: writes nothing and fails if a checked-in wrapper is stale, or a
+  file in the output directory no longer has a definition file behind it.
+  This is the staleness check the spec asks of the generator: regenerate and
+  diff in CI (`npm run check:generate`, run by the js CI lane).
+- `--import-source`: the module specifier the wrappers import the library
+  types from; `slimbridge`, the published package, by default.
+
+A generated wrapper for a `demo` module with an `add` method and a `tick`
+event is used like this:
+
+```ts
+import { createDemo } from './generated/demo.js';
+
+const demo = createDemo(bridge);
+const sum: number = await demo.add({ a: 1, b: 2 }); // typed params and result
+demo.onTick((data) => console.log(data.count));     // typed event data
+demo.onActive(() => {});                            // an event without a payload takes no argument
+```
+
+Output is deterministic: every list is sorted, so regenerating produces the
+same text for the same definitions, whatever order the native tools emitted
+their members in. An event without `data` gets a listener that takes no
+argument, and an event whose `data` is the null type gets
+`(data: null) => void` — the two are never collapsed (spec §5). A definition
+file the generator cannot fully validate is an error naming the file and the
+member path, and a file with an unsupported `format` is reported, never
+processed (spec §11).
+
+This repository generates the wrappers for the example apps' surfaces under
+[`test/fixtures/`](test/fixtures/): `npm run generate` regenerates them from
+the definitions that mirror `examples/apple` and `examples/android`, and
+[`test/fixtures/sample-page.ts`](test/fixtures/sample-page.ts) shows the
+wrappers in use and is type-checked with the rest of the package.
+
 ## Development
 
 Requires Node.js 24 or later.
@@ -532,10 +585,11 @@ Requires Node.js 24 or later.
 ```sh
 cd js
 npm ci
-npm run typecheck   # tsc over src/, test/, and conformance/reference/
-npm test            # node --test, running the TypeScript tests directly
-npm run check:shim  # fails if a native copy of the shim is stale
-npm run build       # emits dist/ with type declarations, then builds and copies the shim
+npm run typecheck     # tsc over src/, test/, and conformance/reference/
+npm test              # node --test, running the TypeScript tests directly
+npm run check:shim    # fails if a native copy of the shim is stale
+npm run check:generate # fails if the generated types under test/fixtures/generated are stale
+npm run build         # emits dist/ with type declarations, then builds and copies the shim
 npm run conformance # runs the conformance suite against the Node reference native side
 ```
 
