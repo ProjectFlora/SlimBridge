@@ -410,15 +410,19 @@ final class MethodDefinitionBuilder {
     /// after the chain started in the record. The resolution tracks that
     /// scope: inside the record a name resolves through the record's aliases
     /// first and the module's second; once the chain steps into a module
-    /// alias, only module aliases resolve further. A chain that cycles or
-    /// ends at any other name names no protocol here, so an unrelated
-    /// overload stays unrelated.
+    /// alias, only module aliases resolve further. The visited names are per
+    /// scope: the record's alias and the module's alias with one name are
+    /// different declarations, and a chain may pass through both — a true
+    /// cycle repeats a name within one scope. A chain that cycles or ends at
+    /// any other name names no protocol here, so an unrelated overload stays
+    /// unrelated.
     private func namesCodingProtocol(
         _ type: TypeSyntax, _ protocolName: String, recordAliases: [String: TypeSyntax]
     ) -> Bool {
         var current = type
         var inRecordScope = true
-        var visited: Set<String> = []
+        var visitedRecord: Set<String> = []
+        var visitedModule: Set<String> = []
         while true {
             if let someOrAny = current.as(SomeOrAnyTypeSyntax.self) {
                 guard someOrAny.someOrAnySpecifier.text == "any" else { return false }
@@ -432,21 +436,24 @@ final class MethodDefinitionBuilder {
             guard let identifier = current.as(IdentifierTypeSyntax.self) else { return false }
             let bare = unescapedIdentifier(identifier.name.text)
             if bare == protocolName { return true }
-            var target: TypeSyntax?
             if inRecordScope {
                 if let recordTarget = recordAliases[bare] {
-                    target = recordTarget
+                    guard visitedRecord.insert(bare).inserted else { return false }
+                    current = recordTarget
                 } else if let moduleTarget = moduleAliasTargets[bare] {
-                    target = moduleTarget
                     // The module alias's right-hand side resolves in module
                     // scope: the record's shadowing names are out of sight.
+                    guard visitedModule.insert(bare).inserted else { return false }
                     inRecordScope = false
+                    current = moduleTarget
+                } else {
+                    return false
                 }
             } else {
-                target = moduleAliasTargets[bare]
+                guard let moduleTarget = moduleAliasTargets[bare],
+                      visitedModule.insert(bare).inserted else { return false }
+                current = moduleTarget
             }
-            guard let target, visited.insert(bare).inserted else { return false }
-            current = target
         }
     }
 

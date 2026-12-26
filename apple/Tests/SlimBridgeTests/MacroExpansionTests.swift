@@ -2863,6 +2863,56 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesACrossScopeChainSharingAnAliasName() {
+        // The chain starts at a record alias whose name the module also
+        // declares: the record's `Wire` resolves to the module's `Via`, and
+        // the module chain continues under its own names to the protocol.
+        // The visited names are tracked per scope, so the two `Wire`
+        // declarations — different declarations under one name — do not
+        // trip the cycle guard before the resolver reaches `Swift.Encoder`.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                typealias Wire = any Swift.Encoder
+                typealias Via = Wire
+
+                struct P: Codable, Sendable {
+                    typealias Wire = Via
+
+                    var value: Int
+
+                    func encode(to encoder: Wire) throws { }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                typealias Wire = any Swift.Encoder
+                typealias Via = Wire
+
+                struct P: Codable, Sendable {
+                    typealias Wire = Via
+
+                    var value: Int
+
+                    func encode(to encoder: Wire) throws { }
+                }
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type P declares its own encode(to:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 11, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesACanonicallyAmbiguousEnumRawValue() {
         // Swift's string equality is canonical equivalence: the precomposed
         // e-acute also matches the decomposed spelling (e plus a combining
