@@ -123,6 +123,14 @@ class DiagnosticsTest {
     )
 
     @Test
+    fun refusesAMemberExtensionMethod() = assertDiagnostic(
+        module("""
+            @SlimBridgeMethod fun String.ping(): String = this
+        """.trimIndent()),
+        "member extension",
+    )
+
+    @Test
     fun refusesAUnitParameter() = assertDiagnostic(
         module("""
             @SlimBridgeMethod fun unit(params: Unit): Int = 0
@@ -233,6 +241,16 @@ class DiagnosticsTest {
             @SlimBridgeMethod fun f(params: P): String = "x"
         """.trimIndent()),
         "body property",
+    )
+
+    @Test
+    fun refusesAPrivateRecordMember() = assertDiagnostic(
+        module("""
+            data class P(private val secret: Int)
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent()),
+        "the record member",
     )
 
     @Test

@@ -48,6 +48,12 @@ internal class Diagnostics(private val logger: KSPLogger) {
             symbol,
         )
 
+    fun functionHasExtensionReceiver(symbol: KSNode) =
+        error(
+            "the annotated method must not be a member extension: the generated handler calls it without a receiver",
+            symbol,
+        )
+
     fun moduleNameInvalid(name: String, symbol: KSNode) =
         error(
             "\"$name\" is not a valid module name: one lowerCamelCase segment, and never \"slimbridge\" (protocol section 8)",
@@ -121,6 +127,12 @@ internal class Diagnostics(private val logger: KSPLogger) {
     fun recordMemberName(name: String, symbol: KSDeclaration) =
         error(
             "\"$name\" is not a valid member name for a record property: one lowerCamelCase segment (method-definitions.md section 6)",
+            symbol,
+        )
+
+    fun recordMemberNotAccessible(name: String, symbol: KSDeclaration) =
+        error(
+            "the record member \"$name\" must not be private: the generated file is a different file and cannot read it",
             symbol,
         )
 
@@ -271,6 +283,14 @@ internal class ModuleAnalyzer(private val diagnostics: Diagnostics) {
             // private or protected member. An event function is never called
             // by the generated code, so only methods carry this check.
             diagnostics.functionNotCallable(function)
+            return null
+        }
+        if (function.extensionReceiver != null) {
+            // The generated handler calls the function on the module object
+            // alone: a member extension also needs its receiver, which the
+            // handler has no way to supply. An event function is never called
+            // by the generated code, so only methods carry this check.
+            diagnostics.functionHasExtensionReceiver(function)
             return null
         }
         val parameters = function.parameters

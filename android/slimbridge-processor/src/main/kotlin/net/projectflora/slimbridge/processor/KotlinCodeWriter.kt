@@ -163,8 +163,9 @@ private class Writer(private val module: ModuleModel) {
         // annotation may rename the method, and the wire name need not exist
         // in Kotlin (or may name another function of an overload set). The
         // decoded params' types carry the overload resolution to the
-        // annotated signature. The declaration may carry a keyword's name
-        // (backticked in the source), so the call site quotes it.
+        // annotated signature. The declaration may carry a name Kotlin reads
+        // only escaped — a keyword, or a backticked name with a space — so
+        // the call site quotes it.
         return "${module.moduleType}.${quote(method.declarationName)}($args)"
     }
 
@@ -567,14 +568,27 @@ private class Writer(private val module: ModuleModel) {
     }
 
     /**
-     * [name] as a source identifier, backtick-quoted when Kotlin reads it as
-     * a keyword: a record property may carry a keyword's name (``val `in`:
-     * String`` is valid Kotlin whose wire key is `in`), and the generated
-     * locals, named arguments, property accesses, and enum entry references
-     * must quote it. The wire value stays bare — quoting is for the generated
-     * source only, and quoting any identifier is always valid.
+     * [name] as a source identifier, backtick-quoted when Kotlin does not
+     * read it bare: a keyword (``val `in`: String`` is valid Kotlin whose wire
+     * key is `in`), or any name that only exists in the source escaped with
+     * backticks — a declaration may carry a space (``fun `say hello`()``), and
+     * the generated call site, locals, named arguments, property accesses, and
+     * enum entry references must quote it the same way. The wire value stays
+     * bare — quoting is for the generated source only, and quoting any
+     * identifier is always valid.
      */
-    private fun quote(name: String): String = if (name in SOURCE_KEYWORDS) "`$name`" else name
+    private fun quote(name: String): String =
+        if (name in SOURCE_KEYWORDS || !isPlainIdentifier(name)) "`$name`" else name
+
+    /**
+     * Whether Kotlin reads [name] without backticks: a letter or underscore
+     * first, then letters, digits, or underscores — the language's own
+     * identifier rule (Unicode letters count). A name outside this shape is
+     * escaped in the source, so every generated use of it must quote it.
+     */
+    private fun isPlainIdentifier(name: String): Boolean =
+        name.isNotEmpty() && (name[0].isLetter() || name[0] == '_') &&
+            name.all { it.isLetterOrDigit() || it == '_' }
 
     private fun use(libraryType: String) {
         imports.add("net.projectflora.slimbridge.$libraryType")

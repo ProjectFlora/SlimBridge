@@ -202,6 +202,13 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
                 diagnostics.recordMemberName(name, declaration)
                 return null
             }
+            val property = properties.firstOrNull { it.simpleName.asString() == name }
+            if (property != null && Modifier.PRIVATE in property.modifiers) {
+                // The generated encoder reads every member from its own file:
+                // a private property does not compile there.
+                diagnostics.recordMemberNotAccessible(name, property)
+                return null
+            }
             val memberType = resolve(parameter.type.resolve(), TypePosition.MEMBER) ?: return null
             props.add(
                 PropModel(

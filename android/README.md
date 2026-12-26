@@ -384,12 +384,14 @@ in the module's package, with the module type's visibility:
 The module must be an `object` that is not `private` or local (the generated
 handlers capture no instance, and the generated file must be able to name the
 module), and methods and events are its member functions; a method must not be
-`private` or `protected`, which the generated file cannot call. A method takes
+`private` or `protected`, which the generated file cannot call, nor a member
+extension, whose receiver the generated handler cannot supply. A method takes
 no parameter or exactly one — a record (a `data class`) or a map; an event
-function returns `Unit` and takes no parameter or one payload. Member names
-follow the protocol's rules, and a type the method definition format cannot
-describe is a compile-time error, so a malformed declaration never reaches the
-wire.
+function returns `Unit` and takes no parameter or one payload. A record's
+members must not be `private`: the generated encoder reads them from its own
+file. Member names follow the protocol's rules, and a type the method
+definition format cannot describe is a compile-time error, so a malformed
+declaration never reaches the wire.
 
 ### Enum wire values
 

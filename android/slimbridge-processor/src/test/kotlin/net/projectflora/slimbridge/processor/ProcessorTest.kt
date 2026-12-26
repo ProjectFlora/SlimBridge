@@ -238,6 +238,33 @@ class ProcessorTest {
     }
 
     @Test
+    fun quotesAnEscapedDeclarationNameAtTheCallSite() {
+        // A declaration escaped in the source with backticks is not a keyword:
+        // a name with a space ("say hello" here) is only readable escaped, and
+        // the keyword-only quoting left the call site invalid. The wire name
+        // differs ("ping"). kctfork compiles the generated code, so this
+        // fixture proves the call site quotes it.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("escapedcall")
+            object EscapedCallModule {
+                @SlimBridgeMethod("ping")
+                fun `say hello`(): String = "pong"
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/EscapedCallModuleSlimbridge.kt").readText()
+        assertTrue("call not quoted:\n$generated", generated.contains("EscapedCallModule.`say hello`()"))
+    }
+
+    @Test
     fun compilesARecordAtTheOptionalMemberLimit() {
         // TypeResolver.MAX_OPTIONAL_MEMBERS (8) optional members: the
         // generated decoder answers every subset (255 constructor branches)
