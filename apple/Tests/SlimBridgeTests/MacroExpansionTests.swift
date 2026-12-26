@@ -55,16 +55,16 @@ final class MacroExpansionTests: XCTestCase {
                 }
                 static func appActive() {}
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "math"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"math\\",\\"methods\\":{\\"add\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/AddParams\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{\\"appActive\\":{}},\\"$defs\\":{\\"AddParams\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"a\\":{\\"type\\":\\"integer\\"},\\"b\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"a\\",\\"b\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("math.add") { (params: AddParams) async throws -> Int in
                             try await Self.add(params)
@@ -165,16 +165,16 @@ final class MacroExpansionTests: XCTestCase {
                 static func tick(_ data: Tick) {}
                 static func calibrationFailed() {}
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "sensor"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"sensor\\",\\"methods\\":{\\"reading\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Reading\\"},\\"result\\":{\\"anyOf\\":[{\\"$ref\\":\\"#/$defs/Reading\\"},{\\"type\\":\\"null\\"}]}},\\"batch\\":{\\"params\\":{\\"type\\":\\"object\\",\\"additionalProperties\\":{\\"$ref\\":\\"#/$defs/Reading\\"}},\\"result\\":{\\"type\\":\\"array\\",\\"items\\":{\\"type\\":\\"integer\\"}}}},\\"events\\":{\\"tick\\":{\\"data\\":{\\"$ref\\":\\"#/$defs/Tick\\"}},\\"calibrationFailed\\":{}},\\"$defs\\":{\\"Unit\\":{\\"type\\":\\"string\\",\\"enum\\":[\\"celsius\\",\\"fahrenheit-degrees\\"]},\\"Quality\\":{\\"type\\":\\"integer\\",\\"enum\\":[0,1,2]},\\"Reading\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"value\\":{\\"type\\":\\"number\\"},\\"unit\\":{\\"$ref\\":\\"#/$defs/Unit\\"},\\"quality\\":{\\"$ref\\":\\"#/$defs/Quality\\"}},\\"required\\":[\\"value\\",\\"unit\\"]},\\"Tick\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"count\\":{\\"type\\":\\"integer\\"},\\"tags\\":{\\"type\\":\\"array\\",\\"items\\":{\\"type\\":\\"string\\"}},\\"labels\\":{\\"type\\":\\"object\\",\\"additionalProperties\\":{\\"type\\":\\"number\\"}}},\\"required\\":[\\"count\\",\\"tags\\",\\"labels\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("sensor.reading") { (params: Reading) async throws -> Reading? in
                             try await Self.reading(params)
@@ -219,16 +219,16 @@ final class MacroExpansionTests: XCTestCase {
             public struct Pub {
                 static func ping() async throws {}
 
-                public static var moduleName: String {
+                public static var moduleName: Swift.String {
                     "pub"
                 }
 
-                public static var methodDefinitionJSON: String {
+                public static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"pub\\",\\"methods\\":{\\"ping\\":{\\"result\\":{\\"type\\":\\"null\\"}}},\\"events\\":{}}"
                 }
 
                 @MainActor public static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("pub.ping") { () async throws in
                             try await Self.ping()
@@ -266,16 +266,16 @@ final class MacroExpansionTests: XCTestCase {
             private struct Priv {
                 static func ping() async throws {}
 
-                fileprivate static var moduleName: String {
+                fileprivate static var moduleName: Swift.String {
                     "priv"
                 }
 
-                fileprivate static var methodDefinitionJSON: String {
+                fileprivate static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"priv\\",\\"methods\\":{\\"ping\\":{\\"result\\":{\\"type\\":\\"null\\"}}},\\"events\\":{}}"
                 }
 
                 @MainActor fileprivate static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("priv.ping") { () async throws in
                             try await Self.ping()
@@ -321,16 +321,16 @@ final class MacroExpansionTests: XCTestCase {
                 }
                 static func f() async throws -> E { .default }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "m"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"result\\":{\\"$ref\\":\\"#/$defs/E\\"}}},\\"events\\":{},\\"$defs\\":{\\"E\\":{\\"type\\":\\"string\\",\\"enum\\":[\\"default\\",\\"other-value\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { () async throws -> E in
                             try await Self.f()
@@ -388,16 +388,16 @@ final class MacroExpansionTests: XCTestCase {
                     params.`default`
                 }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "keys"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"keys\\",\\"methods\\":{\\"summary\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Summary\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Summary\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"default\\":{\\"type\\":\\"integer\\"},\\"label\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"default\\",\\"label\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
                             try await Self.summary(params)
@@ -432,16 +432,16 @@ final class MacroExpansionTests: XCTestCase {
             struct S {
                 static func `default`() async throws -> Int { 1 }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "m"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"default\\":{\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.default") { () async throws -> Int in
                             try await Self.`default`()
@@ -478,16 +478,16 @@ final class MacroExpansionTests: XCTestCase {
                 static func sendPing() async throws -> Int { 1 }
                 static func pingEvent() {}
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "m"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"ping\\":{\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{\\"ping\\":{}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.ping") { () async throws -> Int in
                             try await Self.sendPing()
@@ -543,16 +543,16 @@ final class MacroExpansionTests: XCTestCase {
                 }
                 static func f(_ p: Node) async throws -> Int { 1 }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "m"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Node\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Link\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"back\\":{\\"$ref\\":\\"#/$defs/Node\\"}}},\\"Node\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"link\\":{\\"$ref\\":\\"#/$defs/Link\\"}}}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: Node) async throws -> Int in
                             try await Self.f(params)
@@ -602,16 +602,16 @@ final class MacroExpansionTests: XCTestCase {
                 }
                 static func f(_ p: Link) async throws -> Int { 1 }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "m"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Link\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Node\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"link\\":{\\"$ref\\":\\"#/$defs/Link\\"}}},\\"Link\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"back\\":{\\"$ref\\":\\"#/$defs/Node\\"}}}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: Link) async throws -> Int in
                             try await Self.f(params)
@@ -652,16 +652,16 @@ final class MacroExpansionTests: XCTestCase {
                 }
                 static func f(_ p: Node) async throws -> Int { 1 }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "m"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Node\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Node\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"children\\":{\\"type\\":\\"array\\",\\"items\\":{\\"$ref\\":\\"#/$defs/Node\\"}}},\\"required\\":[\\"children\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: Node) async throws -> Int in
                             try await Self.f(params)
@@ -716,16 +716,16 @@ final class MacroExpansionTests: XCTestCase {
                 }
                 static func f(_ p: P) async throws -> Int { 1 }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "m"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/P\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"P\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"count\\":{\\"type\\":\\"integer\\"},\\"label\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"count\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: P) async throws -> Int in
                             try await Self.f(params)
@@ -1316,16 +1316,16 @@ final class MacroExpansionTests: XCTestCase {
                 }
                 static func f(_ p: P) async throws -> Int { 1 }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "m"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/P\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"P\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"total\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"total\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: P) async throws -> Int in
                             try await Self.f(params)
@@ -1556,11 +1556,11 @@ final class MacroExpansionTests: XCTestCase {
                 private static func tick(_ data: `Tick`) {}
                 static func ping() {}
 
-                fileprivate static var moduleName: String {
+                fileprivate static var moduleName: Swift.String {
                     "priv"
                 }
 
-                fileprivate static var methodDefinitionJSON: String {
+                fileprivate static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"priv\\",\\"methods\\":{},\\"events\\":{\\"tick\\":{\\"data\\":{\\"$ref\\":\\"#/$defs/Tick\\"}},\\"ping\\":{}},\\"$defs\\":{\\"Tick\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"count\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"count\\"]}}}"
                 }
 
@@ -1720,16 +1720,16 @@ final class MacroExpansionTests: XCTestCase {
                     params.count
                 }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "keys"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"keys\\",\\"methods\\":{\\"summary\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Summary\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Summary\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"total\\":{\\"type\\":\\"integer\\"},\\"note\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"total\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
                             try await Self.summary(params)
@@ -1943,16 +1943,16 @@ final class MacroExpansionTests: XCTestCase {
                 }
                 static func make() async throws -> R { R(count: 1) }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "m"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"make\\":{\\"result\\":{\\"$ref\\":\\"#/$defs/R\\"}}},\\"events\\":{},\\"$defs\\":{\\"R\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"count\\":{\\"type\\":\\"integer\\"},\\"limit\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"count\\",\\"limit\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.make") { () async throws -> R in
                             try await Self.make()
@@ -2185,16 +2185,16 @@ final class MacroExpansionTests: XCTestCase {
                     params.total_count
                 }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "keys"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"keys\\",\\"methods\\":{\\"summary\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Summary\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Summary\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"totalCount\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"totalCount\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
                             try await Self.summary(params)
@@ -2250,16 +2250,16 @@ final class MacroExpansionTests: XCTestCase {
                     params.count
                 }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "keys"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"keys\\",\\"methods\\":{\\"summary\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Summary\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Summary\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"total\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"total\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
                             try await Self.summary(params)
@@ -2835,16 +2835,16 @@ final class MacroExpansionTests: XCTestCase {
                 }
                 static func f(_ params: P) async throws -> Int { 1 }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "m"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/P\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"P\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"value\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"value\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: P) async throws -> Int in
                             try await Self.f(params)
@@ -3002,16 +3002,16 @@ final class MacroExpansionTests: XCTestCase {
                 }
                 static func f() async throws -> City { .tokyo }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "m"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"result\\":{\\"$ref\\":\\"#/$defs/City\\"}}},\\"events\\":{},\\"$defs\\":{\\"City\\":{\\"type\\":\\"string\\",\\"enum\\":[\\"東京\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { () async throws -> City in
                             try await Self.f()
@@ -3458,16 +3458,16 @@ final class MacroExpansionTests: XCTestCase {
                     params.value
                 }
 
-                static var moduleName: String {
+                static var moduleName: Swift.String {
                     "m"
                 }
 
-                static var methodDefinitionJSON: String {
+                static var methodDefinitionJSON: Swift.String {
                     "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/Wrapper\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"Wrapper\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"value\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"value\\"]}}}"
                 }
 
                 @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
-                    var installed: [String] = []
+                    var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: Wrapper) async throws -> Int in
                             try await Self.f(params)

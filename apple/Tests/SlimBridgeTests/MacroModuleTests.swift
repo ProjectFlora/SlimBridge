@@ -254,12 +254,13 @@ struct EscapedKeysModule: SlimBridgeModule {
     }
 }
 
-/// A module whose nested records are named `Bridge` and `JSONValue`: the
-/// generated registration and emit helper reference the runtime types, so
-/// they qualify them with the module name — the nested records would
-/// shadow the unqualified names inside the module. The compiled fixture is
-/// the point: the generated code only builds if the references resolve to
-/// the library types.
+/// A module whose nested records are named `Bridge`, `JSONValue`, and
+/// `String`: the generated registration, emit helper, and witnesses
+/// reference the runtime types, so they qualify them — the nested records
+/// would shadow the unqualified names inside the module. The compiled
+/// fixture is the point: the generated code only builds if the references
+/// resolve to the library types, and the `String`-named record still
+/// answers as a result.
 @SlimBridgeModule("shadows")
 struct ShadowRuntimeModule: SlimBridgeModule {
     struct Bridge: Codable, Sendable {
@@ -268,6 +269,10 @@ struct ShadowRuntimeModule: SlimBridgeModule {
 
     struct JSONValue: Codable, Sendable {
         var flag: Bool
+    }
+
+    struct String: Codable, Sendable {
+        var count: Int
     }
 
     struct EchoParams: Codable, Sendable {
@@ -281,6 +286,11 @@ struct ShadowRuntimeModule: SlimBridgeModule {
     @SlimBridgeMethod
     static func echo(_ params: EchoParams) async throws -> Int {
         params.n
+    }
+
+    @SlimBridgeMethod
+    static func count() async throws -> String {
+        String(count: 3)
     }
 
     @SlimBridgeEvent("ping")
@@ -494,14 +504,20 @@ final class MacroModuleTests: XCTestCase {
     @MainActor
     func testNestedRecordsNamedBridgeAndJSONValueDoNotShadowTheRuntimeTypes() async throws {
         // The compiled fixture is the point: ShadowRuntimeModule declares
-        // nested records named Bridge and JSONValue, and the generated
-        // registration and emit helper only build if their runtime-type
-        // references are qualified with the module name. The assertions
-        // check the handler and the helper really run.
+        // nested records named Bridge, JSONValue, and String, and the
+        // generated registration, emit helper, and witnesses only build if
+        // their runtime-type references are qualified. The assertions check
+        // the handlers, the String-named result, and the helper really run.
         let bridge = try await connectedBridge(forModules: ["shadows"])
         try ShadowRuntimeModule.register(on: bridge)
         let echoed = try await call(bridge, #"{"id":"1","method":"shadows.echo","params":{"n":2}}"#)
         XCTAssertEqual(echoed, ["id": "1", "result": 2])
+        // The nested record named String answers as a result: inside the
+        // module the name resolves to the record, and the generated
+        // witnesses (moduleName, methodDefinitionJSON, the rollback array)
+        // keep the standard library's String.
+        let counted = try await call(bridge, #"{"id":"2","method":"shadows.count"}"#)
+        XCTAssertEqual(counted, ["id": "2", "result": ["count": 3]])
 
         @MainActor final class Transport {
             var delivered: [String] = []

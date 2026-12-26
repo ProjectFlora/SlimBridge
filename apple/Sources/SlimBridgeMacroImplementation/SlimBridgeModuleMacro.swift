@@ -282,15 +282,18 @@ public struct SlimBridgeModuleMacro: MemberMacro {
 
         // MARK: - The generated members
 
+        // The generated witnesses name `Swift.String` explicitly: a module
+        // may declare a nested record named `String`, which would shadow the
+        // unqualified name inside the module and break the string literals.
         let accessPrefix = accessModifier(of: declaration).map { $0 + " " } ?? ""
         var members: [DeclSyntax] = []
         members.append(DeclSyntax(stringLiteral: """
-            \(accessPrefix)static var moduleName: String {
+            \(accessPrefix)static var moduleName: Swift.String {
                 "\(moduleName)"
             }
             """))
         members.append(DeclSyntax(stringLiteral: """
-            \(accessPrefix)static var methodDefinitionJSON: String {
+            \(accessPrefix)static var methodDefinitionJSON: Swift.String {
                 \(swiftStringLiteral(definitionJSON))
             }
             """))
@@ -309,7 +312,9 @@ public struct SlimBridgeModuleMacro: MemberMacro {
     /// declaration order, each forwarding to the declared static function.
     /// The runtime type in the signature is qualified with the module name:
     /// a module may declare a nested record named `Bridge`, which would
-    /// shadow the unqualified name inside the module.
+    /// shadow the unqualified name inside the module. The rollback array is
+    /// `Swift.String` for the same reason; the handler closure keeps the
+    /// declared result type, which resolves inside the module as written.
     /// The registrations are all-or-nothing: a name that already has a
     /// handler throws partway through the list, and the handlers installed
     /// before it are unregistered again, so the bridge stays as it was before
@@ -358,7 +363,7 @@ public struct SlimBridgeModuleMacro: MemberMacro {
         let body = blocks.joined(separator: "\n")
         return """
             @MainActor \(accessPrefix)static func register(on bridge: SlimBridge.Bridge) throws {
-            var installed: [String] = []
+            var installed: [Swift.String] = []
             do {
             \(body)
             } catch {
