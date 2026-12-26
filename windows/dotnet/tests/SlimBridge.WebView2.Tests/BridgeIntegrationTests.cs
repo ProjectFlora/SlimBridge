@@ -611,8 +611,18 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         _fixture.WriteContent("classified.html", SandboxCallPage);
         await _fixture.RunAsync(test.Bridge, async webView =>
         {
+            const string Ok = "\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"";
             await _fixture.NavigateToUrlAsync(webView, "https://app.example/classified.html");
-            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+            Assert.Equal(Ok, await _fixture.PollAsync(webView, "window.__result"));
+
+            // An iframe that loaded the same URL, whose request looks the
+            // same, does not keep the next document from being classified.
+            await _fixture.EvaluateAsync(webView,
+                "const frame = document.createElement('iframe'); frame.onload = () => { window.__frame = 'loaded'; };" +
+                "frame.src = '/classified.html'; document.body.append(frame); 'ok';");
+            Assert.Equal("\"loaded\"", await _fixture.PollAsync(webView, "window.__frame"));
+            await _fixture.NavigateToUrlAsync(webView, "https://app.example/classified.html");
+            Assert.Equal(Ok, await _fixture.PollAsync(webView, "window.__result"));
         });
     }
 

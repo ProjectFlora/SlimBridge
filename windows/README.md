@@ -91,11 +91,15 @@ of the following hold:
     header identifies it, so a fetch, an iframe, or a prefetch of the same URL
     does not. WebView2 reports no `Sec-Fetch-*` headers for virtual hosts,
     requests a service worker handles, and plain `http://` to a host other
-    than the local one. There, `Upgrade-Insecure-Requests` rules out an
-    ordinary fetch, but an iframe with the document's own URL looks the same:
-    it could classify the document if the document's own response were never
-    reported. When several responses match, the sandbox wins, whatever their
-    order.
+    than the local one. There, `Upgrade-Insecure-Requests` identifies a
+    navigation. A page of another origin that sets it in a fetch is recognized
+    by the `Origin` header. Iframe navigations are counted as they start, and
+    as many responses for the same URL are not accepted as evidence that the
+    document is plain. If the response to one of them is never reported (the
+    iframe was removed while it loaded, for example), a navigation of the page
+    to that same URL leaves the new document unknown. So does a form POST from
+    another origin to one of these URLs. When several responses match, the
+    sandbox wins, whatever their order.
     A page restored from the back/forward cache after another page was
     visited in between raises no `ContentLoading` and is judged by the state
     the tracker holds. Closing these needs state per document, or a Runtime

@@ -369,6 +369,7 @@ public sealed class Bridge : IDisposable
             webView.ContentLoading += OnContentLoading;
             webView.NavigationCompleted += OnNavigationCompleted;
             webView.NavigationStarting += OnNavigationStarting;
+            webView.FrameNavigationStarting += OnFrameNavigationStarting;
             webView.WebResourceResponseReceived += OnWebResourceResponseReceived;
         }
         catch (COMException error)
@@ -474,6 +475,7 @@ public sealed class Bridge : IDisposable
         webView.ContentLoading -= OnContentLoading;
         webView.NavigationCompleted -= OnNavigationCompleted;
         webView.NavigationStarting -= OnNavigationStarting;
+        webView.FrameNavigationStarting -= OnFrameNavigationStarting;
         webView.WebResourceResponseReceived -= OnWebResourceResponseReceived;
     }
 
@@ -579,6 +581,13 @@ public sealed class Bridge : IDisposable
     }
 
     /// <summary>
+    /// Records an iframe's navigation, so that its response is not taken for
+    /// the document's when both have the same URL (issue #196).
+    /// </summary>
+    private void OnFrameNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e) =>
+        _sandbox.FrameNavigationStarting(e.Uri);
+
+    /// <summary>
     /// Reads the <c>Content-Security-Policy</c> headers of the main-frame
     /// document's response and records the classification for the document
     /// (issue #196). The event is raised when the response headers have been
@@ -593,8 +602,10 @@ public sealed class Bridge : IDisposable
     {
         try
         {
+            string requestUri = e.Request.Uri;
+            bool mayBeFrames = _sandbox.TakeFrameResponse(requestUri, e.Request.Headers);
             // Between navigations there is no document response to check.
-            if (!_sandbox.IsTrackedUrl(e.Request.Uri)) return;
+            if (!_sandbox.IsTrackedUrl(requestUri)) return;
             // One pass over the headers: the document's Content-Type, and
             // every Content-Security-Policy value (a response may carry
             // several). Header names are case-insensitive.
@@ -618,7 +629,7 @@ public sealed class Bridge : IDisposable
             // The classification is recorded as pending for the document: it
             // takes effect when the document commits (ContentLoading). A
             // response dispatched after the commit is ignored by the tracker.
-            _sandbox.DocumentResponse(e.Request.Headers, policies);
+            _sandbox.DocumentResponse(e.Request.Headers, policies, mayBeFrames);
         }
         catch (COMException)
         {
@@ -707,8 +718,8 @@ public sealed class WebView2NotSupportedException : NotSupportedException
     /// The Runtime lacks one of the <c>ICoreWebView2</c> interfaces the bridge
     /// needs: <c>AddScriptToExecuteOnDocumentCreatedAsync</c>,
     /// <c>WebMessageReceived</c>, <c>PostWebMessageAsString</c>,
-    /// <c>NavigationCompleted</c>, <c>NavigationStarting</c>, and
-    /// <c>WebResourceResponseReceived</c>.
+    /// <c>NavigationCompleted</c>, <c>NavigationStarting</c>,
+    /// <c>FrameNavigationStarting</c>, and <c>WebResourceResponseReceived</c>.
     /// </summary>
     public WebView2NotSupportedException(Exception cause)
         : base(

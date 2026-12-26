@@ -51,6 +51,12 @@ internal sealed class SandboxTracker
     private string? _documentUrl;
 
     /// <summary>
+    /// The iframe navigations since the last commit whose response was not
+    /// seen yet, counted by URL without the fragment.
+    /// </summary>
+    private readonly Dictionary<string, int> _frameNavigations = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// The classification of the tracked document's response, or null while
     /// none has been seen.
     /// </summary>
@@ -97,8 +103,7 @@ internal sealed class SandboxTracker
     {
         // The request is made without the fragment, and its response is
         // reported without it.
-        int fragment = url.IndexOf('#');
-        _documentUrl = fragment < 0 ? url : url[..fragment];
+        _documentUrl = WithoutFragment(url);
         _pendingSandboxed = null;
         _commitPending = true;
     }
@@ -123,41 +128,105 @@ internal sealed class SandboxTracker
     /// reason, several responses can match one navigation hop before the
     /// commit: a restriction one of them carries is kept, whatever their
     /// order, so that an unrelated response cannot lift it. A response whose
-    /// request is not a top-level navigation (<see cref="IsDocumentRequest"/>)
-    /// is ignored.
+    /// request is not a navigation is ignored. When the headers do not tell
+    /// the document from an iframe and the response may be an iframe's
+    /// (<paramref name="mayBeFrames"/>, from <see cref="TakeFrameResponse"/>),
+    /// it can only sandbox the document: it is no evidence that the document
+    /// is plain.
     /// </summary>
-    public void DocumentResponse(IEnumerable<KeyValuePair<string, string>> requestHeaders, IEnumerable<string> policyValues)
+    public void DocumentResponse(
+        IEnumerable<KeyValuePair<string, string>> requestHeaders, IEnumerable<string> policyValues, bool mayBeFrames = false)
     {
         // Not tracked, or the commit already happened and ended the tracking:
         // the response is not the committed document's, or comes too late to
         // classify it — ignored.
         if (_documentUrl is null || !_commitPending) return;
-        if (!IsDocumentRequest(requestHeaders)) return;
-        _pendingSandboxed = _pendingSandboxed == true || CspSandbox.Sandboxes(policyValues);
+        RequestKind kind = KindOf(_documentUrl, requestHeaders);
+        if (kind is not (RequestKind.Document or RequestKind.Navigation)) return;
+        bool sandboxed = CspSandbox.Sandboxes(policyValues);
+        if (kind == RequestKind.Navigation && mayBeFrames && !sandboxed) return;
+        _pendingSandboxed = _pendingSandboxed == true || sandboxed;
     }
 
     /// <summary>
-    /// Whether the request headers are those of a top-level navigation, and
-    /// not of a fetch, an iframe, or a prefetch of the same URL.
-    ///
-    /// <c>Sec-Fetch-Dest</c> decides it: the browser sets it, and a page
+    /// An iframe (or <c>object</c>, <c>embed</c>) starts loading
+    /// <paramref name="url"/> (<c>FrameNavigationStarting</c>, raised before
+    /// its response and again for each redirect hop).
+    /// </summary>
+    public void FrameNavigationStarting(string url)
+    {
+        string key = WithoutFragment(url);
+        _frameNavigations[key] = _frameNavigations.GetValueOrDefault(key) + 1;
+    }
+
+    /// <summary>
+    /// Whether the response may be that of an iframe's navigation: one to its
+    /// URL has started and its response was not seen yet. Every response is
+    /// passed here first, and each one accounts for one iframe navigation.
+    /// </summary>
+    public bool TakeFrameResponse(string requestUri, IEnumerable<KeyValuePair<string, string>> requestHeaders)
+    {
+        if (!_frameNavigations.TryGetValue(requestUri, out int waiting)) return false;
+        if (KindOf(requestUri, requestHeaders) is not (RequestKind.Frame or RequestKind.Navigation)) return false;
+        if (waiting == 1) _frameNavigations.Remove(requestUri);
+        else _frameNavigations[requestUri] = waiting - 1;
+        return true;
+    }
+
+    private static string WithoutFragment(string url)
+    {
+        int fragment = url.IndexOf('#');
+        return fragment < 0 ? url : url[..fragment];
+    }
+
+    /// <summary>What the headers of a request say about who made it.</summary>
+    private enum RequestKind
+    {
+        /// <summary>The top-level document's navigation.</summary>
+        Document,
+
+        /// <summary>The navigation of an iframe, an <c>object</c>, or an <c>embed</c>.</summary>
+        Frame,
+
+        /// <summary>A navigation, of the top-level document or of an iframe.</summary>
+        Navigation,
+
+        /// <summary>A fetch, a prefetch, or anything else.</summary>
+        Other,
+    }
+
+    /// <summary>
+    /// <c>Sec-Fetch-Dest</c> decides the kind: the browser sets it, and a page
     /// cannot. WebView2 reports no Sec-Fetch headers for a virtual host, a
     /// request a service worker handles, and plain HTTP to a host other than
-    /// the local one. There, <c>Upgrade-Insecure-Requests</c> tells a
-    /// navigation from an ordinary fetch, but not from an iframe
-    /// (windows/README.md, "Origins and frames").
+    /// the local one. There, <c>Upgrade-Insecure-Requests</c> marks a
+    /// navigation. A page can set that one in a fetch, but the browser then
+    /// adds <c>Origin</c> unless the page has the URL's own origin, and such a
+    /// page gains nothing.
     /// </summary>
-    private static bool IsDocumentRequest(IEnumerable<KeyValuePair<string, string>> requestHeaders)
+    private static RequestKind KindOf(string requestUri, IEnumerable<KeyValuePair<string, string>> requestHeaders)
     {
         string? destination = null;
+        string? origin = null;
         bool upgradesInsecureRequests = false;
         foreach ((string name, string value) in requestHeaders)
         {
-            if (name.Equals("Sec-Purpose", StringComparison.OrdinalIgnoreCase)) return false;
+            if (name.Equals("Sec-Purpose", StringComparison.OrdinalIgnoreCase)) return RequestKind.Other;
             if (name.Equals("Sec-Fetch-Dest", StringComparison.OrdinalIgnoreCase)) destination = value;
+            else if (name.Equals("Origin", StringComparison.OrdinalIgnoreCase)) origin = value;
             else if (name.Equals("Upgrade-Insecure-Requests", StringComparison.OrdinalIgnoreCase)) upgradesInsecureRequests = value == "1";
         }
-        return destination is null ? upgradesInsecureRequests : destination == "document";
+        switch (destination)
+        {
+            case "document": return RequestKind.Document;
+            case "iframe" or "frame" or "object" or "embed": return RequestKind.Frame;
+            case not null: return RequestKind.Other;
+        }
+        if (!upgradesInsecureRequests) return RequestKind.Other;
+        // A form POST carries an Origin too, so the URL's own is accepted.
+        bool crossOrigin = origin is not null
+            && !(Uri.TryCreate(requestUri, UriKind.Absolute, out Uri? uri) && uri.GetLeftPart(UriPartial.Authority) == origin);
+        return crossOrigin ? RequestKind.Other : RequestKind.Navigation;
     }
 
     /// <summary>
@@ -182,5 +251,7 @@ internal sealed class SandboxTracker
         _documentUrl = null;
         _pendingSandboxed = null;
         _commitPending = false;
+        // The iframes went away with the document they were in.
+        _frameNavigations.Clear();
     }
 }

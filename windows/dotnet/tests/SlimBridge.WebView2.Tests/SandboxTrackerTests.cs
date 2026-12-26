@@ -184,6 +184,7 @@ public class SandboxTrackerTests
     [InlineData("Sec-Fetch-Dest: document|Sec-Fetch-Mode: navigate|Upgrade-Insecure-Requests: 1")]
     [InlineData("sec-fetch-dest: document")]
     [InlineData("Upgrade-Insecure-Requests: 1")]
+    [InlineData("Upgrade-Insecure-Requests: 1|Origin: https://app.example")] // form POST
     public void ANavigationsResponseClassifiesTheDocument(string requestHeaders)
     {
         SandboxTracker tracker = new();
@@ -199,6 +200,8 @@ public class SandboxTrackerTests
     [InlineData("Sec-Fetch-Dest: empty|Sec-Purpose: prefetch")]
     [InlineData("Sec-Fetch-Dest: document|Sec-Purpose: prefetch;prerender")]
     [InlineData("")] // fetch on a virtual host
+    [InlineData("Upgrade-Insecure-Requests: 1|Origin: https://other.example")] // forged by another origin
+    [InlineData("Upgrade-Insecure-Requests: 1|Origin: null")] // forged by a sandboxed document
     public void AResponseToAnotherRequestLeavesTheDocumentUnknown(string requestHeaders)
     {
         // The document's own response is never reported, and another request
@@ -209,6 +212,68 @@ public class SandboxTrackerTests
         tracker.DocumentResponse(RequestHeaders(requestHeaders), NotSandboxing);
         tracker.ContentLoading();
         Assert.Null(tracker.DocumentSandboxed);
+    }
+
+    /// <summary>Reports one response like the adapter does.</summary>
+    private static void Respond(SandboxTracker tracker, string url, string requestHeaders, string[] policies)
+    {
+        KeyValuePair<string, string>[] headers = RequestHeaders(requestHeaders);
+        bool mayBeFrames = tracker.TakeFrameResponse(url, headers);
+        if (tracker.IsTrackedUrl(url)) tracker.DocumentResponse(headers, policies, mayBeFrames);
+    }
+
+    [Fact]
+    public void AnIframesResponseIsNoEvidenceThatTheDocumentIsPlain()
+    {
+        // Without Sec-Fetch headers, an iframe's request looks like the
+        // document's. The iframe's response alone leaves the document unknown.
+        const string Url = "https://app.example/document.html";
+        SandboxTracker tracker = new();
+        tracker.FrameNavigationStarting(Url + "#part");
+        tracker.NavigationStarting(Url);
+        Respond(tracker, Url, "Upgrade-Insecure-Requests: 1", NotSandboxing);
+        tracker.ContentLoading();
+        Assert.Null(tracker.DocumentSandboxed);
+
+        // The iframe went away with its document: the next one is classified.
+        tracker.NavigationStarting(Url);
+        Respond(tracker, Url, "Upgrade-Insecure-Requests: 1", NotSandboxing);
+        tracker.ContentLoading();
+        Assert.False(tracker.DocumentSandboxed);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public void TheDocumentIsClassifiedWhenTheIframesResponseIsSeenToo(bool firstSandboxes, bool secondSandboxes, bool expected)
+    {
+        // One response is the iframe's and the other is the document's. Both
+        // plain: so is the document. Otherwise the sandbox wins.
+        const string Url = "https://app.example/document.html";
+        SandboxTracker tracker = new();
+        tracker.FrameNavigationStarting(Url);
+        tracker.NavigationStarting(Url);
+        Respond(tracker, Url, "Upgrade-Insecure-Requests: 1", firstSandboxes ? Sandboxing : NotSandboxing);
+        Respond(tracker, Url, "Upgrade-Insecure-Requests: 1", secondSandboxes ? Sandboxing : NotSandboxing);
+        tracker.ContentLoading();
+        Assert.Equal(expected, tracker.DocumentSandboxed);
+    }
+
+    [Theory]
+    [InlineData("Upgrade-Insecure-Requests: 1")]
+    [InlineData("Sec-Fetch-Dest: iframe")]
+    public void AnIframeThatLoadedBeforeTheNavigationIsAccountedFor(string iframeHeaders)
+    {
+        const string Url = "https://app.example/document.html";
+        SandboxTracker tracker = new();
+        tracker.FrameNavigationStarting(Url);
+        Respond(tracker, Url, "", NotSandboxing); // a fetch: not the iframe's
+        Respond(tracker, Url, iframeHeaders, NotSandboxing);
+        tracker.NavigationStarting(Url);
+        Respond(tracker, Url, "Upgrade-Insecure-Requests: 1", NotSandboxing);
+        tracker.ContentLoading();
+        Assert.False(tracker.DocumentSandboxed);
     }
 
     [Fact]
