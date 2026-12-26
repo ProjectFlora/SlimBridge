@@ -1122,6 +1122,75 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesARecordLocalTypeShadowingAScalar() {
+        // Inside the record `Int` resolves to the record-local struct, while
+        // the name matches the integer scalar: the definition would
+        // advertise an integer for a member that decodes an object, and a
+        // caller following it gets -32602. The $defs keys are the bare type
+        // names shared across the module, so a record-local type is
+        // diagnosed rather than referenced.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    struct Int: Codable, Sendable {
+                        var flag: Bool
+                    }
+                    var value: Int
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    struct Int: Codable, Sendable {
+                        var flag: Bool
+                    }
+                    var value: Int
+                }
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type Int is declared inside the record P: inside the record Swift resolves the name to the record-local declaration, not to the scalar or the module-level type the name matches, and the definition file's $defs keys are the bare type names shared across the module, so a record-local type cannot be referenced; declare the type inside the module type instead",
+                    line: 7, column: 20),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesADeclarationMacroOnANonFunction() {
+        // The attribute generates a handler that forwards to the declared
+        // function: on a property the name would be silently left
+        // unregistered, and a call would answer -32601. The peer macros
+        // expand to nothing, so the placement is checked in the module walk.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @SlimBridgeMethod
+                static let ping = { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static let ping = { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "@SlimBridgeMethod applies to a function: the generated handler forwards the call to the declared function, so on this declaration nothing is registered for the name and a call answers -32601",
+                    line: 3, column: 5),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesAConditionallyCompiledRecordMember() {
         // A macro cannot evaluate #if (the plugin runs without the target's
         // build configuration): the record member would exist only in some

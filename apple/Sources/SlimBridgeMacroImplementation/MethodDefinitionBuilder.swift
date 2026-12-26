@@ -404,12 +404,14 @@ final class MethodDefinitionBuilder {
         // wire format at all. `nil` means the record declares no `CodingKeys`,
         // so the keys are the property names.
         let keyMap = codingKeyMap(of: decl)
-        // A typealias declared in the record's own member block shadows
-        // every name the definition resolves inside the record — a module
-        // type or a scalar — and the macro cannot resolve what the alias
-        // names: the same rule as a module-level alias, in the record's
-        // lexical scope.
+        // A record's own member block declares names that shadow what the
+        // definition resolves inside the record: a typealias and a concrete
+        // type (a nested struct, class, enum, or actor). Swift resolves a
+        // member's type to the record-local declaration first, so the
+        // definition must not describe the scalar or the module-level type
+        // the same name matches.
         let recordAliases = recordAliasNames(of: decl)
+        let recordLocalTypes = recordLocalTypeNames(of: decl)
         var members: [String] = []
         var required: [String] = []
         var wireKeys: Set<String> = []
@@ -471,10 +473,13 @@ final class MethodDefinitionBuilder {
                     return nil
                 }
                 let type = annotation.type
-                // A record-local alias shadows the name here: diagnose before
-                // the double-optional and the scalar fallback would describe
-                // the wire type the alias replaced.
-                if diagnoseRecordAliasUses(type, aliases: recordAliases) {
+                // A record-local alias or type shadows the name here:
+                // diagnose before the double-optional check and the scalar
+                // or module-type fallback would describe the wire type the
+                // record-local declaration replaced.
+                if diagnoseRecordLocalShadows(
+                    type, aliases: recordAliases, localTypes: recordLocalTypes, recordName: recordName
+                ) {
                     return nil
                 }
                 // A double optional has no shape the format can name, and the
@@ -802,7 +807,7 @@ final class MethodDefinitionBuilder {
 
     /// The typealias names declared in the record's own member block: they
     /// shadow the names the record's members resolve, and a member typed with
-    /// one of them is diagnosed (see `diagnoseRecordAliasUses`).
+    /// one of them is diagnosed (see `diagnoseRecordLocalShadows`).
     private func recordAliasNames(of decl: any DeclGroupSyntax) -> Set<String> {
         var names: Set<String> = []
         for member in decl.memberBlock.members {
@@ -813,25 +818,68 @@ final class MethodDefinitionBuilder {
         return names
     }
 
-    /// Whether any name in `type` is one of the record's own alias names,
-    /// diagnosing the first use. The walk covers every position of the type
-    /// expression — optionals, array elements, and dictionary keys and
-    /// values: a shadowed name is a shadowed name wherever it appears.
-    private func diagnoseRecordAliasUses(_ type: TypeSyntax, aliases: Set<String>) -> Bool {
+    /// The concrete type names declared in the record's own member block:
+    /// inside the record, Swift resolves these names to the record-local
+    /// declarations, shadowing the scalars and the module-level types the
+    /// definition would otherwise resolve them to.
+    private func recordLocalTypeNames(of decl: any DeclGroupSyntax) -> Set<String> {
+        var names: Set<String> = []
+        for member in decl.memberBlock.members {
+            let name: String?
+            if let structDecl = member.decl.as(StructDeclSyntax.self) {
+                name = structDecl.name.text
+            } else if let classDecl = member.decl.as(ClassDeclSyntax.self) {
+                name = classDecl.name.text
+            } else if let enumDecl = member.decl.as(EnumDeclSyntax.self) {
+                name = enumDecl.name.text
+            } else if let actorDecl = member.decl.as(ActorDeclSyntax.self) {
+                name = actorDecl.name.text
+            } else {
+                name = nil
+            }
+            if let name {
+                names.insert(name)
+            }
+        }
+        return names
+    }
+
+    /// Whether any name in `type` is shadowed in the record's own scope — a
+    /// record-local `typealias` or a concrete type declared inside the
+    /// record — diagnosing the first use. The walk covers every position of
+    /// the type expression — optionals, array elements, and dictionary keys
+    /// and values: a shadowed name is a shadowed name wherever it appears.
+    private func diagnoseRecordLocalShadows(
+        _ type: TypeSyntax, aliases: Set<String>, localTypes: Set<String>, recordName: String
+    ) -> Bool {
         if let identifier = type.as(IdentifierTypeSyntax.self) {
-            guard aliases.contains(identifier.name.text) else { return false }
-            diagnoseTypealiasUse(identifier.name.text, at: identifier)
-            return true
+            let name = identifier.name.text
+            if aliases.contains(name) {
+                diagnoseTypealiasUse(name, at: identifier)
+                return true
+            }
+            if localTypes.contains(name) {
+                diagnose(
+                    at: identifier,
+                    "type \(name) is declared inside the record \(recordName): inside the record Swift resolves the name to the record-local declaration, not to the scalar or the module-level type the name matches, and the definition file's $defs keys are the bare type names shared across the module, so a record-local type cannot be referenced; declare the type inside the module type instead",
+                    id: "record-local-type")
+                return true
+            }
+            return false
         }
         if let optional = type.as(OptionalTypeSyntax.self) {
-            return diagnoseRecordAliasUses(optional.wrappedType, aliases: aliases)
+            return diagnoseRecordLocalShadows(
+                optional.wrappedType, aliases: aliases, localTypes: localTypes, recordName: recordName)
         }
         if let array = type.as(ArrayTypeSyntax.self) {
-            return diagnoseRecordAliasUses(array.element, aliases: aliases)
+            return diagnoseRecordLocalShadows(
+                array.element, aliases: aliases, localTypes: localTypes, recordName: recordName)
         }
         if let dictionary = type.as(DictionaryTypeSyntax.self) {
-            if diagnoseRecordAliasUses(dictionary.key, aliases: aliases) { return true }
-            return diagnoseRecordAliasUses(dictionary.value, aliases: aliases)
+            if diagnoseRecordLocalShadows(
+                dictionary.key, aliases: aliases, localTypes: localTypes, recordName: recordName) { return true }
+            return diagnoseRecordLocalShadows(
+                dictionary.value, aliases: aliases, localTypes: localTypes, recordName: recordName)
         }
         return false
     }

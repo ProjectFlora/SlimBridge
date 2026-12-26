@@ -131,6 +131,20 @@ public struct SlimBridgeModuleMacro: MemberMacro {
         var eventNames = Set<String>()
 
         for member in declaration.memberBlock.members {
+            // The declaration macros apply to functions: an attribute on
+            // any other member (a property, a typealias, a nested type)
+            // would otherwise be skipped silently, and the module would
+            // build with no registration for the name the attribute
+            // promises, so a call answers -32601.
+            if let attribute = misplacedDeclarationMacroAttribute(on: member.decl) {
+                let attributeName = macroAttributeName(of: attribute)
+                diagnoseSlimBridge(
+                    context, at: attribute,
+                    "@\(attributeName) applies to a function: the generated handler forwards the call to the declared function, so on this declaration nothing is registered for the name and a call answers -32601",
+                    id: "attribute-on-non-function")
+                failed = true
+                continue
+            }
             guard let function = member.decl.as(FunctionDeclSyntax.self) else { continue }
             let isStatic = function.modifiers.contains(where: { $0.name.text == "static" })
             for attribute in function.attributes {
@@ -514,6 +528,40 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             if name == "SlimBridgeMethod" || name == "SlimBridgeEvent" { return true }
         }
         return false
+    }
+
+    /// The declaration-macro attribute on a member that is not a function:
+    /// `@SlimBridgeMethod` and `@SlimBridgeEvent` generate a handler that
+    /// forwards to the declared function, so the attribute on a property, a
+    /// typealias, or a nested type promises a registration that is never
+    /// generated. A function is handled by the caller's own rules, and a
+    /// member without one of the attributes gives `nil`.
+    private static func misplacedDeclarationMacroAttribute(on member: DeclSyntax) -> AttributeSyntax? {
+        let attributes: AttributeListSyntax?
+        if let variable = member.as(VariableDeclSyntax.self) {
+            attributes = variable.attributes
+        } else if let alias = member.as(TypeAliasDeclSyntax.self) {
+            attributes = alias.attributes
+        } else if let structDecl = member.as(StructDeclSyntax.self) {
+            attributes = structDecl.attributes
+        } else if let classDecl = member.as(ClassDeclSyntax.self) {
+            attributes = classDecl.attributes
+        } else if let enumDecl = member.as(EnumDeclSyntax.self) {
+            attributes = enumDecl.attributes
+        } else if let actorDecl = member.as(ActorDeclSyntax.self) {
+            attributes = actorDecl.attributes
+        } else {
+            attributes = nil
+        }
+        guard let attributes else { return nil }
+        for attribute in attributes {
+            guard let attribute = attribute.as(AttributeSyntax.self) else { continue }
+            let name = macroAttributeName(of: attribute)
+            if name == "SlimBridgeMethod" || name == "SlimBridgeEvent" {
+                return attribute
+            }
+        }
+        return nil
     }
 }
 
