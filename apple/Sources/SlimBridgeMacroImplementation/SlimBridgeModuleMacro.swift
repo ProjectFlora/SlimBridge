@@ -440,10 +440,12 @@ public struct SlimBridgeModuleMacro: MemberMacro {
 
     /// The names of the identifier types `type` mentions, looking through
     /// optionals, arrays, and maps: those wrappers do not change what the
-    /// helper's signature exposes.
+    /// helper's signature exposes. Compared bare: a backticked reference
+    /// names the type the bare declaration declares, and the access lookup
+    /// keys the bare names (see `emitHelperAccess`).
     private static func collectTypeNames(_ type: TypeSyntax, into names: inout Set<String>) {
         if let identifier = type.as(IdentifierTypeSyntax.self) {
-            names.insert(identifier.name.text)
+            names.insert(unescapedIdentifier(identifier.name.text))
         } else if let optional = type.as(OptionalTypeSyntax.self) {
             collectTypeNames(optional.wrappedType, into: &names)
         } else if let array = type.as(ArrayTypeSyntax.self) {

@@ -175,7 +175,9 @@ private struct PrivateModule: SlimBridgeModule {
 /// A module whose event payload is `private`: the generated emit helper
 /// exposes the payload in its signature, so Swift bounds the helper's access
 /// to the payload's (`private`), narrower than the module's own access gives
-/// the other helpers. The compiled fixture is the point: the module only
+/// the other helpers. The payload reference is written escaped (`` `Tick` ``):
+/// the access lookup compares the bare names, so the escaped spelling still
+/// bounds the helper. The compiled fixture is the point: the module only
 /// builds if the helper's access is legal, and `emitTickFromInside` only
 /// compiles if the private helper is reachable from inside the module — the
 /// only scope that can name the private payload.
@@ -186,7 +188,7 @@ private struct PrivateTickModule: SlimBridgeModule {
     }
 
     @SlimBridgeEvent("tick")
-    private static func tick(_ data: Tick) {}
+    private static func tick(_ data: `Tick`) {}
 
     @MainActor
     static func emitTickFromInside(on bridge: Bridge) throws {

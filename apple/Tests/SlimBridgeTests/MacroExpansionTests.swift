@@ -1528,9 +1528,11 @@ final class MacroExpansionTests: XCTestCase {
         // Swift rejects a signature that exposes a type less visible than the
         // declaration: the helper with the `private` payload takes the
         // payload's access, while the payload-free helper keeps the access
-        // the module's own visibility gives it. The compiled fixture is
-        // PrivateTickModule in MacroModuleTests, which calls the private
-        // helper from inside the module.
+        // the module's own visibility gives it. The payload reference is
+        // written escaped (`` `Tick` ``): the access lookup compares the bare
+        // names, so the helper still takes the payload's access. The compiled
+        // fixture is PrivateTickModule in MacroModuleTests, which calls the
+        // private helper from inside the module.
         assertMacroExpansion(
             """
             @SlimBridgeModule("priv")
@@ -1540,7 +1542,7 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @SlimBridgeEvent("tick")
-                private static func tick(_ data: Tick) {}
+                private static func tick(_ data: `Tick`) {}
 
                 @SlimBridgeEvent("ping")
                 static func ping() {}
@@ -1551,7 +1553,7 @@ final class MacroExpansionTests: XCTestCase {
                 private struct Tick: Codable, Sendable {
                     var count: Int
                 }
-                private static func tick(_ data: Tick) {}
+                private static func tick(_ data: `Tick`) {}
                 static func ping() {}
 
                 fileprivate static var moduleName: String {
@@ -1565,7 +1567,7 @@ final class MacroExpansionTests: XCTestCase {
                 @MainActor fileprivate static func register(on bridge: Bridge) throws {
                 }
 
-                @MainActor private static func emitTick(on bridge: Bridge, _ data: Tick) throws {
+                @MainActor private static func emitTick(on bridge: Bridge, _ data: `Tick`) throws {
                     let encoded = try JSONValue.encode(data)
                     try bridge.emit("priv.tick", data: encoded)
                 }
