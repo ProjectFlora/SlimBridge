@@ -99,6 +99,38 @@ struct ShadowModule: SlimBridgeModule {
     }
 }
 
+/// A module whose records mix ordinary stored members with lazy properties:
+/// the lazy ones take no part in the synthesized Codable, so the definition
+/// file omits them and the wire agrees. The compiled module is the fixture:
+/// it only builds if the generated code compiles.
+@SlimBridgeModule("lazywire")
+struct LazyWireModule: SlimBridgeModule {
+    struct Report: Codable, Sendable {
+        var count: Int
+        var observed: Int = 7 {
+            willSet { }
+        }
+        lazy var cached: Int = 0
+    }
+
+    struct EchoParams: Codable, Sendable {
+        var n: Int
+        lazy var memo: Int = 0
+    }
+
+    @SlimBridgeMethod
+    static func report() async throws -> Report {
+        var report = Report(count: 3)
+        report.cached = 99
+        return report
+    }
+
+    @SlimBridgeMethod
+    static func echo(_ params: EchoParams) async throws -> Int {
+        params.n
+    }
+}
+
 /// The macro-declared module behaves like one registered by hand: the same
 /// calls produce the same responses (the acceptance criterion of issue #54),
 /// and the generated emit helpers deliver the events.
@@ -286,5 +318,28 @@ final class MacroModuleTests: XCTestCase {
         try BehaviorModule.register(on: bridge)
         let added = try await call(bridge, #"{"id":"3","method":"sensormap.add","params":{"a":2,"b":3}}"#)
         XCTAssertEqual(added, ["id": "3", "result": 5])
+    }
+
+    @MainActor
+    func testTheDefinitionOmitsLazyMembersAndTheWireAgrees() async throws {
+        // The lazy members take no part in the synthesized Codable: the
+        // definition omits them, and the actual wire agrees with it. The
+        // observer-backed member is an ordinary stored member and is encoded
+        // with its value; the reply's keys are exactly the definition's
+        // properties, and the params decode ignores the lazy member's key.
+        XCTAssertEqual(
+            LazyWireModule.methodDefinitionJSON,
+            ##"{"format":1,"module":"lazywire","methods":{"report":{"result":{"$ref":"#/$defs/Report"}},"echo":{"params":{"$ref":"#/$defs/EchoParams"},"result":{"type":"integer"}}},"events":{},"$defs":{"Report":{"type":"object","properties":{"count":{"type":"integer"},"observed":{"type":"integer"}},"required":["count","observed"]},"EchoParams":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]}}}"##)
+
+        let bridge = try await connectedBridge(forModules: ["lazywire"])
+        try LazyWireModule.register(on: bridge)
+
+        // The result the handler built with its lazy storage initialized still
+        // encodes without the lazy member.
+        let reported = try await call(bridge, #"{"id":"1","method":"lazywire.report"}"#)
+        XCTAssertEqual(reported, ["id": "1", "result": ["count": 3, "observed": 7]])
+        // The params decode ignores the lazy member's key.
+        let echoed = try await call(bridge, #"{"id":"2","method":"lazywire.echo","params":{"n":2,"memo":99}}"#)
+        XCTAssertEqual(echoed, ["id": "2", "result": 2])
     }
 }

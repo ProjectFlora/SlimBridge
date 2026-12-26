@@ -83,6 +83,10 @@ final class MethodDefinitionBuilder {
     /// The record types currently being built, for cycle detection, each with
     /// the edge that reached it (see `BuildingEntry`).
     private var buildingStack: [BuildingEntry] = []
+    /// The names of the records reachable from any method's params through the
+    /// members the wire carries: these are decoded, so an initialized `let`
+    /// constant is diagnosed in them (see `collectInputTypeNames`).
+    private var inputTypeNames: Set<String> = []
     private(set) var failed = false
 
     init(
@@ -98,6 +102,14 @@ final class MethodDefinitionBuilder {
     /// Builds the whole file. Returns `nil` after diagnosing when anything is
     /// invalid.
     func build(methods: [CollectedMethod], events: [CollectedEvent]) -> String? {
+        // Collect the input types before building anything: a definition is
+        // built once and shared by every method that references the type, so
+        // which direction reaches it first must not decide the diagnosis.
+        for method in methods {
+            if let paramsType = method.paramsType {
+                collectInputTypeNames(paramsType)
+            }
+        }
         var methodParts: [String] = []
         for method in methods {
             guard let entry = methodDefinition(method) else { return nil }
@@ -268,7 +280,7 @@ final class MethodDefinitionBuilder {
         }
         defNames.insert(name)
         buildingStack.append(BuildingEntry(name: name, byValue: byValue))
-        let json = decl.isRecord ? recordDefinition(decl.decl) : enumDefinition(decl.decl)
+        let json = decl.isRecord ? recordDefinition(decl.decl, recordName: name) : enumDefinition(decl.decl)
         buildingStack.removeLast()
         guard let json else { return nil }
         defFragments.append("\(jsonString(name)):\(json)")
@@ -357,7 +369,7 @@ final class MethodDefinitionBuilder {
         return type.as(IdentifierTypeSyntax.self)?.name.text == name
     }
 
-    private func recordDefinition(_ decl: any DeclGroupSyntax) -> String? {
+    private func recordDefinition(_ decl: any DeclGroupSyntax, recordName: String) -> String? {
         // An explicit `CodingKeys` renames the wire keys: the synthesized
         // Codable encodes and decodes each member under its case's raw value
         // (or the case name), and members without a case take no part in the
@@ -374,6 +386,12 @@ final class MethodDefinitionBuilder {
                 diagnose(at: variable, "a property with an attribute (a property wrapper) has no type expression the definition format can describe", id: "wrapped-property")
                 return nil
             }
+            // A lazy property takes no part in the synthesized Codable: its
+            // storage is created on first access, so the synthesized encoder
+            // omits it and the synthesized decoder ignores its key (a
+            // CodingKeys case cannot even name it), and it is not a member of
+            // the wire format in either direction.
+            if variable.modifiers.contains(where: { $0.name.text == "lazy" }) { continue }
             for binding in variable.bindings {
                 // A computed property is not encoded. A stored property with
                 // `willSet`/`didSet` observers is: the observers do not change
@@ -420,6 +438,20 @@ final class MethodDefinitionBuilder {
                 if let optional = type.as(OptionalTypeSyntax.self),
                    optional.wrappedType.as(OptionalTypeSyntax.self) != nil {
                     diagnose(at: pattern, "an optional member cannot wrap an optional (T??); the definition format has one nullable shape, and the synthesized decoder cannot tell a missing key from an explicit null", id: "double-optional")
+                    return nil
+                }
+                // An initialized let is a constant the synthesized decoder
+                // cannot overwrite: in a record the params coding reaches, the
+                // handler runs with the constant whatever the caller sends,
+                // while the definition would advertise a member the input
+                // never carries. The same record used only as a result is
+                // encoded with its constant intact and stays valid, so the
+                // diagnosis is scoped to the input types (see
+                // `collectInputTypeNames`). An uninitialized let and a var
+                // with a default value are both decodable and stay valid.
+                if variable.bindingSpecifier.text == "let", binding.initializer != nil,
+                   inputTypeNames.contains(recordName) {
+                    diagnose(at: pattern, "property \(name) is a let bound to an initial value: the synthesized decoder cannot overwrite it, so the handler always sees the constant while the definition file would advertise a member the input never carries; use a var with a default value or move the constant out of the record", id: "initialized-let")
                     return nil
                 }
                 // An optional member is absent when nil (§7), so its type
@@ -493,6 +525,65 @@ final class MethodDefinitionBuilder {
             }
         }
         return map
+    }
+
+    /// Collects the names of the records a params type reaches through the
+    /// members the wire carries, so `recordDefinition` can diagnose the
+    /// initialized `let` constants only in the records that are decoded. The
+    /// walk mirrors `recordDefinition`'s filters: static and lazy members,
+    /// computed properties, property wrappers, and properties no `CodingKeys`
+    /// case names take no part in the wire format, so the types behind them
+    /// are not input types. An enum cannot reference a nested record (its raw
+    /// types are scalars), so the walk stops at enums, and it never diagnoses
+    /// on its own: a shape the build rejects is diagnosed there.
+    private func collectInputTypeNames(_ type: TypeSyntax) {
+        if let identifier = type.as(IdentifierTypeSyntax.self) {
+            guard identifier.genericArgumentClause == nil else { return }
+            let name = identifier.name.text
+            guard let decl = typeDecls[name], decl.isRecord else { return }
+            guard inputTypeNames.insert(name).inserted else { return }
+            let caseNames = codingKeyCaseNames(of: decl.decl)
+            for member in decl.decl.memberBlock.members {
+                guard let variable = member.decl.as(VariableDeclSyntax.self) else { continue }
+                if variable.modifiers.contains(where: { $0.name.text == "static" }) { continue }
+                if !variable.attributes.isEmpty { continue }
+                if variable.modifiers.contains(where: { $0.name.text == "lazy" }) { continue }
+                for binding in variable.bindings {
+                    if isComputed(binding) { continue }
+                    guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else { continue }
+                    if let caseNames, !caseNames.contains(pattern.identifier.text) { continue }
+                    if let annotation = binding.typeAnnotation {
+                        collectInputTypeNames(annotation.type)
+                    }
+                }
+            }
+        } else if let optional = type.as(OptionalTypeSyntax.self) {
+            collectInputTypeNames(optional.wrappedType)
+        } else if let array = type.as(ArrayTypeSyntax.self) {
+            collectInputTypeNames(array.element)
+        } else if let dictionary = type.as(DictionaryTypeSyntax.self) {
+            collectInputTypeNames(dictionary.value)
+        }
+    }
+
+    /// The case names of a record's `CodingKeys` enum, or `nil` when it
+    /// declares none: a member no case names takes no part in the wire format.
+    /// Only the names matter here; the wire keys themselves are
+    /// `codingKeyMap`'s job, with its diagnostics.
+    private func codingKeyCaseNames(of decl: any DeclGroupSyntax) -> Set<String>? {
+        var caseNames: Set<String>?
+        for member in decl.memberBlock.members {
+            guard let enumDecl = member.decl.as(EnumDeclSyntax.self), enumDecl.name.text == "CodingKeys" else { continue }
+            var names: Set<String> = []
+            for caseMember in enumDecl.memberBlock.members {
+                guard let caseDecl = caseMember.decl.as(EnumCaseDeclSyntax.self) else { continue }
+                for element in caseDecl.elements {
+                    names.insert(element.name.text)
+                }
+            }
+            caseNames = names
+        }
+        return caseNames
     }
 
     /// Whether a binding declares a computed property. A stored property may

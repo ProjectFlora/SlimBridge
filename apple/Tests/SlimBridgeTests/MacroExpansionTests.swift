@@ -1169,6 +1169,179 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testKeepsAnInitializedLetInAResultRecord() {
+        // The synthesized encoder writes an initialized let with its constant,
+        // so a record only ever used as a result is fully described by the
+        // definition file: the diagnosis of initialized constants is scoped to
+        // the records the params coding reaches.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct R: Codable {
+                    var count: Int
+                    let limit: Int = 10
+                }
+
+                @SlimBridgeMethod
+                static func make() async throws -> R { R(count: 1) }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct R: Codable {
+                    var count: Int
+                    let limit: Int = 10
+                }
+                static func make() async throws -> R { R(count: 1) }
+
+                static var moduleName: String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"make\\":{\\"result\\":{\\"$ref\\":\\"#/$defs/R\\"}}},\\"events\\":{},\\"$defs\\":{\\"R\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"count\\":{\\"type\\":\\"integer\\"},\\"limit\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"count\\",\\"limit\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("m.make") { () async throws -> R in
+                            try await Self.make()
+                        }
+                        installed.append("m.make")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAnInitializedLetInAParamsRecord() {
+        // The synthesized decoder cannot overwrite a let bound to an initial
+        // value: the handler runs with the constant whatever the caller sends
+        // under its key, so the definition file must not advertise the member.
+        // An uninitialized let and a var with a default value are both
+        // decodable and are not diagnosed.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable {
+                    var count: Int
+                    let limit: Int = 10
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { p.count }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable {
+                    var count: Int
+                    let limit: Int = 10
+                }
+                static func f(_ p: P) async throws -> Int { p.count }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "property limit is a let bound to an initial value: the synthesized decoder cannot overwrite it, so the handler always sees the constant while the definition file would advertise a member the input never carries; use a var with a default value or move the constant out of the record",
+                    line: 5, column: 13),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAnInitializedLetInANestedParamsRecord() {
+        // The constant breaks the input coding of the record it is declared
+        // in, and that record reaches the wire nested inside the params: the
+        // diagnosis follows the params coding, not only the params type.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct Limit: Codable {
+                    let value: Int = 10
+                }
+
+                struct P: Codable {
+                    var limit: Limit
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { p.limit.value }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Limit: Codable {
+                    let value: Int = 10
+                }
+
+                struct P: Codable {
+                    var limit: Limit
+                }
+                static func f(_ p: P) async throws -> Int { p.limit.value }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "property value is a let bound to an initial value: the synthesized decoder cannot overwrite it, so the handler always sees the constant while the definition file would advertise a member the input never carries; use a var with a default value or move the constant out of the record",
+                    line: 4, column: 13),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAnInitializedLetInARecordUsedAsParamsAfterAResult() {
+        // The definition is built once and shared by every method that
+        // references the type, so the direction that reaches the record first
+        // must not decide the diagnosis: `make` is declared first and builds
+        // the record as a result, but `update`'s params coding reaches it too,
+        // and there the constant would silently override the caller's value.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct R: Codable {
+                    var count: Int
+                    let limit: Int = 10
+                }
+
+                @SlimBridgeMethod
+                static func make() async throws -> R { R(count: 1) }
+
+                @SlimBridgeMethod
+                static func update(_ p: R) async throws -> Int { p.count }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct R: Codable {
+                    var count: Int
+                    let limit: Int = 10
+                }
+                static func make() async throws -> R { R(count: 1) }
+                static func update(_ p: R) async throws -> Int { p.count }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "property limit is a let bound to an initial value: the synthesized decoder cannot overwrite it, so the handler always sees the constant while the definition file would advertise a member the input never carries; use a var with a default value or move the constant out of the record",
+                    line: 5, column: 13),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesAPropertyWithoutATypeAnnotation() {
         assertMacroExpansion(
             """
