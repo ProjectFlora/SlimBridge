@@ -16,6 +16,11 @@ androidx-test-ext-junit = "1.3.0"
 # it on the classpath, and the processor module applies it without a version
 # (see its build file).
 ksp = "2.3.16"
+# KSP processor test harness (#55): the maintained kotlin-compile-testing fork.
+# 0.11.1 is built with Kotlin 2.2.21 (metadata readable by this build's Kotlin
+# 2.2.10) and bundles KSP 2.3.2; it is KSP2-only since 0.10.0. Newer kctfork
+# releases bundle Kotlin metadata too new for the 2.2.10 compiler.
+kctfork = "0.11.1"
 
 [libraries]
 androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "androidx-webkit" }
@@ -23,6 +28,8 @@ junit = { module = "junit:junit", version.ref = "junit" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }
 androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "androidx-test-ext-junit" }
 symbol-processing-api = { module = "com.google.devtools.ksp:symbol-processing-api", version.ref = "ksp" }
+kctfork-core = { module = "dev.zacsweers.kctfork:core", version.ref = "kctfork" }
+kctfork-ksp = { module = "dev.zacsweers.kctfork:ksp", version.ref = "kctfork" }
 
 [plugins]
 android-library = { id = "com.android.library", version.ref = "agp" }

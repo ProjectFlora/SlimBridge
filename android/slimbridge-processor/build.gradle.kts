@@ -26,4 +26,32 @@ dependencies {
     implementation(libs.symbol.processing.api)
 
     testImplementation(libs.junit)
+    testImplementation(libs.kctfork.core)
+    testImplementation(libs.kctfork.ksp)
+}
+
+// kctfork 0.11.1 annotates its compilation API (KotlinCompilation and its
+// KSP extensions) with the Kotlin compiler's ExperimentalCompilerApi; the
+// tests that drive it opt in. Scoped to the test compilation: the processor
+// itself never touches kctfork.
+tasks.named("compileTestKotlin", org.jetbrains.kotlin.gradle.tasks.KotlinCompile::class.java) {
+    compilerOptions {
+        optIn.add("org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi")
+    }
+}
+
+// Align the KSP test runtime with the build's KSP version: kctfork 0.11.1
+// bundles KSP 2.3.2, while the processor compiles against symbol-processing-api
+// 2.3.16. Gradle's conflict resolution already picks the higher 2.3.16 for
+// symbol-processing-api; this forces the rest of the KSP artifacts
+// (symbol-processing, -common-deps, -aa-embeddable) onto the same version.
+// If the 2.3.16 Analysis API does not run against kctfork's Kotlin 2.2.21
+// compiler, drop this block and keep the test runtime on kctfork's 2.3.2
+// (recording the difference in the plan and the PR).
+configurations.matching { it.name.startsWith("test") && it.isCanBeResolved }.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "com.google.devtools.ksp") {
+            useVersion(libs.versions.ksp.get())
+        }
+    }
 }
