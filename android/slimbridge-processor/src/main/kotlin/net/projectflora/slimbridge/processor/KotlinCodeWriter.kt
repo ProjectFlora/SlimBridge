@@ -148,9 +148,11 @@ private class Writer(private val module: ModuleModel) {
             params == null -> ""
             params is TypeExpr.Ref -> "decode${params.name}(params, \"\")"
             params is TypeExpr.MapType -> {
-                "params.entries.associate { (_key1, _value1) -> _key1 to " +
+                // The parentheses keep a nullable decode (an if-expression)
+                // out of the `to` infix's precedence.
+                "params.entries.associate { (_key1, _value1) -> _key1 to (" +
                     decodeExpression(params.values, "_value1", "childPath(\"\", _key1)", 2) +
-                    " }"
+                    ") }"
             }
             else -> error("params must be a record or a map: $params")
         }
@@ -277,9 +279,9 @@ private class Writer(private val module: ModuleModel) {
         out.append("    internal fun encode").append(name)
         out.append("(_value: ").append(def.qualifiedName).append("): JsonValue = JsonObject(\n")
         for (prop in def.props) {
-            out.append("        \"").append(escape(prop.name)).append("\" to ")
+            out.append("        \"").append(escape(prop.name)).append("\" to (")
             out.append(encodeExpression(prop.type, "_value." + prop.name, 1))
-            out.append(",\n")
+            out.append("),\n")
         }
         out.append("    )\n\n")
     }
@@ -337,8 +339,12 @@ private class Writer(private val module: ModuleModel) {
             use("JsonObject")
             val key = "key$depth"
             val entry = "value$depth"
-            "JsonObject($value.entries.associate { ($key, $entry) -> $key to " +
-                encodeExpression(expr.values, entry, depth + 1) + " })"
+            // buildMap with its explicit type arguments keeps the map at
+            // Map<String, JsonValue>: JsonObject takes that invariant type,
+            // and each encoded member is a subtype (JsonString, JsonNumber,
+            // ...).
+            "JsonObject(buildMap<String, JsonValue> { for (($key, $entry) in $value) " +
+                "put($key, ${encodeExpression(expr.values, entry, depth + 1)}) })"
         }
         is TypeExpr.Ref -> "encode${expr.name}($value)"
         is TypeExpr.Nullable -> {
@@ -386,9 +392,11 @@ private class Writer(private val module: ModuleModel) {
             markHelper("childPath")
             val key = "_key$depth"
             val entry = "_value$depth"
-            "asObject($value, $path).entries.associate { ($key, $entry) -> $key to " +
+            // The parentheses keep a nullable decode (an if-expression) out of
+            // the `to` infix's precedence.
+            "asObject($value, $path).entries.associate { ($key, $entry) -> $key to (" +
                 decodeExpression(expr.values, entry, "childPath($path, $key)", depth + 1) +
-                " }"
+                ") }"
         }
         is TypeExpr.Ref -> "decode${expr.name}($value, $path)"
         is TypeExpr.Nullable -> {
@@ -467,12 +475,14 @@ private class Writer(private val module: ModuleModel) {
             // Int and Long share one decoder: the call sites carry the
             // expected type (a local's declared type, or the type the decoded
             // value flows into), so T resolves there, and this narrows the
-            // number's exact value to it.
+            // number's exact value to it. (Kotlin has no Long.toIntOrNull;
+            // the range check is the narrowing.)
             out.append("    @Suppress(\"UNCHECKED_CAST\")\n")
             out.append("    internal fun <T> asInteger(value: JsonValue, path: String): T {\n")
             out.append("        val number = value as? JsonNumber ?: throw invalidParams(path)\n")
             out.append("        val long = number.toLongOrNull() ?: throw invalidParams(path)\n")
-            out.append("        return (long.toIntOrNull() as? T) ?: (long as? T) ?: throw invalidParams(path)\n")
+            out.append("        return (long.takeIf { it >= Int.MIN_VALUE && it <= Int.MAX_VALUE }?.toInt() as? T)")
+            out.append(" ?: (long as? T) ?: throw invalidParams(path)\n")
             out.append("    }\n\n")
         }
     }

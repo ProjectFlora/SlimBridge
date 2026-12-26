@@ -60,7 +60,12 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
      * in the [TypePosition.RESULT] position.
      */
     fun resolve(type: KSType?, position: TypePosition): TypeExpr? {
-        if (type == null) return null
+        if (type == null) {
+            // A type that does not resolve is a compile error anyway; report
+            // it here so the module never fails silently.
+            diagnostics.unsupportedType(null, null)
+            return null
+        }
         if (type.isMarkedNullable) {
             // A nullable wraps any describable type; the wrapper itself is
             // never nullable (the format's anyOf has exactly one null branch).
@@ -144,26 +149,33 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
         return TypeExpr.Ref(simpleName)
     }
 
-    /** A data class as a record: its constructor `val` properties are the members. */
+    /** A data class as a record: its constructor property parameters are the members. */
     private fun recordDef(declaration: KSClassDeclaration, simpleName: String): DefModel.Record? {
-        val bodyProperties = declaration.declarations.filterIsInstance<KSPropertyDeclaration>().toList()
+        val parameters = declaration.primaryConstructor?.parameters ?: emptyList()
+        val properties = declaration.declarations.filterIsInstance<KSPropertyDeclaration>().toList()
+        // A constructor parameter that becomes a property (val or var) has a
+        // property declaration of its name among the class declarations; a
+        // plain parameter does not, and a body property matches no parameter
+        // name (Kotlin rejects both overlaps).
+        val parameterNames = parameters.map { it.name?.asString() }.toSet()
+        val propertyNames = properties.map { it.simpleName.asString() }.toSet()
+        val bodyProperties = properties.filter { it.simpleName.asString() !in parameterNames }
         if (bodyProperties.isNotEmpty()) {
             diagnostics.recordBodyProperty(declaration, bodyProperties.first().simpleName.asString())
             return null
         }
-        val parameters = declaration.primaryConstructor?.parameters ?: emptyList()
         val props = ArrayList<PropModel>()
         for (parameter in parameters) {
-            if (!parameter.isVar) {
+            val name = parameter.name?.asString() ?: continue
+            if (name !in propertyNames) {
                 // A constructor parameter that is not a property is not part
                 // of the record, and the generated decoder could not fill it.
                 diagnostics.unsupportedType(
                     parameter.type.resolve(),
-                    "constructor parameter ${parameter.name?.asString()} is not a property",
+                    "constructor parameter $name is not a property",
                 )
                 return null
             }
-            val name = parameter.name?.asString() ?: continue
             if (!NameRules.isSegment(name)) {
                 diagnostics.recordMemberName(name, declaration)
                 return null
