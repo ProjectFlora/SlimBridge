@@ -32,15 +32,19 @@ let conditionalDeclarationMessage = "a declaration inside a conditional compilat
 /// the protocol requirement and the witness check must recognize it.
 func codingProtocol(of alias: TypeAliasDeclSyntax) -> String? {
     let value = alias.initializer.value
-    let name: String?
-    if let someOrAny = value.as(SomeOrAnyTypeSyntax.self),
+    // Unwrap the `any` existential marker first: `any Encoder` names the
+    // protocol, and the constraint can itself be `Swift.`-qualified.
+    var type = value
+    if let someOrAny = type.as(SomeOrAnyTypeSyntax.self),
        someOrAny.someOrAnySpecifier.text == "any" {
-        name = someOrAny.constraint.as(IdentifierTypeSyntax.self)?.name.text
-    } else if let member = value.as(MemberTypeSyntax.self),
-              member.baseType.as(IdentifierTypeSyntax.self)?.name.text == "Swift" {
+        type = someOrAny.constraint
+    }
+    let name: String?
+    if let member = type.as(MemberTypeSyntax.self),
+       member.baseType.as(IdentifierTypeSyntax.self)?.name.text == "Swift" {
         name = member.name.text
     } else {
-        name = value.as(IdentifierTypeSyntax.self)?.name.text
+        name = type.as(IdentifierTypeSyntax.self)?.name.text
     }
     guard let bare = name.map({ unescapedIdentifier($0) }) else { return nil }
     return bare == "Decoder" || bare == "Encoder" ? bare : nil

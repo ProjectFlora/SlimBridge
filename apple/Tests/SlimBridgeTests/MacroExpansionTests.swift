@@ -2614,6 +2614,50 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesAnAnyQualifiedEncoderAliasWitness() {
+        // `any Swift.Encoder` combines the existential marker with the
+        // module qualification in the alias: it still names the protocol,
+        // so the witness spelled through the alias must be recognized. The
+        // `any Swift.Encoder` written directly in a signature is a different
+        // path (the witness walk's own `any` handling) and stays covered by
+        // the existing tests.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                typealias WireEncoder = any Swift.Encoder
+
+                struct P: Codable, Sendable {
+                    var value: Int
+
+                    func encode(to encoder: WireEncoder) throws { }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                typealias WireEncoder = any Swift.Encoder
+
+                struct P: Codable, Sendable {
+                    var value: Int
+
+                    func encode(to encoder: WireEncoder) throws { }
+                }
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type P declares its own encode(to:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 8, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesACanonicallyAmbiguousEnumRawValue() {
         // Swift's string equality is canonical equivalence: the precomposed
         // e-acute also matches the decomposed spelling (e plus a combining
