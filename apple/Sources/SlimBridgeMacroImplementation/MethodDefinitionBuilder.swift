@@ -206,19 +206,23 @@ final class MethodDefinitionBuilder {
             return nil
         }
         let name = identifier.name.text
+        // A nested type of the module shadows a same-named scalar: inside the
+        // declaration Swift resolves the name to the nested type, and the
+        // generated closure decodes that type, so the definition describes the
+        // nested type too instead of the scalar the name matches.
+        if let decl = typeDecls[name] {
+            // A class or enum target is a reference edge, never by value; a struct
+            // target is by value when the whole path to it is inline.
+            return reference(name: name, decl: decl, at: identifier, byValue: byValue && !decl.isReference)
+        }
         if let scalar = scalarJSONTypes[name] {
             return "{\"type\":\"\(scalar)\"}"
         }
-        guard let decl = typeDecls[name] else {
-            diagnose(
-                at: identifier,
-                "unsupported type \(name): not a scalar, and no type of that name is declared inside the module (a macro only sees the declaration it is attached to)",
-                id: "unknown-type")
-            return nil
-        }
-        // A class or enum target is a reference edge, never by value; a struct
-        // target is by value when the whole path to it is inline.
-        return reference(name: name, decl: decl, at: identifier, byValue: byValue && !decl.isReference)
+        diagnose(
+            at: identifier,
+            "unsupported type \(name): not a scalar, and no type of that name is declared inside the module (a macro only sees the declaration it is attached to)",
+            id: "unknown-type")
+        return nil
     }
 
     // MARK: - $defs
@@ -278,9 +282,10 @@ final class MethodDefinitionBuilder {
     /// parameter type the protocol names, or — for an enum — an
     /// `init(rawValue:)` with one of the raw types the definition format
     /// supports. A macro cannot resolve a typealias, so only the spelled-out
-    /// protocol names (`Decoder`, `Encoder`, `any`-applied) count as the
-    /// witness: a record with an `init(from: Int)` overload still synthesizes
-    /// `init(from: Decoder)` and must not be diagnosed.
+    /// protocol names (`Decoder`, `Encoder`, `any`-applied, and qualified with
+    /// the `Swift` module) count as the witness: a record with an
+    /// `init(from: Int)` overload still synthesizes `init(from: Decoder)` and
+    /// must not be diagnosed.
     @discardableResult
     private func typeReliesOnSynthesizedCoding(of decl: ModuleTypeDecl, name: String) -> Bool {
         let tail = "the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe"
@@ -341,9 +346,15 @@ final class MethodDefinitionBuilder {
         return nil
     }
 
-    /// Whether `type` is the named type `name`, spelled plainly.
+    /// Whether `type` is the named type `name`, spelled plainly or qualified
+    /// with the `Swift` module (`Swift.Decoder`): both spellings name the same
+    /// type, and the qualified one is a valid witness the same way.
     private func isNamedType(_ type: TypeSyntax, _ name: String) -> Bool {
-        type.as(IdentifierTypeSyntax.self)?.name.text == name
+        if let member = type.as(MemberTypeSyntax.self) {
+            return member.baseType.as(IdentifierTypeSyntax.self)?.name.text == "Swift"
+                && member.name.text == name
+        }
+        return type.as(IdentifierTypeSyntax.self)?.name.text == name
     }
 
     private func recordDefinition(_ decl: any DeclGroupSyntax) -> String? {

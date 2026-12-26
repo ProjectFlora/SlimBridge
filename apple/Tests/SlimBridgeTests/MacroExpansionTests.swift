@@ -64,8 +64,17 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @MainActor static func register(on bridge: Bridge) throws {
-                    try bridge.register("math.add") { (params: AddParams) async throws -> Int in
-                        try await Self.add(params)
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("math.add") { (params: AddParams) async throws -> Int in
+                            try await Self.add(params)
+                        }
+                        installed.append("math.add")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
                     }
                 }
 
@@ -165,11 +174,21 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @MainActor static func register(on bridge: Bridge) throws {
-                    try bridge.register("sensor.reading") { (params: Reading) async throws -> Reading? in
-                        try await Self.reading(params)
-                    }
-                    try bridge.register("sensor.batch") { (params: [String: Reading]) async throws -> [Int] in
-                        try await Self.batch(params)
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("sensor.reading") { (params: Reading) async throws -> Reading? in
+                            try await Self.reading(params)
+                        }
+                        installed.append("sensor.reading")
+                        try bridge.register("sensor.batch") { (params: [String: Reading]) async throws -> [Int] in
+                            try await Self.batch(params)
+                        }
+                        installed.append("sensor.batch")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
                     }
                 }
 
@@ -209,8 +228,17 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @MainActor public static func register(on bridge: Bridge) throws {
-                    try bridge.register("pub.ping") { () async throws in
-                        try await Self.ping()
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("pub.ping") { () async throws in
+                            try await Self.ping()
+                        }
+                        installed.append("pub.ping")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
                     }
                 }
             }
@@ -246,8 +274,17 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @MainActor static func register(on bridge: Bridge) throws {
-                    try bridge.register("m.ping") { () async throws -> Int in
-                        try await Self.sendPing()
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("m.ping") { () async throws -> Int in
+                            try await Self.sendPing()
+                        }
+                        installed.append("m.ping")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
                     }
                 }
 
@@ -302,8 +339,17 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @MainActor static func register(on bridge: Bridge) throws {
-                    try bridge.register("m.f") { (params: Node) async throws -> Int in
-                        try await Self.f(params)
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("m.f") { (params: Node) async throws -> Int in
+                            try await Self.f(params)
+                        }
+                        installed.append("m.f")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
                     }
                 }
             }
@@ -352,8 +398,17 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @MainActor static func register(on bridge: Bridge) throws {
-                    try bridge.register("m.f") { (params: Link) async throws -> Int in
-                        try await Self.f(params)
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("m.f") { (params: Link) async throws -> Int in
+                            try await Self.f(params)
+                        }
+                        installed.append("m.f")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
                     }
                 }
             }
@@ -393,8 +448,17 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @MainActor static func register(on bridge: Bridge) throws {
-                    try bridge.register("m.f") { (params: Node) async throws -> Int in
-                        try await Self.f(params)
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("m.f") { (params: Node) async throws -> Int in
+                            try await Self.f(params)
+                        }
+                        installed.append("m.f")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
                     }
                 }
             }
@@ -448,8 +512,17 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @MainActor static func register(on bridge: Bridge) throws {
-                    try bridge.register("m.f") { (params: P) async throws -> Int in
-                        try await Self.f(params)
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("m.f") { (params: P) async throws -> Int in
+                            try await Self.f(params)
+                        }
+                        installed.append("m.f")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
                     }
                 }
             }
@@ -908,8 +981,17 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @MainActor static func register(on bridge: Bridge) throws {
-                    try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
-                        try await Self.summary(params)
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
+                            try await Self.summary(params)
+                        }
+                        installed.append("keys.summary")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
                     }
                 }
             }
@@ -1191,8 +1273,17 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @MainActor static func register(on bridge: Bridge) throws {
-                    try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
-                        try await Self.summary(params)
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
+                            try await Self.summary(params)
+                        }
+                        installed.append("keys.summary")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
                     }
                 }
             }
@@ -1247,8 +1338,17 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @MainActor static func register(on bridge: Bridge) throws {
-                    try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
-                        try await Self.summary(params)
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
+                            try await Self.summary(params)
+                        }
+                        installed.append("keys.summary")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
                     }
                 }
             }
@@ -1538,8 +1638,17 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @MainActor static func register(on bridge: Bridge) throws {
-                    try bridge.register("m.f") { () async throws -> City in
-                        try await Self.f()
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("m.f") { () async throws -> City in
+                            try await Self.f()
+                        }
+                        installed.append("m.f")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
                     }
                 }
             }
@@ -1844,6 +1953,95 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesARecordWithAQualifiedDecoderWitness() {
+        // `Swift.Decoder` is the same type as `Decoder` spelled with the
+        // module qualification, so it witnesses the protocol requirement the
+        // same way: a record declaring it as its own init(from:) does not
+        // synthesize the conformance the definition file describes.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct Wrapper: Codable, Sendable {
+                    var value: Int
+                    init(from decoder: Swift.Decoder) throws {
+                        value = 0
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: Wrapper) async throws -> Int {
+                    params.value
+                }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Wrapper: Codable, Sendable {
+                    var value: Int
+                    init(from decoder: Swift.Decoder) throws {
+                        value = 0
+                    }
+                }
+                static func f(_ params: Wrapper) async throws -> Int {
+                    params.value
+                }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type Wrapper declares its own init(from:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 5, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesARecordWithAQualifiedEncoderWitness() {
+        // The encode side with both spellings combined: `any` and the `Swift.`
+        // qualification. `any Swift.Encoder` is the protocol existential
+        // `encode(to:)` names, so this record custom-codes too.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct Wrapper: Codable, Sendable {
+                    var value: Int
+                    func encode(to encoder: any Swift.Encoder) throws {
+                        var container = encoder.singleValueContainer()
+                        try container.encode(value)
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: Wrapper) async throws -> Int {
+                    params.value
+                }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct Wrapper: Codable, Sendable {
+                    var value: Int
+                    func encode(to encoder: any Swift.Encoder) throws {
+                        var container = encoder.singleValueContainer()
+                        try container.encode(value)
+                    }
+                }
+                static func f(_ params: Wrapper) async throws -> Int {
+                    params.value
+                }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type Wrapper declares its own encode(to:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 5, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     // MARK: - Coding-shaped overloads are not witnesses
 
     func testAcceptsARecordWithUnrelatedCodingShapedOverloads() {
@@ -1896,8 +2094,17 @@ final class MacroExpansionTests: XCTestCase {
                 }
 
                 @MainActor static func register(on bridge: Bridge) throws {
-                    try bridge.register("m.f") { (params: Wrapper) async throws -> Int in
-                        try await Self.f(params)
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("m.f") { (params: Wrapper) async throws -> Int in
+                            try await Self.f(params)
+                        }
+                        installed.append("m.f")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
                     }
                 }
             }

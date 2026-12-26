@@ -84,6 +84,21 @@ struct KeyMapModule: SlimBridgeModule {
     }
 }
 
+/// A module whose nested record shadows a scalar type name: inside the module
+/// `Int` resolves to `ShadowModule.Int`, so the definition file must describe
+/// that record as the params object, not the integer scalar the name matches.
+@SlimBridgeModule("shadow")
+struct ShadowModule: SlimBridgeModule {
+    struct Int: Codable, Sendable {
+        var flag: Bool
+    }
+
+    @SlimBridgeMethod
+    static func check(_ params: Int) async throws -> Bool {
+        params.flag
+    }
+}
+
 /// The macro-declared module behaves like one registered by hand: the same
 /// calls produce the same responses (the acceptance criterion of issue #54),
 /// and the generated emit helpers deliver the events.
@@ -229,5 +244,47 @@ final class MacroModuleTests: XCTestCase {
         // The property name is not a key: -32602 at the missing renamed key.
         let property = try await call(bridge, #"{"id":"2","method":"keymap.summary","params":{"count":2}}"#)
         XCTAssertEqual(property, ["id": "2", "error": ["code": -32602, "message": "Invalid params", "data": ["path": "total"]]])
+    }
+
+    @MainActor
+    func testANestedRecordShadowingAScalarNameIsTheParamsObject() async throws {
+        // Inside the module `Int` resolves to the nested record, so the
+        // definition describes it as the params object (protocol §4) instead
+        // of the integer scalar the name matches, and the generated handler
+        // decodes the object the definition advertises.
+        XCTAssertEqual(
+            ShadowModule.methodDefinitionJSON,
+            ##"{"format":1,"module":"shadow","methods":{"check":{"params":{"$ref":"#/$defs/Int"},"result":{"type":"boolean"}}},"events":{},"$defs":{"Int":{"type":"object","properties":{"flag":{"type":"boolean"}},"required":["flag"]}}}"##)
+
+        let bridge = try await connectedBridge(forModules: ["shadow"])
+        try ShadowModule.register(on: bridge)
+        let ok = try await call(bridge, #"{"id":"1","method":"shadow.check","params":{"flag":true}}"#)
+        XCTAssertEqual(ok, ["id": "1", "result": true])
+    }
+
+    @MainActor
+    func testAConflictingRegistrationRollsBackAndTheRetrySucceeds() async throws {
+        // A conflict on the module's last method: the registration throws
+        // partway through, the handlers it installed before the conflict are
+        // removed again, and the pre-existing handler for the conflicted name
+        // keeps answering. Once the conflict is cleared, the retry registers
+        // the whole module.
+        let bridge = try await connectedBridge(forModules: ["sensormap"])
+        try bridge.register("sensormap.ping") { () async throws in }
+
+        XCTAssertThrowsError(try BehaviorModule.register(on: bridge))
+
+        // The rolled-back handler is gone: -32601, not the module's answer.
+        let add = try await call(bridge, #"{"id":"1","method":"sensormap.add","params":{"a":2,"b":3}}"#)
+        XCTAssertEqual(add, ["id": "1", "error": ["code": -32601, "message": "Method not found: sensormap.add"]])
+        // The pre-existing handler still answers.
+        let ping = try await call(bridge, #"{"id":"2","method":"sensormap.ping"}"#)
+        XCTAssertEqual(ping, ["id": "2", "result": .null])
+
+        // The conflict is cleared: the retry succeeds and the module is whole.
+        XCTAssertTrue(bridge.unregister("sensormap.ping"))
+        try BehaviorModule.register(on: bridge)
+        let added = try await call(bridge, #"{"id":"3","method":"sensormap.add","params":{"a":2,"b":3}}"#)
+        XCTAssertEqual(added, ["id": "3", "result": 5])
     }
 }

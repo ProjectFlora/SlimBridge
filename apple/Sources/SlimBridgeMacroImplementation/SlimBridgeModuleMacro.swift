@@ -238,6 +238,12 @@ public struct SlimBridgeModuleMacro: MemberMacro {
 
     /// The `register(on:)` function: one `bridge.register` call per method, in
     /// declaration order, each forwarding to the declared static function.
+    /// The registrations are all-or-nothing: a name that already has a
+    /// handler throws partway through the list, and the handlers installed
+    /// before it are unregistered again, so the bridge stays as it was before
+    /// the call and the caller can fix the conflict and register the module
+    /// once more. Without the rollback the earlier handlers stay callable,
+    /// and a retry fails on the first handler the call had already installed.
     private static func registerSource(
         methods: [CollectedMethod], moduleName: String, accessPrefix: String
     ) -> String {
@@ -268,12 +274,27 @@ public struct SlimBridgeModuleMacro: MemberMacro {
                 try bridge.register("\(fullName)") { \(parameterList) async throws\(result) in
                     \(callPrefix)Self.\(method.functionName)\(argument)
                 }
+                installed.append("\(fullName)")
                 """)
+        }
+        guard !blocks.isEmpty else {
+            return """
+                @MainActor \(accessPrefix)static func register(on bridge: Bridge) throws {
+                }
+                """
         }
         let body = blocks.joined(separator: "\n")
         return """
             @MainActor \(accessPrefix)static func register(on bridge: Bridge) throws {
+            var installed: [String] = []
+            do {
             \(body)
+            } catch {
+            for name in installed {
+            bridge.unregister(name)
+            }
+            throw error
+            }
             }
             """
     }
