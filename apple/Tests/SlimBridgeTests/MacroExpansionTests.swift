@@ -2913,6 +2913,120 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesAMapKeyShadowedByAModuleRecord() {
+        // The module declares its own Codable `String` record (Hashable, so
+        // it can key a dictionary): the map key is that record, and Swift's
+        // dictionary encoder writes an array of alternating keys and values
+        // for a non-String key — not the object the definition would
+        // advertise. The key is resolved against the module's types before
+        // it is accepted as the standard-library String.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct String: Codable, Hashable, Sendable {
+                    var n: Int
+                }
+
+                struct P: Codable, Sendable {
+                    var n: Int
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> [String: Int] { [:] }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct String: Codable, Hashable, Sendable {
+                    var n: Int
+                }
+
+                struct P: Codable, Sendable {
+                    var n: Int
+                }
+                static func f(_ params: P) async throws -> [String: Int] { [:] }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "a map key must be String",
+                    line: 12, column: 48),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAMapKeyShadowedByAModuleRecordInParams() {
+        // The same shadowed key at the params position: the handler's
+        // Codable decoder expects the array encoding, while the bridge's
+        // params validation reads the object the definition advertises.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct String: Codable, Hashable, Sendable {
+                    var n: Int
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: [String: Int]) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct String: Codable, Hashable, Sendable {
+                    var n: Int
+                }
+                static func f(_ params: [String: Int]) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the params map must have String keys",
+                    line: 8, column: 29),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAMapKeyShadowedByAModuleTypealias() {
+        // A module-level typealias named String shadows the standard
+        // library's for the key position too: the key is the aliased type,
+        // and the macro cannot resolve what an alias names.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                typealias String = Int
+
+                struct P: Codable, Sendable {
+                    var n: Int
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> [String: Int] { [:] }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                typealias String = Int
+
+                struct P: Codable, Sendable {
+                    var n: Int
+                }
+                static func f(_ params: P) async throws -> [String: Int] { [:] }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "a map key must be String",
+                    line: 10, column: 48),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesACanonicallyAmbiguousEnumRawValue() {
         // Swift's string equality is canonical equivalence: the precomposed
         // e-acute also matches the decomposed spelling (e plus a combining

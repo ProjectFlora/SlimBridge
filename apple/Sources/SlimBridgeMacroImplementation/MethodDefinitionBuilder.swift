@@ -178,7 +178,7 @@ final class MethodDefinitionBuilder {
     /// map (`[String: V]`), and nothing else (protocol §4 allows an object).
     private func paramsExpression(_ paramsType: TypeSyntax) -> String? {
         if let dictionary = paramsType.as(DictionaryTypeSyntax.self) {
-            guard dictionary.key.as(IdentifierTypeSyntax.self)?.name.text == "String" else {
+            guard isStandardStringKey(dictionary.key) else {
                 diagnose(at: paramsType, "the params map must have String keys", id: "params-map-key")
                 return nil
             }
@@ -225,7 +225,7 @@ final class MethodDefinitionBuilder {
             return "{\"type\":\"array\",\"items\":" + element + "}"
         }
         if let dictionary = type.as(DictionaryTypeSyntax.self) {
-            guard dictionary.key.as(IdentifierTypeSyntax.self)?.name.text == "String" else {
+            guard isStandardStringKey(dictionary.key) else {
                 diagnose(at: type, "a map key must be String", id: "map-key")
                 return nil
             }
@@ -398,6 +398,19 @@ final class MethodDefinitionBuilder {
             return unescapedIdentifier(identifier.name.text) == name
         }
         return false
+    }
+
+    /// Whether `key` is the standard-library `String` the definition format's
+    /// maps require: the bare spelling (a backticked spelling names the same
+    /// type), and no module declaration shadowing the name. A nested record
+    /// or a module-level typealias of that name is the key type — Swift's
+    /// dictionary encoder writes an array of alternating keys and values for
+    /// a non-String key, not the object the definition would advertise — and
+    /// a key that is a module alias names a type the macro cannot resolve.
+    private func isStandardStringKey(_ key: TypeSyntax) -> Bool {
+        guard let identifier = key.as(IdentifierTypeSyntax.self),
+              unescapedIdentifier(identifier.name.text) == "String" else { return false }
+        return typeDecls["String"] == nil && !aliasNames.contains("String")
     }
 
     /// Whether `type` names the coding protocol `protocolName` the Codable
