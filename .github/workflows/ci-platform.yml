@@ -180,14 +180,19 @@ jobs:
 
       # The LCOV report for the upload below (#187), exported with the same
       # toolchain (xcrun llvm-cov) and the test binary from the instrumented
-      # run above. The ignore regex drops the test sources (apple/Tests/) and
-      # the generated files under .build/, leaving the adapter sources under
-      # apple/Sources; the example app is an Xcode project outside the
-      # SwiftPM package and never appears (docs/coverage.md). SF paths stay
-      # absolute checkout paths, which Codecov maps. The step verifies its own
-      # output and fails on an empty report or any record outside
-      # apple/Sources/SlimBridge. It runs only after the test step succeeded,
-      # so a failing test uploads no partial report.
+      # run above. The ignore regex drops the test sources (apple/Tests/), the
+      # generated files under .build/, and the macro targets
+      # (apple/Sources/SlimBridgeMacro*): a macro is a build-time compiler
+      # plugin, never linked into the app or the adapter library, but the
+      # expansion tests run its implementation in the test process, so its
+      # records would otherwise land in the report (docs/coverage.md, #54).
+      # That leaves the adapter sources under apple/Sources; the example app
+      # is an Xcode project outside the SwiftPM package and never appears
+      # (docs/coverage.md). SF paths stay absolute checkout paths, which
+      # Codecov maps. The step verifies its own output and fails on an empty
+      # report or any record outside apple/Sources/SlimBridge. It runs only
+      # after the test step succeeded, so a failing test uploads no partial
+      # report.
       - name: Export the apple coverage report
         if: inputs.platform == 'apple' && inputs.coverage
         run: |
@@ -202,7 +207,7 @@ jobs:
             -format=lcov \
             "$bundle/Contents/MacOS/$(basename "$bundle" .xctest)" \
             -instr-profile="$bin_dir/codecov/default.profdata" \
-            -ignore-filename-regex='apple/Tests/|\.build/' \
+            -ignore-filename-regex='apple/Tests/|apple/Sources/SlimBridgeMacro|\.build/' \
             > apple/coverage/lcov.info
           records="$(grep -c '^SF:' apple/coverage/lcov.info || true)"
           if [ "$records" -eq 0 ]; then

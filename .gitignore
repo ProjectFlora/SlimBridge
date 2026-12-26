@@ -1,6 +1,9 @@
 # Swift / Xcode
 .build/
 .swiftpm/
+# The library does not pin its dependencies: apps pin them in their own
+# Package.resolved (apple/README.md, "Adding the package").
+Package.resolved
 xcuserdata/
 DerivedData/
 *.xcuserstate
