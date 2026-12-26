@@ -831,6 +831,44 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         });
     }
 
+    [Theory]
+    [InlineData("/plain.html")]
+    [InlineData("/slow.html")]
+    public async Task OverlappingNavigationsToTheSameUrlAreClassified(string path)
+    {
+        // A second navigation starts while the first one is in progress, like
+        // a double reload. The response event has no navigation id, so the
+        // tracker relies on two things WebView2 does: every document that
+        // commits has its response reported first, and a navigation that is
+        // aborted has none reported. If this fails, the Runtime's behavior
+        // changed: do not relax the tracker to make it pass.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(new Dictionary<string, LocalServer.Page>
+        {
+            ["/plain.html"] = new(SandboxCallPage, null),
+            ["/slow.html"] = new(SandboxCallPage, null, DelayMs: 60),
+        });
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            int responses = 0, commits = 0, aborted = 0;
+            webView.WebResourceResponseReceived += (_, e) => { if (e.Request.Uri == server.Origin + path) responses++; };
+            webView.ContentLoading += (_, _) => commits++;
+            webView.NavigationCompleted += (_, e) => { if (!e.IsSuccess) aborted++; };
+            foreach (int gapMs in new[] { 0, 0, 0, 1, 2, 5, 10, 20 })
+            {
+                webView.Navigate(server.Origin + path);
+                if (gapMs > 0) await Task.Delay(gapMs);
+                await _fixture.NavigateToUrlAsync(webView, server.Origin + path, ignoreAborted: true);
+                Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+            }
+            await Task.Delay(300);
+            Assert.True(aborted > 0, "no navigation was aborted, so the test checked nothing");
+            Assert.Equal(commits, responses);
+        });
+    }
+
     // Native-to-JS delivery (#43): Emit and CallAsync over a real WebView2.
 
     [Fact]

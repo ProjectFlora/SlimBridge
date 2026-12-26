@@ -98,8 +98,16 @@ of the following hold:
     document is plain. If the response to one of them is never reported (the
     iframe was removed while it loaded, for example), a navigation of the page
     to that same URL leaves the new document unknown. So does a form POST from
-    another origin to one of these URLs. When several responses match, the
-    sandbox wins, whatever their order.
+    another origin to one of these URLs.
+    Navigations can overlap, and the response event has no navigation id. A
+    commit takes the classification of its own navigation, and a response that
+    may belong to another navigation to the same URL is no evidence that the
+    document is plain: an older one still waiting for its response, or the
+    previous document when it committed without one. In the second case, one
+    more reload recovers. A navigation that was aborted does not count: a test
+    on the CI windows job pins that WebView2 does not report its response
+    later. When several responses match, the sandbox wins, whatever their
+    order.
     A page restored from the back/forward cache after another page was
     visited in between raises no `ContentLoading` and is judged by the state
     the tracker holds. Closing these needs state per document, or a Runtime

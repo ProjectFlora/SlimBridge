@@ -577,7 +577,7 @@ public sealed class Bridge : IDisposable
     /// </summary>
     private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
-        _sandbox.NavigationStarting(e.Uri);
+        _sandbox.NavigationStarting(e.NavigationId, e.Uri);
     }
 
     /// <summary>
@@ -603,8 +603,7 @@ public sealed class Bridge : IDisposable
         try
         {
             string requestUri = e.Request.Uri;
-            bool mayBeFrames = _sandbox.TakeFrameResponse(requestUri, e.Request.Headers);
-            // Between navigations there is no document response to check.
+            // Without a navigation there is no document response to check.
             if (!_sandbox.IsTrackedUrl(requestUri)) return;
             // One pass over the headers: the document's Content-Type, and
             // every Content-Security-Policy value (a response may carry
@@ -624,12 +623,13 @@ public sealed class Bridge : IDisposable
             }
             // Only a document response decides the document's origin: an
             // image or script at the same URL is not the document the shim
-            // runs in.
-            if (contentType is null || !IsHtml(contentType)) return;
+            // runs in, and neither is a redirect.
+            bool isDocument = contentType is not null && IsHtml(contentType)
+                && e.Response.StatusCode is not (301 or 302 or 303 or 307 or 308);
             // The classification is recorded as pending for the document: it
             // takes effect when the document commits (ContentLoading). A
             // response dispatched after the commit is ignored by the tracker.
-            _sandbox.DocumentResponse(e.Request.Headers, policies, mayBeFrames);
+            _sandbox.Response(requestUri, e.Request.Headers, isDocument ? policies : null);
         }
         catch (COMException)
         {
@@ -664,13 +664,14 @@ public sealed class Bridge : IDisposable
         // the new page's messages by the same state: while it is unknown, the
         // page's origin is withheld and its hello's queue waits for the
         // classification.
-        _sandbox.ContentLoading();
+        _sandbox.ContentLoading(e.NavigationId);
         _core.PageStarted();
         _core.DocumentClassification(_sandbox.DocumentSandboxed, null, Send);
     }
 
     private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
+        _sandbox.NavigationCompleted(e.NavigationId);
         if (!e.IsSuccess) return;
         // The page has loaded and can receive messages: the ready signal
         // (spec section 13.4). A page that answered its hello first is already

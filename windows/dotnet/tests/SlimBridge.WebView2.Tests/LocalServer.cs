@@ -20,8 +20,9 @@ internal sealed class LocalServer : IDisposable
     private readonly IReadOnlyDictionary<string, Page> _pages;
 
     /// <summary>A page the server serves: its body, and its optional
-    /// <c>Content-Security-Policy</c> header value.</summary>
-    internal sealed record Page(string Body, string? ContentSecurityPolicy);
+    /// <c>Content-Security-Policy</c> header value, and how long the response
+    /// takes.</summary>
+    internal sealed record Page(string Body, string? ContentSecurityPolicy, int DelayMs = 0);
 
     /// <summary>The server's origin, as the bridge reports it:
     /// <c>http://127.0.0.1:port</c>.</summary>
@@ -84,6 +85,7 @@ internal sealed class LocalServer : IDisposable
             context.Response.Close();
             return;
         }
+        if (page.DelayMs > 0) Thread.Sleep(page.DelayMs);
         byte[] body = Encoding.UTF8.GetBytes(page.Body);
         context.Response.ContentType = "text/html";
         if (page.ContentSecurityPolicy is not null)

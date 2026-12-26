@@ -43,12 +43,12 @@ public class SandboxTrackerTests
     public void TheClassificationTakesEffectWhenTheDocumentCommits()
     {
         SandboxTracker tracker = new();
-        tracker.NavigationStarting("https://app.example/sandboxed.html");
+        tracker.NavigationStarting(1, "https://app.example/sandboxed.html");
         // The response arrives before the commit: it is only pending, the
         // state still is the committed document's — none yet, so unknown.
-        tracker.DocumentResponse(Navigation, Sandboxing);
+        tracker.Response("https://app.example/sandboxed.html", Navigation, Sandboxing);
         Assert.Null(tracker.DocumentSandboxed);
-        tracker.ContentLoading();
+        tracker.ContentLoading(1);
         Assert.True(tracker.DocumentSandboxed);
     }
 
@@ -57,17 +57,17 @@ public class SandboxTrackerTests
     {
         SandboxTracker tracker = new();
         // A sandboxed document is committed.
-        tracker.NavigationStarting("https://app.example/sandboxed.html");
-        tracker.DocumentResponse(Navigation, Sandboxing);
-        tracker.ContentLoading();
+        tracker.NavigationStarting(1, "https://app.example/sandboxed.html");
+        tracker.Response("https://app.example/sandboxed.html", Navigation, Sandboxing);
+        tracker.ContentLoading(1);
         Assert.True(tracker.DocumentSandboxed);
 
         // A navigation to a plain page begins: while it is in flight, the
         // document being left keeps its own state.
-        tracker.NavigationStarting("https://app.example/plain.html");
-        tracker.DocumentResponse(Navigation, NotSandboxing);
+        tracker.NavigationStarting(2, "https://app.example/plain.html");
+        tracker.Response("https://app.example/plain.html", Navigation, NotSandboxing);
         Assert.True(tracker.DocumentSandboxed);
-        tracker.ContentLoading();
+        tracker.ContentLoading(2);
         Assert.False(tracker.DocumentSandboxed);
     }
 
@@ -81,16 +81,16 @@ public class SandboxTrackerTests
         // prefetch would otherwise classify the committed document — so the
         // document stays unknown for its life (issue #196, decision).
         SandboxTracker tracker = new();
-        tracker.NavigationStarting("https://app.example/document.html");
+        tracker.NavigationStarting(1, "https://app.example/document.html");
         // The committed document's classification is unknown: the response
         // was not seen before the commit.
-        tracker.ContentLoading();
+        tracker.ContentLoading(1);
         Assert.Null(tracker.DocumentSandboxed);
         // The response arrives after the commit: it is ignored, in both
         // directions — it opens no access, and it closes none either.
-        tracker.DocumentResponse(Navigation, NotSandboxing);
+        tracker.Response("https://app.example/document.html", Navigation, NotSandboxing);
         Assert.Null(tracker.DocumentSandboxed);
-        tracker.DocumentResponse(Navigation, Sandboxing);
+        tracker.Response("https://app.example/document.html", Navigation, Sandboxing);
         Assert.Null(tracker.DocumentSandboxed);
     }
 
@@ -103,17 +103,17 @@ public class SandboxTrackerTests
         // it, and the late response cannot classify it: the document stays
         // unknown for its life, like one whose response never arrives.
         SandboxTracker tracker = new();
-        tracker.NavigationStarting("https://app.example/sandboxed.html");
-        tracker.DocumentResponse(Navigation, Sandboxing);
-        tracker.ContentLoading();
+        tracker.NavigationStarting(1, "https://app.example/sandboxed.html");
+        tracker.Response("https://app.example/sandboxed.html", Navigation, Sandboxing);
+        tracker.ContentLoading(1);
         Assert.True(tracker.DocumentSandboxed);
 
-        tracker.NavigationStarting("https://app.example/plain.html");
-        tracker.ContentLoading();
+        tracker.NavigationStarting(2, "https://app.example/plain.html");
+        tracker.ContentLoading(2);
         Assert.Null(tracker.DocumentSandboxed);
         // The delayed response arrives after the commit: ignored — the
         // document stays unknown, and exact-origin access stays closed.
-        tracker.DocumentResponse(Navigation, NotSandboxing);
+        tracker.Response("https://app.example/plain.html", Navigation, NotSandboxing);
         Assert.Null(tracker.DocumentSandboxed);
     }
 
@@ -126,18 +126,18 @@ public class SandboxTrackerTests
         // cache hit — leaves it unknown for its whole life (the documented
         // gap in windows/README.md).
         SandboxTracker tracker = new();
-        tracker.NavigationStarting("https://app.example/plain.html");
-        tracker.DocumentResponse(Navigation, NotSandboxing);
-        tracker.ContentLoading();
+        tracker.NavigationStarting(1, "https://app.example/plain.html");
+        tracker.Response("https://app.example/plain.html", Navigation, NotSandboxing);
+        tracker.ContentLoading(1);
         Assert.False(tracker.DocumentSandboxed);
 
-        tracker.NavigationStarting("https://app.example/sandboxed.html");
-        tracker.ContentLoading();
+        tracker.NavigationStarting(2, "https://app.example/sandboxed.html");
+        tracker.ContentLoading(2);
         Assert.Null(tracker.DocumentSandboxed);
         // A response that never arrives changes nothing; the next navigation's
         // commit starts over from unknown.
-        tracker.NavigationStarting("https://app.example/other.html");
-        tracker.ContentLoading();
+        tracker.NavigationStarting(3, "https://app.example/other.html");
+        tracker.ContentLoading(3);
         Assert.Null(tracker.DocumentSandboxed);
     }
 
@@ -148,11 +148,11 @@ public class SandboxTrackerTests
         // Each redirect hop raises NavigationStarting again with the same
         // navigation id: a response seen for an earlier hop is not the
         // document's, and the next hop's response is.
-        tracker.NavigationStarting("https://app.example/redirect");
-        tracker.DocumentResponse(Navigation, Sandboxing);
-        tracker.NavigationStarting("https://app.example/final.html");
-        tracker.DocumentResponse(Navigation, NotSandboxing);
-        tracker.ContentLoading();
+        tracker.NavigationStarting(1, "https://app.example/redirect");
+        tracker.Response("https://app.example/redirect", Navigation, Sandboxing);
+        tracker.NavigationStarting(1, "https://app.example/final.html");
+        tracker.Response("https://app.example/final.html", Navigation, NotSandboxing);
+        tracker.ContentLoading(1);
         Assert.False(tracker.DocumentSandboxed);
     }
 
@@ -165,16 +165,16 @@ public class SandboxTrackerTests
         // can match the tracked navigation too. Nothing tells the two
         // responses apart: whatever their order, one that sandboxes wins.
         SandboxTracker tracker = new();
-        tracker.NavigationStarting("https://app.example/document.html");
-        tracker.DocumentResponse(Navigation, firstSandboxes ? Sandboxing : NotSandboxing);
-        tracker.DocumentResponse(Navigation, secondSandboxes ? Sandboxing : NotSandboxing);
-        tracker.ContentLoading();
+        tracker.NavigationStarting(1, "https://app.example/document.html");
+        tracker.Response("https://app.example/document.html", Navigation, firstSandboxes ? Sandboxing : NotSandboxing);
+        tracker.Response("https://app.example/document.html", Navigation, secondSandboxes ? Sandboxing : NotSandboxing);
+        tracker.ContentLoading(1);
         Assert.True(tracker.DocumentSandboxed);
 
         // The restriction ends with its navigation.
-        tracker.NavigationStarting("https://app.example/document.html");
-        tracker.DocumentResponse(Navigation, NotSandboxing);
-        tracker.ContentLoading();
+        tracker.NavigationStarting(2, "https://app.example/document.html");
+        tracker.Response("https://app.example/document.html", Navigation, NotSandboxing);
+        tracker.ContentLoading(2);
         Assert.False(tracker.DocumentSandboxed);
     }
 
@@ -188,9 +188,9 @@ public class SandboxTrackerTests
     public void ANavigationsResponseClassifiesTheDocument(string requestHeaders)
     {
         SandboxTracker tracker = new();
-        tracker.NavigationStarting("https://app.example/document.html");
-        tracker.DocumentResponse(RequestHeaders(requestHeaders), NotSandboxing);
-        tracker.ContentLoading();
+        tracker.NavigationStarting(1, "https://app.example/document.html");
+        tracker.Response("https://app.example/document.html", RequestHeaders(requestHeaders), NotSandboxing);
+        tracker.ContentLoading(1);
         Assert.False(tracker.DocumentSandboxed);
     }
 
@@ -208,19 +208,15 @@ public class SandboxTrackerTests
         // for the same URL is the only candidate: it is no evidence, so the
         // document stays unknown and exact-origin access stays closed.
         SandboxTracker tracker = new();
-        tracker.NavigationStarting("https://app.example/document.html");
-        tracker.DocumentResponse(RequestHeaders(requestHeaders), NotSandboxing);
-        tracker.ContentLoading();
+        tracker.NavigationStarting(1, "https://app.example/document.html");
+        tracker.Response("https://app.example/document.html", RequestHeaders(requestHeaders), NotSandboxing);
+        tracker.ContentLoading(1);
         Assert.Null(tracker.DocumentSandboxed);
     }
 
-    /// <summary>Reports one response like the adapter does.</summary>
-    private static void Respond(SandboxTracker tracker, string url, string requestHeaders, string[] policies)
-    {
-        KeyValuePair<string, string>[] headers = RequestHeaders(requestHeaders);
-        bool mayBeFrames = tracker.TakeFrameResponse(url, headers);
-        if (tracker.IsTrackedUrl(url)) tracker.DocumentResponse(headers, policies, mayBeFrames);
-    }
+    /// <summary>A response to a request with <paramref name="requestHeaders"/>.</summary>
+    private static void Respond(SandboxTracker tracker, string url, string requestHeaders, string[] policies) =>
+        tracker.Response(url, RequestHeaders(requestHeaders), policies);
 
     [Fact]
     public void AnIframesResponseIsNoEvidenceThatTheDocumentIsPlain()
@@ -230,15 +226,20 @@ public class SandboxTrackerTests
         const string Url = "https://app.example/document.html";
         SandboxTracker tracker = new();
         tracker.FrameNavigationStarting(Url + "#part");
-        tracker.NavigationStarting(Url);
+        tracker.NavigationStarting(1, Url);
         Respond(tracker, Url, "Upgrade-Insecure-Requests: 1", NotSandboxing);
-        tracker.ContentLoading();
+        tracker.ContentLoading(1);
         Assert.Null(tracker.DocumentSandboxed);
 
-        // The iframe went away with its document: the next one is classified.
-        tracker.NavigationStarting(Url);
+        // The document's own response was not seen, so the next one may be
+        // its late response. After that, a navigation is classified again.
+        tracker.NavigationStarting(2, Url);
         Respond(tracker, Url, "Upgrade-Insecure-Requests: 1", NotSandboxing);
-        tracker.ContentLoading();
+        tracker.ContentLoading(2);
+        Assert.Null(tracker.DocumentSandboxed);
+        tracker.NavigationStarting(3, Url);
+        Respond(tracker, Url, "Upgrade-Insecure-Requests: 1", NotSandboxing);
+        tracker.ContentLoading(3);
         Assert.False(tracker.DocumentSandboxed);
     }
 
@@ -253,10 +254,10 @@ public class SandboxTrackerTests
         const string Url = "https://app.example/document.html";
         SandboxTracker tracker = new();
         tracker.FrameNavigationStarting(Url);
-        tracker.NavigationStarting(Url);
+        tracker.NavigationStarting(1, Url);
         Respond(tracker, Url, "Upgrade-Insecure-Requests: 1", firstSandboxes ? Sandboxing : NotSandboxing);
         Respond(tracker, Url, "Upgrade-Insecure-Requests: 1", secondSandboxes ? Sandboxing : NotSandboxing);
-        tracker.ContentLoading();
+        tracker.ContentLoading(1);
         Assert.Equal(expected, tracker.DocumentSandboxed);
     }
 
@@ -270,10 +271,123 @@ public class SandboxTrackerTests
         tracker.FrameNavigationStarting(Url);
         Respond(tracker, Url, "", NotSandboxing); // a fetch: not the iframe's
         Respond(tracker, Url, iframeHeaders, NotSandboxing);
-        tracker.NavigationStarting(Url);
+        tracker.NavigationStarting(1, Url);
         Respond(tracker, Url, "Upgrade-Insecure-Requests: 1", NotSandboxing);
-        tracker.ContentLoading();
+        tracker.ContentLoading(1);
         Assert.False(tracker.DocumentSandboxed);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ACommitTakesTheClassificationOfItsOwnNavigation(bool firstSandboxes, bool secondSandboxes)
+    {
+        // The order WebView2 raises when a navigation starts just before the
+        // previous one commits (Runtime 159).
+        SandboxTracker tracker = new();
+        tracker.NavigationStarting(1, "https://app.example/first.html");
+        Respond(tracker, "https://app.example/first.html", "Sec-Fetch-Dest: document", firstSandboxes ? Sandboxing : NotSandboxing);
+        tracker.NavigationStarting(2, "https://app.example/second.html");
+        tracker.ContentLoading(1);
+        Assert.Equal(firstSandboxes, tracker.DocumentSandboxed);
+        Respond(tracker, "https://app.example/second.html", "Sec-Fetch-Dest: document", secondSandboxes ? Sandboxing : NotSandboxing);
+        tracker.NavigationCompleted(1);
+        Assert.Equal(firstSandboxes, tracker.DocumentSandboxed);
+        tracker.ContentLoading(2);
+        Assert.Equal(secondSandboxes, tracker.DocumentSandboxed);
+    }
+
+    [Fact]
+    public void AResponseThatMayBelongToAnotherNavigationLeavesTheDocumentUnknown()
+    {
+        // Two navigations to the same URL wait for a response, and one
+        // arrives: it may be the older one's.
+        const string Url = "https://app.example/document.html";
+        SandboxTracker tracker = new();
+        tracker.NavigationStarting(1, Url);
+        tracker.NavigationStarting(2, Url);
+        Respond(tracker, Url, "Sec-Fetch-Dest: document", NotSandboxing);
+        tracker.ContentLoading(2);
+        Assert.Null(tracker.DocumentSandboxed);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public void OverlappingNavigationsToTheSameUrlAreClassifiedWhenBothResponsesAreSeen(
+        bool firstSandboxes, bool secondSandboxes, bool expected)
+    {
+        const string Url = "https://app.example/document.html";
+        SandboxTracker tracker = new();
+        tracker.NavigationStarting(1, Url);
+        tracker.NavigationStarting(2, Url);
+        Respond(tracker, Url, "Sec-Fetch-Dest: document", firstSandboxes ? Sandboxing : NotSandboxing);
+        Respond(tracker, Url, "Sec-Fetch-Dest: document", secondSandboxes ? Sandboxing : NotSandboxing);
+        tracker.ContentLoading(2);
+        Assert.Equal(expected, tracker.DocumentSandboxed);
+    }
+
+    [Fact]
+    public void ThePreviousDocumentsLateResponseDoesNotClassifyTheNextOne()
+    {
+        // A document commits without its response, and the page is reloaded:
+        // the response that arrives next may be the previous document's.
+        const string Url = "https://app.example/document.html";
+        SandboxTracker tracker = new();
+        tracker.NavigationStarting(1, Url);
+        tracker.ContentLoading(1);
+        tracker.NavigationStarting(2, Url);
+        Respond(tracker, Url, "Sec-Fetch-Dest: document", NotSandboxing);
+        tracker.ContentLoading(2);
+        Assert.Null(tracker.DocumentSandboxed);
+
+        // It was accounted for: the next reload recovers.
+        tracker.NavigationStarting(3, Url);
+        Respond(tracker, Url, "Sec-Fetch-Dest: document", NotSandboxing);
+        tracker.ContentLoading(3);
+        Assert.False(tracker.DocumentSandboxed);
+    }
+
+    [Fact]
+    public void ALateResponseSeenBeforeTheNextNavigationDoesNotAffectIt()
+    {
+        const string Url = "https://app.example/document.html";
+        SandboxTracker tracker = new();
+        tracker.NavigationStarting(1, Url);
+        tracker.ContentLoading(1);
+        Assert.True(tracker.IsTrackedUrl(Url));
+        Respond(tracker, Url, "Sec-Fetch-Dest: document", NotSandboxing);
+        Assert.Null(tracker.DocumentSandboxed);
+        tracker.NavigationStarting(2, Url);
+        Respond(tracker, Url, "Sec-Fetch-Dest: document", NotSandboxing);
+        tracker.ContentLoading(2);
+        Assert.False(tracker.DocumentSandboxed);
+    }
+
+    [Fact]
+    public void AnAbortedNavigationDoesNotKeepTheNextOneFromBeingClassified()
+    {
+        const string Url = "https://app.example/document.html";
+        SandboxTracker tracker = new();
+        tracker.NavigationStarting(1, Url);
+        tracker.NavigationCompleted(1);
+        tracker.NavigationStarting(2, Url);
+        Respond(tracker, Url, "Sec-Fetch-Dest: document", NotSandboxing);
+        tracker.ContentLoading(2);
+        Assert.False(tracker.DocumentSandboxed);
+    }
+
+    [Fact]
+    public void ACommitOfANavigationThatWasNotSeenIsUnknown()
+    {
+        SandboxTracker tracker = new();
+        tracker.NavigationStarting(1, "https://app.example/document.html");
+        Respond(tracker, "https://app.example/document.html", "Sec-Fetch-Dest: document", NotSandboxing);
+        tracker.ContentLoading(1);
+        Assert.False(tracker.DocumentSandboxed);
+        tracker.ContentLoading(2);
+        Assert.Null(tracker.DocumentSandboxed);
     }
 
     [Fact]
@@ -281,7 +395,7 @@ public class SandboxTrackerTests
     {
         // The navigation reports the fragment; the request does not have one.
         SandboxTracker tracker = new();
-        tracker.NavigationStarting("https://app.example/document.html#/route");
+        tracker.NavigationStarting(1, "https://app.example/document.html#/route");
         Assert.True(tracker.IsTrackedUrl("https://app.example/document.html"));
         Assert.False(tracker.IsTrackedUrl("https://app.example/other.html"));
     }
@@ -290,7 +404,7 @@ public class SandboxTrackerTests
     public void OnlyTheTrackedUrlsResponseIsAccepted()
     {
         SandboxTracker tracker = new();
-        tracker.NavigationStarting("https://app.example/document.html");
+        tracker.NavigationStarting(1, "https://app.example/document.html");
         Assert.False(tracker.IsTrackedUrl("https://app.example/image.png"));
         Assert.True(tracker.IsTrackedUrl("https://app.example/document.html"));
 
@@ -299,7 +413,7 @@ public class SandboxTrackerTests
         // (unknown, like the initial one's) stays as it is.
         SandboxTracker idle = new();
         Assert.False(idle.IsTrackedUrl("https://app.example/document.html"));
-        idle.DocumentResponse(Navigation, Sandboxing);
+        idle.Response("https://app.example/document.html", Navigation, Sandboxing);
         Assert.Null(idle.DocumentSandboxed);
     }
 }

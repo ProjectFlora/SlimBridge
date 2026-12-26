@@ -17,7 +17,7 @@ namespace ProjectFlora.SlimBridge.WebView2;
 ///
 /// The state binds to the committed document, not to the response: the
 /// classification is recorded when the document's response arrives
-/// (<see cref="DocumentResponse"/>) and takes effect when the document begins
+/// (<see cref="Response"/>) and takes effect when the document begins
 /// loading (<see cref="ContentLoading"/>), which WebView2 raises before any
 /// of its content — including the document-start shim's hello — loads. A
 /// message therefore always meets the state of the document that sent it, and
@@ -36,6 +36,12 @@ namespace ProjectFlora.SlimBridge.WebView2;
 /// event — leaves the document unknown for its whole life: the documented gap
 /// in windows/README.md.
 ///
+/// Navigations can overlap: a new one can start before the previous document
+/// commits. Each navigation is tracked by its id, and a commit takes the
+/// classification of its own navigation. A response has no navigation id, so
+/// one that may belong to another request for the same URL never classifies
+/// the document as plain.
+///
 /// A document that committed before the bridge attached is unknown for the
 /// same reason — its navigation and response happened before the
 /// subscriptions, and WebView2 offers no API to classify a document after the
@@ -44,11 +50,23 @@ namespace ProjectFlora.SlimBridge.WebView2;
 /// </summary>
 internal sealed class SandboxTracker
 {
-    /// <summary>
-    /// The URL of the navigation whose document response is still being waited
-    /// for, without its fragment, or null when there is none.
-    /// </summary>
-    private string? _documentUrl;
+    /// <summary>A top-level navigation whose document has not committed yet.</summary>
+    private sealed class Navigation(ulong id, string url)
+    {
+        public ulong Id { get; } = id;
+
+        /// <summary>The URL of the current redirect hop, without its fragment.</summary>
+        public string Url { get; set; } = url;
+
+        /// <summary>Whether a response that can be this navigation's was seen.</summary>
+        public bool Answered { get; set; }
+
+        /// <summary>The classification of the response, or <c>null</c> while it is unknown.</summary>
+        public bool? Sandboxed { get; set; }
+    }
+
+    /// <summary>The navigations in progress, oldest first.</summary>
+    private readonly List<Navigation> _navigations = new();
 
     /// <summary>
     /// The iframe navigations since the last commit whose response was not
@@ -57,39 +75,21 @@ internal sealed class SandboxTracker
     private readonly Dictionary<string, int> _frameNavigations = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// The classification of the tracked document's response, or null while
-    /// none has been seen.
+    /// The URL of the committed document when its response was not seen before
+    /// the commit: that response may still arrive during the next navigation.
     /// </summary>
-    private bool? _pendingSandboxed;
-
-    /// <summary>
-    /// Whether the committed document is sandboxed into an opaque origin: the
-    /// state messages are judged by. <c>null</c> while the classification is
-    /// unknown: the document committed before its response was seen, or before
-    /// the bridge attached, and the previous document's classification does
-    /// not carry over to it.
-    ///
-    /// It starts as <c>null</c>: the initial document — or one that committed
-    /// before the bridge attached — has no navigation for the tracker to wait
-    /// on, and WebView2 offers no API to classify a document after the fact,
-    /// so it stays unknown until the next observed navigation classifies its
-    /// own document (windows/README.md, "Origins and frames").
-    /// </summary>
-    private bool? _documentSandboxed;
-
-    /// <summary>
-    /// Whether a navigation has started but its document has not committed yet.
-    /// </summary>
-    private bool _commitPending;
+    private string? _unansweredUrl;
 
     /// <summary>
     /// Whether the current top-level document is sandboxed by its
     /// <c>Content-Security-Policy</c> headers into an opaque origin (issue
-    /// #196), or <c>null</c> while its classification is unknown. A document
-    /// that is not known to be plain — sandboxed or unknown — has its messages
-    /// reported to the core without a source, so they are treated as opaque.
+    /// #196), or <c>null</c> while its classification is unknown: its response
+    /// was not seen before the commit, or it committed before the bridge
+    /// attached. A document that is not known to be plain — sandboxed or
+    /// unknown — has its messages reported to the core without a source, so
+    /// they are treated as opaque.
     /// </summary>
-    public bool? DocumentSandboxed => _documentSandboxed;
+    public bool? DocumentSandboxed { get; private set; }
 
     /// <summary>
     /// A top-level navigation begins (<c>NavigationStarting</c>, raised again
@@ -99,54 +99,29 @@ internal sealed class SandboxTracker
     /// not touched here: a message from the document being left, arriving
     /// before the navigation commits, keeps that document's state.
     /// </summary>
-    public void NavigationStarting(string url)
+    public void NavigationStarting(ulong id, string url)
     {
         // The request is made without the fragment, and its response is
         // reported without it.
-        _documentUrl = WithoutFragment(url);
-        _pendingSandboxed = null;
-        _commitPending = true;
+        string key = WithoutFragment(url);
+        Navigation? hop = _navigations.Find(navigation => navigation.Id == id);
+        if (hop is null)
+        {
+            _navigations.Add(new Navigation(id, key));
+            return;
+        }
+        hop.Url = key;
+        hop.Answered = false;
+        hop.Sandboxed = null;
     }
 
     /// <summary>
-    /// Whether <paramref name="requestUri"/> is the URL of the document
-    /// response the tracker waits for: the response handler checks it before
-    /// reading any headers, and ignores every other response.
+    /// A top-level navigation ended (<c>NavigationCompleted</c>). One that
+    /// ends without a commit was aborted, was a download, or had no content.
+    /// WebView2 does not report the response of an aborted navigation later: a
+    /// test on the CI windows job pins that.
     /// </summary>
-    public bool IsTrackedUrl(string? requestUri) =>
-        _documentUrl is not null && string.Equals(requestUri, _documentUrl, StringComparison.Ordinal);
-
-    /// <summary>
-    /// The tracked document's response arrived: record its classification from
-    /// the response's <c>Content-Security-Policy</c> values. The classification
-    /// is only pending until the document commits (<see cref="ContentLoading"/>);
-    /// the document being left keeps its own state until then. A response
-    /// dispatched after the commit is ignored — the commit ends the tracking:
-    /// the event has no ordering guarantee, and the API offers no evidence that
-    /// a late same-URL response belongs to the top-level navigation, so it
-    /// must not classify the committed document (issue #196). For the same
-    /// reason, several responses can match one navigation hop before the
-    /// commit: a restriction one of them carries is kept, whatever their
-    /// order, so that an unrelated response cannot lift it. A response whose
-    /// request is not a navigation is ignored. When the headers do not tell
-    /// the document from an iframe and the response may be an iframe's
-    /// (<paramref name="mayBeFrames"/>, from <see cref="TakeFrameResponse"/>),
-    /// it can only sandbox the document: it is no evidence that the document
-    /// is plain.
-    /// </summary>
-    public void DocumentResponse(
-        IEnumerable<KeyValuePair<string, string>> requestHeaders, IEnumerable<string> policyValues, bool mayBeFrames = false)
-    {
-        // Not tracked, or the commit already happened and ended the tracking:
-        // the response is not the committed document's, or comes too late to
-        // classify it — ignored.
-        if (_documentUrl is null || !_commitPending) return;
-        RequestKind kind = KindOf(_documentUrl, requestHeaders);
-        if (kind is not (RequestKind.Document or RequestKind.Navigation)) return;
-        bool sandboxed = CspSandbox.Sandboxes(policyValues);
-        if (kind == RequestKind.Navigation && mayBeFrames && !sandboxed) return;
-        _pendingSandboxed = _pendingSandboxed == true || sandboxed;
-    }
+    public void NavigationCompleted(ulong id) => _navigations.RemoveAll(navigation => navigation.Id == id);
 
     /// <summary>
     /// An iframe (or <c>object</c>, <c>embed</c>) starts loading
@@ -160,14 +135,62 @@ internal sealed class SandboxTracker
     }
 
     /// <summary>
-    /// Whether the response may be that of an iframe's navigation: one to its
-    /// URL has started and its response was not seen yet. Every response is
-    /// passed here first, and each one accounts for one iframe navigation.
+    /// Whether a navigation, of the top-level document or of an iframe, waits
+    /// for a response from <paramref name="requestUri"/>, or the committed
+    /// document's was not seen yet: the response handler checks it before
+    /// reading any headers, and ignores every other response.
     /// </summary>
-    public bool TakeFrameResponse(string requestUri, IEnumerable<KeyValuePair<string, string>> requestHeaders)
+    public bool IsTrackedUrl(string requestUri) =>
+        _unansweredUrl == requestUri || _frameNavigations.ContainsKey(requestUri) || _navigations.Exists(navigation => navigation.Url == requestUri);
+
+    /// <summary>
+    /// A response arrived: record the classification of the document it
+    /// belongs to, from its <c>Content-Security-Policy</c> values
+    /// (<paramref name="policyValues"/>, or <c>null</c> when the response is
+    /// not a document). The classification takes effect when the document
+    /// commits (<see cref="ContentLoading"/>). A response dispatched after the
+    /// commit is ignored: the event has no ordering guarantee, and nothing
+    /// proves that a late response belongs to the committed document (issue
+    /// #196).
+    ///
+    /// Several requests for the same URL can be in progress, and nothing tells
+    /// their responses apart. A sandbox that one of the responses carries
+    /// applies to every navigation to that URL, whatever their order. A
+    /// response without one is evidence only when no other request can have
+    /// caused it.
+    /// </summary>
+    public void Response(
+        string requestUri, IEnumerable<KeyValuePair<string, string>> requestHeaders, IReadOnlyCollection<string>? policyValues)
+    {
+        RequestKind kind = KindOf(requestUri, requestHeaders);
+        bool mayBeFrames = kind is RequestKind.Frame or RequestKind.Navigation && TakeFrameNavigation(requestUri);
+        if (policyValues is null || kind is not (RequestKind.Document or RequestKind.Navigation)) return;
+
+        List<Navigation> candidates = _navigations.FindAll(navigation => navigation.Url == requestUri);
+        if (CspSandbox.Sandboxes(policyValues))
+        {
+            foreach (Navigation candidate in candidates) candidate.Sandboxed = true;
+        }
+        if (mayBeFrames) return;
+        bool mayBeLate = _unansweredUrl == requestUri;
+        if (mayBeLate) _unansweredUrl = null;
+        candidates.RemoveAll(candidate => candidate.Answered);
+        if (candidates.Count == 0) return;
+        // Responses are counted against the oldest navigation first. It is
+        // classified as plain only when the response cannot be the previous
+        // document's late one, nor that of another navigation.
+        candidates[0].Answered = true;
+        if (candidates.Count == 1 && !mayBeLate) candidates[0].Sandboxed ??= false;
+    }
+
+    /// <summary>
+    /// Whether the response may be that of an iframe's navigation: one to its
+    /// URL has started and its response was not seen yet. Each response
+    /// accounts for one iframe navigation.
+    /// </summary>
+    private bool TakeFrameNavigation(string requestUri)
     {
         if (!_frameNavigations.TryGetValue(requestUri, out int waiting)) return false;
-        if (KindOf(requestUri, requestHeaders) is not (RequestKind.Frame or RequestKind.Navigation)) return false;
         if (waiting == 1) _frameNavigations.Remove(requestUri);
         else _frameNavigations[requestUri] = waiting - 1;
         return true;
@@ -230,27 +253,21 @@ internal sealed class SandboxTracker
     }
 
     /// <summary>
-    /// The document begins loading (<c>ContentLoading</c>, raised before any
-    /// of its content loads): bind the pending classification to the committed
-    /// document. With no response seen the classification is unknown for the
-    /// document's whole life: the previous document's classification does not
-    /// carry over to it, and cannot authorize it (issue #196), and a response
-    /// dispatched after the commit is ignored. The tracking ends here either
-    /// way. A <c>ContentLoading</c> with no navigation in progress —
-    /// the initial document, or one the tracker never saw start — changes
-    /// nothing.
+    /// The document of navigation <paramref name="id"/> begins loading
+    /// (<c>ContentLoading</c>, raised before any of its content loads): it
+    /// takes the classification of its own navigation. Without one it is
+    /// unknown for its whole life: the previous document's classification does
+    /// not carry over to it, and cannot authorize it (issue #196). A newer
+    /// navigation that already started stays tracked.
     /// </summary>
-    public void ContentLoading()
+    public void ContentLoading(ulong id)
     {
-        if (_commitPending)
-        {
-            // The response was seen: the document takes its classification.
-            // It was not: the document stays unknown, fail-closed.
-            _documentSandboxed = _pendingSandboxed;
-        }
-        _documentUrl = null;
-        _pendingSandboxed = null;
-        _commitPending = false;
+        int index = _navigations.FindIndex(navigation => navigation.Id == id);
+        Navigation? committed = index < 0 ? null : _navigations[index];
+        DocumentSandboxed = committed?.Sandboxed;
+        _unansweredUrl = committed is { Answered: false } ? committed.Url : null;
+        // An older navigation cannot commit any more.
+        _navigations.RemoveRange(0, index + 1);
         // The iframes went away with the document they were in.
         _frameNavigations.Clear();
     }
