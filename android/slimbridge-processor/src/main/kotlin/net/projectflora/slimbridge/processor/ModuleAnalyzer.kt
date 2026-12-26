@@ -121,6 +121,12 @@ internal class Diagnostics(private val logger: KSPLogger) {
     fun enumKindMixed(symbol: KSNode) =
         error("an enum's entries must all be string or all integer wire values", symbol)
 
+    fun enumIntValueMissing(symbol: KSDeclaration) =
+        error(
+            "an integer enum needs @SlimBridgeEnumIntValue on every entry: an entry's name is not a number",
+            symbol,
+        )
+
     fun enumValueMissing(symbol: KSNode) =
         error("the enum entry needs its @SlimBridgeEnumValue or @SlimBridgeEnumIntValue annotation with a constant value", symbol)
 

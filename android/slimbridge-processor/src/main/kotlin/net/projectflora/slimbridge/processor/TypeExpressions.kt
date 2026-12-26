@@ -210,6 +210,9 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
         }
         val strings = ArrayList<WireValue<String>>()
         val integers = ArrayList<WireValue<Long>>()
+        var hasInt = false
+        var hasStringValue = false
+        var hasPlain = false
         for (entry in entries) {
             val entryName = entry.simpleName.asString()
             val stringAnnotation = entry.findAnnotation(AnnotationNames.ENUM_VALUE)
@@ -228,6 +231,7 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
                     diagnostics.enumValueOutOfRange(entry)
                     return null
                 }
+                hasInt = true
                 integers.add(WireValue(entryName, value))
             } else if (stringAnnotation != null) {
                 val value = stringAnnotation.constantArgument("value") as? String
@@ -235,14 +239,20 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
                     diagnostics.enumValueMissing(entry)
                     return null
                 }
+                hasStringValue = true
                 strings.add(WireValue(entryName, value))
             } else {
+                hasPlain = true
                 strings.add(WireValue(entryName, entryName)) // a string entry named by its own name
             }
         }
-        if (integers.isNotEmpty()) {
-            if (strings.isNotEmpty()) {
+        if (hasInt) {
+            if (hasStringValue) {
                 diagnostics.enumKindMixed(declaration)
+                return null
+            }
+            if (hasPlain) {
+                diagnostics.enumIntValueMissing(declaration)
                 return null
             }
             val values = integers.map { it.value }

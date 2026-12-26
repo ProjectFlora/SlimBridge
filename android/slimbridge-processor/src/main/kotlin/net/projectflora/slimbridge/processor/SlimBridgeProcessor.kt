@@ -46,8 +46,10 @@ internal class SlimBridgeProcessor(
         }
 
         // A module name declared twice in one compilation: two files would
-        // collide in the output, so both declarations are reported.
+        // collide in the output, so both declarations are reported and
+        // neither generates.
         val byName = declared.groupBy { it.moduleName }
+        val duplicatedNames = byName.filter { (name, list) -> name != null && list.size > 1 }.keys
         for ((name, list) in byName) {
             if (name != null && list.size > 1) {
                 for (item in list) diagnostics.duplicateModuleName(name, item.declaration)
@@ -73,6 +75,7 @@ internal class SlimBridgeProcessor(
         // analyzer reports a module's problems and returns null for it.
         for (item in declared) {
             val moduleName = item.moduleName ?: continue // already reported
+            if (moduleName in duplicatedNames) continue // already reported
             val analyzer = ModuleAnalyzer(diagnostics)
             val model = analyzer.analyze(item.declaration, moduleName) ?: continue
             emit(model)

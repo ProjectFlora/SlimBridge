@@ -1,0 +1,336 @@
+//
+// One diagnostic test per invalid input of the plan's "Diagnostics" list
+// (#55): each compiles a module that carries exactly one problem and asserts
+// the processor's message. Two list items are unreachable from Kotlin and
+// carry no test: a non-constant annotation argument (Kotlin rejects it before
+// KSP runs) and an alias/nullable-only reference cycle (every $defs entry this
+// processor writes is a record or an enum, and both break a cycle — the PR
+// records this). An annotated non-function is likewise unreachable (the
+// annotations target functions).
+//
+
+package net.projectflora.slimbridge.processor
+
+import com.tschuchort.compiletesting.KotlinCompilation
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DiagnosticsTest {
+    // ---------------------------------------------------------- module names
+
+    @Test
+    fun refusesAModuleNameThatIsNotASegment() =
+        assertDiagnostic(annotated("@SlimBridgeModule(\"Bad\") object Demo"), "not a valid module name")
+
+    @Test
+    fun refusesTheReservedModuleName() =
+        assertDiagnostic(annotated("@SlimBridgeModule(\"slimbridge\") object Demo"), "not a valid module name")
+
+    @Test
+    fun refusesAModuleNameDeclaredTwice() = assertDiagnostic(
+        annotated(
+            """
+            @SlimBridgeModule("demo") object First
+            @SlimBridgeModule("demo") object Second
+            """.trimIndent(),
+        ),
+        "declared more than once",
+    )
+
+    // ------------------------------------------------------------- placement
+
+    @Test
+    fun refusesAModuleThatIsNotAnObject() =
+        assertDiagnostic(annotated("@SlimBridgeModule(\"demo\") class Demo"), "must annotate an object")
+
+    @Test
+    fun refusesAPrivateModule() =
+        assertDiagnostic(annotated("@SlimBridgeModule(\"demo\") private object Demo"), "must not be private or local")
+
+    @Test
+    fun refusesAMethodOutsideAModuleObject() = assertDiagnostic(
+        annotated(
+            """
+            @SlimBridgeMethod fun orphan() {}
+            """.trimIndent(),
+        ),
+        "must be a member function of a @SlimBridgeModule object",
+    )
+
+    @Test
+    fun refusesAFunctionThatIsBothAMethodAndAnEvent() = assertDiagnostic(
+        module("""
+            @SlimBridgeMethod
+            @SlimBridgeEvent
+            fun both() {}
+        """.trimIndent()),
+        "cannot be both a method and an event",
+    )
+
+    // ----------------------------------------------------------- member names
+
+    @Test
+    fun refusesAMemberNameThatIsNotASegment() = assertDiagnostic(
+        module("""
+            @SlimBridgeMethod("Bad") fun bad() {}
+        """.trimIndent()),
+        "not a valid member name",
+    )
+
+    @Test
+    fun refusesAFullNameOverTheLengthLimit() = assertDiagnostic(
+        module("""
+            @SlimBridgeMethod("${"a".repeat(124)}") fun long() {}
+        """.trimIndent()),
+        "longer than 128 characters",
+    )
+
+    @Test
+    fun refusesADuplicateMethodMemberName() = assertDiagnostic(
+        module("""
+            @SlimBridgeMethod fun add(params: Map<String, Int>): Int = 0
+            @SlimBridgeMethod fun add(params: Map<String, Long>): Long = 1L
+        """.trimIndent()),
+        "duplicate method member name",
+    )
+
+    @Test
+    fun refusesADuplicateEventMemberName() = assertDiagnostic(
+        module("""
+            @SlimBridgeEvent("tick") fun a() {}
+            @SlimBridgeEvent("tick") fun b() {}
+        """.trimIndent()),
+        "duplicate event member name",
+    )
+
+    // -------------------------------------------------------- method shapes
+
+    @Test
+    fun refusesAMethodWithTwoParameters() = assertDiagnostic(
+        module("""
+            @SlimBridgeMethod fun two(a: Int, b: Int): Int = 0
+        """.trimIndent()),
+        "no parameter or exactly one",
+    )
+
+    @Test
+    fun refusesAUnitParameter() = assertDiagnostic(
+        module("""
+            @SlimBridgeMethod fun unit(params: Unit): Int = 0
+        """.trimIndent()),
+        "unsupported type",
+    )
+
+    @Test
+    fun refusesParamsThatAreNotARecordOrAMap() = assertDiagnostic(
+        module("""
+            @SlimBridgeMethod fun list(params: List<String>): Int = 0
+        """.trimIndent()),
+        "params must be a record",
+    )
+
+    @Test
+    fun refusesParamsThatAreNullable() = assertDiagnostic(
+        module("""
+            data class P(val x: Int)
+
+            @SlimBridgeMethod fun maybe(params: P?): Int = 0
+        """.trimIndent()),
+        "params must be a record",
+    )
+
+    // ---------------------------------------------------------- event shapes
+
+    @Test
+    fun refusesAnEventThatReturnsAValue() = assertDiagnostic(
+        module("""
+            @SlimBridgeEvent fun returns(): Int = 1
+        """.trimIndent()),
+        "must return Unit",
+    )
+
+    @Test
+    fun refusesAnEventWithTwoParameters() = assertDiagnostic(
+        module("""
+            @SlimBridgeEvent fun two(a: Int, b: Int) {}
+        """.trimIndent()),
+        "no parameter or exactly one",
+    )
+
+    // -------------------------------------------------------- unsupported types
+
+    @Test
+    fun refusesAFloatMember() = assertUnsupportedMember("Float")
+
+    @Test
+    fun refusesAJsonValueMember() = assertUnsupportedMember("JsonValue")
+
+    @Test
+    fun refusesASetMember() = assertUnsupportedMember("Set<String>")
+
+    @Test
+    fun refusesANonDataClassRecord() = assertDiagnostic(
+        module("""
+            class P(val x: Int)
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent()),
+        "unsupported type",
+    )
+
+    @Test
+    fun refusesAGenericRecord() = assertDiagnostic(
+        module("""
+            data class Box<T>(val x: T)
+
+            data class P(val box: Box<Int>)
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent()),
+        "unsupported type",
+    )
+
+    @Test
+    fun refusesARecordBodyProperty() = assertDiagnostic(
+        module("""
+            data class P(val x: Int) {
+                val extra: Int = 1
+            }
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent()),
+        "body property",
+    )
+
+    @Test
+    fun refusesARecordMemberNameThatIsNotASegment() = assertDiagnostic(
+        module("""
+            data class P(val Bad: Int)
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent()),
+        "not a valid member name for a record property",
+    )
+
+    // ------------------------------------------------------------------ enums
+
+    @Test
+    fun refusesAnEnumWithMixedEntryKinds() = assertDiagnostic(
+        module("""
+            enum class E {
+                @SlimBridgeEnumValue("x") A,
+                @SlimBridgeEnumIntValue(0) B,
+            }
+
+            data class P(val e: E)
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent()),
+        "all be string or all integer",
+    )
+
+    @Test
+    fun refusesAnIntegerEnumEntryWithoutItsAnnotation() = assertDiagnostic(
+        module("""
+            enum class E {
+                @SlimBridgeEnumIntValue(0) A,
+                B,
+            }
+
+            data class P(val e: E)
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent()),
+        "needs @SlimBridgeEnumIntValue on every entry",
+    )
+
+    @Test
+    fun refusesDuplicatedEnumValues() = assertDiagnostic(
+        module("""
+            enum class E {
+                @SlimBridgeEnumValue("x") A,
+                @SlimBridgeEnumValue("x") B,
+            }
+
+            data class P(val e: E)
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent()),
+        "must be unique",
+    )
+
+    @Test
+    fun refusesAnIntegerEnumValueOutsideTheSafeRange() = assertDiagnostic(
+        module("""
+            enum class E {
+                @SlimBridgeEnumIntValue(9007199254740992) A,
+            }
+
+            data class P(val e: E)
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent()),
+        "safe-integer range",
+    )
+
+    @Test
+    fun refusesAnEmptyEnum() = assertDiagnostic(
+        module("""
+            enum class E
+
+            data class P(val e: E)
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent()),
+        "at least one entry",
+    )
+
+    // ----------------------------------------------------------------- helpers
+
+    private fun assertUnsupportedMember(type: String) {
+        val source = module("""
+            data class P(val x: $type)
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent())
+        assertDiagnostic(source, "unsupported type")
+    }
+
+    /** The imports the stub annotations need, for sources without a module object. */
+    private fun annotated(source: String): String =
+        "package demo\n\n" +
+            "import net.projectflora.slimbridge.SlimBridgeEvent\n" +
+            "import net.projectflora.slimbridge.SlimBridgeMethod\n" +
+            "import net.projectflora.slimbridge.SlimBridgeModule\n\n" +
+            source
+
+    private fun module(body: String): String = """
+        package demo
+
+        import net.projectflora.slimbridge.SlimBridgeEnumIntValue
+        import net.projectflora.slimbridge.SlimBridgeEnumValue
+        import net.projectflora.slimbridge.SlimBridgeEvent
+        import net.projectflora.slimbridge.SlimBridgeMethod
+        import net.projectflora.slimbridge.SlimBridgeModule
+
+        @SlimBridgeModule("demo")
+        object DemoModule {
+        $body
+        }
+    """.trimIndent()
+
+    private fun assertDiagnostic(source: String, expected: String) {
+        val compilation = ProcessorCompilation.compile(source)
+        val result = compilation.compile()
+        assertEquals(
+            "expected a diagnostic; compilation ended ${result.exitCode}:\n${result.messages}",
+            KotlinCompilation.ExitCode.COMPILATION_ERROR,
+            result.exitCode,
+        )
+        assertTrue(
+            "diagnostic \"$expected\" missing from:\n${result.messages}",
+            result.messages.contains(expected),
+        )
+    }
+}
