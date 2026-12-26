@@ -229,6 +229,29 @@ struct VoidModule: SlimBridgeModule {
     }
 }
 
+/// A module whose record escapes the `CodingKeys` name with backticks: the
+/// enum synthesis reads is declared as `` enum `CodingKeys` ``, and the
+/// definition must name the renamed wire key exactly as the bare-name
+/// KeyMapModule does. The compiled fixture is the point: the wire test only
+/// passes if the lookup normalizes the declaration.
+@SlimBridgeModule("escapedkeys")
+struct EscapedKeysModule: SlimBridgeModule {
+    struct Summary: Codable, Sendable {
+        var count: Int
+        var note: String?
+
+        enum `CodingKeys`: String, CodingKey {
+            case count = "total"
+            case note
+        }
+    }
+
+    @SlimBridgeMethod
+    static func summary(_ params: Summary) async throws -> Int {
+        params.count
+    }
+}
+
 /// The same-file caller of the access fixture: it can name the private type,
 /// so it must be able to call both generated helpers.
 @MainActor
@@ -411,6 +434,25 @@ final class MacroModuleTests: XCTestCase {
         XCTAssertEqual(renamed, ["id": "1", "result": 2])
         // The property name is not a key: -32602 at the missing renamed key.
         let property = try await call(bridge, #"{"id":"2","method":"keymap.summary","params":{"count":2}}"#)
+        XCTAssertEqual(property, ["id": "2", "error": ["code": -32602, "message": "Invalid params", "data": ["path": "total"]]])
+    }
+
+    @MainActor
+    func testAnEscapedCodingKeysEnumNameRenamesTheWireKey() async throws {
+        // `` enum `CodingKeys` `` declares the enum synthesis reads: the
+        // definition names the renamed key like the bare-name fixture, and
+        // the wire agrees — the compiled fixture only passes if the lookup
+        // normalizes the declaration.
+        XCTAssertEqual(
+            EscapedKeysModule.methodDefinitionJSON,
+            ##"{"format":1,"module":"escapedkeys","methods":{"summary":{"params":{"$ref":"#/$defs/Summary"},"result":{"type":"integer"}}},"events":{},"$defs":{"Summary":{"type":"object","properties":{"total":{"type":"integer"},"note":{"type":"string"}},"required":["total"]}}}"##)
+
+        let bridge = try await connectedBridge(forModules: ["escapedkeys"])
+        try EscapedKeysModule.register(on: bridge)
+
+        let renamed = try await call(bridge, #"{"id":"1","method":"escapedkeys.summary","params":{"total":2,"note":"x"}}"#)
+        XCTAssertEqual(renamed, ["id": "1", "result": 2])
+        let property = try await call(bridge, #"{"id":"2","method":"escapedkeys.summary","params":{"count":2}}"#)
         XCTAssertEqual(property, ["id": "2", "error": ["code": -32602, "message": "Invalid params", "data": ["path": "total"]]])
     }
 

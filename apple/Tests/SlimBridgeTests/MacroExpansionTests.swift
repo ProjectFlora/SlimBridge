@@ -1238,6 +1238,112 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesAEscapedCodingKeysTypealias() {
+        // `` typealias `CodingKeys` = Keys `` renames the key map exactly
+        // like the bare spelling: the alias check compares the bare name, so
+        // the record is refused instead of defaulting to the property names
+        // the wire never carries.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+
+                    enum Keys: String, CodingKey {
+                        case count = "total"
+                    }
+
+                    typealias `CodingKeys` = Keys
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+
+                    enum Keys: String, CodingKey {
+                        case count = "total"
+                    }
+
+                    typealias `CodingKeys` = Keys
+                }
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the record declares its CodingKeys through a typealias: the wire keys come from the enum the alias names, which the macro cannot resolve (a macro only sees the declaration it is attached to); declare the CodingKeys enum directly, without an alias",
+                    line: 10, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testMapsAnEscapedCodingKeysEnumNameToTheWireKeys() {
+        // `` enum `CodingKeys` `` declares the enum synthesis reads (verified:
+        // the encoder writes the aliased raw value), and the lookup compares
+        // the bare name: the renamed wire key reaches the definition instead
+        // of the property name the decoder never carries.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+
+                    enum `CodingKeys`: String, CodingKey {
+                        case count = "total"
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+
+                    enum `CodingKeys`: String, CodingKey {
+                        case count = "total"
+                    }
+                }
+                static func f(_ p: P) async throws -> Int { 1 }
+
+                static var moduleName: String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/P\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"P\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"total\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"total\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: Bridge) throws {
+                    var installed: [String] = []
+                    do {
+                        try bridge.register("m.f") { (params: P) async throws -> Int in
+                            try await Self.f(params)
+                        }
+                        installed.append("m.f")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesAConditionallyCompiledAttribute() {
         // `#if` may surround the attribute itself (verified: valid Swift, and
         // the block lands in the function's attribute list, which the

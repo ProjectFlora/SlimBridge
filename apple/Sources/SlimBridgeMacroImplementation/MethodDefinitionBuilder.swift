@@ -548,7 +548,8 @@ final class MethodDefinitionBuilder {
     private func codingKeyMap(of decl: any DeclGroupSyntax) -> [String: String]? {
         var keysDecl: EnumDeclSyntax?
         for member in decl.memberBlock.members {
-            if let enumDecl = member.decl.as(EnumDeclSyntax.self), enumDecl.name.text == "CodingKeys" {
+            if let enumDecl = member.decl.as(EnumDeclSyntax.self),
+               unescapedIdentifier(enumDecl.name.text) == "CodingKeys" {
                 keysDecl = enumDecl
             }
         }
@@ -640,7 +641,7 @@ final class MethodDefinitionBuilder {
     private func codingKeyCaseNames(of decl: any DeclGroupSyntax) -> Set<String>? {
         var caseNames: Set<String>?
         for member in decl.memberBlock.members {
-            guard let enumDecl = member.decl.as(EnumDeclSyntax.self), enumDecl.name.text == "CodingKeys" else { continue }
+            guard let enumDecl = member.decl.as(EnumDeclSyntax.self), unescapedIdentifier(enumDecl.name.text) == "CodingKeys" else { continue }
             var names: Set<String> = []
             for caseMember in enumDecl.memberBlock.members {
                 guard let caseDecl = caseMember.decl.as(EnumCaseDeclSyntax.self) else { continue }
@@ -821,7 +822,8 @@ final class MethodDefinitionBuilder {
     /// walk cannot resolve (see `recordDefinition`).
     private func codingKeysAlias(of decl: any DeclGroupSyntax) -> TypeAliasDeclSyntax? {
         for member in decl.memberBlock.members {
-            if let alias = member.decl.as(TypeAliasDeclSyntax.self), alias.name.text == "CodingKeys" {
+            if let alias = member.decl.as(TypeAliasDeclSyntax.self),
+               unescapedIdentifier(alias.name.text) == "CodingKeys" {
                 return alias
             }
         }
