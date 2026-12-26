@@ -84,6 +84,7 @@ Outside the measurement:
 - **The instrumented emulator tests** (`connectedDebugAndroidTest`): Kover does not support on-device instrumented tests, and device-side coverage would need AGP's Emma-style `.ec` instrumentation on the emulator job. Decision (#188): unit tests only; the `android-instrumented` job stays uninstrumented. The suite drives a real WebView, which runs out of process and is not this repository's code, and the injected shim's source coverage belongs to the `js` flag.
 - **The release variant's test run**: `build` runs the same suite for the release variant too; only the debug variant's report is generated and uploaded, so the flag is not measured twice.
 - **The generated shim copy** (`android/slimbridge/src/main/assets/slimbridge/slimbridge.js`): a generated JavaScript asset; it is not Kotlin code and never appears in the JaCoCo report, and the `android_adapter` component excludes it anyway.
+- **The annotation processor module** (`android/slimbridge-processor/`, #55): a build-time tool whose own test suite (`:slimbridge-processor:test`, part of `./gradlew build`) runs under kctfork instead of the real build. Kover instruments `:slimbridge` only, so the processor is outside the `android` flag, and no component covers it: `android_adapter` is limited to `android/slimbridge/src/main/**`.
 - **Test Analytics**: the JUnit test-results upload (#166) stays a separate step with its own report source ([test-analytics.md](test-analytics.md)).
 
 ## What the windows measurement covers

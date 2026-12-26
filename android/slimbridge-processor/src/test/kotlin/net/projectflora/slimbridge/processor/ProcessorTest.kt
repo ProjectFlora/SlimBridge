@@ -1,0 +1,283 @@
+//
+// The processor's golden test (#55, plan approach 8): kctfork runs the real
+// provider over one rich module — records, string and integer enums, arrays,
+// maps, optional and nullable members, recursion, void and no-param methods,
+// events with and without a payload — and the generated registration source
+// and definition file are compared against golden files. kctfork compiles the
+// generated code as part of the compilation, so the golden test also proves
+// the generated code compiles.
+//
+// The harness details (configureKsp, the ExperimentalCompilerApi opt-in, the
+// kspSourcesDir layout) were verified by the probe recorded in the plan.
+//
+
+package net.projectflora.slimbridge.processor
+
+import com.tschuchort.compiletesting.KotlinCompilation
+import com.tschuchort.compiletesting.SourceFile
+import com.tschuchort.compiletesting.configureKsp
+import com.tschuchort.compiletesting.kspSourcesDir
+import com.tschuchort.compiletesting.symbolProcessorProviders
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Compiles [sourceTexts] with the real provider and the library stubs on the classpath. */
+internal object ProcessorCompilation {
+    fun compile(vararg sourceTexts: String): KotlinCompilation {
+        val stubs = SourceFile.kotlin(
+            "stubs.kt",
+            ProcessorCompilation::class.java.getResourceAsStream("/stubs/slimbridge.kt")!!
+                .bufferedReader().use { it.readText() },
+        )
+        val named = sourceTexts.mapIndexed { index, source -> SourceFile.kotlin("source$index.kt", source) }
+        return KotlinCompilation().apply {
+            sources = listOf(stubs) + named
+            configureKsp {
+                symbolProcessorProviders.addAll(listOf(SlimBridgeProcessorProvider()))
+            }
+        }
+    }
+}
+
+/** The rich module of the golden test: one of everything the format describes. */
+internal val RICH_MODULE = """
+    package demo
+
+    import net.projectflora.slimbridge.SlimBridgeEnumIntValue
+    import net.projectflora.slimbridge.SlimBridgeEnumValue
+    import net.projectflora.slimbridge.SlimBridgeEvent
+    import net.projectflora.slimbridge.SlimBridgeMethod
+    import net.projectflora.slimbridge.SlimBridgeModule
+
+    @SlimBridgeModule("demo")
+    object DemoModule {
+        data class Reading(val value: Double, val unit: Unit, val scale: Int = 1)
+        data class Node(val id: Int, val next: Node? = null)
+        data class Box(val tags: List<String> = emptyList(), val meta: Map<String, Int> = emptyMap(), val node: Node? = null)
+
+        enum class Unit {
+            @SlimBridgeEnumValue("celsius") CELSIUS,
+            @SlimBridgeEnumValue("fahrenheit") FAHRENHEIT,
+        }
+
+        enum class Grade {
+            @SlimBridgeEnumIntValue(0) LOW,
+            @SlimBridgeEnumIntValue(1) HIGH,
+        }
+
+        @SlimBridgeMethod
+        fun describe(params: Reading): String = "describe"
+
+        @SlimBridgeMethod("everything")
+        fun computeEverything(params: Box): Grade = Grade.LOW
+
+        @SlimBridgeMethod
+        fun ping() {}
+
+        @SlimBridgeMethod
+        fun status(): Int = 200
+
+        @SlimBridgeMethod
+        fun add(params: Map<String, Long>): Long = 0L
+
+        @SlimBridgeEvent("calibrationFailed")
+        fun calibrationFailed() {}
+
+        @SlimBridgeEvent("tick")
+        fun tick(payload: Grade) {}
+    }
+""".trimIndent()
+
+class ProcessorTest {
+    @Test
+    fun generatesTheRegistrationSourceAndDefinitionOfARichModule() {
+        val compilation = ProcessorCompilation.compile(RICH_MODULE)
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/DemoModuleSlimbridge.kt")
+        assertTrue("generated source missing: $generated", generated.isFile)
+        assertGolden("generated/DemoModuleSlimbridge.kt", generated.readText())
+
+        val definition = File(compilation.kspSourcesDir, "resources/slimbridge/demo.json")
+        assertTrue("definition file missing: $definition", definition.isFile)
+        assertGolden("golden/demo.json", definition.readText())
+    }
+
+    @Test
+    fun compilesAMapOnlyModuleWithEveryHelperItCalls() {
+        // A module whose only method takes a map: the generated code calls
+        // childPath (the member paths), asString (the values), and
+        // invalidParams (reached through asString). Every helper the calls
+        // reach must be emitted — kctfork compiles the generated code, so a
+        // missing helper fails this test.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("maponly")
+            object MapOnlyModule {
+                @SlimBridgeMethod
+                fun echo(params: Map<String, String>): String = params.values.joinToString()
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/MapOnlyModuleSlimbridge.kt").readText()
+        assertTrue(generated.contains("internal fun childPath"))
+        assertTrue(generated.contains("internal fun invalidParams"))
+        assertTrue(generated.contains("internal fun asString"))
+    }
+
+    @Test
+    fun escapesControlCharactersInEnumWireValues() {
+        // The annotation values carry real control characters (the source's
+        // \n and \t escapes): the definition file escapes them as JSON, and
+        // the generated Kotlin literals must escape them as Kotlin, or the
+        // generated source does not compile.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeEnumValue
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("escaped")
+            object EscapedModule {
+                enum class Line {
+                    @SlimBridgeEnumValue("line\nfeed") NEWLINE,
+                    @SlimBridgeEnumValue("tab\there") TAB,
+                }
+
+                data class P(val line: Line)
+
+                @SlimBridgeMethod
+                fun f(params: P): String = params.line.name
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/EscapedModuleSlimbridge.kt").readText()
+        assertTrue("newline not escaped for Kotlin:\n$generated", generated.contains("\"line\\nfeed\""))
+        assertTrue("tab not escaped for Kotlin:\n$generated", generated.contains("\"tab\\there\""))
+        val definition = File(compilation.kspSourcesDir, "resources/slimbridge/escaped.json").readText()
+        assertTrue("newline not escaped as JSON: $definition", definition.contains("\"line\\nfeed\""))
+    }
+
+    @Test
+    fun quotesKotlinKeywordsUsedAsIdentifiers() {
+        // A record property, an enum entry, and their wire keys may carry a
+        // keyword's name (valid Kotlin with backticks, valid lowerCamelCase
+        // wire segments). The generated locals, named arguments, property
+        // accesses, and enum entry references must quote them; the wire
+        // values stay bare.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeEnumValue
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("quoted")
+            object QuotedModule {
+                enum class Keyword {
+                    @SlimBridgeEnumValue("in") `in`,
+                }
+
+                data class P(val `in`: String, val `is`: Int, val kw: Keyword)
+
+                @SlimBridgeMethod
+                fun f(params: P): String = params.`in`
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/QuotedModuleSlimbridge.kt").readText()
+        assertTrue("local not quoted:\n$generated", generated.contains("val `in`: kotlin.String"))
+        assertTrue("named argument not quoted:\n$generated", generated.contains("`in` = `in`"))
+        assertTrue("property access not quoted:\n$generated", generated.contains("_value.`in`"))
+        assertTrue("enum entry not quoted:\n$generated", generated.contains("Keyword.`in`"))
+        assertTrue("wire value quoted:\n$generated", generated.contains("\"in\" to (JsonString(_value.`in`))"))
+    }
+
+    @Test
+    fun quotesAKeywordDeclarationNameAtTheCallSite() {
+        // The generated handler calls the Kotlin declaration, which may carry
+        // a keyword's name (backticked in the source) while the wire name
+        // differs ("ping" here); the call site must quote it, or the
+        // generated source does not compile. kctfork compiles the generated
+        // code, so this fixture proves the quoting.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("keywordcall")
+            object KeywordCallModule {
+                @SlimBridgeMethod("ping")
+                fun `when`(): String = "pong"
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/KeywordCallModuleSlimbridge.kt").readText()
+        assertTrue("call not quoted:\n$generated", generated.contains("KeywordCallModule.`when`()"))
+    }
+
+    @Test
+    fun compilesARecordAtTheOptionalMemberLimit() {
+        // TypeResolver.MAX_OPTIONAL_MEMBERS (8) optional members: the
+        // generated decoder answers every subset (255 constructor branches)
+        // and still compiles into one method.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("capped")
+            object CappedModule {
+                data class P(val required: Int, val opt1: Int = 1, val opt2: Int = 2, val opt3: Int = 3, val opt4: Int = 4, val opt5: Int = 5, val opt6: Int = 6, val opt7: Int = 7, val opt8: Int = 8)
+
+                @SlimBridgeMethod
+                fun f(params: P): Int = params.required
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+    }
+
+    private fun assertGolden(resource: String, actual: String) {
+        val stream = javaClass.getResourceAsStream("/$resource")
+        if (stream == null) {
+            // No golden yet: dump what the processor produced for review, and
+            // move it to src/test/resources/<resource> once it reads right.
+            val dump = File("build/dump").also { it.mkdirs() }
+            File(dump, resource.replace('/', '_')).writeText(actual)
+            error("no golden for $resource; the produced file is in build/dump/")
+        }
+        val expected = stream.bufferedReader().use { it.readText() }
+        if (actual != expected) {
+            println("ACTUAL ($resource):")
+            println(actual)
+            println("EXPECTED ($resource):")
+            println(expected)
+        }
+        assertEquals(expected, actual)
+    }
+}
