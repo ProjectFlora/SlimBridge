@@ -347,6 +347,97 @@ recommended); `ErrorCode` lists the reserved ones.
 - The protocol logic (`BridgeCore`) has no Android types, so the JVM unit
   tests cover it without a device.
 
+## Declaring modules with annotations
+
+Instead of registering handlers by hand, an app can declare a module with
+annotations, and a KSP processor generates the registration code and the
+module's method definition file
+([spec/method-definitions.md](../spec/method-definitions.md)) (#55):
+
+```kotlin
+@SlimBridgeModule("sensor")
+object SensorModule {
+    data class Reading(val value: Double, val unit: Unit)
+
+    @SlimBridgeMethod
+    fun reading(params: Reading): String = ...      // registered as sensor.reading
+
+    @SlimBridgeMethod("ping")
+    fun ping()                                      // void: answers null
+
+    @SlimBridgeEvent("calibrationFailed")
+    fun calibrationFailed() {}                      // never called; an emit helper is generated
+}
+```
+
+The processor generates one object per module, named `{TypeName}Slimbridge`,
+in the module's package, with the module type's visibility:
+
+- `register(bridge: Bridge)` registers every method. The generated handlers
+  decode `params` with the safe-cast pattern the [API](#api) docs show by
+  hand: a missing or mistyped member answers -32602 carrying the member's
+  path, a void method answers `null`, and a no-param method ignores `params`.
+- One `emit{Member}(bridge, ...)` helper per event sends the encoded payload;
+  an event without a payload omits the `data` member.
+
+The module must be an `object` that is not `private` or local (the generated
+handlers capture no instance, and the generated file must be able to name the
+module), and methods and events are its member functions. A method takes no
+parameter or exactly one — a record (a `data class`) or a map; an event
+function returns `Unit` and takes no parameter or one payload. Member names
+follow the protocol's rules, and a type the method definition format cannot
+describe is a compile-time error, so a malformed declaration never reaches the
+wire.
+
+### Enum wire values
+
+KSP2 cannot read an enum entry's constructor arguments, so an enum's wire
+values come from per-entry annotations: `@SlimBridgeEnumValue("celsius")`
+marks a string enum — an entry without the annotation is named by its own
+entry name — and `@SlimBridgeEnumIntValue(0)` marks an integer enum, which
+needs the annotation on every entry. Every entry of one enum carries the same
+kind, values are unique within the enum, and integer values stay within the
+safe-integer range (2^53−1).
+
+### Applying the processor in an app build
+
+The annotations ship in the `slimbridge` library. The processor
+(`slimbridge-processor`) is a build-time tool — it is never in the AAR or an
+app's runtime — and runs over the app's sources with
+[KSP](https://kotlinlang.org/docs/ksp-overview.html):
+
+```kotlin
+// settings.gradle.kts: include the processor from a composite build, until
+// it is published (its publication is tracked like the library's was, #39/#177)
+includeBuild("path/to/slimbridge/android")
+
+// app/build.gradle.kts
+plugins {
+    id("com.android.application")
+    id("com.google.devtools.ksp")
+}
+
+dependencies {
+    implementation("net.project-flora:slimbridge")
+    ksp(project(":slimbridge-processor"))
+}
+```
+
+The generated registration object is compiled with the app; call
+`SensorModuleSlimbridge.register(bridge)` where the hand-registered module
+would be registered, and use the `emit` helpers to send events.
+
+### The emitted method definitions
+
+For each module the processor emits `{module}.json` into the KSP generated
+resources directory (`build/generated/ksp/.../resources/slimbridge/{module}.json`).
+By the convention of
+[spec §10](../spec/method-definitions.md#10-placement-in-an-apps-build), copy
+the emitted files into a definitions directory under source control — `slimbridge/`
+at the repository root, by convention — which is the TypeScript generator's
+input. The files are build-time artifacts: they are never bundled into web
+content or sent over the bridge.
+
 ## Minimums
 
 | Requirement | Minimum |
@@ -449,20 +540,26 @@ android/
 │   ├── libs.versions.toml      # AGP, Kotlin, and dependency versions
 │   └── wrapper/
 ├── gradlew, gradlew.bat
-└── slimbridge/                 # the library module (an Android library, AAR)
-    ├── build.gradle.kts
+├── slimbridge/                 # the library module (an Android library, AAR)
+│   ├── build.gradle.kts
+│   └── src/
+│       ├── main/
+│       │   ├── assets/slimbridge/slimbridge.js   # the JS shim (generated)
+│       │   └── kotlin/
+│       ├── test/               # unit tests
+│       └── androidTest/        # instrumented WebView tests
+└── slimbridge-processor/       # the annotation processor (#55): a KSP processor,
+    ├── build.gradle.kts        # a build-time tool, never in the AAR
     └── src/
-        ├── main/
-        │   ├── assets/slimbridge/slimbridge.js   # the JS shim (generated)
-        │   └── kotlin/
-        ├── test/               # unit tests
-        └── androidTest/        # instrumented WebView tests
+        ├── main/               # analyzer, type resolver, code generators
+        └── test/               # kctfork golden and diagnostic tests
 ```
 
 - `android/` is a Gradle build root of its own, so the Android build stays out
   of the other platforms' way (the repository root already holds the SwiftPM
   manifest). Build from `android/`: `./gradlew build`
-- One library module, `slimbridge`
+- One library module, `slimbridge`, and one build-time module,
+  `slimbridge-processor` (#55, "Declaring modules with annotations")
 - The Kotlin package and the Android namespace are `net.projectflora.slimbridge`
   (#35), following the convention of other Project Flora libraries
   (`net.project-flora` has a `-`, which a package name cannot contain)
