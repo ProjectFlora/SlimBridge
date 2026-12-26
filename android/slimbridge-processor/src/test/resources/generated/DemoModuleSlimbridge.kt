@@ -138,8 +138,10 @@ public object DemoModuleSlimbridge {
     internal fun invalidParams(path: String): BridgeError =
         BridgeError(ErrorCode.INVALID_PARAMS, "Invalid params", JsonObject("path" to JsonString(path)))
 
-    internal fun memberValue(json: JsonObject, name: String, path: String): JsonValue =
-        json[name] ?: throw invalidParams(path)
+    internal fun memberValue(json: JsonObject, name: String, path: String): JsonValue {
+        val child = childPath(path, name)
+        return json[name] ?: throw invalidParams(child)
+    }
 
     internal fun asObject(value: JsonValue, path: String): JsonObject =
         value as? JsonObject ?: throw invalidParams(path)

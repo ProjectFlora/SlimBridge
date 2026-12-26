@@ -430,8 +430,10 @@ private class Writer(private val module: ModuleModel) {
             use("JsonObject")
             use("JsonValue")
             markHelper("invalidParams")
-            out.append("    internal fun memberValue(json: JsonObject, name: String, path: String): JsonValue =\n")
-            out.append("        json[name] ?: throw invalidParams(path)\n\n")
+            out.append("    internal fun memberValue(json: JsonObject, name: String, path: String): JsonValue {\n")
+            out.append("        val child = childPath(path, name)\n")
+            out.append("        return json[name] ?: throw invalidParams(child)\n")
+            out.append("    }\n\n")
         }
         if ("asObject" in usedHelpers) {
             use("JsonObject")
