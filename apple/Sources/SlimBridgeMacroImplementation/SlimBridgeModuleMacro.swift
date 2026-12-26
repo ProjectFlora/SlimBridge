@@ -96,18 +96,20 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             let typeName: String
             let collected: ModuleTypeDecl
             if let structDecl = member.decl.as(StructDeclSyntax.self) {
-                typeName = structDecl.name.text
+                typeName = unescapedIdentifier(structDecl.name.text)
                 collected = ModuleTypeDecl(isRecord: true, isReference: false, decl: structDecl)
             } else if let classDecl = member.decl.as(ClassDeclSyntax.self) {
-                typeName = classDecl.name.text
+                typeName = unescapedIdentifier(classDecl.name.text)
                 collected = ModuleTypeDecl(isRecord: true, isReference: true, decl: classDecl)
             } else if let enumDecl = member.decl.as(EnumDeclSyntax.self) {
-                typeName = enumDecl.name.text
+                typeName = unescapedIdentifier(enumDecl.name.text)
                 collected = ModuleTypeDecl(isRecord: false, isReference: true, decl: enumDecl)
             } else if let aliasDecl = member.decl.as(TypeAliasDeclSyntax.self) {
                 // The alias is not a type the definition file can describe;
-                // a use of its name is diagnosed in the builder.
-                aliasNames.insert(aliasDecl.name.text)
+                // a use of its name is diagnosed in the builder. Compared
+                // bare: a backticked alias names the type the bare uses
+                // refer to.
+                aliasNames.insert(unescapedIdentifier(aliasDecl.name.text))
                 continue
             } else {
                 continue
@@ -147,8 +149,25 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             }
             guard let function = member.decl.as(FunctionDeclSyntax.self) else { continue }
             let isStatic = function.modifiers.contains(where: { $0.name.text == "static" })
-            for attribute in function.attributes {
-                guard let attribute = attribute.as(AttributeSyntax.self) else { continue }
+            for element in function.attributes {
+                if let conditional = element.as(IfConfigDeclSyntax.self) {
+                    // `#if` may surround the attribute itself (verified:
+                    // valid Swift, and the block lands in the function's
+                    // attribute list, where the declaration-level member
+                    // walk never sees it). A declaration macro inside such a
+                    // block would register the method only in the active
+                    // configuration, while the generated definition is one
+                    // fixed file: diagnose instead of silently dropping the
+                    // method.
+                    if conditionalAttributesCarryDeclarationMacro(conditional) {
+                        diagnoseSlimBridge(
+                            context, at: conditional, conditionalDeclarationMessage,
+                            id: "conditional-declaration")
+                        failed = true
+                    }
+                    continue
+                }
+                guard let attribute = element.as(AttributeSyntax.self) else { continue }
                 let attributeName = macroAttributeName(of: attribute)
                 let isEvent = attributeName == "SlimBridgeEvent"
                 guard isEvent || attributeName == "SlimBridgeMethod" else { continue }
@@ -233,7 +252,7 @@ public struct SlimBridgeModuleMacro: MemberMacro {
                     }
                     var resultType: TypeSyntax?
                     if let returnClause = function.signature.returnClause,
-                       !isVoidType(returnClause.type) {
+                       !isVoidType(returnClause.type, aliasNames: aliasNames, typeDecls: typeDecls) {
                         resultType = returnClause.type
                     }
                     methods.append(CollectedMethod(
@@ -470,9 +489,18 @@ public struct SlimBridgeModuleMacro: MemberMacro {
         return nil
     }
 
-    private static func isVoidType(_ type: TypeSyntax) -> Bool {
+    /// Whether the return clause declares no result: `Void` or the empty
+    /// tuple. A `Void` shadowed inside the module — a typealias or a nested
+    /// type of that name — is not the standard library's `Void`: Swift
+    /// resolves the name to the shadowing declaration, so the method has a
+    /// result the definition must describe (or the shadowing use is
+    /// diagnosed in the builder). Route it through the type resolver instead
+    /// of dropping the result and advertising `null`.
+    private static func isVoidType(
+        _ type: TypeSyntax, aliasNames: Set<String>, typeDecls: [String: ModuleTypeDecl]
+    ) -> Bool {
         if let identifier = type.as(IdentifierTypeSyntax.self), identifier.name.text == "Void" {
-            return true
+            return !aliasNames.contains("Void") && typeDecls["Void"] == nil
         }
         if let tuple = type.as(TupleTypeSyntax.self), tuple.elements.isEmpty { return true }
         return false
@@ -520,14 +548,45 @@ public struct SlimBridgeModuleMacro: MemberMacro {
         return false
     }
 
-    /// Whether the function carries one of the declaration macros.
+    /// Whether the function carries one of the declaration macros, looking
+    /// through conditional compilation blocks.
     private static func hasDeclarationMacroAttribute(_ function: FunctionDeclSyntax) -> Bool {
-        for attribute in function.attributes {
-            guard let attribute = attribute.as(AttributeSyntax.self) else { continue }
+        declarationMacroAttribute(in: function.attributes) != nil
+    }
+
+    /// The declaration-macro attribute in `attributes`, looking through
+    /// conditional compilation blocks: `#if` may surround the attribute
+    /// itself, and the block lands in the attribute list as an
+    /// `IfConfigDeclSyntax` element.
+    private static func declarationMacroAttribute(in attributes: AttributeListSyntax) -> AttributeSyntax? {
+        for element in attributes {
+            if let conditional = element.as(IfConfigDeclSyntax.self) {
+                if let found = declarationMacroAttribute(inConditional: conditional) { return found }
+                continue
+            }
+            guard let attribute = element.as(AttributeSyntax.self) else { continue }
             let name = macroAttributeName(of: attribute)
-            if name == "SlimBridgeMethod" || name == "SlimBridgeEvent" { return true }
+            if name == "SlimBridgeMethod" || name == "SlimBridgeEvent" { return attribute }
         }
-        return false
+        return nil
+    }
+
+    /// The declaration-macro attribute in any branch of a conditional block
+    /// in an attribute list.
+    private static func declarationMacroAttribute(inConditional block: IfConfigDeclSyntax) -> AttributeSyntax? {
+        for clause in block.clauses {
+            guard case .attributes(let list)? = clause.elements else { continue }
+            if let found = declarationMacroAttribute(in: list) { return found }
+        }
+        return nil
+    }
+
+    /// Whether a conditional block in an attribute list carries one of the
+    /// declaration macros in any of its branches: the macro cannot evaluate
+    /// `#if`, so the registration the attribute would promise depends on the
+    /// build configuration (see the method walk).
+    private static func conditionalAttributesCarryDeclarationMacro(_ block: IfConfigDeclSyntax) -> Bool {
+        declarationMacroAttribute(inConditional: block) != nil
     }
 
     /// The declaration-macro attribute on a member that is not a function:
@@ -554,14 +613,7 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             attributes = nil
         }
         guard let attributes else { return nil }
-        for attribute in attributes {
-            guard let attribute = attribute.as(AttributeSyntax.self) else { continue }
-            let name = macroAttributeName(of: attribute)
-            if name == "SlimBridgeMethod" || name == "SlimBridgeEvent" {
-                return attribute
-            }
-        }
-        return nil
+        return declarationMacroAttribute(in: attributes)
     }
 }
 

@@ -179,12 +179,12 @@ final class MethodDefinitionBuilder {
             return typeExpression(paramsType, byValue: false)
         }
         if let identifier = paramsType.as(IdentifierTypeSyntax.self),
-           let decl = typeDecls[identifier.name.text], decl.isRecord {
+           let decl = typeDecls[unescapedIdentifier(identifier.name.text)], decl.isRecord {
             return typeExpression(paramsType, byValue: false)
         }
         if let identifier = paramsType.as(IdentifierTypeSyntax.self),
-           aliasNames.contains(identifier.name.text) {
-            diagnoseTypealiasUse(identifier.name.text, at: paramsType)
+           aliasNames.contains(unescapedIdentifier(identifier.name.text)) {
+            diagnoseTypealiasUse(unescapedIdentifier(identifier.name.text), at: paramsType)
             return nil
         }
         diagnose(
@@ -235,7 +235,7 @@ final class MethodDefinitionBuilder {
             diagnose(at: identifier, "unsupported type \(identifier.trimmed.description): a generic instantiation has no type expression in the definition format", id: "unsupported-type")
             return nil
         }
-        let name = identifier.name.text
+        let name = unescapedIdentifier(identifier.name.text)
         // A nested type of the module shadows a same-named scalar: inside the
         // declaration Swift resolves the name to the nested type, and the
         // generated closure decodes that type, so the definition describes the
@@ -412,6 +412,17 @@ final class MethodDefinitionBuilder {
         // the same name matches.
         let recordAliases = recordAliasNames(of: decl)
         let recordLocalTypes = recordLocalTypeNames(of: decl)
+        // A typealias named CodingKeys renames the key map: synthesis uses
+        // the enum the alias names (verified: the encoded keys are the
+        // aliased enum's raw values), and the macro cannot resolve what the
+        // alias names. Diagnose instead of defaulting to property names.
+        if let alias = codingKeysAlias(of: decl) {
+            diagnose(
+                at: alias,
+                "the record declares its CodingKeys through a typealias: the wire keys come from the enum the alias names, which the macro cannot resolve (a macro only sees the declaration it is attached to); declare the CodingKeys enum directly, without an alias",
+                id: "coding-keys")
+            return nil
+        }
         var members: [String] = []
         var required: [String] = []
         var wireKeys: Set<String> = []
@@ -595,7 +606,7 @@ final class MethodDefinitionBuilder {
     private func collectInputTypeNames(_ type: TypeSyntax) {
         if let identifier = type.as(IdentifierTypeSyntax.self) {
             guard identifier.genericArgumentClause == nil else { return }
-            let name = identifier.name.text
+            let name = unescapedIdentifier(identifier.name.text)
             guard let decl = typeDecls[name], decl.isRecord else { return }
             guard inputTypeNames.insert(name).inserted else { return }
             let caseNames = codingKeyCaseNames(of: decl.decl)
@@ -805,14 +816,28 @@ final class MethodDefinitionBuilder {
             id: "typealias")
     }
 
+    /// The record's `typealias CodingKeys`, when it declares one: synthesis
+    /// uses the type the alias names for the wire keys, which the definition
+    /// walk cannot resolve (see `recordDefinition`).
+    private func codingKeysAlias(of decl: any DeclGroupSyntax) -> TypeAliasDeclSyntax? {
+        for member in decl.memberBlock.members {
+            if let alias = member.decl.as(TypeAliasDeclSyntax.self), alias.name.text == "CodingKeys" {
+                return alias
+            }
+        }
+        return nil
+    }
+
     /// The typealias names declared in the record's own member block: they
     /// shadow the names the record's members resolve, and a member typed with
-    /// one of them is diagnosed (see `diagnoseRecordLocalShadows`).
+    /// one of them is diagnosed (see `diagnoseRecordLocalShadows`). The names
+    /// are compared bare: a backticked declaration names the same type the
+    /// bare uses refer to.
     private func recordAliasNames(of decl: any DeclGroupSyntax) -> Set<String> {
         var names: Set<String> = []
         for member in decl.memberBlock.members {
             if let alias = member.decl.as(TypeAliasDeclSyntax.self) {
-                names.insert(alias.name.text)
+                names.insert(unescapedIdentifier(alias.name.text))
             }
         }
         return names
@@ -821,7 +846,8 @@ final class MethodDefinitionBuilder {
     /// The concrete type names declared in the record's own member block:
     /// inside the record, Swift resolves these names to the record-local
     /// declarations, shadowing the scalars and the module-level types the
-    /// definition would otherwise resolve them to.
+    /// definition would otherwise resolve them to. Compared bare: a
+    /// backticked declaration names the same type the bare uses refer to.
     private func recordLocalTypeNames(of decl: any DeclGroupSyntax) -> Set<String> {
         var names: Set<String> = []
         for member in decl.memberBlock.members {
@@ -838,7 +864,7 @@ final class MethodDefinitionBuilder {
                 name = nil
             }
             if let name {
-                names.insert(name)
+                names.insert(unescapedIdentifier(name))
             }
         }
         return names
@@ -853,7 +879,9 @@ final class MethodDefinitionBuilder {
         _ type: TypeSyntax, aliases: Set<String>, localTypes: Set<String>, recordName: String
     ) -> Bool {
         if let identifier = type.as(IdentifierTypeSyntax.self) {
-            let name = identifier.name.text
+            // Compared bare: `var value: `Int`` uses the type the bare `Int`
+            // declaration names, and vice versa.
+            let name = unescapedIdentifier(identifier.name.text)
             if aliases.contains(name) {
                 diagnoseTypealiasUse(name, at: identifier)
                 return true

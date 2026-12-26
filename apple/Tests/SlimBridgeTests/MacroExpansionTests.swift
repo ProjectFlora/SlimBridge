@@ -1191,6 +1191,156 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesACodingKeysTypealias() {
+        // A record whose CodingKeys is a typealias: synthesis uses the enum
+        // the alias names (the wire keys are its raw values), but the
+        // definition walk reads the enum named CodingKeys and finds none, so
+        // it would default to the property names. The macro cannot resolve
+        // the alias: diagnose instead of publishing the wrong keys.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+
+                    enum Keys: String, CodingKey {
+                        case count = "total"
+                    }
+
+                    typealias CodingKeys = Keys
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    var count: Int
+
+                    enum Keys: String, CodingKey {
+                        case count = "total"
+                    }
+
+                    typealias CodingKeys = Keys
+                }
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "the record declares its CodingKeys through a typealias: the wire keys come from the enum the alias names, which the macro cannot resolve (a macro only sees the declaration it is attached to); declare the CodingKeys enum directly, without an alias",
+                    line: 10, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAConditionallyCompiledAttribute() {
+        // `#if` may surround the attribute itself (verified: valid Swift, and
+        // the block lands in the function's attribute list, which the
+        // declaration-level member walk never sees). The method would be
+        // registered only in the active configuration, while the generated
+        // definition is one fixed file: diagnose the block.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                #if DEBUG
+                @SlimBridgeMethod
+                #endif
+                static func f() async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static func f() async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "a declaration inside a conditional compilation block (#if) makes the module's wire shape depend on the build configuration, but the definition file describes one fixed shape and the macro cannot evaluate #if: move the declaration out of the conditional block",
+                    line: 3, column: 5),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesAVoidTypealiasAsAResult() {
+        // `typealias Void = Int` inside the module shadows the standard
+        // library's Void: the return clause is a result type, not "no
+        // result", so it goes through the type resolver, which diagnoses the
+        // alias instead of the definition advertising null.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                typealias Void = Int
+
+                @SlimBridgeMethod
+                static func f() async throws -> Void { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                typealias Void = Int
+                static func f() async throws -> Void { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type Void is a typealias declared inside the module: the macro cannot resolve what the alias names (a macro only sees the declaration it is attached to), so the wire type behind the use is unknowable; use the aliased type directly, or declare that type inside the module",
+                    line: 6, column: 37),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testRefusesARecordLocalTypeWithMixedSpelling() {
+        // The record declares `` struct `Int` `` (backticked) but uses the
+        // bare `Int`: the declaration token keeps the backticks, so the
+        // shadowing check compares the bare names on both sides. The
+        // definition must not advertise an integer for a member that decodes
+        // the record-local object.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    struct `Int`: Codable, Sendable {
+                        var flag: Bool
+                    }
+
+                    var value: Int
+                }
+
+                @SlimBridgeMethod
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    struct `Int`: Codable, Sendable {
+                        var flag: Bool
+                    }
+
+                    var value: Int
+                }
+                static func f(_ p: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type Int is declared inside the record P: inside the record Swift resolves the name to the record-local declaration, not to the scalar or the module-level type the name matches, and the definition file's $defs keys are the bare type names shared across the module, so a record-local type cannot be referenced; declare the type inside the module type instead",
+                    line: 8, column: 20),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesAConditionallyCompiledRecordMember() {
         // A macro cannot evaluate #if (the plugin runs without the target's
         // build configuration): the record member would exist only in some

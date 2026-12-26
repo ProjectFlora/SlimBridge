@@ -212,6 +212,23 @@ struct ThrowModule: SlimBridgeModule {
     }
 }
 
+/// A module whose method result is a nested record named `Void`: inside the
+/// module the name resolves to the record, not to the standard library's
+/// Void, so the method has a result and the definition describes it. The
+/// compiled fixture is the point: the generated registration only builds if
+/// the result type resolves to the record.
+@SlimBridgeModule("voidmod")
+struct VoidModule: SlimBridgeModule {
+    struct Void: Codable, Sendable {
+        var flag: Bool
+    }
+
+    @SlimBridgeMethod
+    static func check() async throws -> Void {
+        Void(flag: true)
+    }
+}
+
 /// The same-file caller of the access fixture: it can name the private type,
 /// so it must be able to call both generated helpers.
 @MainActor
@@ -542,6 +559,23 @@ final class MacroModuleTests: XCTestCase {
 
         let delivered = try transport.delivered.map { try JSONParser.parse($0) }
         XCTAssertEqual(delivered, [["event": "privatetick.tick", "data": ["count": 7]]])
+    }
+
+    @MainActor
+    func testANestedRecordNamedVoidIsTheResultTheDefinitionDescribes() async throws {
+        // The name matches the standard library's Void, but inside the module
+        // it resolves to the record: the definition describes the record as
+        // the result (not null), and the registered handler really returns
+        // it. The compiled fixture VoidModule is the point: the generated
+        // registration only builds if the result type resolves to the record.
+        XCTAssertEqual(
+            VoidModule.methodDefinitionJSON,
+            ##"{"format":1,"module":"voidmod","methods":{"check":{"result":{"$ref":"#/$defs/Void"}}},"events":{},"$defs":{"Void":{"type":"object","properties":{"flag":{"type":"boolean"}},"required":["flag"]}}}"##)
+
+        let bridge = try await connectedBridge(forModules: ["voidmod"])
+        try VoidModule.register(on: bridge)
+        let result = try await call(bridge, #"{"id":"1","method":"voidmod.check"}"#)
+        XCTAssertEqual(result, ["id": "1", "result": ["flag": true]])
     }
 
     /// The member `key` of `value`, when `value` is an object.
