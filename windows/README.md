@@ -66,12 +66,16 @@ of the following hold:
     served from a cache without a response event. Such a document is never
     classified, and is treated as opaque for its whole life: its messages are
     reported without an origin, so only `AllowedOrigins.Any` allows its
-    calls, and delivery is gated as an opaque origin's — an exact allowlist
-    refuses it (fail-closed), and `AllowedOrigins.Any` delivers to it as to
-    any opaque document, without waiting for a classification that may never
-    arrive. The response event also has no ordering guarantee against document
-    loading: when it is dispatched after the new document starts loading
-    (`ContentLoading`), it can no longer classify the document — a response
+    calls. Under a nonempty exact-origin delivery allowlist, delivery is held
+    rather than refused: events and calls stay in the page's queue and are
+    not sent, so a call fails with -32001 (Timeout) at its deadline, not with
+    an immediate -32004, and neither is reported as
+    `DeliveryOriginNotAllowed` while it waits (see
+    [Delivery allowlist](#delivery-allowlist)). `AllowedOrigins.Any` delivers
+    to it as to any opaque document, without waiting for a classification
+    that may never arrive. The response event also has no ordering guarantee
+    against document loading: when it is dispatched after the new document
+    starts loading (`ContentLoading`), it can no longer classify the document — a response
     that arrives after the commit is ignored, because the event has no
     ordering guarantee and the API offers no evidence that the response
     belongs to the top-level navigation; a same-URL fetch or prefetch would

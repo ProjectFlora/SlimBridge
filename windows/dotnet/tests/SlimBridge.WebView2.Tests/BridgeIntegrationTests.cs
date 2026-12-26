@@ -485,6 +485,12 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
     // real response headers: a virtual-host mapping cannot set headers, and
     // WebResourceRequested does not fire for mapped hosts.
 
+    /// <summary>Yields a value only once the page's bridge is connected:
+    /// <c>PollAsync</c> returns the first non-null result, so polling the bare
+    /// state could return <c>connecting</c>.</summary>
+    private const string ConnectedState =
+        "SlimBridge.bridge.state === 'connected' ? SlimBridge.bridge.state : null";
+
     /// <summary>
     /// A page that calls <c>math.add</c> as it parses and records the outcome
     /// in <c>window.__result</c>, like the iframe page above: the call is
@@ -616,7 +622,7 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         {
             await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/delivery.html");
             // The handshake completes (it is not gated).
-            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, ConnectedState));
             // The event is dropped and reported: the page's origin is opaque.
             test.Bridge.Emit("page.changed", JsonValue.Parse("{\"step\":1}"));
             // The call fails with -32004 without being sent.
@@ -696,7 +702,7 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
             // classification to the core and sends ready, and the page's
             // bridge handshakes through it.
             await test.Bridge.AttachAsync(webView);
-            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, ConnectedState));
 
             // Module access is refused: the document is unknown, its messages
             // are reported without an origin, so the exact entry does not
@@ -732,10 +738,14 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
             // observed, the document keeps its URL origin, and the exact
             // entries allow it.
             await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/late.html");
-            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, ConnectedState));
             Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
             test.Bridge.Emit("page.changed", JsonValue.Parse("{\"step\":2}"));
-            Assert.Equal("\"1\"", await _fixture.PollAsync(webView, "window.__events.length"));
+            // Only the event emitted after the reload: the held one went away
+            // with the old document.
+            Assert.Equal("[2]", await _fixture.PollAsync(webView, "window.__events.length >= 1 ? window.__events : null"));
+            JsonValue greeting = await test.Bridge.CallAsync("page.greet");
+            Assert.Equal("\"hello\"", greeting.ToJsonText());
         }, attach: false);
         // The handler ran only for the delivered call after the reload: the
         // refused calls never reached it.
