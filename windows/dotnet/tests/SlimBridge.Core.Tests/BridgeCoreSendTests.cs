@@ -76,6 +76,10 @@ public class BridgeCoreSendTests
         /// 12.1), with the harness's send for a flush the switch releases.</summary>
         public void SetDelivery(AllowedOrigins allowed) => Core.SetDeliveryAllowedOrigins(allowed, Send);
 
+        /// <summary>The app removes the delivery allowlist, with the harness's
+        /// send for a message a diagnostic callback makes deliverable again.</summary>
+        public bool RemoveDelivery() => Core.RemoveDeliveryAllowedOrigins(Send);
+
         public void Emit(string eventName, JsonValue? data = null) => Core.Emit(eventName, data, Send);
 
         public Task<JsonValue> Call(string method, JsonValue? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
@@ -819,8 +823,8 @@ public class BridgeCoreSendTests
         // Removing it closes delivery; only the first removal reports that
         // there was an allowlist.
         harness.SetDelivery(AllowedOrigins.Origins("https://app.example"));
-        Assert.True(harness.Core.RemoveDeliveryAllowedOrigins());
-        Assert.False(harness.Core.RemoveDeliveryAllowedOrigins());
+        Assert.True(harness.RemoveDelivery());
+        Assert.False(harness.RemoveDelivery());
         harness.Emit("page.changed");
         Assert.Equal(2, harness.Sent.Count);
         Assert.Equal(4, harness.Kinds.Count(kind => kind == DiagnosticKind.DeliveryOriginNotAllowed));
@@ -1163,7 +1167,7 @@ public class BridgeCoreSendTests
         Assert.False(heldCall.IsCompleted);
         // The close settles the held queue in the order it kept: both events
         // are dropped and reported, and the call is refused with -32004.
-        Assert.True(harness.Core.RemoveDeliveryAllowedOrigins());
+        Assert.True(harness.RemoveDelivery());
         Assert.Single(harness.Sent);
         Assert.Equal(
             new[]
@@ -1191,6 +1195,41 @@ public class BridgeCoreSendTests
         harness.Classify(false, "https://app.example/index.html");
         Assert.Single(harness.Sent);
         Assert.Equal(5, harness.Kinds.Count);
+    }
+
+    [Fact]
+    public async Task AnAllowlistRestoredDuringTheRemovalDeliversTheRemainingHeldMessages()
+    {
+        // Removing the allowlist refuses the held messages one by one, and each
+        // refusal runs the diagnostic callback. When that callback restores a
+        // rule that allows the page, the remaining messages follow the rule
+        // that stands now: they are delivered, in order, ahead of the event the
+        // callback made, instead of being refused under the removed rule.
+        var harness = new Harness();
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        harness.Emit("page.first");
+        Task<JsonValue> heldCall = harness.Call("conformance.echo");
+        harness.Emit("page.second");
+        harness.ConnectFrom(null);
+        // The wait holds: exact origins are not allowed the withheld origin.
+        Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
+        harness.OnReported = _ =>
+        {
+            harness.SetDelivery(AllowedOrigins.Any);
+            harness.Emit("page.duringCallback");
+        };
+        Assert.True(harness.RemoveDelivery());
+        // Only the first message met the closed delivery.
+        Assert.Equal(new[] { DiagnosticKind.DeliveryOriginNotAllowed }, harness.Kinds);
+        Assert.Contains("the event page.first", harness.Diagnostics[0].Message);
+        Assert.Equal(4, harness.Sent.Count);
+        Assert.Equal("{\"id\":\"native-1\",\"method\":\"conformance.echo\"}", harness.Sent[1]);
+        Assert.Equal("{\"event\":\"page.second\"}", harness.Sent[2]);
+        Assert.Equal("{\"event\":\"page.duringCallback\"}", harness.Sent[3]);
+        // The delivered call is settled by the page's answer.
+        harness.Answer("native-1", "{\"ok\":true}");
+        Assert.Equal("{\"ok\":true}", (await heldCall).ToJsonText());
     }
 
     [Fact]

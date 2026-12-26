@@ -354,18 +354,7 @@ internal sealed class BridgeCore
         // needs no flush: messages before the hello are flushed by the hello,
         // a running flush rechecks every message against the new rule, and
         // otherwise the queue is empty.
-        if (!_detached && _page.Version != null && !_page.Flushing && !DeliveryWaitsForClassification(_page))
-        {
-            _page.Flushing = true;
-            try
-            {
-                FlushQueue(send);
-            }
-            finally
-            {
-                _page.Flushing = false;
-            }
-        }
+        DrainReleasedQueue(send);
     }
 
     /// <summary>
@@ -374,9 +363,13 @@ internal sealed class BridgeCore
     /// Returns whether there was one. The messages a holding rule left in the
     /// queue — waiting for a classification that can no longer make delivery
     /// eligible — are settled or dropped here, like the gate refuses them,
-    /// instead of stranding them until the page goes away.
+    /// instead of stranding them until the page goes away. Each one is checked
+    /// against the rule that stands when its turn comes: a diagnostic callback
+    /// of a refusal that sets an allowlist again decides the remaining ones.
     /// </summary>
-    public bool RemoveDeliveryAllowedOrigins()
+    /// <param name="send">Sends the queued messages that such a callback makes
+    /// deliverable again.</param>
+    public bool RemoveDeliveryAllowedOrigins(Action<string> send)
     {
         if (_deliveryOrigins == null) return false;
         _deliveryOrigins = null;
@@ -388,17 +381,29 @@ internal sealed class BridgeCore
         // hello's flush gates it under the rule that stands then, so an
         // allowlist set later still covers it; a running flush rechecks every
         // message against the closed allowlist itself.
-        if (!_detached && _page.Version != null && !_page.Flushing && _page.Queue.Count > 0)
-        {
-            List<QueuedMessage> held = _page.Queue;
-            _page.Queue = new List<QueuedMessage>();
-            foreach (QueuedMessage message in held)
-            {
-                if (message is QueuedCall call && SettleCancelledOrExpiredCall(call)) continue;
-                RefuseQueued(message, _page);
-            }
-        }
+        DrainReleasedQueue(send);
         return true;
+    }
+
+    /// <summary>
+    /// Drains the queue of a connected page after a change of the delivery
+    /// allowlist, unless the rule that stands now still holds it for the
+    /// document's unknown CSP classification (issue #196). A running flush is
+    /// left to finish: it rechecks every message against the new rule.
+    /// </summary>
+    private void DrainReleasedQueue(Action<string> send)
+    {
+        PageState page = _page;
+        if (_detached || page.Version == null || page.Flushing || DeliveryWaitsForClassification(page)) return;
+        page.Flushing = true;
+        try
+        {
+            FlushQueue(send);
+        }
+        finally
+        {
+            page.Flushing = false;
+        }
     }
 
     /// <summary>Whether the delivery allowlist allows the origin recorded for <paramref name="page"/> (spec section 12.1). Closed without an allowlist.</summary>

@@ -234,7 +234,7 @@ public sealed class Bridge : IDisposable
     /// waiting for a classification that can no longer make delivery
     /// eligible. Returns whether the bridge had a delivery allowlist.
     /// </summary>
-    public bool RemoveDeliveryAllowedOrigins() => _core.RemoveDeliveryAllowedOrigins();
+    public bool RemoveDeliveryAllowedOrigins() => _core.RemoveDeliveryAllowedOrigins(Send);
 
     /// <summary>
     /// Sends an event to the page (spec section 6): the page's bridge dispatches
