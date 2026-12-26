@@ -869,6 +869,38 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         });
     }
 
+    [Theory]
+    [InlineData("location.href = '/none'")]
+    [InlineData("location.href = '/download'")]
+    [InlineData("location.hash = '#/route'")]
+    [InlineData("history.pushState(null, '', '/pushed'); history.back()")]
+    [InlineData("location.hash = '#/route'; setTimeout(() => history.back(), 100)")]
+    public async Task ADocumentThatStaysKeepsItsClassification(string script)
+    {
+        // These navigations end without a new document. They must not be
+        // taken for a restore from the back/forward cache, which leaves the
+        // page unknown.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(new Dictionary<string, LocalServer.Page>
+        {
+            ["/late.html"] = new(LateAttachPage, null),
+            ["/none"] = new("", null, StatusCode: 204),
+            ["/download"] = new("x", null, Download: true),
+        });
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            webView.DownloadStarting += (_, e) => { e.Cancel = true; e.Handled = true; };
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/late.html");
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, ConnectedState));
+            await _fixture.EvaluateAsync(webView, script + "; 'ok';");
+            await Task.Delay(700);
+            await _fixture.EvaluateAsync(webView, "window.__callAgain(); 'ok';");
+            Assert.Equal("\"ok\"", await _fixture.PollAsync(webView, "window.__call2"));
+        });
+    }
+
     // Native-to-JS delivery (#43): Emit and CallAsync over a real WebView2.
 
     [Fact]

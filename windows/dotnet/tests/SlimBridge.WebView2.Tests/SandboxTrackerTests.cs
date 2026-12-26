@@ -291,7 +291,7 @@ public class SandboxTrackerTests
         tracker.ContentLoading(1);
         Assert.Equal(firstSandboxes, tracker.DocumentSandboxed);
         Respond(tracker, "https://app.example/second.html", "Sec-Fetch-Dest: document", secondSandboxes ? Sandboxing : NotSandboxing);
-        tracker.NavigationCompleted(1);
+        Assert.False(tracker.NavigationCompleted(1, succeeded: true));
         Assert.Equal(firstSandboxes, tracker.DocumentSandboxed);
         tracker.ContentLoading(2);
         Assert.Equal(secondSandboxes, tracker.DocumentSandboxed);
@@ -371,11 +371,28 @@ public class SandboxTrackerTests
         const string Url = "https://app.example/document.html";
         SandboxTracker tracker = new();
         tracker.NavigationStarting(1, Url);
-        tracker.NavigationCompleted(1);
+        Assert.False(tracker.NavigationCompleted(1, succeeded: false));
         tracker.NavigationStarting(2, Url);
         Respond(tracker, Url, "Sec-Fetch-Dest: document", NotSandboxing);
         tracker.ContentLoading(2);
         Assert.False(tracker.DocumentSandboxed);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARestoredPageDoesNotInheritTheClassificationOfThePageBefore(bool restored)
+    {
+        // A page restored from the back/forward cache raises no
+        // ContentLoading. A download or an aborted navigation raises none
+        // either, but fails, and the current document stays.
+        SandboxTracker tracker = new();
+        tracker.NavigationStarting(1, "https://app.example/plain.html");
+        Respond(tracker, "https://app.example/plain.html", "Sec-Fetch-Dest: document", NotSandboxing);
+        tracker.ContentLoading(1);
+        tracker.NavigationStarting(2, "https://app.example/sandboxed.html");
+        Assert.Equal(restored, tracker.NavigationCompleted(2, succeeded: restored));
+        Assert.Equal(restored ? null : false, tracker.DocumentSandboxed);
     }
 
     [Fact]

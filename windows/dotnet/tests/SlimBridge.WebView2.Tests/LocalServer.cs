@@ -20,9 +20,10 @@ internal sealed class LocalServer : IDisposable
     private readonly IReadOnlyDictionary<string, Page> _pages;
 
     /// <summary>A page the server serves: its body, and its optional
-    /// <c>Content-Security-Policy</c> header value, and how long the response
-    /// takes.</summary>
-    internal sealed record Page(string Body, string? ContentSecurityPolicy, int DelayMs = 0);
+    /// <c>Content-Security-Policy</c> header value, how long the response
+    /// takes, its status, and whether it is a download.</summary>
+    internal sealed record Page(
+        string Body, string? ContentSecurityPolicy, int DelayMs = 0, int StatusCode = 200, bool Download = false);
 
     /// <summary>The server's origin, as the bridge reports it:
     /// <c>http://127.0.0.1:port</c>.</summary>
@@ -87,6 +88,13 @@ internal sealed class LocalServer : IDisposable
         }
         if (page.DelayMs > 0) Thread.Sleep(page.DelayMs);
         byte[] body = Encoding.UTF8.GetBytes(page.Body);
+        context.Response.StatusCode = page.StatusCode;
+        if (page.StatusCode == 204)
+        {
+            context.Response.Close();
+            return;
+        }
+        if (page.Download) context.Response.Headers["Content-Disposition"] = "attachment; filename=\"test.html\"";
         context.Response.ContentType = "text/html";
         if (page.ContentSecurityPolicy is not null)
             context.Response.Headers["Content-Security-Policy"] = page.ContentSecurityPolicy;

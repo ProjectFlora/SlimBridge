@@ -108,10 +108,15 @@ of the following hold:
     on the CI windows job pins that WebView2 does not report its response
     later. When several responses match, the sandbox wins, whatever their
     order.
-    A page restored from the back/forward cache after another page was
-    visited in between raises no `ContentLoading` and is judged by the state
-    the tracker holds. Closing these needs state per document, or a Runtime
-    security-origin API.
+    Accepted limitation: two response events for the same URL have to be
+    missing or late in consecutive navigations, and the server has to change
+    the `sandbox` directive between them, for a document to be taken as plain
+    from another one's response. The event does not identify its navigation,
+    so this adapter cannot rule that out. It was not observed.
+    A page restored from the back/forward cache raises no `ContentLoading`.
+    It is unknown from the moment its navigation completes, until the next
+    navigation; a message it sends before that is judged by the previous
+    page's classification.
   - A document that committed before the bridge attached — a page that loaded
     first, and the bridge attached to it afterwards — is unknown too, until
     the next observed navigation classifies its own document: its navigation

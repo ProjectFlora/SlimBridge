@@ -671,7 +671,12 @@ public sealed class Bridge : IDisposable
 
     private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
-        _sandbox.NavigationCompleted(e.NavigationId);
+        if (_sandbox.NavigationCompleted(e.NavigationId, e.IsSuccess))
+        {
+            // A page restored from the back/forward cache: its classification
+            // is not known any more (issue #196).
+            _core.DocumentClassification(null, null, Send);
+        }
         if (!e.IsSuccess) return;
         // The page has loaded and can receive messages: the ready signal
         // (spec section 13.4). A page that answered its hello first is already

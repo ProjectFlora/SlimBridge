@@ -120,8 +120,18 @@ internal sealed class SandboxTracker
     /// ends without a commit was aborted, was a download, or had no content.
     /// WebView2 does not report the response of an aborted navigation later: a
     /// test on the CI windows job pins that.
+    ///
+    /// One that succeeds without a commit restored a page from the
+    /// back/forward cache: the current classification is another document's,
+    /// so the restored one is unknown. Returns whether that happened.
     /// </summary>
-    public void NavigationCompleted(ulong id) => _navigations.RemoveAll(navigation => navigation.Id == id);
+    public bool NavigationCompleted(ulong id, bool succeeded)
+    {
+        bool withoutCommit = _navigations.RemoveAll(navigation => navigation.Id == id) > 0;
+        if (!withoutCommit || !succeeded) return false;
+        DocumentSandboxed = null;
+        return true;
+    }
 
     /// <summary>
     /// An iframe (or <c>object</c>, <c>embed</c>) starts loading
