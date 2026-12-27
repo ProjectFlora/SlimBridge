@@ -3485,6 +3485,91 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesAnAvailableHandler() {
+        // The generated registration references the handler from an
+        // availability-unchecked context, and the macro cannot compare the
+        // attribute with the app's deployment target: a restriction below it
+        // fails the build. Diagnose at the declaration rather than emit code
+        // that may not compile.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                @available(macOS 26, *)
+                @SlimBridgeMethod
+                static func read() -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                @available(macOS 26, *)
+                static func read() -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "@SlimBridgeMethod handlers cannot carry availability attributes: the generated registration references the handler from an availability-unchecked context, and the macro cannot compare the attribute with the app's deployment target — a restriction below it fails the build. Remove the attribute so the handler is available wherever the module is, or register the method by hand",
+                    line: 3, column: 5),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testResolvesCanonicalQualifiedScalarSpellings() {
+        // `Swift.Int` and `Swift.String` are the canonical scalar spellings:
+        // module-qualified, so no typealias — at file scope or anywhere
+        // outside the module, where the macro's view ends — can shadow them,
+        // and the definition and the wire cannot disagree about them.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    var n: Swift.Int
+                    var label: [Swift.String: Swift.Bool]
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Swift.String { "ok" }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    var n: Swift.Int
+                    var label: [Swift.String: Swift.Bool]
+                }
+                static func f(_ params: P) async throws -> Swift.String { "ok" }
+
+                static var moduleName: Swift.String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: Swift.String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/P\\"},\\"result\\":{\\"type\\":\\"string\\"}}},\\"events\\":{},\\"$defs\\":{\\"P\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"n\\":{\\"type\\":\\"integer\\"},\\"label\\":{\\"type\\":\\"object\\",\\"additionalProperties\\":{\\"type\\":\\"boolean\\"}}},\\"required\\":[\\"n\\",\\"label\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
+                    var installed: [Swift.String] = []
+                    do {
+                        try bridge.register("m.f") { (params: P) async throws -> Swift.String in
+                            let invoke: (P) async throws -> Swift.String = Self.f(_:)
+                            return try await invoke(params)
+                        }
+                        installed.append("m.f")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesACanonicallyAmbiguousEnumRawValue() {
         // Swift's string equality is canonical equivalence: the precomposed
         // e-acute also matches the decomposed spelling (e plus a combining

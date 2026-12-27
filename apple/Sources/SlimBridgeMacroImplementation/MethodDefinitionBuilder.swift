@@ -251,6 +251,19 @@ final class MethodDefinitionBuilder {
             guard let value = typeExpression(dictionary.value, byValue: false) else { return nil }
             return "{\"type\":\"object\",\"additionalProperties\":" + value + "}"
         }
+        if let member = type.as(MemberTypeSyntax.self),
+           member.baseType.as(IdentifierTypeSyntax.self)?.name.text == "Swift" {
+            // The canonical scalar spelling: module-qualified, so no
+            // typealias — at file scope or anywhere outside the module,
+            // where the macro's view ends — can shadow the name, and the
+            // definition and the wire cannot disagree about it. Only the
+            // standard library's scalar types are in the table; any other
+            // qualified name falls through to the unsupported diagnostic.
+            let name = unescapedIdentifier(member.name.text)
+            if let scalar = scalarJSONTypes[name] {
+                return "{\"type\":\"\(scalar)\"}"
+            }
+        }
         diagnose(at: type, "unsupported type \(type.trimmed.description): the definition format maps scalars, arrays, maps, optionals, and Codable types declared inside the module", id: "unsupported-type")
         return nil
     }
@@ -412,13 +425,19 @@ final class MethodDefinitionBuilder {
     }
 
     /// Whether `key` is the standard-library `String` the definition format's
-    /// maps require: the bare spelling (a backticked spelling names the same
-    /// type), and no module declaration shadowing the name. A nested record
-    /// or a module-level typealias of that name is the key type — Swift's
-    /// dictionary encoder writes an array of alternating keys and values for
-    /// a non-String key, not the object the definition would advertise — and
-    /// a key that is a module alias names a type the macro cannot resolve.
+    /// maps require: the canonical `Swift.String` qualification — no typealias
+    /// can shadow a module-qualified name — or the bare spelling when no
+    /// module declaration shadows the name. A nested record or a module-level
+    /// typealias of that name is the key type — Swift's dictionary encoder
+    /// writes an array of alternating keys and values for a non-String key,
+    /// not the object the definition would advertise — and a key that is a
+    /// module alias names a type the macro cannot resolve.
     private func isStandardStringKey(_ key: TypeSyntax) -> Bool {
+        if let member = key.as(MemberTypeSyntax.self),
+           member.baseType.as(IdentifierTypeSyntax.self)?.name.text == "Swift",
+           unescapedIdentifier(member.name.text) == "String" {
+            return true
+        }
         guard let identifier = key.as(IdentifierTypeSyntax.self),
               unescapedIdentifier(identifier.name.text) == "String" else { return false }
         return typeDecls["String"] == nil && !aliasNames.contains("String")

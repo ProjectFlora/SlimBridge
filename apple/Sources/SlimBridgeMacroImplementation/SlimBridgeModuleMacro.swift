@@ -168,6 +168,26 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             }
             guard let function = member.decl.as(FunctionDeclSyntax.self) else { continue }
             let isStatic = function.modifiers.contains(where: { $0.name.text == "static" })
+            // An availability attribute on a handler: the generated
+            // registration references the handler from an
+            // availability-unchecked context, and the macro cannot compare
+            // the attribute with the app's deployment target — a restriction
+            // below it fails the build even when the setup code guards its
+            // call to register(on:). Diagnose at the declaration rather than
+            // emit code that may not compile. An event's declared function
+            // is never called, so its attributes raise no such reference.
+            if hasDeclarationMacroAttribute(function) {
+                let attributes = function.attributes.compactMap { $0.as(AttributeSyntax.self) }
+                let names = attributes.map { macroAttributeName(of: $0) }
+                if !names.contains("SlimBridgeEvent"),
+                   let index = names.firstIndex(of: "available") {
+                    diagnoseSlimBridge(
+                        context, at: attributes[index],
+                        "@SlimBridgeMethod handlers cannot carry availability attributes: the generated registration references the handler from an availability-unchecked context, and the macro cannot compare the attribute with the app's deployment target — a restriction below it fails the build. Remove the attribute so the handler is available wherever the module is, or register the method by hand",
+                        id: "handler-availability")
+                    failed = true
+                }
+            }
             for element in function.attributes {
                 if let conditional = element.as(IfConfigDeclSyntax.self) {
                     // `#if` may surround the attribute itself (verified:
