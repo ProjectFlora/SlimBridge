@@ -119,6 +119,14 @@ final class MethodDefinitionBuilder {
     /// members the wire carries: these are decoded, so an initialized `let`
     /// constant is diagnosed in them (see `collectInputTypeNames`).
     private var inputTypeNames: Set<String> = []
+    /// The bare scalar spellings the built definitions exposed: the generated
+    /// module carries a compile-time identity check for each of them, so a
+    /// file-scope `typealias` that shadows the name — outside the macro's
+    /// view, where the wire follows the shadowed resolution while the
+    /// definition still advertises the scalar — fails the app's build instead
+    /// of shipping a definition the wire contradicts. Canonical
+    /// `Swift.`-qualified spellings cannot be shadowed and are not collected.
+    private(set) var exposedScalarNames: Set<String> = []
     private(set) var failed = false
 
     init(
@@ -248,6 +256,11 @@ final class MethodDefinitionBuilder {
                 diagnose(at: type, "a map key must be String", id: "map-key")
                 return nil
             }
+            if dictionary.key.as(IdentifierTypeSyntax.self) != nil {
+                // A bare String key resolves like any other bare scalar
+                // spelling: collect it for the identity check.
+                exposedScalarNames.insert("String")
+            }
             guard let value = typeExpression(dictionary.value, byValue: false) else { return nil }
             return "{\"type\":\"object\",\"additionalProperties\":" + value + "}"
         }
@@ -294,6 +307,9 @@ final class MethodDefinitionBuilder {
             return nil
         }
         if let scalar = scalarJSONTypes[name] {
+            // The bare spelling reaches the definition: collect it for the
+            // generated identity check (see `exposedScalarNames`).
+            exposedScalarNames.insert(name)
             return "{\"type\":\"\(scalar)\"}"
         }
         diagnose(

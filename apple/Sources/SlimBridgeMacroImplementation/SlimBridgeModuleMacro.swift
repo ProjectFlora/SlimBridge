@@ -376,10 +376,39 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             members.append(DeclSyntax(stringLiteral: emitHelperSource(
                 for: event, moduleName: moduleName, accessPrefix: accessPrefix, typeDecls: typeDecls)))
         }
+        // Every bare scalar spelling the definitions exposed gets a
+        // compile-time identity check: a file-scope typealias can shadow the
+        // bare name outside the macro's view — the wire follows the shadowed
+        // resolution while the definition still advertises the scalar — and
+        // the check fails the app's build instead of shipping a definition
+        // the wire contradicts. Canonical `Swift.`-qualified spellings cannot
+        // be shadowed and are not checked.
+        if !builder.exposedScalarNames.isEmpty {
+            members.append(DeclSyntax(stringLiteral: scalarIdentityCheckSource(
+                names: builder.exposedScalarNames.sorted())))
+        }
         return members
     }
 
     // MARK: - Generated code
+
+    /// The compile-time identity check for the bare scalar spellings the
+    /// definitions exposed: each name is assigned to the standard library's
+    /// metatype, so a typealias shadowing the name — at file scope, outside
+    /// the macro's view, where the wire follows the shadowed resolution —
+    /// fails the app's build instead of shipping a definition the wire
+    /// contradicts. The wire resolves the same bare spelling everywhere the
+    /// definition exposes a scalar — results, params, record members, map
+    /// values, and map keys — so the checks cover all of them at once. The
+    /// check is internal and never called: it exists only for the compiler.
+    private static func scalarIdentityCheckSource(names: [String]) -> String {
+        let checks = names.map { "let _: Swift.\($0).Type = \($0).self" }.joined(separator: "\n")
+        return """
+            private static func verifyScalarSpelling() {
+            \(checks)
+            }
+            """
+    }
 
     /// The `register(on:)` function: one `bridge.register` call per method, in
     /// declaration order, each forwarding to the declared static function.

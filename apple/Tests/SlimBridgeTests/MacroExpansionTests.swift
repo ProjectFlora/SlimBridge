@@ -82,6 +82,10 @@ final class MacroExpansionTests: XCTestCase {
                 @MainActor static func emitAppActive(on bridge: SlimBridge.Bridge) throws {
                     try bridge.emit("math.appActive")
                 }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
+                }
             }
             """,
             macros: expansionMacros()
@@ -202,6 +206,12 @@ final class MacroExpansionTests: XCTestCase {
 
                 @MainActor static func emitCalibrationFailed(on bridge: SlimBridge.Bridge) throws {
                     try bridge.emit("sensor.calibrationFailed")
+                }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Double.Type = Double.self
+                    let _: Swift.Int.Type = Int.self
+                    let _: Swift.String.Type = String.self
                 }
             }
             """,
@@ -417,6 +427,11 @@ final class MacroExpansionTests: XCTestCase {
                         throw error
                     }
                 }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
+                    let _: Swift.String.Type = String.self
+                }
             }
             """,
             macros: expansionMacros()
@@ -461,6 +476,10 @@ final class MacroExpansionTests: XCTestCase {
                         }
                         throw error
                     }
+                }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
                 }
             }
             """,
@@ -512,6 +531,10 @@ final class MacroExpansionTests: XCTestCase {
 
                 @MainActor static func emitPing(on bridge: SlimBridge.Bridge) throws {
                     try bridge.emit("m.ping")
+                }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
                 }
             }
             """,
@@ -575,6 +598,10 @@ final class MacroExpansionTests: XCTestCase {
                         throw error
                     }
                 }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
+                }
             }
             """,
             macros: expansionMacros()
@@ -635,6 +662,10 @@ final class MacroExpansionTests: XCTestCase {
                         throw error
                     }
                 }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
+                }
             }
             """,
             macros: expansionMacros()
@@ -685,6 +716,10 @@ final class MacroExpansionTests: XCTestCase {
                         }
                         throw error
                     }
+                }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
                 }
             }
             """,
@@ -750,6 +785,11 @@ final class MacroExpansionTests: XCTestCase {
                         }
                         throw error
                     }
+                }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
+                    let _: Swift.String.Type = String.self
                 }
             }
             """,
@@ -1352,6 +1392,10 @@ final class MacroExpansionTests: XCTestCase {
                         throw error
                     }
                 }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
+                }
             }
             """,
             macros: expansionMacros()
@@ -1589,6 +1633,10 @@ final class MacroExpansionTests: XCTestCase {
                 @MainActor fileprivate static func emitPing(on bridge: SlimBridge.Bridge) throws {
                     try bridge.emit("priv.ping")
                 }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
+                }
             }
             """,
             macros: expansionMacros()
@@ -1756,6 +1804,11 @@ final class MacroExpansionTests: XCTestCase {
                         }
                         throw error
                     }
+                }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
+                    let _: Swift.String.Type = String.self
                 }
             }
             """,
@@ -1980,6 +2033,10 @@ final class MacroExpansionTests: XCTestCase {
                         }
                         throw error
                     }
+                }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
                 }
             }
             """,
@@ -2224,6 +2281,10 @@ final class MacroExpansionTests: XCTestCase {
                         throw error
                     }
                 }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
+                }
             }
             """,
             macros: expansionMacros()
@@ -2289,6 +2350,10 @@ final class MacroExpansionTests: XCTestCase {
                         }
                         throw error
                     }
+                }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
                 }
             }
             """,
@@ -2876,6 +2941,10 @@ final class MacroExpansionTests: XCTestCase {
                         throw error
                     }
                 }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
+                }
             }
             """,
             macros: expansionMacros()
@@ -3198,6 +3267,10 @@ final class MacroExpansionTests: XCTestCase {
                         throw error
                     }
                 }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
+                }
             }
             """,
             macros: expansionMacros()
@@ -3313,6 +3386,10 @@ final class MacroExpansionTests: XCTestCase {
                         throw error
                     }
                 }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
+                }
             }
             """,
             macros: expansionMacros()
@@ -3366,6 +3443,10 @@ final class MacroExpansionTests: XCTestCase {
                         }
                         throw error
                     }
+                }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
                 }
             }
             """,
@@ -3423,6 +3504,10 @@ final class MacroExpansionTests: XCTestCase {
                         throw error
                     }
                 }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
+                }
             }
             """,
             macros: expansionMacros()
@@ -3478,6 +3563,10 @@ final class MacroExpansionTests: XCTestCase {
                         }
                         throw error
                     }
+                }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
                 }
             }
             """,
@@ -3596,6 +3685,67 @@ final class MacroExpansionTests: XCTestCase {
                         }
                         throw error
                     }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
+    func testGeneratesAnIdentityCheckForEachBareScalarSpelling() {
+        // Every bare scalar spelling the definitions exposes gets a
+        // compile-time identity check: the generated line assigns the name to
+        // the standard library's metatype, so a file-scope typealias that
+        // shadows the name — invisible to the macro, where the wire follows
+        // the shadowed resolution while the definition still advertises the
+        // scalar — fails the app's build instead of shipping a definition the
+        // wire contradicts. The qualified spelling in the params record needs
+        // no check: no alias can shadow a module-qualified name.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    var n: Swift.Int
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Float { 1.5 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    var n: Swift.Int
+                }
+                static func f(_ params: P) async throws -> Float { 1.5 }
+
+                static var moduleName: Swift.String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: Swift.String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/P\\"},\\"result\\":{\\"type\\":\\"number\\"}}},\\"events\\":{},\\"$defs\\":{\\"P\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"n\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"n\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
+                    var installed: [Swift.String] = []
+                    do {
+                        try bridge.register("m.f") { (params: P) async throws -> Float in
+                            let invoke: (P) async throws -> Float = Self.f(_:)
+                            return try await invoke(params)
+                        }
+                        installed.append("m.f")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
+                    }
+                }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Float.Type = Float.self
                 }
             }
             """,
@@ -4171,6 +4321,10 @@ final class MacroExpansionTests: XCTestCase {
                         }
                         throw error
                     }
+                }
+
+                private static func verifyScalarSpelling() {
+                    let _: Swift.Int.Type = Int.self
                 }
             }
             """,
