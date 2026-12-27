@@ -2,12 +2,13 @@
 // Maps a Kotlin declaration type to the method definition format's type
 // expression (spec/method-definitions.md section 6), collecting the named
 // types (records and enums) a declaration references into the module's
-// `$defs` (transitive closure). A reference cycle is followed with a visited
-// set: in this format every cycle passes through a record, a map, or an
-// array, so a cycle through named types is fine and terminates here; a cycle
-// of pure aliases or nullable wrappers (which section 6 rejects) cannot be
-// produced, because every `$defs` entry this processor writes is a record or
-// an enum, and both break a cycle.
+// `$defs` (transitive closure). A reference cycle is followed with a
+// reservation of each `$defs` name against the declaration collecting it: in
+// this format every cycle passes through a record, a map, or an array, so a
+// cycle through named types is fine and terminates here; a cycle of pure
+// aliases or nullable wrappers (which section 6 rejects) cannot be produced,
+// because every `$defs` entry this processor writes is a record or an enum,
+// and both break a cycle.
 //
 // The resolver reports its problems through the analyzer's diagnostics and
 // returns null for a type it cannot describe; the caller decides what that
@@ -48,8 +49,18 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
     /** The `$defs` entries collected so far, keyed by simple name. */
     private val defs = LinkedHashMap<String, DefModel>()
 
-    /** The named types already being collected, for cycle-safe traversal. */
-    private val visiting = HashSet<KSDeclaration>()
+    /**
+     * The named types being collected, keyed by their `$defs` name: a
+     * reservation against the declaration whose members are being walked. A
+     * cycle through a record under collection terminates on the reservation,
+     * and a different declaration claiming the same simple name while the
+     * reservation stands is the collision the resolver reports (the review's
+     * case: a record whose member is another record with the same simple
+     * name — entering `$defs` only after the walk would let the inner entry
+     * be overwritten by the outer one, and the generated code would call the
+     * wrong codec).
+     */
+    private val reserving = LinkedHashMap<String, KSDeclaration>()
 
     /** The `$defs` of the analyzed module, sorted by name for the writer. */
     fun defs(): Map<String, DefModel> = defs.toSortedMap()
@@ -172,9 +183,22 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
             }
             return TypeExpr.Ref(simpleName)
         }
-        if (!visiting.add(declaration)) return TypeExpr.Ref(simpleName) // a cycle through this record: fine
+        val reserved = reserving[simpleName]
+        if (reserved != null) {
+            // The name is claimed by a declaration still being collected:
+            // reaching it again is a cycle through this record, and a
+            // different declaration claiming it stops generation here — the
+            // definition file cannot hold both, and generating the inner
+            // reference against the outer codec would not compile.
+            if (reserved.qualifiedName?.asString() != declaration.qualifiedName?.asString()) {
+                diagnostics.conflictingDefName(declaration)
+                return null
+            }
+            return TypeExpr.Ref(simpleName)
+        }
+        reserving[simpleName] = declaration
         val def = if (isRecord) recordDef(declaration, simpleName) else enumDef(declaration, simpleName)
-        visiting.remove(declaration)
+        reserving.remove(simpleName)
         if (def == null) return null
         defs[simpleName] = def
         return TypeExpr.Ref(simpleName)

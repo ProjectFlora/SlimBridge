@@ -21,7 +21,7 @@ import net.projectflora.slimbridge.JsonString
 import net.projectflora.slimbridge.JsonValue
 
 public object DemoModuleSlimbridge {
-    internal val methods: Map<String, suspend (JsonObject) -> JsonValue> = linkedMapOf<String, suspend (JsonObject) -> JsonValue>(
+    internal val methods: kotlin.collections.Map<kotlin.String, suspend (JsonObject) -> JsonValue> = linkedMapOf<kotlin.String, suspend (JsonObject) -> JsonValue>(
         "demo.describe" to { params -> handleDescribe(params) },
         "demo.everything" to { params -> handleEverything(params) },
         "demo.ping" to { params -> handlePing(params) },
@@ -34,10 +34,10 @@ public object DemoModuleSlimbridge {
     }
 
     internal fun install(
-        register: (String, suspend (JsonObject) -> JsonValue) -> Unit,
-        unregister: (String) -> Boolean,
+        register: (kotlin.String, suspend (JsonObject) -> JsonValue) -> Unit,
+        unregister: (kotlin.String) -> kotlin.Boolean,
     ) {
-        val installed = mutableListOf<String>()
+        val installed = mutableListOf<kotlin.String>()
         try {
             for ((name, handler) in methods) {
                 register(name, handler)
@@ -70,7 +70,7 @@ public object DemoModuleSlimbridge {
 
     internal suspend fun handleAdd(params: JsonObject): JsonValue = JsonNumber.of(_sbT0.add(params.entries.associate { (_key1, _value1) -> _key1 to (asLong(_value1, childPath("", _key1))) }))
 
-    internal fun decodeBox(_source: JsonValue, _path: String): demo.DemoModule.Box {
+    internal fun decodeBox(_source: JsonValue, _path: kotlin.String): demo.DemoModule.Box {
         val _obj = _source as? JsonObject ?: throw invalidParams(_path)
         val _hasTags = _obj.containsKey("tags")
         val _argTags: kotlin.collections.List<kotlin.String>? = if (_hasTags) asArray(memberValue(_obj, "tags", _path), childPath(_path, "tags")).mapIndexed { _index1, _element1 -> asString(_element1, childPath(childPath(_path, "tags"), "$_index1")) } else null
@@ -90,11 +90,11 @@ public object DemoModuleSlimbridge {
 
     internal fun encodeBox(_value: demo.DemoModule.Box): JsonValue = JsonObject(
         "tags" to (JsonArray(_value.tags.map { element1 -> JsonString(element1) })),
-        "meta" to (JsonObject(buildMap<String, JsonValue> { for ((key1, value1) in _value.meta) put(key1, JsonNumber.of(value1)) })),
+        "meta" to (JsonObject(buildMap<kotlin.String, JsonValue> { for ((key1, value1) in _value.meta) put(key1, JsonNumber.of(value1)) })),
         "node" to (_value.node?.let { encodeNode(it) } ?: JsonNull),
     )
 
-    internal fun decodeGrade(_source: JsonValue, _path: String): demo.DemoModule.Grade {
+    internal fun decodeGrade(_source: JsonValue, _path: kotlin.String): demo.DemoModule.Grade {
         val _long = asLong(_source, _path)
         return when (_long) {
             0L -> _sbT2.LOW
@@ -108,7 +108,7 @@ public object DemoModuleSlimbridge {
         _sbT2.HIGH -> JsonNumber.of(1L)
     }
 
-    internal fun decodeNode(_source: JsonValue, _path: String): demo.DemoModule.Node {
+    internal fun decodeNode(_source: JsonValue, _path: kotlin.String): demo.DemoModule.Node {
         val _obj = _source as? JsonObject ?: throw invalidParams(_path)
         val _argId: kotlin.Int = asInteger(memberValue(_obj, "id", _path), childPath(_path, "id"))
         val _hasNext = _obj.containsKey("next")
@@ -122,7 +122,7 @@ public object DemoModuleSlimbridge {
         "next" to (_value.next?.let { encodeNode(it) } ?: JsonNull),
     )
 
-    internal fun decodeReading(_source: JsonValue, _path: String): demo.DemoModule.Reading {
+    internal fun decodeReading(_source: JsonValue, _path: kotlin.String): demo.DemoModule.Reading {
         val _obj = _source as? JsonObject ?: throw invalidParams(_path)
         val _argValue: kotlin.Double = asDouble(memberValue(_obj, "value", _path), childPath(_path, "value"))
         val _argUnit: demo.DemoModule.Unit = decodeUnit(memberValue(_obj, "unit", _path), childPath(_path, "unit"))
@@ -138,7 +138,7 @@ public object DemoModuleSlimbridge {
         "scale" to (JsonNumber.of(_value.scale)),
     )
 
-    internal fun decodeUnit(_source: JsonValue, _path: String): demo.DemoModule.Unit {
+    internal fun decodeUnit(_source: JsonValue, _path: kotlin.String): demo.DemoModule.Unit {
         val _text = _source as? JsonString ?: throw invalidParams(_path)
         return when (_text.value) {
             "celsius" -> _sbT5.CELSIUS
@@ -152,33 +152,33 @@ public object DemoModuleSlimbridge {
         _sbT5.FAHRENHEIT -> JsonString("fahrenheit")
     }
 
-    internal fun childPath(path: String, name: String): String = if (path.isEmpty()) name else "$path.$name"
+    internal fun childPath(path: kotlin.String, name: kotlin.String): kotlin.String = if (path.isEmpty()) name else "$path.$name"
 
-    internal fun invalidParams(path: String): BridgeError =
+    internal fun invalidParams(path: kotlin.String): BridgeError =
         BridgeError(ErrorCode.INVALID_PARAMS, "Invalid params", JsonObject("path" to JsonString(path)))
 
-    internal fun memberValue(json: JsonObject, name: String, path: String): JsonValue {
+    internal fun memberValue(json: JsonObject, name: kotlin.String, path: kotlin.String): JsonValue {
         val child = childPath(path, name)
         return json[name] ?: throw invalidParams(child)
     }
 
-    internal fun asObject(value: JsonValue, path: String): JsonObject =
+    internal fun asObject(value: JsonValue, path: kotlin.String): JsonObject =
         value as? JsonObject ?: throw invalidParams(path)
 
-    internal fun asString(value: JsonValue, path: String): String =
+    internal fun asString(value: JsonValue, path: kotlin.String): kotlin.String =
         (value as? JsonString)?.value ?: throw invalidParams(path)
 
-    internal fun asDouble(value: JsonValue, path: String): Double {
+    internal fun asDouble(value: JsonValue, path: kotlin.String): kotlin.Double {
         val number = value as? JsonNumber ?: throw invalidParams(path)
         val result = number.toDouble()
         if (!result.isFinite()) throw invalidParams(path)
         return result
     }
 
-    internal fun asArray(value: JsonValue, path: String): JsonArray =
+    internal fun asArray(value: JsonValue, path: kotlin.String): JsonArray =
         value as? JsonArray ?: throw invalidParams(path)
 
-    internal fun asInteger(value: JsonValue, path: String): kotlin.Int {
+    internal fun asInteger(value: JsonValue, path: kotlin.String): kotlin.Int {
         val number = value as? JsonNumber ?: throw invalidParams(path)
         val result = number.toDouble()
         if (!result.isFinite() || result != kotlin.math.floor(result)
@@ -187,7 +187,7 @@ public object DemoModuleSlimbridge {
         return result.toInt()
     }
 
-    internal fun asLong(value: JsonValue, path: String): kotlin.Long {
+    internal fun asLong(value: JsonValue, path: kotlin.String): kotlin.Long {
         val number = value as? JsonNumber ?: throw invalidParams(path)
         val result = number.toDouble()
         if (!result.isFinite() || result != kotlin.math.floor(result)

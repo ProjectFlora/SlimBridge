@@ -372,6 +372,30 @@ class DiagnosticsTest {
     )
 
     @Test
+    fun refusesNestedRecordsThatShareADefName() = assertDiagnostic(
+        // The review's case (Orca Bot, 5067210784): the method's record has a
+        // member whose type is another record with the same simple name. The
+        // inner record entered $defs first and the outer record then
+        // overwrote its entry, so the generated decoder called the outer
+        // codec for the inner field — a type mismatch in the generated file
+        // instead of this diagnostic. The name is now reserved against its
+        // declaration before the members are walked, and the second claim
+        // stops generation.
+        module("""
+            object Api {
+                data class Item(val inner: Outer.Item)
+            }
+
+            object Outer {
+                data class Item(val value: Int)
+            }
+
+            @SlimBridgeMethod fun f(params: Api.Item): String = "x"
+        """.trimIndent()),
+        "two types named",
+    )
+
+    @Test
     fun refusesARecordWithTooManyOptionalMembers() = assertDiagnostic(
         module("""
             data class P(

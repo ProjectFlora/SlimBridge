@@ -29,6 +29,13 @@
 // record: optionality governs decoding, and writing is valid for an optional
 // member.
 //
+// The generated file shares the app's package, so a type the app declares
+// there (a String, a Map, ...) takes precedence over the kotlin standard
+// declaration for an unqualified reference: every standard-library type the
+// generated signatures name is qualified (kotlin.String,
+// kotlin.collections.Map, ...), for the same shadowing reason the integer
+// helpers' type and bounds are qualified.
+//
 // Every name the generated code writes goes through the KotlinNames quoting:
 // a declaration the source escapes (a keyword, or a name with a space) is
 // quoted at each use, and a qualified name quotes each of its segments — a
@@ -95,8 +102,8 @@ private class Writer(private val module: ModuleModel) {
     private fun writeMethodsMap(out: StringBuilder) {
         use("JsonObject")
         use("JsonValue")
-        out.append("    internal val methods: Map<String, suspend (JsonObject) -> JsonValue> = ")
-        out.append("linkedMapOf<String, suspend (JsonObject) -> JsonValue>(")
+        out.append("    internal val methods: kotlin.collections.Map<kotlin.String, suspend (JsonObject) -> JsonValue> = ")
+        out.append("linkedMapOf<kotlin.String, suspend (JsonObject) -> JsonValue>(")
         if (module.methods.isEmpty()) {
             out.append(")\n\n")
             return
@@ -118,10 +125,10 @@ private class Writer(private val module: ModuleModel) {
         out.append("        install(bridge::register, bridge::unregister)\n")
         out.append("    }\n\n")
         out.append("    internal fun install(\n")
-        out.append("        register: (String, suspend (JsonObject) -> JsonValue) -> Unit,\n")
-        out.append("        unregister: (String) -> Boolean,\n")
+        out.append("        register: (kotlin.String, suspend (JsonObject) -> JsonValue) -> Unit,\n")
+        out.append("        unregister: (kotlin.String) -> kotlin.Boolean,\n")
         out.append("    ) {\n")
-        out.append("        val installed = mutableListOf<String>()\n")
+        out.append("        val installed = mutableListOf<kotlin.String>()\n")
         out.append("        try {\n")
         out.append("            for ((name, handler) in methods) {\n")
         out.append("                register(name, handler)\n")
@@ -237,7 +244,7 @@ private class Writer(private val module: ModuleModel) {
         // the review's case), the alias carries no package segment.
         val typeRef = typeAlias(def.qualifiedName)
         out.append("    internal fun decode").append(name)
-        out.append("(_source: JsonValue, _path: String): ").append(typeName).append(" {\n")
+        out.append("(_source: JsonValue, _path: kotlin.String): ").append(typeName).append(" {\n")
         out.append("        val _obj = _source as? JsonObject ?: throw invalidParams(_path)\n")
         if (def.props.isNotEmpty()) {
             markHelper("memberValue")
@@ -322,7 +329,7 @@ private class Writer(private val module: ModuleModel) {
         // _long (the review's case), the alias carries no package segment.
         val typeRef = typeAlias(def.qualifiedName)
         out.append("    internal fun decode").append(name)
-        out.append("(_source: JsonValue, _path: String): ").append(typeName).append(" {\n")
+        out.append("(_source: JsonValue, _path: kotlin.String): ").append(typeName).append(" {\n")
         when (def) {
             is DefModel.StringEnum -> {
                 use("JsonString")
@@ -437,7 +444,7 @@ private class Writer(private val module: ModuleModel) {
             // Map<String, JsonValue>: JsonObject takes that invariant type,
             // and each encoded member is a subtype (JsonString, JsonNumber,
             // ...).
-            "JsonObject(buildMap<String, JsonValue> { for (($key, $entry) in $value) " +
+            "JsonObject(buildMap<kotlin.String, JsonValue> { for (($key, $entry) in $value) " +
                 "put($key, ${encodeExpression(expr.values, entry, depth + 1)}) })"
         }
         is TypeExpr.Ref -> "encode${expr.name}($value)"
@@ -543,7 +550,7 @@ private class Writer(private val module: ModuleModel) {
             }
         }
         if ("childPath" in usedHelpers) {
-            out.append("    internal fun childPath(path: String, name: String): String = ")
+            out.append("    internal fun childPath(path: kotlin.String, name: kotlin.String): kotlin.String = ")
             out.append("if (path.isEmpty()) name else \"\$path.\$name\"\n\n")
         }
         if ("invalidParams" in usedHelpers) {
@@ -551,13 +558,13 @@ private class Writer(private val module: ModuleModel) {
             use("ErrorCode")
             use("JsonObject")
             use("JsonString")
-            out.append("    internal fun invalidParams(path: String): BridgeError =\n")
+            out.append("    internal fun invalidParams(path: kotlin.String): BridgeError =\n")
             out.append("        BridgeError(ErrorCode.INVALID_PARAMS, \"Invalid params\", JsonObject(\"path\" to JsonString(path)))\n\n")
         }
         if ("memberValue" in usedHelpers) {
             use("JsonObject")
             use("JsonValue")
-            out.append("    internal fun memberValue(json: JsonObject, name: String, path: String): JsonValue {\n")
+            out.append("    internal fun memberValue(json: JsonObject, name: kotlin.String, path: kotlin.String): JsonValue {\n")
             out.append("        val child = childPath(path, name)\n")
             out.append("        return json[name] ?: throw invalidParams(child)\n")
             out.append("    }\n\n")
@@ -565,25 +572,25 @@ private class Writer(private val module: ModuleModel) {
         if ("asObject" in usedHelpers) {
             use("JsonObject")
             use("JsonValue")
-            out.append("    internal fun asObject(value: JsonValue, path: String): JsonObject =\n")
+            out.append("    internal fun asObject(value: JsonValue, path: kotlin.String): JsonObject =\n")
             out.append("        value as? JsonObject ?: throw invalidParams(path)\n\n")
         }
         if ("asString" in usedHelpers) {
             use("JsonString")
             use("JsonValue")
-            out.append("    internal fun asString(value: JsonValue, path: String): String =\n")
+            out.append("    internal fun asString(value: JsonValue, path: kotlin.String): kotlin.String =\n")
             out.append("        (value as? JsonString)?.value ?: throw invalidParams(path)\n\n")
         }
         if ("asBoolean" in usedHelpers) {
             use("JsonBool")
             use("JsonValue")
-            out.append("    internal fun asBoolean(value: JsonValue, path: String): Boolean =\n")
+            out.append("    internal fun asBoolean(value: JsonValue, path: kotlin.String): kotlin.Boolean =\n")
             out.append("        (value as? JsonBool)?.value ?: throw invalidParams(path)\n\n")
         }
         if ("asDouble" in usedHelpers) {
             use("JsonNumber")
             use("JsonValue")
-            out.append("    internal fun asDouble(value: JsonValue, path: String): Double {\n")
+            out.append("    internal fun asDouble(value: JsonValue, path: kotlin.String): kotlin.Double {\n")
             out.append("        val number = value as? JsonNumber ?: throw invalidParams(path)\n")
             out.append("        val result = number.toDouble()\n")
             // toDouble overflows to infinity for a huge JSON number: the
@@ -596,7 +603,7 @@ private class Writer(private val module: ModuleModel) {
         if ("asArray" in usedHelpers) {
             use("JsonArray")
             use("JsonValue")
-            out.append("    internal fun asArray(value: JsonValue, path: String): JsonArray =\n")
+            out.append("    internal fun asArray(value: JsonValue, path: kotlin.String): JsonArray =\n")
             out.append("        value as? JsonArray ?: throw invalidParams(path)\n\n")
         }
         if ("asInteger" in usedHelpers) {
@@ -614,7 +621,7 @@ private class Writer(private val module: ModuleModel) {
             // generated file shares the app's package, where a class named
             // Math, Int, or Long takes precedence over the kotlin standard
             // declaration for an unqualified reference.
-            out.append("    internal fun asInteger(value: JsonValue, path: String): kotlin.Int {\n")
+            out.append("    internal fun asInteger(value: JsonValue, path: kotlin.String): kotlin.Int {\n")
             out.append("        val number = value as? JsonNumber ?: throw invalidParams(path)\n")
             out.append("        val result = number.toDouble()\n")
             out.append("        if (!result.isFinite() || result != kotlin.math.floor(result)\n")
@@ -632,7 +639,7 @@ private class Writer(private val module: ModuleModel) {
             // (the .NET converter of method-definitions.md does the same).
             // The type and bounds are qualified for the same shadowing
             // reason as the Int helper above.
-            out.append("    internal fun asLong(value: JsonValue, path: String): kotlin.Long {\n")
+            out.append("    internal fun asLong(value: JsonValue, path: kotlin.String): kotlin.Long {\n")
             out.append("        val number = value as? JsonNumber ?: throw invalidParams(path)\n")
             out.append("        val result = number.toDouble()\n")
             out.append("        if (!result.isFinite() || result != kotlin.math.floor(result)\n")

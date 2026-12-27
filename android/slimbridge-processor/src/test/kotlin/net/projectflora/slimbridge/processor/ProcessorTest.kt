@@ -465,10 +465,75 @@ class ProcessorTest {
         assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/MathShadowModuleSlimbridge.kt").readText()
         assertTrue("floor call not qualified:\n$generated", generated.contains("kotlin.math.floor(result)"))
-        assertTrue("Int helper return type not qualified:\n$generated", generated.contains("asInteger(value: JsonValue, path: String): kotlin.Int"))
-        assertTrue("Long helper return type not qualified:\n$generated", generated.contains("asLong(value: JsonValue, path: String): kotlin.Long"))
+        assertTrue("Int helper return type not qualified:\n$generated", generated.contains("asInteger(value: JsonValue, path: kotlin.String): kotlin.Int"))
+        assertTrue("Long helper return type not qualified:\n$generated", generated.contains("asLong(value: JsonValue, path: kotlin.String): kotlin.Long"))
         assertTrue("Int bounds not qualified:\n$generated", generated.contains("kotlin.Int.MIN_VALUE.toDouble()") && generated.contains("kotlin.Int.MAX_VALUE.toDouble()"))
         assertTrue("Long bounds not qualified:\n$generated", generated.contains("kotlin.Long.MAX_VALUE.toDouble()") && generated.contains("kotlin.Long.MIN_VALUE.toDouble()"))
+    }
+
+    @Test
+    fun compilesWhenTheAppPackageDeclaresAStringClass() {
+        // The review's case (Orca Bot, 5067210781): the generated file shares
+        // the app's package, so a class named String declared there takes
+        // precedence over kotlin.String for the bare type references in the
+        // generated signatures — the methods map expected the package's
+        // String while the method-name literals are kotlin.Strings, and the
+        // register/unregister function references and the codec signatures
+        // broke the same way. The generator's standard-library type references
+        // are qualified now (kotlin.String, kotlin.Boolean, kotlin.Double,
+        // kotlin.collections.Map). The record and the methods spell
+        // kotlin.String like the Math fixture spells kotlin.Int. kctfork
+        // compiles the generated code, so a regression fails here.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeEvent
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            class String
+
+            @SlimBridgeModule("stringshadow")
+            object StringShadowModule {
+                data class P(
+                    val name: kotlin.String,
+                    val flag: Boolean,
+                    val ratio: Double,
+                    val tags: List<kotlin.String> = emptyList(),
+                )
+
+                @SlimBridgeMethod
+                fun f(params: P): kotlin.String = params.name
+
+                @SlimBridgeMethod("echo")
+                fun echo(params: Map<kotlin.String, kotlin.String>): kotlin.String = params.values.joinToString()
+
+                @SlimBridgeMethod("group")
+                fun group(params: P): Map<kotlin.String, kotlin.String> = emptyMap()
+
+                @SlimBridgeMethod("ping")
+                fun ping(): kotlin.String = "pong"
+
+                @SlimBridgeEvent("note")
+                fun note(payload: kotlin.String) {}
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/StringShadowModuleSlimbridge.kt").readText()
+        assertTrue("methods map not qualified:\n$generated", generated.contains("internal val methods: kotlin.collections.Map<kotlin.String, suspend (JsonObject) -> JsonValue>"))
+        assertTrue("linkedMapOf not qualified:\n$generated", generated.contains("linkedMapOf<kotlin.String, suspend (JsonObject) -> JsonValue>("))
+        assertTrue("register parameter not qualified:\n$generated", generated.contains("register: (kotlin.String, suspend (JsonObject) -> JsonValue) -> Unit"))
+        assertTrue("unregister parameter not qualified:\n$generated", generated.contains("unregister: (kotlin.String) -> kotlin.Boolean"))
+        assertTrue("installed list not qualified:\n$generated", generated.contains("mutableListOf<kotlin.String>()"))
+        assertTrue("decoder path not qualified:\n$generated", generated.contains("decodeP(_source: JsonValue, _path: kotlin.String)"))
+        assertTrue("asString not qualified:\n$generated", generated.contains("internal fun asString(value: JsonValue, path: kotlin.String): kotlin.String"))
+        assertTrue("asBoolean not qualified:\n$generated", generated.contains("internal fun asBoolean(value: JsonValue, path: kotlin.String): kotlin.Boolean"))
+        assertTrue("asDouble not qualified:\n$generated", generated.contains("internal fun asDouble(value: JsonValue, path: kotlin.String): kotlin.Double"))
+        assertTrue("childPath not qualified:\n$generated", generated.contains("internal fun childPath(path: kotlin.String, name: kotlin.String): kotlin.String"))
+        assertTrue("buildMap not qualified:\n$generated", generated.contains("buildMap<kotlin.String, JsonValue>"))
     }
 
     @Test
