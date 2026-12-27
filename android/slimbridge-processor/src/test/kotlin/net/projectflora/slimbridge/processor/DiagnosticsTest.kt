@@ -148,6 +148,18 @@ class DiagnosticsTest {
     )
 
     @Test
+    fun refusesAMethodWithTypeParameters() = assertDiagnostic(
+        // The review's case (Orca Bot, 5065596396): the generated call
+        // carries no type arguments, so the compiler cannot infer T and
+        // reports the error in the generated source; the diagnostic
+        // identifies the annotated declaration instead.
+        module("""
+            @SlimBridgeMethod fun <T> ping(): String = "pong"
+        """.trimIndent()),
+        "type parameters",
+    )
+
+    @Test
     fun refusesAUnitParameter() = assertDiagnostic(
         module("""
             @SlimBridgeMethod fun unit(params: Unit): Int = 0

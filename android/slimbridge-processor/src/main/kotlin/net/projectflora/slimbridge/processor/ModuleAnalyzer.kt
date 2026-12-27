@@ -54,6 +54,12 @@ internal class Diagnostics(private val logger: KSPLogger) {
             symbol,
         )
 
+    fun functionHasTypeParameters(symbol: KSNode) =
+        error(
+            "the annotated method must not declare type parameters: the generated call has no type arguments, so the compiler cannot infer them",
+            symbol,
+        )
+
     fun moduleNameInvalid(name: String, symbol: KSNode) =
         error(
             "\"$name\" is not a valid module name: one lowerCamelCase segment, and never \"slimbridge\" (protocol section 8)",
@@ -309,6 +315,15 @@ internal class ModuleAnalyzer(private val diagnostics: Diagnostics) {
             // handler has no way to supply. An event function is never called
             // by the generated code, so only methods carry this check.
             diagnostics.functionHasExtensionReceiver(function)
+            return null
+        }
+        if (function.typeParameters.isNotEmpty()) {
+            // The generated call carries no type arguments, so the compiler
+            // cannot infer them and reports the error in the generated
+            // source; the diagnostic identifies the annotated declaration
+            // instead. An event function is never called by the generated
+            // code, so only methods carry this check.
+            diagnostics.functionHasTypeParameters(function)
             return null
         }
         val parameters = function.parameters
