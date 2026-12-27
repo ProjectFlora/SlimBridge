@@ -266,7 +266,8 @@ public struct SlimBridgeModuleMacro: MemberMacro {
                         paramsType: parameters.first?.type,
                         resultType: resultType,
                         isAsync: function.signature.effectSpecifiers?.asyncSpecifier != nil,
-                        isThrows: function.signature.effectSpecifiers?.throwsClause != nil))
+                        isThrows: function.signature.effectSpecifiers?.throwsClause != nil,
+                        isVariadic: parameters.first?.ellipsis != nil))
                 }
             }
         }
@@ -368,6 +369,13 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             var invokeType = "("
             if let paramsType = method.paramsType {
                 invokeType += paramsType.trimmed.description
+                // A variadic declaration's function type carries the
+                // ellipsis; the wire still delivers exactly one params
+                // record, which the call below forwards as the single
+                // variadic element.
+                if method.isVariadic {
+                    invokeType += "..."
+                }
             }
             invokeType += ")"
             if method.isAsync { invokeType += " async" }

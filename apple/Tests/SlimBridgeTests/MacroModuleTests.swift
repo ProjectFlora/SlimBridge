@@ -186,6 +186,24 @@ struct OverloadModule: SlimBridgeModule {
     }
 }
 
+/// A module whose annotated method is variadic: the bridge decodes exactly
+/// one params record and the handler forwards it as the single variadic
+/// element, and the generated binding types the function value as the
+/// variadic function type. The compiled fixture is the point: the module
+/// only builds if the binding carries the variadic marker, and the wire
+/// answer proves the handler received one element.
+@SlimBridgeModule("variadic")
+struct VariadicModule: SlimBridgeModule {
+    struct CountParams: Codable, Sendable {
+        var n: Int
+    }
+
+    @SlimBridgeMethod
+    static func count(_ values: CountParams...) -> Int {
+        values.reduce(0) { $0 + $1.n }
+    }
+}
+
 /// A file-scope `private` module: declarations elsewhere in the file can name
 /// the type, but its `private` members are not accessible to them, so the
 /// generated helpers carry `fileprivate`. The fixture only builds — and the
@@ -596,6 +614,18 @@ final class MacroModuleTests: XCTestCase {
         try OverloadModule.register(on: bridge)
         let result = try await call(bridge, #"{"id":"1","method":"overload.shout","params":{"n":2}}"#)
         XCTAssertEqual(result, ["id": "1", "result": 2000])
+    }
+
+    @MainActor
+    func testAVariadicHandlerReceivesTheOneDecodedRecord() async throws {
+        // The compiled fixture is the point: VariadicModule only builds if
+        // the generated binding types the function value as the variadic
+        // type, and the answer proves the handler received the one decoded
+        // record — the sum over a single element, 2, not the 0 of none.
+        let bridge = try await connectedBridge(forModules: ["variadic"])
+        try VariadicModule.register(on: bridge)
+        let result = try await call(bridge, #"{"id":"1","method":"variadic.count","params":{"n":2}}"#)
+        XCTAssertEqual(result, ["id": "1", "result": 2])
     }
 
     @MainActor

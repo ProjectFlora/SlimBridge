@@ -41,6 +41,12 @@ struct CollectedMethod {
     let resultType: TypeSyntax?
     let isAsync: Bool
     let isThrows: Bool
+    /// The params declaration is variadic (`values: P...`): the wire still
+    /// carries exactly one params record, which the handler forwards as the
+    /// single variadic element, but the function the generated binding
+    /// references has the variadic type `(P...) -> R`, which the non-variadic
+    /// function type cannot convert to.
+    let isVariadic: Bool
 }
 
 /// An event collected from the module declaration.

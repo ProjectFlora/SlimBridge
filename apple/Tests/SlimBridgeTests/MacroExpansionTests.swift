@@ -3319,6 +3319,60 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testBindsAVariadicHandlerToTheVariadicFunctionType() {
+        // The wire delivers exactly one params record, which the handler
+        // forwards as the single variadic element. The binding references the
+        // variadic function type: `(P...) -> Int` does not convert to the
+        // non-variadic `(P) -> Int`, so dropping the ellipsis stops the app
+        // build.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    var n: Int
+                }
+
+                @SlimBridgeMethod
+                static func count(_ values: P...) -> Int { values.count }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    var n: Int
+                }
+                static func count(_ values: P...) -> Int { values.count }
+
+                static var moduleName: Swift.String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: Swift.String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"count\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/P\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"P\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"n\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"n\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
+                    var installed: [Swift.String] = []
+                    do {
+                        try bridge.register("m.count") { (params: P) async throws -> Int in
+                            let invoke: (P...) -> Int = Self.count(_:)
+                            return invoke(params)
+                        }
+                        installed.append("m.count")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesACanonicallyAmbiguousEnumRawValue() {
         // Swift's string equality is canonical equivalence: the precomposed
         // e-acute also matches the decomposed spelling (e plus a combining
