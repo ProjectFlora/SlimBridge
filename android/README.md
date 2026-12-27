@@ -379,7 +379,10 @@ in the module's package, with the module type's visibility:
   hand: a missing or mistyped member answers -32602 carrying the member's
   path, a void method answers `null`, and a no-param method ignores `params`.
 - One `emit{Member}(bridge, ...)` helper per event sends the encoded payload;
-  an event without a payload omits the `data` member.
+  an event without a payload omits the `data` member. The helper's visibility
+  is the narrower of the generated object's and the payload type's: an
+  internal payload type (directly, or nested in a type argument) keeps the
+  helper `internal`, so its signature never exposes an internal type.
 
 The module must be an `object` that is not `private` or local (the generated
 handlers capture no instance, and the generated file must be able to name the
@@ -388,9 +391,9 @@ module), and methods and events are its member functions; a method must not be
 extension, whose receiver the generated handler cannot supply. A method takes
 no parameter or exactly one — a record (a `data class`) or a map; an event
 function returns `Unit` and takes no parameter or one payload. A record's
-members must not be `private`, and its primary constructor must not be
-`private` or `protected`: the generated encoder reads the members, and the
-decoder constructs the record, from its own file. Member names follow the
+members must not be `private` or `protected`, and its primary constructor must
+not be `private` or `protected`: the generated encoder reads the members, and
+the decoder constructs the record, from its own file. Member names follow the
 protocol's rules, and a type the method
 definition format cannot describe is a compile-time error, so a malformed
 declaration never reaches the wire.
