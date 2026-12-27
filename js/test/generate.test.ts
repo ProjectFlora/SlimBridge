@@ -205,6 +205,17 @@ describe('parseDefinitionFile', () => {
       'does not pass through a record, a map, or an array',
     ],
     ['self reference', { format: 1, module: 'mod', methods: {}, events: {}, $defs: { A: { $ref: '#/$defs/A' } } }, 'does not pass through a record, a map, or an array'],
+    [
+      'required name inherited from Object.prototype',
+      {
+        format: 1,
+        module: 'mod',
+        methods: {},
+        events: {},
+        $defs: { R: { type: 'object', properties: {}, required: ['toString'] } },
+      },
+      'is not a key of properties',
+    ],
   ];
 
   for (const [name, input, fragment] of rejections) {
@@ -223,6 +234,19 @@ describe('parseDefinitionFile', () => {
       () => parseDefinitionFile('demo.json', JSON.stringify({ format: 1, module: 'demo', methods: { go: {} }, events: {} })),
       (error: unknown) => error instanceof Error && error.message === 'demo.json: methods.go.result: result is required: every method declares its result type',
     );
+  });
+
+  test('accepts a required name declared as an own property, even an Object member name', () => {
+    const file = parse({
+      format: 1,
+      module: 'mod',
+      methods: {},
+      events: {},
+      $defs: { R: { type: 'object', properties: { toString: { type: 'string' } }, required: ['toString'] } },
+    });
+    const record = file.defs['R'];
+    assert.ok(record !== undefined && record.kind === 'record');
+    assert.deepEqual(record.required, ['toString']);
   });
 });
 

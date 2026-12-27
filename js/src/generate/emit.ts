@@ -341,7 +341,7 @@ export function emitModule(file: DefinitionFile, options: EmitOptions): string {
       `${options.fileName}: the facade interface of module "${moduleName}" is named "${facade}", which is reserved for the library types the generated file imports and the built-in types it uses; rename the module`,
     );
   }
-  if (facade in defs) {
+  if (Object.hasOwn(defs, facade)) {
     throw new Error(
       `${options.fileName}: the $defs name "${facade}" collides with the facade interface of module "${moduleName}"; rename the $defs entry`,
     );

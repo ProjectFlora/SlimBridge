@@ -160,7 +160,7 @@ function parseTypeExpression(
     const match = REF_PATTERN.exec(ref);
     if (match === null) fail(fileName, path, `$ref must be of the form "#/$defs/Name", got ${JSON.stringify(ref)}`);
     const name = match[1] as string;
-    if (!(name in defs)) fail(fileName, path, `unknown reference ${ref}: the file has no $defs entry "${name}"`);
+    if (!Object.hasOwn(defs, name)) fail(fileName, path, `unknown reference ${ref}: the file has no $defs entry "${name}"`);
     return { kind: 'ref', name };
   }
 
@@ -229,7 +229,7 @@ function parseTypeExpression(
         if (typeof name !== 'string') fail(fileName, path, `required name ${JSON.stringify(name)} must be a string`);
         if (seen.has(name)) fail(fileName, path, `duplicate required name "${name}"`);
         seen.add(name);
-        if (!(name in properties)) fail(fileName, path, `required name "${name}" is not a key of properties`);
+        if (!Object.hasOwn(properties, name)) fail(fileName, path, `required name "${name}" is not a key of properties`);
       }
       required = rawRequired as string[];
     }
