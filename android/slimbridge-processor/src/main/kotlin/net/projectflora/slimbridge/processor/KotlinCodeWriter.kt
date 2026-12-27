@@ -239,12 +239,12 @@ private class Writer(private val module: ModuleModel) {
                 1,
             )
             if (prop.required) {
-                out.append("        val ").append(quote(prop.name)).append(": ").append(prop.kotlinType)
+                out.append("        val ").append(localName(prop)).append(": ").append(prop.kotlinType)
                 out.append(" = ").append(decode).append("\n")
             } else {
                 out.append("        val _has").append(capitalize(prop.name))
                 out.append(" = _obj.containsKey(\"").append(prop.name).append("\")\n")
-                out.append("        val ").append(quote(prop.name)).append(": ").append(nullableType(prop.kotlinType))
+                out.append("        val ").append(localName(prop)).append(": ").append(nullableType(prop.kotlinType))
                 out.append(" = if (_has").append(capitalize(prop.name)).append(") ").append(decode)
                 out.append(" else null\n")
             }
@@ -272,20 +272,33 @@ private class Writer(private val module: ModuleModel) {
         out.append("    }\n\n")
     }
 
-    /** The named constructor arguments: `` `name` = `name` ``, with `!!` for a present non-nullable optional. */
+    /**
+     * The named constructor arguments: the property's own name (quoted when
+     * Kotlin reads it escaped) bound to its decoded local, with `!!` for a
+     * present non-nullable optional.
+     */
     private fun constructorArgs(required: List<PropModel>, presentOptional: List<PropModel>): String {
         val args = ArrayList<String>()
         for (prop in required) {
-            val quoted = quote(prop.name)
-            args.add("$quoted = $quoted")
+            args.add("${quote(prop.name)} = ${localName(prop)}")
         }
         for (prop in presentOptional) {
-            val quoted = quote(prop.name)
-            val value = if (prop.kotlinType.endsWith("?")) quoted else "$quoted!!"
-            args.add("$quoted = $value")
+            val value = if (prop.kotlinType.endsWith("?")) localName(prop) else "${localName(prop)}!!"
+            args.add("${quote(prop.name)} = $value")
         }
         return "(" + args.joinToString(", ") + ")"
     }
+
+    /**
+     * The decoder's local for [prop]: a generated name, not the property's
+     * own. The generated file shares the app's package and names the record
+     * by its qualified type, so a local named like a package segment (a
+     * `val demo` in `package demo` before `demo.Type(...)`) would shadow it
+     * and the constructor call would not resolve. Wire names never start
+     * with an underscore, so the prefix cannot collide with one; the JSON
+     * keys and the named constructor arguments keep the property's name.
+     */
+    private fun localName(prop: PropModel) = "_arg" + capitalize(prop.name)
 
     private fun writeEnumDecoder(out: StringBuilder, name: String, def: DefModel) {
         use("JsonValue")

@@ -67,18 +67,18 @@ public object DemoModuleSlimbridge {
     internal fun decodeBox(_source: JsonValue, _path: String): demo.DemoModule.Box {
         val _obj = _source as? JsonObject ?: throw invalidParams(_path)
         val _hasTags = _obj.containsKey("tags")
-        val tags: kotlin.collections.List<kotlin.String>? = if (_hasTags) asArray(memberValue(_obj, "tags", _path), childPath(_path, "tags")).mapIndexed { _index1, _element1 -> asString(_element1, childPath(childPath(_path, "tags"), "$_index1")) } else null
+        val _argTags: kotlin.collections.List<kotlin.String>? = if (_hasTags) asArray(memberValue(_obj, "tags", _path), childPath(_path, "tags")).mapIndexed { _index1, _element1 -> asString(_element1, childPath(childPath(_path, "tags"), "$_index1")) } else null
         val _hasMeta = _obj.containsKey("meta")
-        val meta: kotlin.collections.Map<kotlin.String, kotlin.Int>? = if (_hasMeta) asObject(memberValue(_obj, "meta", _path), childPath(_path, "meta")).entries.associate { (_key1, _value1) -> _key1 to (asInteger(_value1, childPath(childPath(_path, "meta"), _key1))) } else null
+        val _argMeta: kotlin.collections.Map<kotlin.String, kotlin.Int>? = if (_hasMeta) asObject(memberValue(_obj, "meta", _path), childPath(_path, "meta")).entries.associate { (_key1, _value1) -> _key1 to (asInteger(_value1, childPath(childPath(_path, "meta"), _key1))) } else null
         val _hasNode = _obj.containsKey("node")
-        val node: demo.DemoModule.Node? = if (_hasNode) if (memberValue(_obj, "node", _path) == JsonNull) null else decodeNode(memberValue(_obj, "node", _path), childPath(_path, "node")) else null
-        if (_hasTags && _hasMeta && _hasNode) return demo.DemoModule.Box(tags = tags!!, meta = meta!!, node = node)
-        if (_hasMeta && _hasNode) return demo.DemoModule.Box(meta = meta!!, node = node)
-        if (_hasTags && _hasNode) return demo.DemoModule.Box(tags = tags!!, node = node)
-        if (_hasNode) return demo.DemoModule.Box(node = node)
-        if (_hasTags && _hasMeta) return demo.DemoModule.Box(tags = tags!!, meta = meta!!)
-        if (_hasMeta) return demo.DemoModule.Box(meta = meta!!)
-        if (_hasTags) return demo.DemoModule.Box(tags = tags!!)
+        val _argNode: demo.DemoModule.Node? = if (_hasNode) if (memberValue(_obj, "node", _path) == JsonNull) null else decodeNode(memberValue(_obj, "node", _path), childPath(_path, "node")) else null
+        if (_hasTags && _hasMeta && _hasNode) return demo.DemoModule.Box(tags = _argTags!!, meta = _argMeta!!, node = _argNode)
+        if (_hasMeta && _hasNode) return demo.DemoModule.Box(meta = _argMeta!!, node = _argNode)
+        if (_hasTags && _hasNode) return demo.DemoModule.Box(tags = _argTags!!, node = _argNode)
+        if (_hasNode) return demo.DemoModule.Box(node = _argNode)
+        if (_hasTags && _hasMeta) return demo.DemoModule.Box(tags = _argTags!!, meta = _argMeta!!)
+        if (_hasMeta) return demo.DemoModule.Box(meta = _argMeta!!)
+        if (_hasTags) return demo.DemoModule.Box(tags = _argTags!!)
         return demo.DemoModule.Box()
     }
 
@@ -104,11 +104,11 @@ public object DemoModuleSlimbridge {
 
     internal fun decodeNode(_source: JsonValue, _path: String): demo.DemoModule.Node {
         val _obj = _source as? JsonObject ?: throw invalidParams(_path)
-        val id: kotlin.Int = asInteger(memberValue(_obj, "id", _path), childPath(_path, "id"))
+        val _argId: kotlin.Int = asInteger(memberValue(_obj, "id", _path), childPath(_path, "id"))
         val _hasNext = _obj.containsKey("next")
-        val next: demo.DemoModule.Node? = if (_hasNext) if (memberValue(_obj, "next", _path) == JsonNull) null else decodeNode(memberValue(_obj, "next", _path), childPath(_path, "next")) else null
-        if (_hasNext) return demo.DemoModule.Node(id = id, next = next)
-        return demo.DemoModule.Node(id = id)
+        val _argNext: demo.DemoModule.Node? = if (_hasNext) if (memberValue(_obj, "next", _path) == JsonNull) null else decodeNode(memberValue(_obj, "next", _path), childPath(_path, "next")) else null
+        if (_hasNext) return demo.DemoModule.Node(id = _argId, next = _argNext)
+        return demo.DemoModule.Node(id = _argId)
     }
 
     internal fun encodeNode(_value: demo.DemoModule.Node): JsonValue = JsonObject(
@@ -118,12 +118,12 @@ public object DemoModuleSlimbridge {
 
     internal fun decodeReading(_source: JsonValue, _path: String): demo.DemoModule.Reading {
         val _obj = _source as? JsonObject ?: throw invalidParams(_path)
-        val value: kotlin.Double = asDouble(memberValue(_obj, "value", _path), childPath(_path, "value"))
-        val unit: demo.DemoModule.Unit = decodeUnit(memberValue(_obj, "unit", _path), childPath(_path, "unit"))
+        val _argValue: kotlin.Double = asDouble(memberValue(_obj, "value", _path), childPath(_path, "value"))
+        val _argUnit: demo.DemoModule.Unit = decodeUnit(memberValue(_obj, "unit", _path), childPath(_path, "unit"))
         val _hasScale = _obj.containsKey("scale")
-        val scale: kotlin.Int? = if (_hasScale) asInteger(memberValue(_obj, "scale", _path), childPath(_path, "scale")) else null
-        if (_hasScale) return demo.DemoModule.Reading(value = value, unit = unit, scale = scale!!)
-        return demo.DemoModule.Reading(value = value, unit = unit)
+        val _argScale: kotlin.Int? = if (_hasScale) asInteger(memberValue(_obj, "scale", _path), childPath(_path, "scale")) else null
+        if (_hasScale) return demo.DemoModule.Reading(value = _argValue, unit = _argUnit, scale = _argScale!!)
+        return demo.DemoModule.Reading(value = _argValue, unit = _argUnit)
     }
 
     internal fun encodeReading(_value: demo.DemoModule.Reading): JsonValue = JsonObject(

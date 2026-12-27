@@ -176,9 +176,10 @@ class ProcessorTest {
     fun quotesKotlinKeywordsUsedAsIdentifiers() {
         // A record property, an enum entry, and their wire keys may carry a
         // keyword's name (valid Kotlin with backticks, valid lowerCamelCase
-        // wire segments). The generated locals, named arguments, property
-        // accesses, and enum entry references must quote them; the wire
-        // values stay bare.
+        // wire segments). The generated named arguments, property accesses,
+        // and enum entry references must quote them — the decoder's locals
+        // carry the generated _arg name instead, which is never a keyword;
+        // the wire values stay bare.
         val compilation = ProcessorCompilation.compile(
             """
             package demo
@@ -203,8 +204,8 @@ class ProcessorTest {
         val result = compilation.compile()
         assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/QuotedModuleSlimbridge.kt").readText()
-        assertTrue("local not quoted:\n$generated", generated.contains("val `in`: kotlin.String"))
-        assertTrue("named argument not quoted:\n$generated", generated.contains("`in` = `in`"))
+        assertTrue("local not quoted:\n$generated", generated.contains("val _argIn: kotlin.String"))
+        assertTrue("named argument not quoted:\n$generated", generated.contains("`in` = _argIn"))
         assertTrue("property access not quoted:\n$generated", generated.contains("_value.`in`"))
         assertTrue("enum entry not quoted:\n$generated", generated.contains("Keyword.`in`"))
         assertTrue("wire value quoted:\n$generated", generated.contains("\"in\" to (JsonString(_value.`in`))"))
@@ -306,7 +307,7 @@ class ProcessorTest {
         assertTrue("object name not quoted:\n$generated", generated.contains("object `Demo ModuleSlimbridge` {"))
         assertTrue("call site not quoted:\n$generated", generated.contains("demo.`Demo Module`.greet(decodeGreeting(params, \"\"))"))
         assertTrue("decoder type not quoted:\n$generated", generated.contains("): demo.`Demo Module`.Greeting {"))
-        assertTrue("constructor call not quoted:\n$generated", generated.contains("return demo.`Demo Module`.Greeting(message = message)"))
+        assertTrue("constructor call not quoted:\n$generated", generated.contains("return demo.`Demo Module`.Greeting(message = _argMessage)"))
         assertTrue("enum reference not quoted:\n$generated", generated.contains("demo.`Demo Module`.Grade.LOW"))
         assertTrue("emit parameter not quoted:\n$generated", generated.contains("data: demo.`Demo Module`.Greeting"))
     }
@@ -445,6 +446,41 @@ class ProcessorTest {
         assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/MathShadowModuleSlimbridge.kt").readText()
         assertTrue("floor call not qualified:\n$generated", generated.contains("kotlin.math.floor(result)"))
+    }
+
+    @Test
+    fun isolatesDecodedLocalsFromPackageNames() {
+        // The review's case (Orca Bot, 5065596395): a record property named
+        // like the package root made the decoder's local shadow the package
+        // segment of the generated constructor call (demo.Type(demo = demo)
+        // resolved the leading demo to the local), so the generated file did
+        // not compile. The decoder's locals carry the generated _arg prefix;
+        // the JSON keys and the named constructor arguments keep the
+        // property's own name. kctfork compiles the generated code, so this
+        // fixture proves it.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("localshadow")
+            object LocalShadowModule {
+                data class Args(val demo: Int, val opt: String = "x")
+
+                @SlimBridgeMethod
+                fun f(params: Args): Int = params.demo
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/LocalShadowModuleSlimbridge.kt").readText()
+        assertTrue("required local not prefixed:\n$generated", generated.contains("val _argDemo: kotlin.Int"))
+        assertTrue("optional local not prefixed:\n$generated", generated.contains("val _argOpt: kotlin.String?"))
+        assertTrue("named argument lost the property name:\n$generated", generated.contains("demo.LocalShadowModule.Args(demo = _argDemo, opt = _argOpt!!)"))
+        assertTrue("fallback branch not prefixed:\n$generated", generated.contains("demo.LocalShadowModule.Args(demo = _argDemo)"))
     }
 
     private fun assertGolden(resource: String, actual: String) {
