@@ -183,17 +183,26 @@ jobs:
         with:
           user: ${{ secrets.NUGET_USER }}
 
-      # Both packages push in one command; the shell expands the globs so
-      # each package's .nupkg goes before its .snupkg. --skip-duplicate makes
-      # a re-run after a partial failure skip the packages that already
-      # landed (NuGet never overwrites a published version;
-      # windows/README.md, "If a publish fails").
+      # The .nupkg files push first, then the .snupkg symbol packages.
+      # --no-symbols keeps the first command from also pushing each .snupkg
+      # next to its .nupkg, so every file is pushed once (#276). The second
+      # command is not redundant: the CLI does not push the symbols of a
+      # .nupkg it skipped as a duplicate, so without it a re-run could never
+      # upload a .snupkg whose .nupkg had already landed.
+      # --skip-duplicate makes a re-run after a partial failure skip the
+      # packages that already landed (NuGet never overwrites a published
+      # version; windows/README.md, "If a publish fails").
       - name: Push the packages to nuget.org
         env:
           API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
           set -euo pipefail
-          dotnet nuget push artifacts/*.nupkg artifacts/*.snupkg \
+          dotnet nuget push artifacts/*.nupkg \
+            --api-key "$API_KEY" \
+            --source https://api.nuget.org/v3/index.json \
+            --no-symbols \
+            --skip-duplicate
+          dotnet nuget push artifacts/*.snupkg \
             --api-key "$API_KEY" \
             --source https://api.nuget.org/v3/index.json \
             --skip-duplicate
