@@ -153,6 +153,28 @@ struct EscapedModule: SlimBridgeModule {
     }
 }
 
+/// A module whose annotated method has an unannotated async counterpart:
+/// the generated call binds the reference to the annotated declaration's
+/// function type, so the bridge answers with the synchronous handler even
+/// though Swift prefers the async overload inside the async closure. The
+/// compiled fixture is the point: it only builds if the binding selects the
+/// annotated overload, and the wire answer proves which one ran.
+@SlimBridgeModule("overload")
+struct OverloadModule: SlimBridgeModule {
+    struct EchoParams: Codable, Sendable {
+        var n: Int
+    }
+
+    @SlimBridgeMethod
+    static func echo(_ params: EchoParams) -> Int {
+        params.n
+    }
+
+    static func echo(_ params: EchoParams) async -> Int {
+        params.n * 100
+    }
+}
+
 /// A file-scope `private` module: declarations elsewhere in the file can name
 /// the type, but its `private` members are not accessible to them, so the
 /// generated helpers carry `fileprivate`. The fixture only builds — and the
@@ -535,6 +557,20 @@ final class MacroModuleTests: XCTestCase {
 
         let delivered = try transport.delivered.map { try JSONParser.parse($0) }
         XCTAssertEqual(delivered, [["event": "shadows.ping", "data": ["flag": true]]])
+    }
+
+    @MainActor
+    func testABridgeCallReturnsTheSynchronousHandlerWithAnAsyncCounterpart() async throws {
+        // The compiled fixture is the point: OverloadModule declares an
+        // annotated synchronous handler and an unannotated async counterpart,
+        // and the module only builds if the generated call binds to the
+        // annotated overload (Swift prefers the async one in the closure
+        // otherwise). The answer proves the synchronous handler ran: 2, not
+        // the counterpart's 200.
+        let bridge = try await connectedBridge(forModules: ["overload"])
+        try OverloadModule.register(on: bridge)
+        let result = try await call(bridge, #"{"id":"1","method":"overload.echo","params":{"n":2}}"#)
+        XCTAssertEqual(result, ["id": "1", "result": 2])
     }
 
     @MainActor

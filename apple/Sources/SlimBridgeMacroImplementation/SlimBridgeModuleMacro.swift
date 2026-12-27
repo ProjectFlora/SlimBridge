@@ -317,6 +317,9 @@ public struct SlimBridgeModuleMacro: MemberMacro {
     /// shadow the unqualified name inside the module. The rollback array is
     /// `Swift.String` for the same reason; the handler closure keeps the
     /// declared result type, which resolves inside the module as written.
+    /// Each call binds the declared function to its own function type before
+    /// calling it, so an unannotated async counterpart cannot win overload
+    /// resolution inside the async closure (SE-0296).
     /// The registrations are all-or-nothing: a name that already has a
     /// handler throws partway through the list, and the handlers installed
     /// before it are unregistered again, so the bridge stays as it was before
@@ -343,15 +346,40 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             if let resultType = method.resultType {
                 result = " -> \(resultType.trimmed)"
             }
+            // The call binds the reference to the annotated declaration's
+            // own function type before calling it: an unannotated async
+            // counterpart would otherwise win overload resolution inside the
+            // async closure (SE-0296 prefers the async overload), and the
+            // generated call — marked `await` only when the annotated method
+            // is async — would fail to compile. The binding converts only to
+            // the annotated method's type, so the generated handler always
+            // forwards to it. The result-less binding types as `()`: a module
+            // may shadow the name `Void` with a record of its own.
+            var invokeType = "("
+            if let paramsType = method.paramsType {
+                invokeType += paramsType.trimmed.description
+            }
+            invokeType += ")"
+            if method.isAsync { invokeType += " async" }
+            if method.isThrows { invokeType += " throws" }
+            if let resultType = method.resultType {
+                invokeType += " -> \(resultType.trimmed)"
+            } else {
+                invokeType += " -> ()"
+            }
             var callPrefix = ""
-            if method.isAsync { callPrefix = method.isThrows ? "try await " : "await " }
-            else if method.isThrows { callPrefix = "try " }
+            if method.isThrows { callPrefix += "try " }
+            if method.isAsync { callPrefix += "await " }
             // The call is qualified with `Self.`: a method may be named
             // `bridge` or `params`, the names the generated code binds
             // locally, and an unqualified call would resolve to those.
+            let call = method.resultType != nil
+                ? "return \(callPrefix)invoke\(argument)"
+                : "\(callPrefix)invoke\(argument)"
             blocks.append("""
                 try bridge.register("\(fullName)") { \(parameterList) async throws\(result) in
-                    \(callPrefix)Self.\(method.functionName)\(argument)
+                    let invoke: \(invokeType) = Self.\(method.functionName)
+                    \(call)
                 }
                 installed.append("\(fullName)")
                 """)
