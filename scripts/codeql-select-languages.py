@@ -2,13 +2,17 @@
 """Select the CodeQL languages affected by a set of changed files.
 
 The CodeQL workflow (.github/workflows/codeql.yml) pipes the files changed by
-a pull request into this script and runs only the matrix entries for the
-languages it selects, so an unrelated pull request allocates no runners (in
-particular no macOS runner for the Swift build). Push and scheduled runs do
-not call this script: they always analyze every language.
+a pull request or by a push to main into this script and runs only the
+analysis jobs for the languages it selects, so an unrelated pull request or
+push allocates no runners (in particular no macOS runner for the Swift
+build). A push whose range is not comparable (a force push, a base commit
+that is gone) skips the diff: the workflow selects every language instead.
+The scheduled run always analyzes every language.
 
 Usage:
     git diff --name-only -z --no-renames "$BASE"...HEAD | \\
+        python3 scripts/codeql-select-languages.py
+    git diff --name-only -z --no-renames "$BEFORE" "$AFTER" | \\
         python3 scripts/codeql-select-languages.py
     python3 scripts/codeql-select-languages.py --all
 

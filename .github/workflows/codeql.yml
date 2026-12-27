@@ -1,13 +1,14 @@
 name: CodeQL
 
-# Pull requests analyze only the languages their changed files affect (see
-# scripts/codeql-select-languages.py); pushes to main and the scheduled run
-# keep the full scan of every language.
+# Pull requests and pushes to main analyze only the languages their changed
+# files affect (see scripts/codeql-select-languages.py); the scheduled run
+# keeps the full scan of every language. A push whose range cannot be diffed
+# (a force push, a base commit that is gone) keeps the full scan too.
 #
 # The languages are explicit jobs, not matrix entries, because a job-level
 # `if` cannot read the matrix context. A job whose `if` is false is skipped
-# without allocating a runner, so an unrelated pull request starts no macOS
-# runner for the Swift build.
+# without allocating a runner, so an unrelated pull request or push starts no
+# macOS runner for the Swift build.
 
 on:
   push:
@@ -41,18 +42,46 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
         run: |
           set -euo pipefail
           select_all() {
             python3 scripts/codeql-select-languages.py --all
           }
+          # An incomplete or uncertain diff must never skip a scan, so every
+          # failure selects every language.
+          if [ "$EVENT_NAME" = "push" ]; then
+            # A push to main selects the languages its changed files affect,
+            # like a pull request. The range is only diffable when the base
+            # commit exists and is an ancestor of the new tip: a force push
+            # or a deleted branch breaks a guard below, and diffing an
+            # unusable range would skip languages the push does affect.
+            if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              echo "The base commit ${BEFORE_SHA:0:7} of the push is not available; selecting every language." >&2
+              echo "languages=$(select_all)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if ! git merge-base --is-ancestor "$BEFORE_SHA" "$AFTER_SHA"; then
+              echo "The push range ${BEFORE_SHA:0:7}..${AFTER_SHA:0:7} is not a fast-forward; selecting every language." >&2
+              echo "languages=$(select_all)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if ! git diff --name-only -z --no-renames \
+              "$BEFORE_SHA" "$AFTER_SHA" |
+              python3 scripts/codeql-select-languages.py > languages.json; then
+              echo "The diff ${BEFORE_SHA:0:7}..${AFTER_SHA:0:7} failed; selecting every language." >&2
+              echo "languages=$(select_all)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "languages=$(cat languages.json)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$EVENT_NAME" != "pull_request" ]; then
-            # Pushes to main and scheduled runs keep the full scan.
+            # Scheduled runs keep the full scan.
             echo "languages=$(select_all)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # An incomplete or uncertain diff must never skip a scan, so every
-          # failure selects every language.
           if ! git fetch --no-tags origin \
             "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"; then
             echo "Cannot fetch the base ref ${BASE_REF}; selecting every language." >&2
