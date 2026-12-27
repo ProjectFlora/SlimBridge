@@ -319,6 +319,9 @@ class ProcessorTest {
         // takes the narrower of the object's and the payload's visibility:
         // a public helper exposing an internal type does not compile.
         // kctfork compiles the generated code, so this fixture proves it.
+        // The container case (Orca Bot review 6519093728): a public payload
+        // inside an internal object is internal too, through its enclosing
+        // declaration.
         val compilation = ProcessorCompilation.compile(
             """
             package demo
@@ -330,9 +333,15 @@ class ProcessorTest {
             object VisibilityModule {
                 internal data class Payload(val value: Int)
 
+                internal object Container {
+                    data class PublicPayload(val value: Int)
+                }
+
                 @SlimBridgeEvent internal fun changed(data: Payload) {}
 
                 @SlimBridgeEvent internal fun changedAll(data: List<Payload>) {}
+
+                @SlimBridgeEvent internal fun inContainer(data: Container.PublicPayload) {}
             }
             """.trimIndent(),
         )
@@ -341,6 +350,10 @@ class ProcessorTest {
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/VisibilityModuleSlimbridge.kt").readText()
         assertTrue("direct payload emit not internal:\n$generated", generated.contains("internal fun emitChanged"))
         assertTrue("nested payload emit not internal:\n$generated", generated.contains("internal fun emitChangedAll"))
+        assertTrue(
+            "container payload emit not internal:\n$generated",
+            generated.contains("internal fun emitInContainer"),
+        )
         assertTrue("public emit helper exposed the internal payload:\n$generated", !generated.contains("public fun emit"))
     }
 

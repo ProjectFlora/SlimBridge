@@ -59,7 +59,8 @@ internal data class MethodModel(
  * (the generated `emit` helper's parameter), which the [payload] expression
  * alone cannot recover (Int versus Long, and the spelled-out type arguments);
  * [payloadVisibility] is the payload type's effective visibility: "internal"
- * when the payload type or any of its type arguments is internal.
+ * when the payload type or any of its type arguments is internal, directly or
+ * through an enclosing declaration.
  */
 internal data class EventModel(
     val member: String,

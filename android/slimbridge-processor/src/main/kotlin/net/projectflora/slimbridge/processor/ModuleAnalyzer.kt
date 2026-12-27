@@ -349,17 +349,28 @@ internal class ModuleAnalyzer(private val diagnostics: Diagnostics) {
 
     /**
      * The payload type's effective visibility: "internal" when the payload
-     * type or any of its type arguments is internal. The generated `emit`
-     * helper is a signature of the generated object: a public helper whose
-     * parameter names an internal type does not compile (the object's own
-     * visibility caps it either way), so the writer takes the narrower of
-     * this and the object's.
+     * type or any of its type arguments is internal, directly or through an
+     * enclosing declaration (a public type inside an internal container is
+     * internal too). The generated `emit` helper is a signature of the
+     * generated object: a public helper whose parameter names an internal
+     * type does not compile (the object's own visibility caps it either
+     * way), so the writer takes the narrower of this and the object's.
      */
     private fun payloadVisibility(type: KSType): String {
-        if (Modifier.INTERNAL in type.declaration.modifiers) return "internal"
+        if (effectiveVisibility(type.declaration) == "internal") return "internal"
         for (argument in type.arguments) {
             val argumentType = argument.type?.resolve() ?: continue
             if (payloadVisibility(argumentType) == "internal") return "internal"
+        }
+        return "public"
+    }
+
+    /** The narrowest visibility of [declaration] and everything enclosing it. */
+    private fun effectiveVisibility(declaration: KSDeclaration): String {
+        var current: KSDeclaration? = declaration
+        while (current != null) {
+            if (Modifier.INTERNAL in current.modifiers) return "internal"
+            current = current.parentDeclaration
         }
         return "public"
     }
