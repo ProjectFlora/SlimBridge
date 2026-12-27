@@ -136,6 +136,21 @@ public struct SlimBridgeModuleMacro: MemberMacro {
         var methodNames = Set<String>()
         var eventNames = Set<String>()
 
+        // The module type's own @MainActor qualifier: a synchronous method
+        // inherits its isolation, the generated binding must preserve it
+        // (SE-0316 rejects the conversion that drops a global actor from a
+        // function type), and the metadata witnesses must be `nonisolated`
+        // to satisfy the protocol's non-isolated requirements without
+        // crossing into isolated code.
+        var typeActorQualifier = ""
+        for attribute in declaration.attributes {
+            guard let attribute = attribute.as(AttributeSyntax.self) else { continue }
+            if macroAttributeName(of: attribute) == "MainActor" {
+                typeActorQualifier = attribute.trimmed.description + " "
+                break
+            }
+        }
+
         for member in declaration.memberBlock.members {
             // The declaration macros apply to functions: an attribute on
             // any other member (a property, a typealias, a nested type)
@@ -274,6 +289,11 @@ public struct SlimBridgeModuleMacro: MemberMacro {
                             break
                         }
                     }
+                    if actorQualifier.isEmpty, !typeActorQualifier.isEmpty,
+                       !function.modifiers.contains(where: { $0.name.text == "nonisolated" }) {
+                        // The method inherits the module type's isolation.
+                        actorQualifier = typeActorQualifier
+                    }
                     methods.append(CollectedMethod(
                         memberName: memberName,
                         functionName: function.name.text,
@@ -304,15 +324,20 @@ public struct SlimBridgeModuleMacro: MemberMacro {
         // The generated witnesses name `Swift.String` explicitly: a module
         // may declare a nested record named `String`, which would shadow the
         // unqualified name inside the module and break the string literals.
+        // They are `nonisolated` when the module type carries an actor
+        // qualifier: an isolated witness cannot satisfy the protocol's
+        // non-isolated requirements without crossing into isolated code
+        // (SE-0316 conformance isolation).
         let accessPrefix = accessModifier(of: declaration).map { $0 + " " } ?? ""
+        let witnessPrefix = typeActorQualifier.isEmpty ? "" : "nonisolated "
         var members: [DeclSyntax] = []
         members.append(DeclSyntax(stringLiteral: """
-            \(accessPrefix)static var moduleName: Swift.String {
+            \(accessPrefix)\(witnessPrefix)static var moduleName: Swift.String {
                 "\(moduleName)"
             }
             """))
         members.append(DeclSyntax(stringLiteral: """
-            \(accessPrefix)static var methodDefinitionJSON: Swift.String {
+            \(accessPrefix)\(witnessPrefix)static var methodDefinitionJSON: Swift.String {
                 \(swiftStringLiteral(definitionJSON))
             }
             """))

@@ -225,6 +225,30 @@ struct ActorModule: SlimBridgeModule {
     }
 }
 
+/// A module whose type carries `@MainActor`: its synchronous method inherits
+/// the isolation, and the generated binding preserves the qualifier while
+/// the metadata witnesses are `nonisolated` to satisfy the protocol's
+/// non-isolated requirements. `ping` exercises the `nonisolated` override:
+/// its method is not isolated, and its binding stays plain. The compiled
+/// fixture is the point: the module only builds if both hold, and the
+/// inherited handler answers only from the main thread, so the wire
+/// assertion proves the isolating call ran there.
+@MainActor
+@SlimBridgeModule("mainmod")
+struct MainActorModule: SlimBridgeModule {
+    struct EchoParams: Codable, Sendable {
+        var n: Int
+    }
+
+    @SlimBridgeMethod
+    static func echo(_ params: EchoParams) -> Int {
+        Thread.isMainThread ? params.n : -1
+    }
+
+    @SlimBridgeMethod
+    nonisolated static func ping() {}
+}
+
 /// A file-scope `private` module: declarations elsewhere in the file can name
 /// the type, but its `private` members are not accessible to them, so the
 /// generated helpers carry `fileprivate`. The fixture only builds — and the
@@ -661,6 +685,24 @@ final class MacroModuleTests: XCTestCase {
         try ActorModule.register(on: bridge)
         let result = try await call(bridge, #"{"id":"1","method":"actormod.echo","params":{"n":2}}"#)
         XCTAssertEqual(result, ["id": "1", "result": 2])
+    }
+
+    @MainActor
+    func testAModuleTypeMainActorInheritsIsolationIntoTheHandler() async throws {
+        // The compiled fixture is the point: MainActorModule's type carries
+        // @MainActor, and the module only builds if the generated binding
+        // preserves the inherited isolation in the function type and the
+        // metadata witnesses are nonisolated for the protocol's
+        // non-isolated requirements. The inherited handler answers only from
+        // the main thread, so the wire answer (2, not -1) proves the
+        // isolating call ran there; the nonisolated override answers as a
+        // plain method.
+        let bridge = try await connectedBridge(forModules: ["mainmod"])
+        try MainActorModule.register(on: bridge)
+        let echoed = try await call(bridge, #"{"id":"1","method":"mainmod.echo","params":{"n":2}}"#)
+        XCTAssertEqual(echoed, ["id": "1", "result": 2])
+        let pinged = try await call(bridge, #"{"id":"2","method":"mainmod.ping"}"#)
+        XCTAssertEqual(pinged, ["id": "2", "result": .null])
     }
 
     @MainActor
