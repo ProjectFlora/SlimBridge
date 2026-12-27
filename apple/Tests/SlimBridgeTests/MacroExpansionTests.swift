@@ -3075,6 +3075,115 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesAQualifiedModuleAliasRawValueInitializer() {
+        // `init?(rawValue: S.Code)` with `typealias Code = String` in the
+        // module: the module-qualified spelling names the alias through the
+        // module's own scope, and the custom lookup must be recognized — or
+        // it decodes strings outside the cases the definition advertises.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                typealias Code = String
+
+                enum Mode: String, Codable {
+                    case a
+                    case b
+
+                    init?(rawValue: S.Code) {
+                        self = .a
+                    }
+                }
+
+                @SlimBridgeMethod
+                static func f() async throws -> Mode { .a }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                typealias Code = String
+
+                enum Mode: String, Codable {
+                    case a
+                    case b
+
+                    init?(rawValue: S.Code) {
+                        self = .a
+                    }
+                }
+                static func f() async throws -> Mode { .a }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type Mode declares its own init(rawValue:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 9, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
+    func testAcceptsAnOverloadWhoseParameterTypeIsAShadowingAlias() {
+        // `typealias Encoder = Int` inside the record shadows the protocol
+        // name: `encode(to: Encoder)` is an unrelated overload (Swift still
+        // synthesizes `encode(to: Swift.Encoder)`), and the bare spelling
+        // must not be mistaken for the custom witness. The module expands
+        // with its synthesized shape.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    typealias Encoder = Int
+
+                    var value: Int
+
+                    func encode(to value: Encoder) { }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    typealias Encoder = Int
+
+                    var value: Int
+
+                    func encode(to value: Encoder) { }
+                }
+                static func f(_ params: P) async throws -> Int { 1 }
+
+                static var moduleName: Swift.String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: Swift.String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/P\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"P\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"value\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"value\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
+                    var installed: [Swift.String] = []
+                    do {
+                        try bridge.register("m.f") { (params: P) async throws -> Int in
+                            try await Self.f(params)
+                        }
+                        installed.append("m.f")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesACanonicallyAmbiguousEnumRawValue() {
         // Swift's string equality is canonical equivalence: the precomposed
         // e-acute also matches the decomposed spelling (e plus a combining

@@ -92,6 +92,11 @@ final class MethodDefinitionBuilder {
     /// (see `namesType`).
     private let moduleAliasTargets: [String: TypeSyntax]
 
+    /// The module type's own name: a witness spelling qualified with it
+    /// (`S.Code`) names a module-level declaration, and `namesType` resolves
+    /// the trailing name through the module's aliases.
+    private let moduleTypeName: String
+
     /// `$defs` entries as `"Name":{...}` fragments, in completion order.
     private var defFragments: [String] = []
     private var defNames: Set<String> = []
@@ -107,12 +112,14 @@ final class MethodDefinitionBuilder {
     init(
         context: any MacroExpansionContext,
         moduleName: String,
+        moduleTypeName: String,
         typeDecls: [String: ModuleTypeDecl],
         aliasNames: Set<String>,
         moduleAliasTargets: [String: TypeSyntax]
     ) {
         self.context = context
         self.moduleName = moduleName
+        self.moduleTypeName = moduleTypeName
         self.typeDecls = typeDecls
         self.aliasNames = aliasNames
         self.moduleAliasTargets = moduleAliasTargets
@@ -337,13 +344,15 @@ final class MethodDefinitionBuilder {
         let tail = "the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe"
         // The record's or enum's own typealiases, which shadow the module's
         // in its scope: the witness checks follow chains through both
-        // (see `namesType`).
+        // (see `namesType`). The record's or enum's own concrete type names
+        // shadow the standard-library names the same way.
         var localAliases: [String: TypeSyntax] = [:]
         for member in decl.decl.memberBlock.members {
             if let alias = member.decl.as(TypeAliasDeclSyntax.self) {
                 localAliases[unescapedIdentifier(alias.name.text)] = alias.initializer.value
             }
         }
+        let localTypes = recordLocalTypeNames(of: decl.decl)
         for member in decl.decl.memberBlock.members {
             if let initializer = member.decl.as(InitializerDeclSyntax.self),
                initializer.signature.parameterClause.parameters.count == 1,
@@ -351,7 +360,7 @@ final class MethodDefinitionBuilder {
                 // An escaped witness name declares the same witness: the
                 // token text keeps the backticks, the witness does not.
                 if unescapedIdentifier(parameter.firstName.text) == "from",
-                   namesType(parameter.type, "Decoder", localAliases: localAliases) {
+                   namesType(parameter.type, "Decoder", localAliases: localAliases, localTypes: localTypes) {
                     diagnose(at: member.decl, "type \(name) declares its own init(from:): \(tail)", id: "custom-codable")
                     return false
                 }
@@ -361,7 +370,7 @@ final class MethodDefinitionBuilder {
                 // witness spelling.
                 if !decl.isRecord, unescapedIdentifier(parameter.firstName.text) == "rawValue",
                    let rawType = rawTypeName(of: decl.decl),
-                   namesType(parameter.type, rawType, localAliases: localAliases) {
+                   namesType(parameter.type, rawType, localAliases: localAliases, localTypes: localTypes) {
                     diagnose(at: member.decl, "type \(name) declares its own init(rawValue:): \(tail)", id: "custom-codable")
                     return false
                 }
@@ -371,7 +380,7 @@ final class MethodDefinitionBuilder {
                function.signature.parameterClause.parameters.count == 1,
                let parameter = function.signature.parameterClause.parameters.first,
                unescapedIdentifier(parameter.firstName.text) == "to",
-               namesType(parameter.type, "Encoder", localAliases: localAliases) {
+               namesType(parameter.type, "Encoder", localAliases: localAliases, localTypes: localTypes) {
                 diagnose(at: member.decl, "type \(name) declares its own encode(to:): \(tail)", id: "custom-codable")
                 return false
             }
@@ -411,16 +420,20 @@ final class MethodDefinitionBuilder {
     /// where the alias is declared — Swift resolves the record's or enum's
     /// own aliases in its scope (shadowing the module's names), and a module
     /// alias's right-hand side in module scope even after the chain started
-    /// in the record. The resolution tracks that scope: inside the record a
-    /// name resolves through the record's aliases first and the module's
-    /// second; once the chain steps into a module alias, only module aliases
-    /// resolve further. The visited names are per scope: the record's alias
+    /// in the record. A name the record's or enum's scope shadows — an alias
+    /// or a concrete type declaration of that name — is the shadowing
+    /// declaration, not the standard-library spelling, so a bare match is
+    /// only the protocol where no shadowing declaration holds the name. A
+    /// spelling qualified with the module type's own name (`S.Code`) names a
+    /// module-level declaration: its trailing name resolves through the
+    /// module's aliases. The visited names are per scope: the record's alias
     /// and the module's alias with one name are different declarations, and
     /// a chain may pass through both — a true cycle repeats a name within one
     /// scope. A chain that cycles or ends at any other name names no protocol
     /// here, so an unrelated overload stays unrelated.
     private func namesType(
-        _ type: TypeSyntax, _ name: String, localAliases: [String: TypeSyntax]
+        _ type: TypeSyntax, _ name: String,
+        localAliases: [String: TypeSyntax], localTypes: Set<String>
     ) -> Bool {
         var current = type
         var inLocalScope = true
@@ -433,12 +446,33 @@ final class MethodDefinitionBuilder {
                 continue
             }
             if let member = current.as(MemberTypeSyntax.self) {
-                return member.baseType.as(IdentifierTypeSyntax.self)?.name.text == "Swift"
-                    && unescapedIdentifier(member.name.text) == name
+                let base = member.baseType.as(IdentifierTypeSyntax.self)
+                    .map { unescapedIdentifier($0.name.text) }
+                let trailing = unescapedIdentifier(member.name.text)
+                if base == "Swift" {
+                    return trailing == name
+                }
+                // A module-qualified spelling of a module alias (`S.Code`):
+                // the trailing name is the alias, and its right-hand side
+                // resolves in module scope, the alias's declaring scope.
+                if base == moduleTypeName, let target = moduleAliasTargets[trailing] {
+                    guard visitedModule.insert(trailing).inserted else { return false }
+                    inLocalScope = false
+                    current = target
+                    continue
+                }
+                return false
             }
             guard let identifier = current.as(IdentifierTypeSyntax.self) else { return false }
             let bare = unescapedIdentifier(identifier.name.text)
-            if bare == name { return true }
+            // The bare spelling is the protocol only where no declaration in
+            // scope shadows the name: an alias or a concrete type of that
+            // name resolves to the shadowing declaration, and the witness
+            // check must not mistake the resulting overload for a custom one.
+            if bare == name, localAliases[bare] == nil, moduleAliasTargets[bare] == nil,
+               typeDecls[bare] == nil, !localTypes.contains(bare) {
+                return true
+            }
             if inLocalScope {
                 if let localTarget = localAliases[bare] {
                     guard visitedLocal.insert(bare).inserted else { return false }

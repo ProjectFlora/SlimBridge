@@ -274,7 +274,9 @@ public struct SlimBridgeModuleMacro: MemberMacro {
         // MARK: - The definition file
 
         let builder = MethodDefinitionBuilder(
-            context: context, moduleName: moduleName, typeDecls: typeDecls, aliasNames: aliasNames,
+            context: context, moduleName: moduleName,
+            moduleTypeName: declarationName(of: declaration),
+            typeDecls: typeDecls, aliasNames: aliasNames,
             moduleAliasTargets: moduleAliasTargets)
         guard let definitionJSON = builder.build(methods: methods, events: events), !failed else {
             return []
@@ -478,6 +480,25 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             || declaration.is(ClassDeclSyntax.self)
             || declaration.is(EnumDeclSyntax.self)
             || declaration.is(ActorDeclSyntax.self)
+    }
+
+    /// The module type's own bare name: `namesType` in the builder resolves a
+    /// witness spelling qualified with it (`S.Code`) through the module's
+    /// aliases.
+    private static func declarationName(of declaration: some DeclGroupSyntax) -> String {
+        if let structDecl = declaration.as(StructDeclSyntax.self) {
+            return unescapedIdentifier(structDecl.name.text)
+        }
+        if let classDecl = declaration.as(ClassDeclSyntax.self) {
+            return unescapedIdentifier(classDecl.name.text)
+        }
+        if let enumDecl = declaration.as(EnumDeclSyntax.self) {
+            return unescapedIdentifier(enumDecl.name.text)
+        }
+        if let actorDecl = declaration.as(ActorDeclSyntax.self) {
+            return unescapedIdentifier(actorDecl.name.text)
+        }
+        return ""
     }
 
     private static func hasGenericParameters(_ declaration: some DeclGroupSyntax) -> Bool {
