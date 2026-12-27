@@ -173,7 +173,17 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
 
     /** A data class as a record: its constructor property parameters are the members. */
     private fun recordDef(declaration: KSClassDeclaration, simpleName: String): DefModel.Record? {
-        val parameters = declaration.primaryConstructor?.parameters ?: emptyList()
+        val constructor = declaration.primaryConstructor
+        if (constructor != null &&
+            (Modifier.PRIVATE in constructor.modifiers || Modifier.PROTECTED in constructor.modifiers)
+        ) {
+            // The generated decoder constructs the record from its own file:
+            // a private or protected constructor does not compile there, no
+            // matter which properties the record exposes.
+            diagnostics.recordConstructorNotCallable(declaration)
+            return null
+        }
+        val parameters = constructor?.parameters ?: emptyList()
         val properties = declaration.declarations.filterIsInstance<KSPropertyDeclaration>().toList()
         // A constructor parameter that becomes a property (val or var) has a
         // property declaration of its name among the class declarations; a
@@ -371,19 +381,22 @@ internal fun KSAnnotation.isAnnotation(qualified: String): Boolean {
 /**
  * The Kotlin type as written, for the generated code's explicit type
  * references: the type expression alone cannot recover it (Int versus Long,
- * and the spelled-out type arguments).
+ * and the spelled-out type arguments). The name segments are quoted where the
+ * source escapes them: a type nested in a module object named `Demo Module`
+ * carries that segment in its qualified name, and the generated code writes
+ * it backtick-quoted.
  */
 internal fun renderKotlinType(type: KSType): String {
     val declaration = type.declaration
     val name = declaration.qualifiedName?.asString() ?: declaration.simpleName.asString()
     val arguments = type.arguments
     val base = if (arguments.isEmpty()) {
-        name
+        quoteSegments(name)
     } else {
         val rendered = arguments.joinToString(", ") {
             it.type?.resolve()?.let(::renderKotlinType) ?: "?"
         }
-        "$name<$rendered>"
+        "${quoteSegments(name)}<$rendered>"
     }
     return base + if (type.isMarkedNullable) "?" else ""
 }

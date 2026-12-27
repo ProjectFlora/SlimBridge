@@ -21,6 +21,12 @@
 // record: optionality governs decoding, and writing is valid for an optional
 // member.
 //
+// Every name the generated code writes goes through the KotlinNames quoting:
+// a declaration the source escapes (a keyword, or a name with a space) is
+// quoted at each use, and a qualified name quotes each of its segments — a
+// module object named `Demo Module` carries that segment in its qualified
+// names (the module reference at a call site, the types nested in it).
+//
 // This is a pure function of the [ModuleModel], like the definition writer.
 //
 
@@ -60,7 +66,7 @@ private class Writer(private val module: ModuleModel) {
             out.append("import ").append(import).append("\n")
         }
         out.append("\n")
-        out.append(module.visibility).append(" object ").append(module.generatedName).append(" {\n")
+        out.append(module.visibility).append(" object ").append(quote(module.generatedName)).append(" {\n")
         out.append(objectBody)
         out.append("}\n")
         return out.toString()
@@ -163,10 +169,10 @@ private class Writer(private val module: ModuleModel) {
         // annotation may rename the method, and the wire name need not exist
         // in Kotlin (or may name another function of an overload set). The
         // decoded params' types carry the overload resolution to the
-        // annotated signature. The declaration may carry a name Kotlin reads
-        // only escaped — a keyword, or a backticked name with a space — so
-        // the call site quotes it.
-        return "${module.moduleType}.${quote(method.declarationName)}($args)"
+        // annotated signature. The module object and the declaration may
+        // carry names Kotlin reads only escaped — a keyword, or a backticked
+        // name with a space — so the call site quotes both.
+        return "${quoteSegments(module.moduleType)}.${quote(method.declarationName)}($args)"
     }
 
     // ----------------------------------------------------------- named types
@@ -182,8 +188,9 @@ private class Writer(private val module: ModuleModel) {
         use("JsonValue")
         use("JsonObject")
         markHelper("invalidParams")
+        val typeName = quoteSegments(def.qualifiedName)
         out.append("    internal fun decode").append(name)
-        out.append("(_source: JsonValue, _path: String): ").append(def.qualifiedName).append(" {\n")
+        out.append("(_source: JsonValue, _path: String): ").append(typeName).append(" {\n")
         out.append("        val _obj = _source as? JsonObject ?: throw invalidParams(_path)\n")
         if (def.props.isNotEmpty()) {
             markHelper("memberValue")
@@ -210,7 +217,7 @@ private class Writer(private val module: ModuleModel) {
         val optional = def.props.filterNot { it.required }
         val required = def.props.filter { it.required }
         if (optional.isEmpty()) {
-            out.append("        return ").append(def.qualifiedName).append(constructorArgs(required, emptyList())).append("\n")
+            out.append("        return ").append(typeName).append(constructorArgs(required, emptyList())).append("\n")
         } else {
             // Every subset of the present optional members, supersets first
             // (a larger mask always sorts above its subsets), so the first
@@ -221,11 +228,11 @@ private class Writer(private val module: ModuleModel) {
                 val present = optional.filterIndexed { index, _ -> (mask shr index) and 1 == 1 }
                 out.append("        if (")
                 out.append(present.joinToString(" && ") { "_has" + capitalize(it.name) })
-                out.append(") return ").append(def.qualifiedName)
+                out.append(") return ").append(typeName)
                 out.append(constructorArgs(required, present))
                 out.append("\n")
             }
-            out.append("        return ").append(def.qualifiedName).append(constructorArgs(required, emptyList())).append("\n")
+            out.append("        return ").append(typeName).append(constructorArgs(required, emptyList())).append("\n")
         }
         out.append("    }\n\n")
     }
@@ -248,8 +255,9 @@ private class Writer(private val module: ModuleModel) {
     private fun writeEnumDecoder(out: StringBuilder, name: String, def: DefModel) {
         use("JsonValue")
         markHelper("invalidParams")
+        val typeName = quoteSegments(def.qualifiedName)
         out.append("    internal fun decode").append(name)
-        out.append("(_source: JsonValue, _path: String): ").append(def.qualifiedName).append(" {\n")
+        out.append("(_source: JsonValue, _path: String): ").append(typeName).append(" {\n")
         when (def) {
             is DefModel.StringEnum -> {
                 use("JsonString")
@@ -257,7 +265,7 @@ private class Writer(private val module: ModuleModel) {
                 out.append("        return when (_text.value) {\n")
                 for (entry in def.entries) {
                     out.append("            \"").append(escape(entry.value)).append("\" -> ")
-                    out.append(def.qualifiedName).append(".").append(quote(entry.entryName)).append("\n")
+                    out.append(typeName).append(".").append(quote(entry.entryName)).append("\n")
                 }
                 out.append("            else -> throw invalidParams(_path)\n")
             }
@@ -268,7 +276,7 @@ private class Writer(private val module: ModuleModel) {
                 out.append("        return when (_long) {\n")
                 for (entry in def.entries) {
                     out.append("            ").append(entry.value).append("L -> ")
-                    out.append(def.qualifiedName).append(".").append(quote(entry.entryName)).append("\n")
+                    out.append(typeName).append(".").append(quote(entry.entryName)).append("\n")
                 }
                 out.append("            else -> throw invalidParams(_path)\n")
             }
@@ -289,7 +297,7 @@ private class Writer(private val module: ModuleModel) {
         use("JsonValue")
         use("JsonObject")
         out.append("    internal fun encode").append(name)
-        out.append("(_value: ").append(def.qualifiedName).append("): JsonValue = JsonObject(\n")
+        out.append("(_value: ").append(quoteSegments(def.qualifiedName)).append("): JsonValue = JsonObject(\n")
         for (prop in def.props) {
             out.append("        \"").append(escape(prop.name)).append("\" to (")
             out.append(encodeExpression(prop.type, "_value." + quote(prop.name), 1))
@@ -299,20 +307,21 @@ private class Writer(private val module: ModuleModel) {
     }
 
     private fun writeEnumEncoder(out: StringBuilder, name: String, def: DefModel) {
+        val typeName = quoteSegments(def.qualifiedName)
         out.append("    internal fun encode").append(name)
-        out.append("(_value: ").append(def.qualifiedName).append("): JsonValue = when (_value) {\n")
+        out.append("(_value: ").append(typeName).append("): JsonValue = when (_value) {\n")
         when (def) {
             is DefModel.StringEnum -> {
                 use("JsonString")
                 for (entry in def.entries) {
-                    out.append("        ").append(def.qualifiedName).append(".").append(quote(entry.entryName))
+                    out.append("        ").append(typeName).append(".").append(quote(entry.entryName))
                     out.append(" -> JsonString(\"").append(escape(entry.value)).append("\")\n")
                 }
             }
             is DefModel.IntEnum -> {
                 use("JsonNumber")
                 for (entry in def.entries) {
-                    out.append("        ").append(def.qualifiedName).append(".").append(quote(entry.entryName))
+                    out.append("        ").append(typeName).append(".").append(quote(entry.entryName))
                     out.append(" -> JsonNumber.of(").append(entry.value).append("L)\n")
                 }
             }
@@ -567,29 +576,6 @@ private class Writer(private val module: ModuleModel) {
         return out.toString()
     }
 
-    /**
-     * [name] as a source identifier, backtick-quoted when Kotlin does not
-     * read it bare: a keyword (``val `in`: String`` is valid Kotlin whose wire
-     * key is `in`), or any name that only exists in the source escaped with
-     * backticks — a declaration may carry a space (``fun `say hello`()``), and
-     * the generated call site, locals, named arguments, property accesses, and
-     * enum entry references must quote it the same way. The wire value stays
-     * bare — quoting is for the generated source only, and quoting any
-     * identifier is always valid.
-     */
-    private fun quote(name: String): String =
-        if (name in SOURCE_KEYWORDS || !isPlainIdentifier(name)) "`$name`" else name
-
-    /**
-     * Whether Kotlin reads [name] without backticks: a letter or underscore
-     * first, then letters, digits, or underscores — the language's own
-     * identifier rule (Unicode letters count). A name outside this shape is
-     * escaped in the source, so every generated use of it must quote it.
-     */
-    private fun isPlainIdentifier(name: String): Boolean =
-        name.isNotEmpty() && (name[0].isLetter() || name[0] == '_') &&
-            name.all { it.isLetterOrDigit() || it == '_' }
-
     private fun use(libraryType: String) {
         imports.add("net.projectflora.slimbridge.$libraryType")
     }
@@ -598,18 +584,3 @@ private class Writer(private val module: ModuleModel) {
         usedHelpers.add(name)
     }
 }
-
-/**
- * The Kotlin keywords a generated identifier must not use bare: the hard
- * keywords and the reserved `typeof`. Soft keywords (`value`, `get`, `init`,
- * …) are identifiers in every position the generated code writes them in (a
- * function-body local, a named argument, a member access, an enum entry
- * reference), so they stay bare — quoting them would only add noise to common
- * names like `value`.
- */
-private val SOURCE_KEYWORDS = setOf(
-    "as", "break", "class", "continue", "do", "else", "false", "for", "fun",
-    "if", "in", "interface", "is", "null", "object", "package", "return",
-    "super", "this", "throw", "true", "try", "typealias", "typeof", "val",
-    "var", "when", "while",
-)

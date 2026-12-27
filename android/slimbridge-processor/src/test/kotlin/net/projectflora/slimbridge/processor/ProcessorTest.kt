@@ -265,6 +265,53 @@ class ProcessorTest {
     }
 
     @Test
+    fun quotesAnEscapedModuleNameEverywhere() {
+        // The review's case (Orca Bot, 5063491797): a module object whose
+        // declaration name only exists escaped (a space here) while the wire
+        // name stays plain. The generated object name, the call site's module
+        // reference, and the qualified names of the types nested in the module
+        // object all carry that segment, so every generated use of them quotes
+        // it. kctfork compiles the generated code, so this fixture proves it.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeEnumValue
+            import net.projectflora.slimbridge.SlimBridgeEvent
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("demo")
+            object `Demo Module` {
+                data class Greeting(val message: String)
+
+                enum class Grade {
+                    @SlimBridgeEnumValue("low") LOW,
+                }
+
+                @SlimBridgeMethod
+                fun greet(params: Greeting): String = params.message
+
+                @SlimBridgeMethod("rate")
+                fun rate(): Grade = Grade.LOW
+
+                @SlimBridgeEvent("done")
+                fun done(payload: Greeting) {}
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/Demo ModuleSlimbridge.kt").readText()
+        assertTrue("object name not quoted:\n$generated", generated.contains("object `Demo ModuleSlimbridge` {"))
+        assertTrue("call site not quoted:\n$generated", generated.contains("demo.`Demo Module`.greet(decodeGreeting(params, \"\"))"))
+        assertTrue("decoder type not quoted:\n$generated", generated.contains("): demo.`Demo Module`.Greeting {"))
+        assertTrue("constructor call not quoted:\n$generated", generated.contains("return demo.`Demo Module`.Greeting(message = message)"))
+        assertTrue("enum reference not quoted:\n$generated", generated.contains("demo.`Demo Module`.Grade.LOW"))
+        assertTrue("emit parameter not quoted:\n$generated", generated.contains("data: demo.`Demo Module`.Greeting"))
+    }
+
+    @Test
     fun compilesARecordAtTheOptionalMemberLimit() {
         // TypeResolver.MAX_OPTIONAL_MEMBERS (8) optional members: the
         // generated decoder answers every subset (255 constructor branches)

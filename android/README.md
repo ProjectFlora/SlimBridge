@@ -388,8 +388,10 @@ module), and methods and events are its member functions; a method must not be
 extension, whose receiver the generated handler cannot supply. A method takes
 no parameter or exactly one — a record (a `data class`) or a map; an event
 function returns `Unit` and takes no parameter or one payload. A record's
-members must not be `private`: the generated encoder reads them from its own
-file. Member names follow the protocol's rules, and a type the method
+members must not be `private`, and its primary constructor must not be
+`private` or `protected`: the generated encoder reads the members, and the
+decoder constructs the record, from its own file. Member names follow the
+protocol's rules, and a type the method
 definition format cannot describe is a compile-time error, so a malformed
 declaration never reaches the wire.
 

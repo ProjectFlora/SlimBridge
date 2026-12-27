@@ -136,6 +136,12 @@ internal class Diagnostics(private val logger: KSPLogger) {
             symbol,
         )
 
+    fun recordConstructorNotCallable(symbol: KSDeclaration) =
+        error(
+            "the record's primary constructor must not be private or protected: the generated file is a different file and cannot construct the record with it",
+            symbol,
+        )
+
     fun emptyEnum(symbol: KSDeclaration) =
         error("an enum must declare at least one entry", symbol)
 

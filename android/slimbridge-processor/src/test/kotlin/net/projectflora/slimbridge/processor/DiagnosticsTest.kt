@@ -254,6 +254,19 @@ class DiagnosticsTest {
     )
 
     @Test
+    fun refusesARecordWithAPrivateConstructor() = assertDiagnostic(
+        // The review's case (Orca Bot, 5063491792): the properties are
+        // public, but the generated decoder calls the constructor from its
+        // own file, which a private constructor forbids.
+        module("""
+            data class P private constructor(val count: Int)
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent()),
+        "the record's primary constructor",
+    )
+
+    @Test
     fun refusesARecordMemberNameThatIsNotASegment() = assertDiagnostic(
         module("""
             data class P(val Bad: Int)
