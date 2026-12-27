@@ -567,7 +567,10 @@ Output is deterministic: every list is sorted, so regenerating produces the
 same text for the same definitions, whatever order the native tools emitted
 their members in. An event without `data` gets a listener that takes no
 argument, and an event whose `data` is the null type gets
-`(data: null) => void` — the two are never collapsed (spec §5). A definition
+`(data: null) => void` — the two are never collapsed (spec §5). A method
+named like the listener an event generates — `onTick` for an event `tick` —
+is rejected with an error naming both members: the facade cannot hold two
+members under one name. A definition
 file the generator cannot fully validate is an error naming the file and the
 member path, and a file with an unsupported `format` is reported, never
 processed (spec §11).

@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, test } from 'node:test';
 
 import { parseDefinitionFile } from '../src/generate/definitions.ts';
+import type { DefinitionFile, TypeExpression } from '../src/generate/definitions.ts';
 import { emitModule } from '../src/generate/emit.ts';
 import { main, runGenerate } from '../scripts/generate.ts';
 
@@ -515,6 +516,54 @@ describe('emitModule', () => {
     assert.throws(
       () => emitOf({ format: 1, module: 'demo', methods: {}, events: {}, $defs: { Demo: { type: 'string' } } }),
       /collides with the facade interface/,
+    );
+  });
+
+  test('rejects a method name that collides with a generated listener name', () => {
+    // The method onTick and the event tick would both emit the facade member
+    // onTick: the facade cannot hold both, so the file is rejected.
+    assert.throws(
+      () => emitOf({ format: 1, module: 'demo', methods: { onTick: { result: { type: 'string' } } }, events: { tick: {} } }),
+      /methods\.onTick collides with the listener generated for events\.tick/,
+    );
+    // A method that merely starts with "on" does not collide.
+    const text = emitOf({ format: 1, module: 'demo', methods: { once: { result: { type: 'string' } } }, events: { tick: {} } });
+    assert.match(text, /  once\(options\?: CallOptions\): Promise<string>;/);
+    assert.match(text, /  onTick\(listener: \(\) => void\): \(\) => void;/);
+  });
+
+  test('re-checks every emitted name at the emit boundary', () => {
+    // Defense in depth: a DefinitionFile built without the parser must not
+    // reach the generated code with a name outside the emittable shape.
+    const result: TypeExpression = { kind: 'string' };
+    const emit = (file: DefinitionFile) => emitModule(file, { fileName: 'test.json', importSource: 'slimbridge' });
+    assert.throws(
+      () =>
+        emit({
+          module: 'demo',
+          methods: { 'go now': { params: undefined, result, errors: undefined, description: undefined } },
+          events: {},
+          defs: {},
+        }),
+      /methods\.go now: the name "go now" is not emittable into generated code/,
+    );
+    assert.throws(
+      () => emit({ module: 'demo', methods: {}, events: { 'tick()': { data: undefined, description: undefined } }, defs: {} }),
+      /events\.tick\(\): the name "tick\(\)" is not emittable/,
+    );
+    assert.throws(
+      () => emit({ module: 'demo', methods: {}, events: {}, defs: { 'Bad Name': result } }),
+      /\$defs\.Bad Name: the name "Bad Name" is not emittable/,
+    );
+    assert.throws(
+      () =>
+        emit({
+          module: 'demo',
+          methods: {},
+          events: {},
+          defs: { R: { kind: 'record', properties: { 'a b': result }, required: [] } },
+        }),
+      /properties\.a b: the name "a b" is not emittable/,
     );
   });
 
