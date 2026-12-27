@@ -374,10 +374,14 @@ object SensorModule {
 The processor generates one object per module, named `{TypeName}Slimbridge`,
 in the module's package, with the module type's visibility:
 
-- `register(bridge: Bridge)` registers every method. The generated handlers
-  decode `params` with the safe-cast pattern the [API](#api) docs show by
-  hand: a missing or mistyped member answers -32602 carrying the member's
-  path, a void method answers `null`, and a no-param method ignores `params`.
+- `register(bridge: Bridge)` registers every method, all-or-nothing: if the
+  bridge refuses a name (one already has a handler), the handlers this call
+  installed are unregistered before the exception propagates, so the caller's
+  own handler stays and a retry after the conflict clears succeeds. The
+  generated handlers decode `params` with the safe-cast pattern the [API](#api)
+  docs show by hand: a missing or mistyped member answers -32602 carrying the
+  member's path, a void method answers `null`, and a no-param method ignores
+  `params`.
 - One `emit{Member}(bridge, ...)` helper per event sends the encoded payload;
   an event without a payload omits the `data` member. The helper's visibility
   is the narrower of the generated object's and the payload type's: an

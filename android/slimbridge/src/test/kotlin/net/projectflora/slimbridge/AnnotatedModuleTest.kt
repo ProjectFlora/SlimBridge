@@ -6,19 +6,23 @@
 // the expected answers. The test drives the real mapping, not a
 // re-derivation.
 //
-// The generated `register`/`emit` wrappers (the loops calling
-// `Bridge.register`/`Bridge.emit`) need a `Bridge`, which needs the Android
-// main looper and cannot run in a JVM test, so they stay pinned by the
-// processor goldens and by the fixture compiling at all — the same split the
-// Swift tests have. The events' wire shape (payload delivered, `data` omitted
-// when payload-less) is asserted here at the core level, on the calls the
-// generated `emit` helpers make.
+// The generated `register` delegates to the generated `install`, which takes
+// the bridge's register/unregister as function values, so the real loop runs
+// here against `BridgeCore` (the registration-rollback test below). The
+// `Bridge`-typed wrappers and the `emit` helpers still need a `Bridge`, which
+// needs the Android main looper and cannot run in a JVM test, so they stay
+// pinned by the processor goldens and by the fixture compiling at all — the
+// same split the Swift tests have. The events' wire shape (payload delivered,
+// `data` omitted when payload-less) is asserted here at the core level, on
+// the calls the generated `emit` helpers make.
 //
 
 package net.projectflora.slimbridge
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -164,6 +168,49 @@ class AnnotatedModuleTest {
         core.emit("parity.ping")
         assertEquals(
             listOf("""{"event":"parity.greeted","data":"hello"}""", """{"event":"parity.ping"}"""),
+            page.sent,
+        )
+    }
+
+    // ------------------------------------------------------ registration rollback
+
+    @Test
+    fun failedRegistrationRollsBackWhatItInstalled() {
+        // The Orca Bot scenario (review 6519591148): the caller has already
+        // registered the module's second method (parity.voidMethod) by hand.
+        // The generated loop installs parity.greet, then collides.
+        core.register("parity.voidMethod") { JsonString("by hand") }
+        val failure = assertThrows(BridgeRegistrationException::class.java) {
+            ParityModuleSlimbridge.install(core::register, core::unregister)
+        }
+        assertEquals(BridgeRegistrationException.Reason.ALREADY_REGISTERED, failure.reason)
+        assertEquals("parity.voidMethod", failure.name)
+
+        // The failure leaves the caller's handler intact and rolls back the
+        // handler it installed: the second method still answers by hand, the
+        // first is not found.
+        receive(core, page, """{"id":"1","method":"parity.voidMethod"}""")
+        receive(core, page, """{"id":"2","method":"parity.greet","params":{"message":"hi","times":2}}""")
+        assertEquals(
+            listOf(
+                """{"id":"1","result":"by hand"}""",
+                """{"id":"2","error":{"code":-32601,"message":"Method not found: parity.greet"}}""",
+            ),
+            page.sent,
+        )
+        page.sent.clear()
+
+        // After the caller clears the conflict, the retry succeeds and both
+        // names answer through the generated handlers.
+        assertTrue(core.unregister("parity.voidMethod"))
+        ParityModuleSlimbridge.install(core::register, core::unregister)
+        receive(core, page, """{"id":"3","method":"parity.greet","params":{"message":"hi","times":2}}""")
+        receive(core, page, """{"id":"4","method":"parity.voidMethod"}""")
+        assertEquals(
+            listOf(
+                """{"id":"3","result":"hihi"}""",
+                """{"id":"4","result":null}""",
+            ),
             page.sent,
         )
     }

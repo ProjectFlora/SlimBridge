@@ -5,6 +5,14 @@
 // one `emit` helper per event, per-method handlers, and the per-type
 // `decode`/`encode` helpers the definition format's wire shape needs.
 //
+// `register(bridge)` delegates to the generated `install`, which takes the
+// bridge's register and unregister as function values: the loop is
+// all-or-nothing (a name the bridge refuses — one that already has a handler —
+// unregisters the names this call installed before the error propagates, so
+// the caller's own handler stays and a retry after the conflict clears starts
+// clean), and the parameters let the parity tests run the real loop on
+// `BridgeCore`, where a `Bridge` itself cannot run.
+//
 // The generated code is self-contained: it uses only the existing `JsonValue`
 // API and the same "safe casts, so that a missing or mistyped parameter
 // answers -32602" pattern the `Bridge.register` docs show by hand. A malformed
@@ -95,9 +103,24 @@ private class Writer(private val module: ModuleModel) {
 
     private fun writeRegister(out: StringBuilder) {
         use("Bridge")
+        use("JsonObject")
+        use("JsonValue")
         out.append("    public fun register(bridge: Bridge) {\n")
-        out.append("        for ((name, handler) in methods) {\n")
-        out.append("            bridge.register(name, handler)\n")
+        out.append("        install(bridge::register, bridge::unregister)\n")
+        out.append("    }\n\n")
+        out.append("    internal fun install(\n")
+        out.append("        register: (String, suspend (JsonObject) -> JsonValue) -> Unit,\n")
+        out.append("        unregister: (String) -> Boolean,\n")
+        out.append("    ) {\n")
+        out.append("        val installed = mutableListOf<String>()\n")
+        out.append("        try {\n")
+        out.append("            for ((name, handler) in methods) {\n")
+        out.append("                register(name, handler)\n")
+        out.append("                installed.add(name)\n")
+        out.append("            }\n")
+        out.append("        } catch (error: RuntimeException) {\n")
+        out.append("            for (name in installed) unregister(name)\n")
+        out.append("            throw error\n")
         out.append("        }\n")
         out.append("    }\n\n")
     }

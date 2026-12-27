@@ -24,8 +24,22 @@ public object DemoModuleSlimbridge {
     )
 
     public fun register(bridge: Bridge) {
-        for ((name, handler) in methods) {
-            bridge.register(name, handler)
+        install(bridge::register, bridge::unregister)
+    }
+
+    internal fun install(
+        register: (String, suspend (JsonObject) -> JsonValue) -> Unit,
+        unregister: (String) -> Boolean,
+    ) {
+        val installed = mutableListOf<String>()
+        try {
+            for ((name, handler) in methods) {
+                register(name, handler)
+                installed.add(name)
+            }
+        } catch (error: RuntimeException) {
+            for (name in installed) unregister(name)
+            throw error
         }
     }
 

@@ -79,5 +79,7 @@ class Bridge {
     fun register(method: String, handler: suspend (params: JsonObject) -> JsonValue): Unit =
         throw UnsupportedOperationException("stub")
 
+    fun unregister(method: String): Boolean = throw UnsupportedOperationException("stub")
+
     fun emit(event: String, data: JsonValue? = null): Unit = throw UnsupportedOperationException("stub")
 }
