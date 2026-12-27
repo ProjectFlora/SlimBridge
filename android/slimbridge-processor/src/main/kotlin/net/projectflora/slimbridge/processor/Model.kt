@@ -82,8 +82,9 @@ internal sealed interface TypeExpr {
      * The format's single integer type expression. [long] is the declared
      * Kotlin type's width: true for a `Long` member, false for an `Int`. The
      * wire format does not distinguish them, but the generated decoders must
-     * (`Int` narrows through `toIntOrNull`, `Long` through `toLongOrNull`; a
-     * generic cast decoder would erase to one and accept the wrong width).
+     * (`Int` checks the binary64 value against the Int range and narrows,
+     * `Long` against the full Long range; a generic cast decoder would erase
+     * to one and accept the wrong width).
      * The type is `kotlin.Boolean`: the [Boolean] object below shadows the
      * built-in name inside this interface (as [Ref.name]'s comment records).
      */

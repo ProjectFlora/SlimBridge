@@ -300,9 +300,13 @@ private class Writer(private val module: ModuleModel) {
                 out.append("            else -> throw invalidParams(_path)\n")
             }
             is DefModel.IntEnum -> {
-                use("JsonNumber")
-                out.append("        val _number = _source as? JsonNumber ?: throw invalidParams(_path)\n")
-                out.append("        val _long = _number.toLongOrNull() ?: throw invalidParams(_path)\n")
+                // The enum decodes through the shared asLong helper: the same
+                // binary64 conversion an ordinary integer member gets (the
+                // exact-text conversions reject the rounding input
+                // 1.00000000000000001, which section 6 says denotes the
+                // integer 1), then the declared values decide membership.
+                markHelper("asLong")
+                out.append("        val _long = asLong(_source, _path)\n")
                 out.append("        return when (_long) {\n")
                 for (entry in def.entries) {
                     out.append("            ").append(entry.value).append("L -> ")
@@ -561,14 +565,36 @@ private class Writer(private val module: ModuleModel) {
             use("JsonValue")
             // Int: the number must be an integer in the Int range. A generic
             // cast decoder would erase to one width and accept the other.
-            out.append("    internal fun asInteger(value: JsonValue, path: String): Int =\n")
-            out.append("        (value as? JsonNumber)?.toIntOrNull() ?: throw invalidParams(path)\n\n")
+            // Section 6 defines integrality by the binary64 value, not by
+            // the spelling — JSON.parse("1.00000000000000001") is the
+            // integer 1 — so the conversion reads the binary64 value and
+            // checks finiteness, integrality, and the destination range
+            // before narrowing (the exact-text conversions would reject that
+            // input). Both Int bounds are exact as doubles, so both include.
+            out.append("    internal fun asInteger(value: JsonValue, path: String): Int {\n")
+            out.append("        val number = value as? JsonNumber ?: throw invalidParams(path)\n")
+            out.append("        val result = number.toDouble()\n")
+            out.append("        if (!result.isFinite() || result != Math.floor(result)\n")
+            out.append("            || result < Int.MIN_VALUE.toDouble() || result > Int.MAX_VALUE.toDouble()\n")
+            out.append("        ) throw invalidParams(path)\n")
+            out.append("        return result.toInt()\n")
+            out.append("    }\n\n")
         }
         if ("asLong" in usedHelpers) {
             use("JsonNumber")
             use("JsonValue")
-            out.append("    internal fun asLong(value: JsonValue, path: String): Long =\n")
-            out.append("        (value as? JsonNumber)?.toLongOrNull() ?: throw invalidParams(path)\n\n")
+            // Long: the binary64 checks of asInteger, then the full Long
+            // range. (double)Long.MaxValue rounds to 2^63, so the upper
+            // bound is exclusive — the value 2^63 itself is out of range
+            // (the .NET converter of method-definitions.md does the same).
+            out.append("    internal fun asLong(value: JsonValue, path: String): Long {\n")
+            out.append("        val number = value as? JsonNumber ?: throw invalidParams(path)\n")
+            out.append("        val result = number.toDouble()\n")
+            out.append("        if (!result.isFinite() || result != Math.floor(result)\n")
+            out.append("            || result >= Long.MAX_VALUE.toDouble() || result < Long.MIN_VALUE.toDouble()\n")
+            out.append("        ) throw invalidParams(path)\n")
+            out.append("        return result.toLong()\n")
+            out.append("    }\n\n")
         }
     }
 

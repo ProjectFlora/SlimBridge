@@ -122,6 +122,33 @@ class AnnotatedModuleTest {
             """{"id":"13","method":"parity.echo","params":{"value":1e999}}""",
             invalid("13", "value"),
         ),
+        // Section 6 defines integrality by the binary64 value, not the
+        // spelling: the rounding input denotes the integer 1, and 2.0 the
+        // integer 2 (method-definitions.md section 6).
+        Entry(
+            """{"id":"14","method":"parity.sum","params":{"count":1.00000000000000001,"total":2.0}}""",
+            """{"id":"14","result":"1/2"}""",
+        ),
+        // A fraction no rounding clears is -32602, with the member path.
+        Entry(
+            """{"id":"15","method":"parity.sum","params":{"count":1.5,"total":1}}""",
+            invalid("15", "count"),
+        ),
+        // The integer enum decodes through the same conversion: the rounding
+        // input is entry 1.
+        Entry(
+            """{"id":"16","method":"parity.rate","params":{"level":1.00000000000000001}}""",
+            """{"id":"16","result":"LOW"}""",
+        ),
+        Entry(
+            """{"id":"17","method":"parity.rate","params":{"level":1.5}}""",
+            invalid("17", "level"),
+        ),
+        // An integer the enum does not declare is -32602.
+        Entry(
+            """{"id":"18","method":"parity.rate","params":{"level":3}}""",
+            invalid("18", "level"),
+        ),
     )
 
     private fun invalid(id: String, path: String) =
@@ -233,11 +260,14 @@ class AnnotatedModuleTest {
             """"noArgs":{"result":{"type":"integer"}},""" +
             """"failing":{"params":{"${'$'}ref":"#/${'$'}defs/Greeting"},"result":{"type":"string"}},""" +
             """"sum":{"params":{"${'$'}ref":"#/${'$'}defs/Numbers"},"result":{"type":"string"}},""" +
-            """"echo":{"params":{"${'$'}ref":"#/${'$'}defs/Reading"},"result":{"type":"number"}}},""" +
+            """"echo":{"params":{"${'$'}ref":"#/${'$'}defs/Reading"},"result":{"type":"number"}},""" +
+            """"rate":{"params":{"${'$'}ref":"#/${'$'}defs/Rating"},"result":{"type":"string"}}},""" +
             """"events":{"greeted":{"data":{"type":"string"}},"ping":{}},""" +
             """"${'$'}defs":{"Greeting":{"type":"object","properties":{"message":{"type":"string"},""" +
             """"times":{"type":"integer"}},"required":["message"]},""" +
             """"Numbers":{"type":"object","properties":{"count":{"type":"integer"},"total":{"type":"integer"}},"required":["count","total"]},""" +
+            """"Quality":{"type":"integer","enum":[1,2]},""" +
+            """"Rating":{"type":"object","properties":{"level":{"${'$'}ref":"#/${'$'}defs/Quality"}},"required":["level"]},""" +
             """"Reading":{"type":"object","properties":{"value":{"type":"number"}},"required":["value"]}}}"""
 
     // ------------------------------------------------------ hand-written side
@@ -267,11 +297,20 @@ class AnnotatedModuleTest {
         }
         core.register("parity.sum") { params ->
             val count = params["count"] as? JsonNumber ?: throw invalidParams("count")
-            val countLong = count.toLongOrNull() ?: throw invalidParams("count")
-            if (countLong < Int.MIN_VALUE || countLong > Int.MAX_VALUE) throw invalidParams("count")
+            // The integer members decode through the binary64 contract of
+            // method-definitions.md section 6 (the generated asInteger and
+            // asLong do the same): finiteness, integrality, and the
+            // destination range before narrowing.
+            val countValue = count.toDouble()
+            if (!countValue.isFinite() || countValue != Math.floor(countValue)
+                || countValue < Int.MIN_VALUE.toDouble() || countValue > Int.MAX_VALUE.toDouble()
+            ) throw invalidParams("count")
             val total = params["total"] as? JsonNumber ?: throw invalidParams("total")
-            val totalLong = total.toLongOrNull() ?: throw invalidParams("total")
-            JsonString(ParityModule.add(ParityModule.Numbers(countLong.toInt(), totalLong)))
+            val totalValue = total.toDouble()
+            if (!totalValue.isFinite() || totalValue != Math.floor(totalValue)
+                || totalValue >= Long.MAX_VALUE.toDouble() || totalValue < Long.MIN_VALUE.toDouble()
+            ) throw invalidParams("total")
+            JsonString(ParityModule.add(ParityModule.Numbers(countValue.toInt(), totalValue.toLong())))
         }
         core.register("parity.echo") { params ->
             val number = params["value"] as? JsonNumber ?: throw invalidParams("value")
@@ -279,15 +318,32 @@ class AnnotatedModuleTest {
             if (!value.isFinite()) throw invalidParams("value")
             JsonNumber.of(ParityModule.echo(ParityModule.Reading(value)))
         }
+        core.register("parity.rate") { params ->
+            val level = params["level"] as? JsonNumber ?: throw invalidParams("level")
+            // The integer enum takes the same conversion as an ordinary
+            // integer member, then the declared values decide membership.
+            val value = level.toDouble()
+            if (!value.isFinite() || value != Math.floor(value)
+                || value >= Long.MAX_VALUE.toDouble() || value < Long.MIN_VALUE.toDouble()
+            ) throw invalidParams("level")
+            val quality = when (value.toLong()) {
+                1L -> ParityModule.Quality.LOW
+                2L -> ParityModule.Quality.HIGH
+                else -> throw invalidParams("level")
+            }
+            JsonString(ParityModule.rate(ParityModule.Rating(quality)))
+        }
     }
 
     /** The optional `times` member: absent takes the constructor's default. */
     private fun decodeTimes(params: JsonObject): Int {
         if (!params.containsKey("times")) return 1
         val number = params["times"] as? JsonNumber ?: throw invalidParams("times")
-        val long = number.toLongOrNull() ?: throw invalidParams("times")
-        if (long < Int.MIN_VALUE || long > Int.MAX_VALUE) throw invalidParams("times")
-        return long.toInt()
+        val value = number.toDouble()
+        if (!value.isFinite() || value != Math.floor(value)
+            || value < Int.MIN_VALUE.toDouble() || value > Int.MAX_VALUE.toDouble()
+        ) throw invalidParams("times")
+        return value.toInt()
     }
 
     private fun invalidParams(path: String): BridgeError =

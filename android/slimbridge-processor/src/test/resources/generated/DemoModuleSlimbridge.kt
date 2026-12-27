@@ -89,8 +89,7 @@ public object DemoModuleSlimbridge {
     )
 
     internal fun decodeGrade(_source: JsonValue, _path: String): demo.DemoModule.Grade {
-        val _number = _source as? JsonNumber ?: throw invalidParams(_path)
-        val _long = _number.toLongOrNull() ?: throw invalidParams(_path)
+        val _long = asLong(_source, _path)
         return when (_long) {
             0L -> demo.DemoModule.Grade.LOW
             1L -> demo.DemoModule.Grade.HIGH
@@ -173,10 +172,22 @@ public object DemoModuleSlimbridge {
     internal fun asArray(value: JsonValue, path: String): JsonArray =
         value as? JsonArray ?: throw invalidParams(path)
 
-    internal fun asInteger(value: JsonValue, path: String): Int =
-        (value as? JsonNumber)?.toIntOrNull() ?: throw invalidParams(path)
+    internal fun asInteger(value: JsonValue, path: String): Int {
+        val number = value as? JsonNumber ?: throw invalidParams(path)
+        val result = number.toDouble()
+        if (!result.isFinite() || result != Math.floor(result)
+            || result < Int.MIN_VALUE.toDouble() || result > Int.MAX_VALUE.toDouble()
+        ) throw invalidParams(path)
+        return result.toInt()
+    }
 
-    internal fun asLong(value: JsonValue, path: String): Long =
-        (value as? JsonNumber)?.toLongOrNull() ?: throw invalidParams(path)
+    internal fun asLong(value: JsonValue, path: String): Long {
+        val number = value as? JsonNumber ?: throw invalidParams(path)
+        val result = number.toDouble()
+        if (!result.isFinite() || result != Math.floor(result)
+            || result >= Long.MAX_VALUE.toDouble() || result < Long.MIN_VALUE.toDouble()
+        ) throw invalidParams(path)
+        return result.toLong()
+    }
 
 }

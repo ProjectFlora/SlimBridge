@@ -12,8 +12,11 @@
 // code/message/data, and events with and without a payload. They also pin
 // the decoding contract the review asked for: an Int member rejecting a
 // value over its range while a Long member keeps it, a Double member
-// rejecting a value too large for a finite Double, and a method whose wire
-// name differs from its declaration name.
+// rejecting a value too large for a finite Double, a method whose wire
+// name differs from its declaration name, and — through the integer enum
+// and the Int and Long members — the binary64 contract of
+// method-definitions.md section 6: the rounding input 1.00000000000000001
+// denotes the integer 1, and a fraction no rounding clears is -32602.
 //
 
 package net.projectflora.slimbridge
@@ -23,6 +26,12 @@ object ParityModule {
     data class Greeting(val message: String, val times: Int = 1)
     data class Numbers(val count: Int, val total: Long)
     data class Reading(val value: Double)
+    enum class Quality {
+        @SlimBridgeEnumIntValue(1) LOW,
+        @SlimBridgeEnumIntValue(2) HIGH,
+    }
+
+    data class Rating(val level: Quality)
 
     @SlimBridgeMethod
     fun greet(params: Greeting): String = params.message.repeat(params.times)
@@ -44,6 +53,9 @@ object ParityModule {
 
     @SlimBridgeMethod
     fun echo(params: Reading): Double = params.value
+
+    @SlimBridgeMethod
+    fun rate(params: Rating): String = params.level.name
 
     @SlimBridgeEvent("greeted")
     fun greeted(payload: String) {}
