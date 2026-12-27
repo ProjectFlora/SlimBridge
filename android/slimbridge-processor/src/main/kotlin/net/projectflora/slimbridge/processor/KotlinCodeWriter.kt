@@ -68,7 +68,12 @@ private class Writer(private val module: ModuleModel) {
         out.append("//\n")
         out.append("\n")
         if (module.packageName.isNotEmpty()) {
-            out.append("package ").append(module.packageName).append("\n\n")
+            // KSP reports the package without the source's backticks: a
+            // segment the source escapes (``package demo.`when` ``) arrives
+            // bare, and an unquoted keyword segment makes the generated
+            // declaration invalid. Every segment is quoted like every other
+            // generated name.
+            out.append("package ").append(quoteSegments(module.packageName)).append("\n\n")
         }
         for (import in imports) {
             out.append("import ").append(import).append("\n")

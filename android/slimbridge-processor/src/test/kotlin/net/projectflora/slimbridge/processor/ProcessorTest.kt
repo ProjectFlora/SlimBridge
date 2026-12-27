@@ -312,6 +312,33 @@ class ProcessorTest {
     }
 
     @Test
+    fun quotesEscapedPackageSegments() {
+        // The review's case (Orca Bot, 5065244312): a package segment the
+        // source escapes with backticks (a keyword here) arrives from KSP
+        // without them, and an unquoted keyword segment makes the generated
+        // package declaration invalid. kctfork compiles the generated code,
+        // so this fixture proves the quoting.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo.`when`
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("keywordpackage")
+            object KeywordPackageModule {
+                @SlimBridgeMethod("ping")
+                fun ping(): String = "pong"
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/when/KeywordPackageModuleSlimbridge.kt").readText()
+        assertTrue("package not quoted:\n$generated", generated.contains("package demo.`when`"))
+    }
+
+    @Test
     fun keepsAnInternalPayloadOutOfAPublicSignature() {
         // The review's case (Orca Bot, 5064004328): an internal payload type
         // in a public module object, directly and nested in a type argument.
