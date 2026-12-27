@@ -3232,6 +3232,72 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testAcceptsAnOverloadWhoseParameterTypeIsALocalTypeShadowingAModuleAlias() {
+        // The module's WireEncoder names the protocol, but the record's own
+        // `struct WireEncoder` shadows the name in the record's scope: the
+        // method takes the nested struct — an unrelated overload, since Swift
+        // still synthesizes the Codable witness — and the lookup stops at the
+        // local concrete declaration instead of following the module alias to
+        // a false custom-codable diagnostic. The module expands.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                typealias WireEncoder = any Swift.Encoder
+
+                struct P: Codable, Sendable {
+                    struct WireEncoder {}
+
+                    var value: Int
+
+                    func encode(to _: WireEncoder) { }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                typealias WireEncoder = any Swift.Encoder
+
+                struct P: Codable, Sendable {
+                    struct WireEncoder {}
+
+                    var value: Int
+
+                    func encode(to _: WireEncoder) { }
+                }
+                static func f(_ params: P) async throws -> Int { 1 }
+
+                static var moduleName: Swift.String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: Swift.String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"f\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/P\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"P\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"value\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"value\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
+                    var installed: [Swift.String] = []
+                    do {
+                        try bridge.register("m.f") { (params: P) async throws -> Int in
+                            try await Self.f(params)
+                        }
+                        installed.append("m.f")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesACanonicallyAmbiguousEnumRawValue() {
         // Swift's string equality is canonical equivalence: the precomposed
         // e-acute also matches the decomposed spelling (e plus a combining

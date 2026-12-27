@@ -423,9 +423,11 @@ final class MethodDefinitionBuilder {
     /// in the record. A name a declaration in scope shadows — an alias or a
     /// concrete type of that name — is the shadowing declaration, not the
     /// standard-library spelling, so a bare match is only the protocol where
-    /// no shadowing declaration holds the name; the record's or enum's own
-    /// declarations shadow only while the chain is in the local scope, and
-    /// the module's declarations shadow in both (a module alias's
+    /// no shadowing declaration holds the name, and a chain through a name a
+    /// local concrete type holds stops there: the local type shadows the
+    /// module's alias, and the method takes the local type. The record's or
+    /// enum's own declarations shadow only while the chain is in the local
+    /// scope, and the module's declarations shadow in both (a module alias's
     /// right-hand side resolves in module scope, where the local names are
     /// out of sight). A
     /// spelling qualified with the module type's own name (`S.Code`) names a
@@ -484,6 +486,11 @@ final class MethodDefinitionBuilder {
                 if !shadowed { return true }
             }
             if inLocalScope {
+                // A concrete declaration in the local scope shadows the
+                // module's names: the name is the local type, not the module
+                // alias, and the chain stops — the method takes the local
+                // type, an unrelated overload rather than a witness spelling.
+                guard !localTypes.contains(bare) else { return false }
                 if let localTarget = localAliases[bare] {
                     guard visitedLocal.insert(bare).inserted else { return false }
                     current = localTarget
