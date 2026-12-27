@@ -177,12 +177,21 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             // emit code that may not compile. An event's declared function
             // is never called, so its attributes raise no such reference.
             if hasDeclarationMacroAttribute(function) {
-                let attributes = function.attributes.compactMap { $0.as(AttributeSyntax.self) }
-                let names = attributes.map { macroAttributeName(of: $0) }
-                if !names.contains("SlimBridgeEvent"),
-                   let index = names.firstIndex(of: "available") {
+                // An availability attribute on a handler: the generated
+                // registration references the handler from an
+                // availability-unchecked context, and the macro cannot
+                // compare the attribute with the app's deployment target — a
+                // restriction below it fails the build even when the setup
+                // code guards its call to register(on:). Diagnose at the
+                // declaration rather than emit code that may not compile.
+                // Both scans walk the conditional attribute blocks: `#if`
+                // may surround the attribute, and the macro cannot evaluate
+                // which branch is active. An event's declared function is
+                // never called, so its attributes raise no reference.
+                if namedAttribute("SlimBridgeEvent", in: function.attributes) == nil,
+                   let available = namedAttribute("available", in: function.attributes) {
                     diagnoseSlimBridge(
-                        context, at: attributes[index],
+                        context, at: available,
                         "@SlimBridgeMethod handlers cannot carry availability attributes: the generated registration references the handler from an availability-unchecked context, and the macro cannot compare the attribute with the app's deployment target — a restriction below it fails the build. Remove the attribute so the handler is available wherever the module is, or register the method by hand",
                         id: "handler-availability")
                     failed = true
@@ -732,6 +741,32 @@ public struct SlimBridgeModuleMacro: MemberMacro {
     /// build configuration (see the method walk).
     private static func conditionalAttributesCarryDeclarationMacro(_ block: IfConfigDeclSyntax) -> Bool {
         declarationMacroAttribute(inConditional: block) != nil
+    }
+
+    /// The first attribute with the given name in `attributes`, looking
+    /// through conditional compilation blocks: `#if` may surround the
+    /// attribute itself, and the macro cannot evaluate which branch is
+    /// active.
+    private static func namedAttribute(_ name: String, in attributes: AttributeListSyntax) -> AttributeSyntax? {
+        for element in attributes {
+            if let conditional = element.as(IfConfigDeclSyntax.self) {
+                if let found = namedAttribute(name, inConditional: conditional) { return found }
+                continue
+            }
+            guard let attribute = element.as(AttributeSyntax.self) else { continue }
+            if macroAttributeName(of: attribute) == name { return attribute }
+        }
+        return nil
+    }
+
+    /// The first attribute with the given name in any branch of a conditional
+    /// block in an attribute list.
+    private static func namedAttribute(_ name: String, inConditional block: IfConfigDeclSyntax) -> AttributeSyntax? {
+        for clause in block.clauses {
+            guard case .attributes(let list)? = clause.elements else { continue }
+            if let found = namedAttribute(name, in: list) { return found }
+        }
+        return nil
     }
 
     /// The declaration-macro attribute on a member that is not a function:

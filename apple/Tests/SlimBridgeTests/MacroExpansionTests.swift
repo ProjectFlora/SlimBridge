@@ -3485,6 +3485,39 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesAConditionallyCompiledAvailableAttribute() {
+        // `#if` may surround the availability attribute itself while the
+        // declaration macro stays outside the block: the macro cannot
+        // evaluate which branch is active, and the generated registration
+        // would reference the handler unguarded on every configuration — the
+        // build failure the direct-attribute diagnostic prevents. The scan
+        // walks the attribute branches, so the fixture is refused with no
+        // generated members.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                #if os(macOS)
+                @available(macOS 26, *)
+                #endif
+                @SlimBridgeMethod
+                static func read() -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                static func read() -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "@SlimBridgeMethod handlers cannot carry availability attributes: the generated registration references the handler from an availability-unchecked context, and the macro cannot compare the attribute with the app's deployment target — a restriction below it fails the build. Remove the attribute so the handler is available wherever the module is, or register the method by hand",
+                    line: 4, column: 5),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesAnAvailableHandler() {
         // The generated registration references the handler from an
         // availability-unchecked context, and the macro cannot compare the
