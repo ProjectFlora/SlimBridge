@@ -17,9 +17,9 @@ import net.projectflora.slimbridge.JsonObject
 import net.projectflora.slimbridge.JsonString
 import net.projectflora.slimbridge.JsonValue
 
-private typealias _sbT1 = demo.DemoModule.Box
-private typealias _sbT3 = demo.DemoModule.Node
-private typealias _sbT4 = demo.DemoModule.Reading
+private typealias _DemoModuleSlimbridge_T1 = demo.DemoModule.Box
+private typealias _DemoModuleSlimbridge_T3 = demo.DemoModule.Node
+private typealias _DemoModuleSlimbridge_T4 = demo.DemoModule.Reading
 
 public object DemoModuleSlimbridge {
     internal val methods: kotlin.collections.Map<kotlin.String, suspend (JsonObject) -> JsonValue> = linkedMapOf<kotlin.String, suspend (JsonObject) -> JsonValue>(
@@ -79,14 +79,14 @@ public object DemoModuleSlimbridge {
         val _argMeta: kotlin.collections.Map<kotlin.String, kotlin.Int>? = if (_hasMeta) asObject(memberValue(_obj, "meta", _path), childPath(_path, "meta")).entries.associate { (_key1, _value1) -> _key1 to (asInteger(_value1, childPath(childPath(_path, "meta"), _key1))) } else null
         val _hasNode = _obj.containsKey("node")
         val _argNode: demo.DemoModule.Node? = if (_hasNode) if (memberValue(_obj, "node", _path) == JsonNull) null else decodeNode(memberValue(_obj, "node", _path), childPath(_path, "node")) else null
-        if (_hasTags && _hasMeta && _hasNode) return _sbT1(tags = _argTags!!, meta = _argMeta!!, node = _argNode)
-        if (_hasMeta && _hasNode) return _sbT1(meta = _argMeta!!, node = _argNode)
-        if (_hasTags && _hasNode) return _sbT1(tags = _argTags!!, node = _argNode)
-        if (_hasNode) return _sbT1(node = _argNode)
-        if (_hasTags && _hasMeta) return _sbT1(tags = _argTags!!, meta = _argMeta!!)
-        if (_hasMeta) return _sbT1(meta = _argMeta!!)
-        if (_hasTags) return _sbT1(tags = _argTags!!)
-        return _sbT1()
+        if (_hasTags && _hasMeta && _hasNode) return _DemoModuleSlimbridge_T1(tags = _argTags!!, meta = _argMeta!!, node = _argNode)
+        if (_hasMeta && _hasNode) return _DemoModuleSlimbridge_T1(meta = _argMeta!!, node = _argNode)
+        if (_hasTags && _hasNode) return _DemoModuleSlimbridge_T1(tags = _argTags!!, node = _argNode)
+        if (_hasNode) return _DemoModuleSlimbridge_T1(node = _argNode)
+        if (_hasTags && _hasMeta) return _DemoModuleSlimbridge_T1(tags = _argTags!!, meta = _argMeta!!)
+        if (_hasMeta) return _DemoModuleSlimbridge_T1(meta = _argMeta!!)
+        if (_hasTags) return _DemoModuleSlimbridge_T1(tags = _argTags!!)
+        return _DemoModuleSlimbridge_T1()
     }
 
     internal fun encodeBox(_value: demo.DemoModule.Box): JsonValue = JsonObject(
@@ -114,8 +114,8 @@ public object DemoModuleSlimbridge {
         val _argId: kotlin.Int = asInteger(memberValue(_obj, "id", _path), childPath(_path, "id"))
         val _hasNext = _obj.containsKey("next")
         val _argNext: demo.DemoModule.Node? = if (_hasNext) if (memberValue(_obj, "next", _path) == JsonNull) null else decodeNode(memberValue(_obj, "next", _path), childPath(_path, "next")) else null
-        if (_hasNext) return _sbT3(id = _argId, next = _argNext)
-        return _sbT3(id = _argId)
+        if (_hasNext) return _DemoModuleSlimbridge_T3(id = _argId, next = _argNext)
+        return _DemoModuleSlimbridge_T3(id = _argId)
     }
 
     internal fun encodeNode(_value: demo.DemoModule.Node): JsonValue = JsonObject(
@@ -129,8 +129,8 @@ public object DemoModuleSlimbridge {
         val _argUnit: demo.DemoModule.Unit = decodeUnit(memberValue(_obj, "unit", _path), childPath(_path, "unit"))
         val _hasScale = _obj.containsKey("scale")
         val _argScale: kotlin.Int? = if (_hasScale) asInteger(memberValue(_obj, "scale", _path), childPath(_path, "scale")) else null
-        if (_hasScale) return _sbT4(value = _argValue, unit = _argUnit, scale = _argScale!!)
-        return _sbT4(value = _argValue, unit = _argUnit)
+        if (_hasScale) return _DemoModuleSlimbridge_T4(value = _argValue, unit = _argUnit, scale = _argScale!!)
+        return _DemoModuleSlimbridge_T4(value = _argValue, unit = _argUnit)
     }
 
     internal fun encodeReading(_value: demo.DemoModule.Reading): JsonValue = JsonObject(

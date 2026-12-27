@@ -284,31 +284,37 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
         // it instead, and then the omitted members carry the secondary
         // constructor's own values instead of the primary's defaults. The
         // emitted calls are the required members plus every subset of the
-        // optional ones, and a secondary constructor applies to one of them
-        // exactly when it takes every required member's name, every parameter
-        // of its own that is not a member has a default, and every parameter
-        // that names a member can take the generated argument (the review's
-        // refinement: the argument carries the member's declared type, so a
-        // parameter whose type the member type cannot flow into makes the
-        // constructor inapplicable to every call, and the compiler never
-        // selects it — the record is fine). Which constructor the compiler
+        // optional ones, so a secondary constructor applies to one of them
+        // exactly when both of these hold:
+        //
+        // - Every required member, which every call supplies, has a parameter
+        //   of its name that can take the generated argument (the argument
+        //   carries the member's declared type).
+        // - Every parameter the constructor needs an argument for (no default,
+        //   not a vararg) is a member that can supply it.
+        //
+        // The call supplying just those members is then one it takes. Any
+        // other parameter only has to be omittable: an optional member whose
+        // type does not fit its parameter rules out the calls that supply it,
+        // not the ones that leave it out. Which constructor the compiler
         // selects for an applicable call is the compiler's to decide, so such
         // a record is rejected rather than generated against. A private or
         // protected secondary constructor is not callable from the generated
         // file and cannot take a call over.
-        val requiredNames = props.filter { it.required }.map { it.name }.toSet()
-        val memberNames = props.map { it.name }.toSet()
+        val requiredNames = props.filter { it.required }.map { it.name }
         for (secondary in declaration.getConstructors()) {
             if (secondary == constructor) continue
             if (Modifier.PRIVATE in secondary.modifiers || Modifier.PROTECTED in secondary.modifiers) continue
-            val names = secondary.parameters.mapNotNull { it.name?.asString() }.toSet()
-            if (!names.containsAll(requiredNames)) continue
-            val defaulted = secondary.parameters.filter { it.hasDefault }.mapNotNull { it.name?.asString() }.toSet()
-            val applicable = secondary.parameters.all { param ->
+            // The parameters some member's argument can be passed to.
+            val suppliable = secondary.parameters.filter { param ->
                 val memberType = memberKstTypes[param.name?.asString()]
-                memberType == null || acceptsGeneratedArgument(param.type.resolve(), memberType)
+                memberType != null && acceptsGeneratedArgument(param.type.resolve(), memberType)
+            }.mapNotNull { it.name?.asString() }.toSet()
+            val takesRequiredMembers = suppliable.containsAll(requiredNames)
+            val needsNothingElse = secondary.parameters.all {
+                it.hasDefault || it.isVararg || it.name?.asString() in suppliable
             }
-            if ((names - memberNames).all { it in defaulted } && applicable) {
+            if (takesRequiredMembers && needsNothingElse) {
                 diagnostics.recordSecondaryConstructor(secondary)
                 return null
             }

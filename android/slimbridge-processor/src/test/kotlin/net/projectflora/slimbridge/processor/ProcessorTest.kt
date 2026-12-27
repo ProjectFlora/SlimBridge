@@ -202,6 +202,34 @@ class ProcessorTest {
     }
 
     @Test
+    fun acceptsASecondaryConstructorThatNeedsAnIncompatibleOptionalMember() {
+        // The counterpart of the omitted optional argument (Orca Bot,
+        // 5068968658): the constructor's Int parameter has no default, so a
+        // call that omits the member cannot select it, and a call that
+        // supplies the member passes a String. No emitted call applies.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("needed")
+            object NeededModule {
+                data class Args(val key: String, val value: String = "primary") {
+                    constructor(key: String, value: Int) : this(key, "secondary:" + value)
+                }
+
+                @SlimBridgeMethod
+                fun f(params: Args): String = params.value
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+    }
+
+    @Test
     fun acceptsASecondaryConstructorThatCannotTakeANullableMemberArgument() {
         // The nullability side of the refinement: the decoder's argument for
         // a nullable member keeps its nullability (a present optional member
@@ -231,7 +259,7 @@ class ProcessorTest {
         val result = compilation.compile()
         assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/NullableModuleSlimbridge.kt").readText()
-        assertTrue("the decoder no longer calls the constructor by named arguments:\n$generated", generated.contains("return _sbT1(v = _argV)"))
+        assertTrue("the decoder no longer calls the constructor by named arguments:\n$generated", generated.contains("return _NullableModuleSlimbridge_T1(v = _argV)"))
     }
 
     @Test
@@ -416,10 +444,10 @@ class ProcessorTest {
         // record typealias, which carry the expression-position references,
         // and in the type positions, which keep the qualified name.
         assertTrue("module import not quoted:\n$generated", generated.contains("import demo.`Demo Module` as _sbT0"))
-        assertTrue("record typealias not quoted:\n$generated", generated.contains("private typealias _sbT2 = demo.`Demo Module`.Greeting"))
+        assertTrue("record typealias not quoted:\n$generated", generated.contains("private typealias `_Demo ModuleSlimbridge_T2` = demo.`Demo Module`.Greeting"))
         assertTrue("call site not aliased:\n$generated", generated.contains("_sbT0.greet(decodeGreeting(params, \"\"))"))
         assertTrue("decoder type not quoted:\n$generated", generated.contains("): demo.`Demo Module`.Greeting {"))
-        assertTrue("constructor call not aliased:\n$generated", generated.contains("return _sbT2(message = _argMessage)"))
+        assertTrue("constructor call not aliased:\n$generated", generated.contains("return `_Demo ModuleSlimbridge_T2`(message = _argMessage)"))
         assertTrue("enum reference not aliased:\n$generated", generated.contains("_sbT1.LOW"))
         assertTrue("emit parameter not quoted:\n$generated", generated.contains("data: demo.`Demo Module`.Greeting"))
     }
@@ -678,7 +706,7 @@ class ProcessorTest {
         // not compile. The decoder's locals carry the generated _arg prefix;
         // the JSON keys and the named constructor arguments keep the
         // property's own name. The follow-up (Orca Bot, 6521163418): the
-        // constructor calls go through a generated alias (_sbT1 here), so
+        // constructor calls go through a generated alias, so
         // they carry no package segment to shadow at all — the _arg prefix
         // alone could not cover a package named like a generated local.
         // The alias is a file-level private typealias (see
@@ -706,9 +734,9 @@ class ProcessorTest {
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/LocalShadowModuleSlimbridge.kt").readText()
         assertTrue("required local not prefixed:\n$generated", generated.contains("val _argDemo: kotlin.Int"))
         assertTrue("optional local not prefixed:\n$generated", generated.contains("val _argOpt: kotlin.String?"))
-        assertTrue("constructor call not aliased:\n$generated", generated.contains("private typealias _sbT1 = demo.LocalShadowModule.Args"))
-        assertTrue("named argument lost the property name:\n$generated", generated.contains("_sbT1(demo = _argDemo, opt = _argOpt!!)"))
-        assertTrue("fallback branch not prefixed:\n$generated", generated.contains("_sbT1(demo = _argDemo)"))
+        assertTrue("constructor call not aliased:\n$generated", generated.contains("private typealias _LocalShadowModuleSlimbridge_T1 = demo.LocalShadowModule.Args"))
+        assertTrue("named argument lost the property name:\n$generated", generated.contains("_LocalShadowModuleSlimbridge_T1(demo = _argDemo, opt = _argOpt!!)"))
+        assertTrue("fallback branch not prefixed:\n$generated", generated.contains("_LocalShadowModuleSlimbridge_T1(demo = _argDemo)"))
     }
 
     @Test
@@ -743,9 +771,92 @@ class ProcessorTest {
         val result = compilation.compile()
         assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/FactoryModuleSlimbridge.kt").readText()
-        assertTrue("record not aliased by a typealias:\n$generated", generated.contains("private typealias _sbT1 = demo.Labeled"))
+        assertTrue("record not aliased by a typealias:\n$generated", generated.contains("private typealias _FactoryModuleSlimbridge_T1 = demo.Labeled"))
         assertFalse("record imported under an alias:\n$generated", generated.contains("import demo.Labeled as"))
-        assertTrue("no-arg constructor call not through the alias:\n$generated", generated.contains("return _sbT1()"))
+        assertTrue("no-arg constructor call not through the alias:\n$generated", generated.contains("return _FactoryModuleSlimbridge_T1()"))
+    }
+
+    @Test
+    fun compilesTwoModulesOfOnePackage() {
+        // The review's case (Orca Bot, 5068968655): a private typealias is
+        // still a declaration of its package, so two generated files that
+        // both declared _sbT1 did not compile together. The alias carries
+        // the generated object's name, which is unique in the package.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("first")
+            object FirstModule {
+                data class FirstArgs(val x: Int)
+
+                @SlimBridgeMethod
+                fun f(params: FirstArgs): Int = params.x
+            }
+
+            @SlimBridgeModule("second")
+            object SecondModule {
+                data class SecondArgs(val y: String)
+
+                @SlimBridgeMethod
+                fun f(params: SecondArgs): String = params.y
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val directory = File(compilation.kspSourcesDir, "kotlin/demo")
+        val first = File(directory, "FirstModuleSlimbridge.kt").readText()
+        val second = File(directory, "SecondModuleSlimbridge.kt").readText()
+        assertTrue("alias not unique:\n$first", first.contains("private typealias _FirstModuleSlimbridge_T1 = "))
+        assertTrue("alias not unique:\n$second", second.contains("private typealias _SecondModuleSlimbridge_T1 = "))
+    }
+
+    @Test
+    fun generatedAliasesStepAroundTheNamesOfThePackage() {
+        // The other half of the review's case (Orca Bot, 5068968655): the
+        // app's package declares the alias names itself. A class or a
+        // typealias is a redeclaration; a function competes with the
+        // constructor call, and a property with an import alias used as a
+        // qualifier. The app's declarations live in another source file.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("taken")
+            object TakenModule {
+                data class Args(val x: Int)
+
+                @SlimBridgeMethod
+                fun f(params: Args): Int = params.x
+            }
+            """.trimIndent(),
+            """
+            package demo
+
+            val _sbT0: String = "app"
+
+            class _TakenModuleSlimbridge_T2
+
+            typealias _TakenModuleSlimbridge_T3 = String
+
+            fun _TakenModuleSlimbridge_T4(x: Int): Int = x
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/TakenModuleSlimbridge.kt").readText()
+        assertTrue("import alias takes an app name:\n$generated", generated.contains("import demo.TakenModule as _sbT1"))
+        assertTrue(
+            "typealias takes an app name:\n$generated",
+            generated.contains("private typealias _TakenModuleSlimbridge_T5 = demo.TakenModule.Args"),
+        )
     }
 
     @Test

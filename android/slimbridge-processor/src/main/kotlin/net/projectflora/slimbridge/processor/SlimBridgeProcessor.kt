@@ -14,6 +14,7 @@
 
 package net.projectflora.slimbridge.processor
 
+import com.google.devtools.ksp.KspExperimental
 import com.google.devtools.ksp.processing.Dependencies
 import com.google.devtools.ksp.processing.Resolver
 import com.google.devtools.ksp.processing.SymbolProcessor
@@ -93,7 +94,7 @@ internal class SlimBridgeProcessor(
         val byGeneratedName = analyzed.groupBy { it.model.packageName to it.model.generatedName }
         for ((target, list) in byGeneratedName) {
             if (list.size == 1) {
-                emit(list.single().model)
+                emit(list.single().model, declaredNames(resolver, target.first))
             } else {
                 for (item in list) diagnostics.duplicateGeneratedName(target.second, item.declaration)
             }
@@ -124,11 +125,20 @@ internal class SlimBridgeProcessor(
     /** A module that passed the analysis: its declaration and its model. */
     private class AnalyzedModule(val declaration: KSClassDeclaration, val model: ModuleModel)
 
+    /**
+     * The names of the top-level declarations in [packageName], of every kind:
+     * a class or typealias conflicts with a generated typealias of its name,
+     * and a function or property of that name competes with it in a call.
+     */
+    @OptIn(KspExperimental::class)
+    private fun declaredNames(resolver: Resolver, packageName: String): Set<String> =
+        resolver.getDeclarationsFromPackage(packageName).map { it.simpleName.asString() }.toSet()
+
     /** Emits the module's generated registration source and definition file. */
-    private fun emit(model: ModuleModel) {
+    private fun emit(model: ModuleModel, packageNames: Set<String>) {
         val dependencies = Dependencies.ALL_FILES
         val source = environment.codeGenerator.createNewFile(dependencies, model.packageName, model.generatedName)
-        source.bufferedWriter().use { it.write(writeGeneratedSource(model)) }
+        source.bufferedWriter().use { it.write(writeGeneratedSource(model, packageNames)) }
         val definition = environment.codeGenerator.createNewFile(dependencies, "slimbridge", model.moduleName, "json")
         definition.bufferedWriter().use { it.write(DefinitionWriter.write(model)) }
     }

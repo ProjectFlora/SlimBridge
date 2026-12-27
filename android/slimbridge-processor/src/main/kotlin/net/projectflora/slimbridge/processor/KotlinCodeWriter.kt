@@ -42,15 +42,22 @@
 // module object named `Demo Module` carries that segment in its qualified
 // names (the module reference at a call site, the types nested in it).
 //
-// This is a pure function of the [ModuleModel], like the definition writer.
+// This is a pure function of the [ModuleModel] and of the names the package
+// already declares (the generated aliases step around them), like the
+// definition writer.
 //
 
 package net.projectflora.slimbridge.processor
 
-/** The generated source of [module]. */
-internal fun writeGeneratedSource(module: ModuleModel): String = Writer(module).generate()
+/**
+ * The generated source of [module]. [packageNames] are the names of the
+ * top-level declarations in the module's package: no generated alias takes
+ * one of them.
+ */
+internal fun writeGeneratedSource(module: ModuleModel, packageNames: Set<String>): String =
+    Writer(module, packageNames).generate()
 
-private class Writer(private val module: ModuleModel) {
+private class Writer(private val module: ModuleModel, private val packageNames: Set<String>) {
     private val body = StringBuilder()
     private val imports = sortedSetOf<String>()
 
@@ -723,7 +730,7 @@ private class Writer(private val module: ModuleModel) {
      */
     private fun typeAlias(qualifiedName: String): String =
         typeAliases.getOrPut(qualifiedName) {
-            val alias = "_sbT" + aliasCount++
+            val alias = freshAlias("_sbT")
             imports.add("${quoteSegments(qualifiedName)} as $alias")
             alias
         }
@@ -731,17 +738,31 @@ private class Writer(private val module: ModuleModel) {
     /**
      * The file-level private typealias for a record type the decoder
      * constructs, registered on first use and written after the imports (see
-     * [typeAlias] for why the reference carries no package segment). A record
-     * can share its name with a top-level function of the same package (the
-     * review's case: `data class Args(...)` beside `fun Args(): Args`): an
+     * [typeAlias] for why the reference carries no package segment), quoted
+     * for the generated source. A record can share its name with a top-level
+     * function of the same package (the review's case:
+     * `data class Args(...)` beside `fun Args(): Args`): an
      * import alias carries every declaration of the name under the alias, so
-     * the constructor call `_sbT0()` can resolve to the function, and the
+     * a constructor call through it can resolve to the function, and the
      * omitted members carry the function's values instead of the constructor's
      * documented defaults. A typealias is type-only — it can never alias the
      * function — so the call always stays on the constructor.
+     *
+     * Unlike an import alias, a typealias is a declaration of the package:
+     * even a private one conflicts with a same-named classifier in another
+     * file of the package. Its name therefore carries the generated object's
+     * name, which is unique among the package's generated files.
      */
     private fun constructorAlias(qualifiedName: String): String =
-        constructorAliases.getOrPut(qualifiedName) { "_sbT" + aliasCount++ }
+        constructorAliases.getOrPut(qualifiedName) { quote(freshAlias("_${module.generatedName}_T")) }
+
+    /** The next alias name with [prefix] that the module's package does not declare itself. */
+    private fun freshAlias(prefix: String): String {
+        while (true) {
+            val alias = prefix + aliasCount++
+            if (alias !in packageNames) return alias
+        }
+    }
 
     private fun markHelper(name: String) {
         usedHelpers.add(name)

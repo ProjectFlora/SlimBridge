@@ -374,6 +374,36 @@ class DiagnosticsTest {
     )
 
     @Test
+    fun refusesARecordWhoseSecondaryConstructorTakesACallOmittingAnIncompatibleMember() = assertDiagnostic(
+        // The review's case (Orca Bot, 5068968658): the constructor cannot
+        // take the String member value, but it has its own default for it, so
+        // it applies to the call that omits the member, P(key = ...), and
+        // delivers "secondary:7" where the primary default is documented.
+        module("""
+            data class P(val key: String, val value: String = "primary", val extra: String = "") {
+                constructor(key: String, value: Int = 7) : this(key, "secondary:" + value)
+            }
+
+            @SlimBridgeMethod fun f(params: P): String = params.value
+        """.trimIndent()),
+        "secondary constructor",
+    )
+
+    @Test
+    fun refusesARecordWhoseSecondaryConstructorHasAVararg() = assertDiagnostic(
+        // A vararg parameter needs no argument either, so the constructor
+        // applies to P(key = ...) without declaring a default.
+        module("""
+            data class P(val key: String, val value: String = "primary") {
+                constructor(key: String, vararg rest: Int) : this(key, "secondary:" + rest.size)
+            }
+
+            @SlimBridgeMethod fun f(params: P): String = params.value
+        """.trimIndent()),
+        "secondary constructor",
+    )
+
+    @Test
     fun refusesAPrivateEventPayload() = assertDiagnostic(
         // The review's case (Orca Bot, 5065244308): the event is never
         // called, so the private payload reaches the resolver, but the
