@@ -297,6 +297,35 @@ class DiagnosticsTest {
     )
 
     @Test
+    fun refusesAPrivateEventPayload() = assertDiagnostic(
+        // The review's case (Orca Bot, 5065244308): the event is never
+        // called, so the private payload reaches the resolver, but the
+        // generated emit helper and codecs name the type from a different
+        // file — no helper visibility makes a private type accessible.
+        module("""
+            private data class Payload(val value: Int)
+
+            @SlimBridgeEvent private fun changed(data: Payload) {}
+        """.trimIndent()),
+        "the named type must not be private, protected, or local",
+    )
+
+    @Test
+    fun refusesAPayloadInsideAPrivateEnclosingDeclaration() = assertDiagnostic(
+        // The same case through the enclosing declaration: the payload is
+        // public, but the container it is nested in is private, so the
+        // generated file cannot name it either.
+        module("""
+            private object Container {
+                data class Payload(val value: Int)
+            }
+
+            @SlimBridgeEvent fun changed(data: Container.Payload) {}
+        """.trimIndent()),
+        "the named type must not be private, protected, or local",
+    )
+
+    @Test
     fun refusesARecordMemberNameThatIsNotASegment() = assertDiagnostic(
         module("""
             data class P(val Bad: Int)

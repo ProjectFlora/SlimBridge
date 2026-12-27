@@ -149,6 +149,15 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
         val isEnum = kind == ClassKind.ENUM_CLASS
         if (!isRecord && !isEnum) return unsupported(type)
         if (declaration.typeParameters.isNotEmpty()) return unsupported(type)
+        if (!isNameable(declaration)) {
+            // The generated decoder, encoder, and emit helper name this type
+            // from their own file: a private, protected, or local type does
+            // not compile there, at any visibility the writer picks for them
+            // (an event payload is the case that reaches here without the
+            // generated code calling the event).
+            diagnostics.namedTypeNotNameable(declaration)
+            return null
+        }
         val simpleName = declaration.simpleName.asString()
         if (!isDefName(simpleName)) {
             diagnostics.defName(declaration)

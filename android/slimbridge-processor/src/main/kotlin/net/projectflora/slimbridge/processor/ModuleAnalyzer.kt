@@ -148,6 +148,12 @@ internal class Diagnostics(private val logger: KSPLogger) {
             symbol,
         )
 
+    fun namedTypeNotNameable(symbol: KSDeclaration) =
+        error(
+            "the named type must not be private, protected, or local: the generated file is a different file and cannot name it",
+            symbol,
+        )
+
     fun emptyEnum(symbol: KSDeclaration) =
         error("an enum must declare at least one entry", symbol)
 
@@ -375,19 +381,24 @@ internal class ModuleAnalyzer(private val diagnostics: Diagnostics) {
         return "public"
     }
 
-    /** The module and everything enclosing it must be nameable from the generated file. */
-    private fun isNameable(declaration: KSDeclaration): Boolean {
-        var current: KSDeclaration? = declaration
-        while (current != null) {
-            val modifiers = current.modifiers
-            if (Modifier.PRIVATE in modifiers || Modifier.PROTECTED in modifiers) return false
-            if (current.parentDeclaration is KSFunctionDeclaration) return false // a local declaration
-            current = current.parentDeclaration
-        }
-        return true
-    }
-
     /** The annotation of [this] with the fully qualified name [qualified]. */
     private fun KSDeclaration.findAnnotation(qualified: String): KSAnnotation? =
         (this as? KSAnnotated)?.annotations?.firstOrNull { it.isAnnotation(qualified) }
+}
+
+/**
+ * Whether [declaration] and everything enclosing it are nameable from the
+ * generated file: none of them is private, protected, or local. The module
+ * object and its named types (records, enums, event payloads) are all named
+ * by the generated code from a different file, so one rule covers both.
+ */
+internal fun isNameable(declaration: KSDeclaration): Boolean {
+    var current: KSDeclaration? = declaration
+    while (current != null) {
+        val modifiers = current.modifiers
+        if (Modifier.PRIVATE in modifiers || Modifier.PROTECTED in modifiers) return false
+        if (current.parentDeclaration is KSFunctionDeclaration) return false // a local declaration
+        current = current.parentDeclaration
+    }
+    return true
 }
