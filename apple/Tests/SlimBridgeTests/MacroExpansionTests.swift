@@ -67,7 +67,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("math.add") { (params: AddParams) async throws -> Int in
-                            let invoke: (AddParams) async throws -> Int = Self.add
+                            let invoke: (AddParams) async throws -> Int = Self.add(_:)
                             return try await invoke(params)
                         }
                         installed.append("math.add")
@@ -178,12 +178,12 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("sensor.reading") { (params: Reading) async throws -> Reading? in
-                            let invoke: (Reading) async throws -> Reading? = Self.reading
+                            let invoke: (Reading) async throws -> Reading? = Self.reading(_:)
                             return try await invoke(params)
                         }
                         installed.append("sensor.reading")
                         try bridge.register("sensor.batch") { (params: [String: Reading]) async throws -> [Int] in
-                            let invoke: ([String: Reading]) async throws -> [Int] = Self.batch
+                            let invoke: ([String: Reading]) async throws -> [Int] = Self.batch(_:)
                             return try await invoke(params)
                         }
                         installed.append("sensor.batch")
@@ -406,7 +406,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
-                            let invoke: (Summary) async throws -> Int = Self.summary
+                            let invoke: (Summary) async throws -> Int = Self.summary(_:)
                             return try await invoke(params)
                         }
                         installed.append("keys.summary")
@@ -564,7 +564,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: Node) async throws -> Int in
-                            let invoke: (Node) async throws -> Int = Self.f
+                            let invoke: (Node) async throws -> Int = Self.f(_:)
                             return try await invoke(params)
                         }
                         installed.append("m.f")
@@ -624,7 +624,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: Link) async throws -> Int in
-                            let invoke: (Link) async throws -> Int = Self.f
+                            let invoke: (Link) async throws -> Int = Self.f(_:)
                             return try await invoke(params)
                         }
                         installed.append("m.f")
@@ -675,7 +675,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: Node) async throws -> Int in
-                            let invoke: (Node) async throws -> Int = Self.f
+                            let invoke: (Node) async throws -> Int = Self.f(_:)
                             return try await invoke(params)
                         }
                         installed.append("m.f")
@@ -740,7 +740,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: P) async throws -> Int in
-                            let invoke: (P) async throws -> Int = Self.f
+                            let invoke: (P) async throws -> Int = Self.f(_:)
                             return try await invoke(params)
                         }
                         installed.append("m.f")
@@ -1341,7 +1341,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: P) async throws -> Int in
-                            let invoke: (P) async throws -> Int = Self.f
+                            let invoke: (P) async throws -> Int = Self.f(_:)
                             return try await invoke(params)
                         }
                         installed.append("m.f")
@@ -1746,7 +1746,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
-                            let invoke: (Summary) async throws -> Int = Self.summary
+                            let invoke: (Summary) async throws -> Int = Self.summary(_:)
                             return try await invoke(params)
                         }
                         installed.append("keys.summary")
@@ -2213,7 +2213,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
-                            let invoke: (Summary) async throws -> Int = Self.summary
+                            let invoke: (Summary) async throws -> Int = Self.summary(_:)
                             return try await invoke(params)
                         }
                         installed.append("keys.summary")
@@ -2279,7 +2279,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("keys.summary") { (params: Summary) async throws -> Int in
-                            let invoke: (Summary) async throws -> Int = Self.summary
+                            let invoke: (Summary) async throws -> Int = Self.summary(_:)
                             return try await invoke(params)
                         }
                         installed.append("keys.summary")
@@ -2865,7 +2865,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: P) async throws -> Int in
-                            let invoke: (P) async throws -> Int = Self.f
+                            let invoke: (P) async throws -> Int = Self.f(_:)
                             return try await invoke(params)
                         }
                         installed.append("m.f")
@@ -3187,7 +3187,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: P) async throws -> Int in
-                            let invoke: (P) async throws -> Int = Self.f
+                            let invoke: (P) async throws -> Int = Self.f(_:)
                             return try await invoke(params)
                         }
                         installed.append("m.f")
@@ -3302,7 +3302,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: P) async throws -> Int in
-                            let invoke: (P) async throws -> Int = Self.f
+                            let invoke: (P) async throws -> Int = Self.f(_:)
                             return try await invoke(params)
                         }
                         installed.append("m.f")
@@ -3877,7 +3877,7 @@ final class MacroExpansionTests: XCTestCase {
                     var installed: [Swift.String] = []
                     do {
                         try bridge.register("m.f") { (params: Wrapper) async throws -> Int in
-                            let invoke: (Wrapper) async throws -> Int = Self.f
+                            let invoke: (Wrapper) async throws -> Int = Self.f(_:)
                             return try await invoke(params)
                         }
                         installed.append("m.f")

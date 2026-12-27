@@ -334,12 +334,22 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             let fullName = moduleName + "." + method.memberName
             var parameterList = "()"
             var argument = "()"
+            // The binding references the compound name — `Self.echo(input:)`
+            // or `Self.echo(_:)`: a function value takes unlabeled arguments,
+            // so the call is `invoke(params)`, and a bare reference is
+            // ambiguous when another label converts to the same function
+            // type. A parameter-less method has no compound form and binds
+            // bare. The reference is qualified with `Self.`: a method may be
+            // named `bridge` or `params`, the names the generated code binds
+            // locally, and an unqualified name would resolve to those.
+            var reference = "Self.\(method.functionName)"
             if let paramsType = method.paramsType {
                 parameterList = "(params: \(paramsType.trimmed))"
+                argument = "(params)"
                 if let label = method.argumentLabel {
-                    argument = "(\(label): params)"
+                    reference += "(\(label):)"
                 } else {
-                    argument = "(params)"
+                    reference += "(_:)"
                 }
             }
             var result = ""
@@ -370,15 +380,12 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             var callPrefix = ""
             if method.isThrows { callPrefix += "try " }
             if method.isAsync { callPrefix += "await " }
-            // The call is qualified with `Self.`: a method may be named
-            // `bridge` or `params`, the names the generated code binds
-            // locally, and an unqualified call would resolve to those.
             let call = method.resultType != nil
                 ? "return \(callPrefix)invoke\(argument)"
                 : "\(callPrefix)invoke\(argument)"
             blocks.append("""
                 try bridge.register("\(fullName)") { \(parameterList) async throws\(result) in
-                    let invoke: \(invokeType) = Self.\(method.functionName)
+                    let invoke: \(invokeType) = \(reference)
                     \(call)
                 }
                 installed.append("\(fullName)")

@@ -153,12 +153,14 @@ struct EscapedModule: SlimBridgeModule {
     }
 }
 
-/// A module whose annotated method has an unannotated async counterpart:
-/// the generated call binds the reference to the annotated declaration's
-/// function type, so the bridge answers with the synchronous handler even
-/// though Swift prefers the async overload inside the async closure. The
-/// compiled fixture is the point: it only builds if the binding selects the
-/// annotated overload, and the wire answer proves which one ran.
+/// A module whose annotated method has an unannotated async counterpart, and
+/// whose annotated labeled method has an unannotated same-type overload
+/// under a different label: the generated call binds the compound name to
+/// the annotated declaration's function type, so the bridge answers with the
+/// synchronous, labeled handler. The compiled fixture is the point: it only
+/// builds if the binding selects the annotated overload (a bare reference is
+/// ambiguous among the label overloads), and the wire answers prove which
+/// handlers ran.
 @SlimBridgeModule("overload")
 struct OverloadModule: SlimBridgeModule {
     struct EchoParams: Codable, Sendable {
@@ -172,6 +174,15 @@ struct OverloadModule: SlimBridgeModule {
 
     static func echo(_ params: EchoParams) async -> Int {
         params.n * 100
+    }
+
+    @SlimBridgeMethod
+    static func shout(input params: EchoParams) -> Int {
+        params.n * 1000
+    }
+
+    static func shout(other params: EchoParams) -> Int {
+        params.n
     }
 }
 
@@ -571,6 +582,20 @@ final class MacroModuleTests: XCTestCase {
         try OverloadModule.register(on: bridge)
         let result = try await call(bridge, #"{"id":"1","method":"overload.echo","params":{"n":2}}"#)
         XCTAssertEqual(result, ["id": "1", "result": 2])
+    }
+
+    @MainActor
+    func testALabeledBindingPicksTheAnnotatedOverload() async throws {
+        // The compiled fixture is the point: OverloadModule declares an
+        // annotated `shout(input:)` and an unannotated same-type
+        // `shout(other:)` — a bare reference would be ambiguous between the
+        // two — and the generated call binds the compound name and calls the
+        // function value without labels. The answer proves the annotated
+        // handler responded: 2000, not the other overload's 2.
+        let bridge = try await connectedBridge(forModules: ["overload"])
+        try OverloadModule.register(on: bridge)
+        let result = try await call(bridge, #"{"id":"1","method":"overload.shout","params":{"n":2}}"#)
+        XCTAssertEqual(result, ["id": "1", "result": 2000])
     }
 
     @MainActor
