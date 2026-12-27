@@ -570,10 +570,13 @@ argument, and an event whose `data` is the null type gets
 `(data: null) => void` — the two are never collapsed (spec §5). A method
 named like the listener an event generates — `onTick` for an event `tick` —
 is rejected with an error naming both members: the facade cannot hold two
-members under one name. A definition
-file the generator cannot fully validate is an error naming the file and the
-member path, and a file with an unsupported `format` is reported, never
-processed (spec §11).
+members under one name. The names a wrapper needs — the library types it
+imports (`Bridge`, `CallOptions`, `EventListener`) and the built-ins it
+references (`Promise`, `Record`) — are reserved: a `$defs` entry or a module
+whose facade takes one of them is rejected with an error naming the member. A
+definition file the generator cannot fully validate is an error naming the
+file and the member path, and a file with an unsupported `format` is
+reported, never processed (spec §11).
 
 This repository generates the wrappers for the example apps' surfaces under
 [`test/fixtures/`](test/fixtures/): `npm run generate` regenerates them from

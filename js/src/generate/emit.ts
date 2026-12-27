@@ -9,7 +9,7 @@
  * members happen to be written in.
  */
 
-import { aliasReach, type DefinitionFile, type EventDefinition, type MethodDefinition, type TypeExpression } from './definitions.ts';
+import { type DefinitionFile, type EventDefinition, type MethodDefinition, type TypeExpression } from './definitions.ts';
 
 export interface EmitOptions {
   /** The module specifier the generated file imports the library types from, for example "slimbridge". */
@@ -78,6 +78,16 @@ function pascalCase(name: string): string {
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
+/**
+ * The names a generated wrapper cannot declare: the library types it imports
+ * (Bridge always, CallOptions with methods, EventListener with payload
+ * events) and the built-ins its output references (Promise in method
+ * signatures, Record in map types). A $defs entry or a facade with one of
+ * these names would collide with the import (TS2440) or shadow the built-in
+ * reference (TS2315), so the generator reserves them and rejects the file.
+ */
+const PROTECTED_NAMES: ReadonlySet<string> = new Set(['Bridge', 'CallOptions', 'EventListener', 'Promise', 'Record']);
+
 function memberKey(member: string): string {
   return RESERVED_NAMES.has(member) ? `'${member}'` : member;
 }
@@ -144,36 +154,50 @@ function jsdoc(description: string | undefined, errors: readonly number[] | unde
 }
 
 /**
- * The map definitions that take part in an alias cycle: one whose values
- * reference it or another map that references back, transitively. A cycle of
- * this kind fails as type aliases (TS2456), so every map in a cycle is
- * emitted as an index-signature interface, which breaks it; a map that only
- * references acyclic maps stays a `Record` alias.
+ * The $defs names an expression reaches through the positions a type alias
+ * resolves eagerly: references, nullable wrappers, and map values. A record
+ * member or an array element defers resolution, so the walk stops there.
  */
-function mapsInAliasCycles(defs: Readonly<Record<string, TypeExpression>>): Set<string> {
-  const deps = new Map<string, Set<string>>();
-  for (const [name, expr] of Object.entries(defs)) {
-    if (expr.kind !== 'map') continue;
-    const direct = new Set<string>();
-    for (const reached of aliasReach(expr.values, defs)) {
-      if (defs[reached]?.kind === 'map') direct.add(reached);
-    }
-    deps.set(name, direct);
-  }
-  const cyclic = new Set<string>();
-  for (const start of deps.keys()) {
-    const seen = new Set<string>();
-    const stack = [...(deps.get(start) ?? [])];
-    while (stack.length > 0) {
-      const current = stack.pop() as string;
-      if (current === start) {
-        cyclic.add(start);
+function eagerReach(expr: TypeExpression, defs: Readonly<Record<string, TypeExpression>>): Set<string> {
+  const reached = new Set<string>();
+  const queue: TypeExpression[] = [expr];
+  while (queue.length > 0) {
+    const current = queue.shift() as TypeExpression;
+    switch (current.kind) {
+      case 'ref': {
+        if (!reached.has(current.name)) {
+          reached.add(current.name);
+          const target = defs[current.name];
+          if (target !== undefined) queue.push(target);
+        }
         break;
       }
-      if (seen.has(current)) continue;
-      seen.add(current);
-      stack.push(...(deps.get(current) ?? []));
+      case 'nullable':
+        queue.push(current.inner);
+        break;
+      case 'map':
+        queue.push(current.values);
+        break;
+      default:
+        // Records and arrays defer: a cycle through one is not an alias cycle.
+        break;
     }
+  }
+  return reached;
+}
+
+/**
+ * The $defs whose emitted type alias would reference itself through a map:
+ * `type Tree = Record<string, Tree> | null` fails as TS2456, so every cycle
+ * must be broken. A cyclic top-level map is emitted as an index-signature
+ * interface (spec §8); a map nested in any other expression of a cyclic
+ * definition is emitted as an inline index signature, `{ [key: string]: T }`
+ * — the anonymous equivalent, which defers the same way.
+ */
+function aliasCyclicDefs(defs: Readonly<Record<string, TypeExpression>>): Set<string> {
+  const cyclic = new Set<string>();
+  for (const [name, expr] of Object.entries(defs)) {
+    if (eagerReach(expr, defs).has(name)) cyclic.add(name);
   }
   return cyclic;
 }
@@ -183,34 +207,41 @@ function emitDef(
   name: string,
   expr: TypeExpression,
   defs: Readonly<Record<string, TypeExpression>>,
-  cyclicMaps: ReadonlySet<string>,
+  cyclicDefs: ReadonlySet<string>,
 ): string[] {
+  // A cyclic definition breaks its alias cycle: a top-level map becomes an
+  // index-signature interface, and every map in its expression an inline one.
+  const inlineMaps = cyclicDefs.has(name);
   switch (expr.kind) {
     case 'record': {
       const lines = [`export interface ${name} {`];
       for (const prop of Object.keys(expr.properties).sort()) {
         const value = expr.properties[prop];
         if (value === undefined) continue;
-        const text = emitType(value, defs);
+        const text = emitType(value, defs, inlineMaps);
         lines.push(expr.required.includes(prop) ? `  ${prop}: ${text};` : `  ${prop}?: ${text};`);
       }
       lines.push('}');
       return lines;
     }
     case 'map': {
-      const values = emitType(expr.values, defs);
-      if (cyclicMaps.has(name)) {
+      const values = emitType(expr.values, defs, inlineMaps);
+      if (inlineMaps) {
         return [`export interface ${name} {`, `  [key: string]: ${values};`, '}'];
       }
       return [`export type ${name} = Record<string, ${values}>;`];
     }
     default:
-      return [`export type ${name} = ${emitType(expr, defs)};`];
+      return [`export type ${name} = ${emitType(expr, defs, inlineMaps)};`];
   }
 }
 
-/** One inline type expression as TypeScript text (spec §8, the TypeScript column). */
-function emitType(expr: TypeExpression, defs: Readonly<Record<string, TypeExpression>>): string {
+/**
+ * One inline type expression as TypeScript text (spec §8, the TypeScript
+ * column). `inlineMaps` emits the maps of a cyclic definition as inline
+ * index signatures instead of `Record`, which defers the alias cycle.
+ */
+function emitType(expr: TypeExpression, defs: Readonly<Record<string, TypeExpression>>, inlineMaps: boolean): string {
   switch (expr.kind) {
     case 'null':
       return 'null';
@@ -227,7 +258,7 @@ function emitType(expr: TypeExpression, defs: Readonly<Record<string, TypeExpres
     case 'integerEnum':
       return [...expr.values].sort((a, b) => a - b).map((value) => String(value)).join(' | ');
     case 'array': {
-      const items = emitType(expr.items, defs);
+      const items = emitType(expr.items, defs, inlineMaps);
       // A union element needs parentheses inside the array brackets.
       return expr.items.kind === 'stringEnum' || expr.items.kind === 'integerEnum' || expr.items.kind === 'nullable'
         ? `(${items})[]`
@@ -238,25 +269,29 @@ function emitType(expr: TypeExpression, defs: Readonly<Record<string, TypeExpres
       for (const prop of Object.keys(expr.properties).sort()) {
         const value = expr.properties[prop];
         if (value === undefined) continue;
-        const text = emitType(value, defs);
+        const text = emitType(value, defs, inlineMaps);
         parts.push(expr.required.includes(prop) ? `${prop}: ${text}` : `${prop}?: ${text}`);
       }
       return parts.length === 0 ? '{}' : `{ ${parts.join('; ')} }`;
     }
     case 'map':
-      return `Record<string, ${emitType(expr.values, defs)}>`;
+      return inlineMaps
+        ? `{ [key: string]: ${emitType(expr.values, defs, inlineMaps)} }`
+        : `Record<string, ${emitType(expr.values, defs, inlineMaps)}>`;
     case 'ref':
       return expr.name;
     case 'nullable':
-      return `${emitType(expr.inner, defs)} | null`;
+      return `${emitType(expr.inner, defs, inlineMaps)} | null`;
   }
 }
 
 function methodSignature(member: string, def: MethodDefinition, defs: Readonly<Record<string, TypeExpression>>): string {
   const key = memberKey(member);
-  const result = emitType(def.result, defs);
+  const result = emitType(def.result, defs, false);
   const params =
-    def.params !== undefined ? `params: ${emitType(def.params, defs)}, options?: CallOptions` : 'options?: CallOptions';
+    def.params !== undefined
+      ? `params: ${emitType(def.params, defs, false)}, options?: CallOptions`
+      : 'options?: CallOptions';
   return `  ${key}(${params}): Promise<${result}>;`;
 }
 
@@ -265,7 +300,7 @@ function listenerSignature(member: string, def: EventDefinition, defs: Readonly<
   // An event without data carries no payload: its listener takes no argument.
   // An event whose data is the null type carries the payload null (spec §5).
   if (def.data === undefined) return `  ${name}(listener: () => void): () => void;`;
-  return `  ${name}(listener: (data: ${emitType(def.data, defs)}) => void): () => void;`;
+  return `  ${name}(listener: (data: ${emitType(def.data, defs, false)}) => void): () => void;`;
 }
 
 /** The full text of the wrapper module for one validated definition file. */
@@ -280,6 +315,11 @@ export function emitModule(file: DefinitionFile, options: EmitOptions): string {
   for (const name of Object.keys(defs).sort()) {
     const expr = defs[name];
     assertEmittable(options.fileName, `$defs.${name}`, name);
+    if (PROTECTED_NAMES.has(name)) {
+      throw new Error(
+        `${options.fileName}: $defs.${name}: the name "${name}" is reserved for the library types the generated file imports and the built-in types it uses; rename the $defs entry`,
+      );
+    }
     if (expr !== undefined) checkEmittableExpr(options.fileName, `$defs.${name}`, expr);
   }
   for (const member of Object.keys(methods).sort()) {
@@ -296,6 +336,11 @@ export function emitModule(file: DefinitionFile, options: EmitOptions): string {
     if (def.data !== undefined) checkEmittableExpr(options.fileName, `events.${member}.data`, def.data);
   }
   const facade = pascalCase(moduleName);
+  if (PROTECTED_NAMES.has(facade)) {
+    throw new Error(
+      `${options.fileName}: the facade interface of module "${moduleName}" is named "${facade}", which is reserved for the library types the generated file imports and the built-in types it uses; rename the module`,
+    );
+  }
   if (facade in defs) {
     throw new Error(
       `${options.fileName}: the $defs name "${facade}" collides with the facade interface of module "${moduleName}"; rename the $defs entry`,
@@ -305,7 +350,7 @@ export function emitModule(file: DefinitionFile, options: EmitOptions): string {
   const methodNames = Object.keys(methods).sort();
   const eventNames = Object.keys(events).sort();
   const defNames = Object.keys(defs).sort();
-  const cyclicMaps = mapsInAliasCycles(defs);
+  const cyclicDefs = aliasCyclicDefs(defs);
 
   // A method whose name is the listener an event generates (on{Pascal} of the
   // event name) would share one facade name with it: the facade cannot hold
@@ -335,7 +380,7 @@ export function emitModule(file: DefinitionFile, options: EmitOptions): string {
   for (const name of defNames) {
     const expr = defs[name];
     if (expr === undefined) continue;
-    lines.push(...emitDef(name, expr, defs, cyclicMaps));
+    lines.push(...emitDef(name, expr, defs, cyclicDefs));
     lines.push('');
   }
 
@@ -370,7 +415,7 @@ export function emitModule(file: DefinitionFile, options: EmitOptions): string {
     const def = methods[member];
     if (def === undefined) continue;
     const name = `${moduleName}.${member}`;
-    const result = emitType(def.result, defs);
+    const result = emitType(def.result, defs, false);
     const key = memberKey(member);
     const call =
       def.params !== undefined

@@ -519,6 +519,63 @@ describe('emitModule', () => {
     );
   });
 
+  test('rejects a $defs name reserved for the imported or built-in types', () => {
+    for (const name of ['Bridge', 'CallOptions', 'EventListener', 'Promise', 'Record']) {
+      assert.throws(
+        () =>
+          emitOf({
+            format: 1,
+            module: 'mod',
+            methods: { go: { result: { type: 'string' } } },
+            events: { ping: { data: { type: 'string' } } },
+            $defs: { [name]: { type: 'string' } },
+          }),
+        new RegExp(`\\$defs\\.${name}: the name "${name}" is reserved`),
+      );
+    }
+  });
+
+  test('rejects a module whose facade name is reserved for the imported or built-in types', () => {
+    assert.throws(
+      () => emitOf({ format: 1, module: 'bridge', methods: {}, events: {} }),
+      /the facade interface of module "bridge" is named "Bridge".*rename the module/,
+    );
+    assert.throws(
+      () => emitOf({ format: 1, module: 'record', methods: {}, events: {} }),
+      /the facade interface of module "record" is named "Record"/,
+    );
+  });
+
+  test('breaks a cycle through a nullable map with an inline index signature', () => {
+    // Record<string, Tree> | null would fail as TS2456; the inline index
+    // signature defers the same way the interface form does.
+    const text = emitOf({
+      format: 1,
+      module: 'mod',
+      methods: {},
+      events: {},
+      $defs: {
+        Tree: { anyOf: [{ type: 'object', additionalProperties: { $ref: '#/$defs/Tree' } }, { type: 'null' }] },
+      },
+    });
+    assert.match(text, /export type Tree = \{ \[key: string\]: Tree \} \| null;/);
+  });
+
+  test('breaks a mutual map cycle through a nullable with an interface and an inline index signature', () => {
+    const text = emitOf({
+      format: 1,
+      module: 'mod',
+      methods: {},
+      events: {},
+      $defs: {
+        Node: { type: 'object', additionalProperties: { $ref: '#/$defs/Wrap' } },
+        Wrap: { anyOf: [{ type: 'object', additionalProperties: { $ref: '#/$defs/Node' } }, { type: 'null' }] },
+      },
+    });
+    assert.match(text, /export interface Node \{\n  \[key: string\]: Wrap;\n\}/);
+    assert.match(text, /export type Wrap = \{ \[key: string\]: Node \} \| null;/);
+  });
+
   test('rejects a method name that collides with a generated listener name', () => {
     // The method onTick and the event tick would both emit the facade member
     // onTick: the facade cannot hold both, so the file is rejected.
