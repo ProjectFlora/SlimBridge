@@ -63,3 +63,11 @@ object ParityModule {
     @SlimBridgeEvent("ping")
     fun ping() {}
 }
+
+// The app package's shadow of kotlin.RuntimeException (the Orca Bot scenario,
+// review 6523473970): the generated registration object is written to this
+// package, so a catch of the unqualified name would bind to this class, not
+// to kotlin.RuntimeException. It extends kotlin.RuntimeException, so the
+// generated wrapper compiles either way; the rollback tests prove the
+// generated catch still catches the conflict's BridgeRegistrationException.
+class RuntimeException : kotlin.RuntimeException("the app package's RuntimeException")

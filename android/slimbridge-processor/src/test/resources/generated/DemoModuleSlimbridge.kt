@@ -43,7 +43,7 @@ public object DemoModuleSlimbridge {
                 register(name, handler)
                 installed.add(name)
             }
-        } catch (error: RuntimeException) {
+        } catch (error: kotlin.RuntimeException) {
             for (name in installed) unregister(name)
             throw error
         }

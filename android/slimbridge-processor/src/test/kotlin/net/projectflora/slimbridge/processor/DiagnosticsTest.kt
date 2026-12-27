@@ -326,6 +326,38 @@ class DiagnosticsTest {
     )
 
     @Test
+    fun refusesARecordWhoseSecondaryConstructorTakesOverTheDecoderCalls() = assertDiagnostic(
+        // The review's case (Orca Bot, 5068228512): the member has a default,
+        // so the decoder emits P() when the JSON leaves it out — and the
+        // no-arg secondary constructor applies to that call, delivering
+        // "secondary" where the primary constructor's default is documented.
+        module("""
+            data class P(val value: String = "primary") {
+                constructor() : this("secondary")
+            }
+
+            @SlimBridgeMethod fun f(params: P): String = params.value
+        """.trimIndent()),
+        "secondary constructor",
+    )
+
+    @Test
+    fun refusesARecordWhoseSecondaryConstructorTakesANamedArgumentCall() = assertDiagnostic(
+        // The same conflict through a named-argument call: the decoder emits
+        // P(a = ...) for the required member, the secondary constructor takes
+        // that call, and the omitted member carries its value instead of the
+        // primary constructor's default.
+        module("""
+            data class P(val a: Int, val b: String = "x") {
+                constructor(a: Int) : this(a, "")
+            }
+
+            @SlimBridgeMethod fun f(params: P): String = params.b
+        """.trimIndent()),
+        "secondary constructor",
+    )
+
+    @Test
     fun refusesAPrivateEventPayload() = assertDiagnostic(
         // The review's case (Orca Bot, 5065244308): the event is never
         // called, so the private payload reaches the resolver, but the

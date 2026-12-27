@@ -242,6 +242,41 @@ class AnnotatedModuleTest {
         )
     }
 
+    @Test
+    fun failedRegistrationRollsBackWhenTheAppPackageShadowsRuntimeException() {
+        // The Orca Bot scenario (review 6523473970, comment 5068228492): the
+        // fixture package declares a RuntimeException class, and the generated
+        // install shares the package. Its catch must name kotlin.RuntimeException:
+        // the conflict's BridgeRegistrationException is a kotlin.RuntimeException
+        // but not the app's class, so an unqualified catch would miss it and
+        // leave the handler this call installed behind.
+        core.register("parity.voidMethod") { JsonString("by hand") }
+        val failure = assertThrows(BridgeRegistrationException::class.java) {
+            ParityModuleSlimbridge.install(core::register, core::unregister)
+        }
+        assertEquals(BridgeRegistrationException.Reason.ALREADY_REGISTERED, failure.reason)
+
+        // The conflict removed the handler the install got to before it: the
+        // first method is not found, and the caller's handler is intact.
+        receive(core, page, """{"id":"1","method":"parity.greet","params":{"message":"hi","times":2}}""")
+        receive(core, page, """{"id":"2","method":"parity.voidMethod"}""")
+        assertEquals(
+            listOf(
+                """{"id":"1","error":{"code":-32601,"message":"Method not found: parity.greet"}}""",
+                """{"id":"2","result":"by hand"}""",
+            ),
+            page.sent,
+        )
+        page.sent.clear()
+
+        // The retry after the conflict clears installs cleanly: a leaked
+        // handler would make register refuse parity.greet.
+        assertTrue(core.unregister("parity.voidMethod"))
+        ParityModuleSlimbridge.install(core::register, core::unregister)
+        receive(core, page, """{"id":"3","method":"parity.greet","params":{"message":"hi","times":2}}""")
+        assertEquals(listOf("""{"id":"3","result":"hihi"}"""), page.sent)
+    }
+
     // -------------------------------------------------- emitted definition file
 
     @Test

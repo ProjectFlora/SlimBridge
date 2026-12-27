@@ -134,7 +134,14 @@ private class Writer(private val module: ModuleModel) {
         out.append("                register(name, handler)\n")
         out.append("                installed.add(name)\n")
         out.append("            }\n")
-        out.append("        } catch (error: RuntimeException) {\n")
+        // The catch type is qualified: the generated file shares the app's
+        // package, where a class named RuntimeException takes precedence over
+        // the kotlin standard declaration for the unqualified name (the
+        // review's case). A registration conflict throws
+        // BridgeRegistrationException — a kotlin.RuntimeException, but not the
+        // app's class — so an unqualified catch would miss it and leave the
+        // handlers this call installed behind.
+        out.append("        } catch (error: kotlin.RuntimeException) {\n")
         out.append("            for (name in installed) unregister(name)\n")
         out.append("            throw error\n")
         out.append("        }\n")

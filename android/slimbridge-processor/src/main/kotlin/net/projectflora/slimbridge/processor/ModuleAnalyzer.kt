@@ -169,6 +169,15 @@ internal class Diagnostics(private val logger: KSPLogger) {
             symbol,
         )
 
+    fun recordSecondaryConstructor(symbol: KSDeclaration) =
+        error(
+            "the record's secondary constructor applies to a constructor call the generated decoder emits: the decoder " +
+                "calls the primary constructor by named arguments, so an omitted member takes the primary constructor's " +
+                "own default, and the compiler may select this constructor for that call instead " +
+                "(method-definitions.md section 7)",
+            symbol,
+        )
+
     fun namedTypeNotNameable(symbol: KSDeclaration) =
         error(
             "the named type must not be private, protected, or local: the generated file is a different file and cannot name it",

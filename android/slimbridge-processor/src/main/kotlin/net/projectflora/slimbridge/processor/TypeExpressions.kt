@@ -17,6 +17,7 @@
 
 package net.projectflora.slimbridge.processor
 
+import com.google.devtools.ksp.getConstructors
 import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
@@ -269,6 +270,36 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
                     kotlinType = renderKotlinType(parameter.type.resolve()),
                 ),
             )
+        }
+        // The generated decoder calls the primary constructor by named
+        // arguments: the members it leaves out take the primary constructor's
+        // own defaults (method-definitions.md section 7). A secondary
+        // constructor that applies to one of those calls can be selected for
+        // it instead, and then the omitted members carry the secondary
+        // constructor's own values instead of the primary's defaults. The
+        // emitted calls are the required members plus every subset of the
+        // optional ones, and a secondary constructor applies to one of them
+        // exactly when it takes every required member's name and every
+        // parameter of its own that is not a member has a default. Which
+        // constructor the compiler selects for a call is the compiler's to
+        // decide, so such a record is rejected rather than generated against;
+        // the parameter types are not compared, so a constructor sharing the
+        // calls' parameter names is rejected even where a type mismatch would
+        // make it inapplicable. A private or protected secondary constructor
+        // is not callable from the generated file and cannot take a call
+        // over.
+        val requiredNames = props.filter { it.required }.map { it.name }.toSet()
+        val memberNames = props.map { it.name }.toSet()
+        for (secondary in declaration.getConstructors()) {
+            if (secondary == constructor) continue
+            if (Modifier.PRIVATE in secondary.modifiers || Modifier.PROTECTED in secondary.modifiers) continue
+            val names = secondary.parameters.mapNotNull { it.name?.asString() }.toSet()
+            if (!names.containsAll(requiredNames)) continue
+            val defaulted = secondary.parameters.filter { it.hasDefault }.mapNotNull { it.name?.asString() }.toSet()
+            if ((names - memberNames).all { it in defaulted }) {
+                diagnostics.recordSecondaryConstructor(secondary)
+                return null
+            }
         }
         val optionalCount = props.count { !it.required }
         if (optionalCount > MAX_OPTIONAL_MEMBERS) {

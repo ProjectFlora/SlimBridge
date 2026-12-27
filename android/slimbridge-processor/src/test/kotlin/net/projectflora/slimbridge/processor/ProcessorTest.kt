@@ -136,6 +136,37 @@ class ProcessorTest {
     }
 
     @Test
+    fun acceptsASecondaryConstructorTheDecoderCallsCannotSelect() {
+        // The review's case (Orca Bot, 5068228512) from the other side: a
+        // secondary constructor whose parameter matches no member name cannot
+        // apply to the named-argument calls the decoder emits, so the record
+        // is accepted. kctfork compiles the generated code, and the decoder
+        // still calls the primary constructor by named arguments.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("secondary")
+            object SecondaryModule {
+                data class P(val a: Int, val b: String = "x") {
+                    constructor(other: P) : this(other.a, other.b)
+                }
+
+                @SlimBridgeMethod
+                fun f(params: P): String = params.b
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/SecondaryModuleSlimbridge.kt").readText()
+        assertTrue("the decoder no longer calls the constructor by named arguments:\n$generated", generated.contains("a = _argA"))
+    }
+
+    @Test
     fun escapesControlCharactersInEnumWireValues() {
         // The annotation values carry real control characters (the source's
         // \n and \t escapes): the definition file escapes them as JSON, and
