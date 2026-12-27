@@ -108,10 +108,16 @@ export function aliasReach(expr: TypeExpression, defs: Readonly<Record<string, T
 /** Whether the expression resolves, through `$ref` chains, to neither a nullable nor a null expression. */
 function resolvesThroughNullableOrRef(json: unknown, defs: Readonly<Record<string, unknown>>): boolean {
   let current: unknown = json;
+  // A pure alias cycle never resolves; stop at a revisited name and let the
+  // cycle validation (aliasReach) report it with the precise error.
+  const seen = new Set<string>();
   while (isObject(current) && typeof current['$ref'] === 'string') {
     const match = REF_PATTERN.exec(current['$ref']);
     if (match === null) return false;
-    current = defs[match[1] as string];
+    const name = match[1] as string;
+    if (seen.has(name)) return false;
+    seen.add(name);
+    current = defs[name];
     if (current === undefined) return false;
   }
   if (!isObject(current)) return false;

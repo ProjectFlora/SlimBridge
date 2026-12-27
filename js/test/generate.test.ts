@@ -188,6 +188,21 @@ describe('parseDefinitionFile', () => {
     ],
     ['nullable alias of null', { format: 1, module: 'mod', methods: {}, events: {}, $defs: { L: { anyOf: [{ $ref: '#/$defs/L' }, { type: 'null' }] } } }, 'must not itself be nullable'],
     ['alias cycle', { format: 1, module: 'mod', methods: {}, events: {}, $defs: { A: { $ref: '#/$defs/B' }, B: { $ref: '#/$defs/A' } } }, 'does not pass through a record, a map, or an array'],
+    [
+      'alias cycle through a nullable branch',
+      {
+        format: 1,
+        module: 'mod',
+        methods: {},
+        events: {},
+        $defs: {
+          A: { $ref: '#/$defs/B' },
+          B: { $ref: '#/$defs/A' },
+          Maybe: { anyOf: [{ $ref: '#/$defs/A' }, { type: 'null' }] },
+        },
+      },
+      'does not pass through a record, a map, or an array',
+    ],
     ['self reference', { format: 1, module: 'mod', methods: {}, events: {}, $defs: { A: { $ref: '#/$defs/A' } } }, 'does not pass through a record, a map, or an array'],
   ];
 
