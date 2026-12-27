@@ -57,12 +57,15 @@ internal data class MethodModel(
  * One `@SlimBridgeEvent` function. [payload] is null when the event carries
  * none; [payloadKotlinType] is the payload parameter's Kotlin type as written
  * (the generated `emit` helper's parameter), which the [payload] expression
- * alone cannot recover (Int versus Long, and the spelled-out type arguments).
+ * alone cannot recover (Int versus Long, and the spelled-out type arguments);
+ * [payloadVisibility] is the payload type's effective visibility: "internal"
+ * when the payload type or any of its type arguments is internal.
  */
 internal data class EventModel(
     val member: String,
     val payload: TypeExpr?,
     val payloadKotlinType: String?,
+    val payloadVisibility: String = "public",
 )
 
 /**

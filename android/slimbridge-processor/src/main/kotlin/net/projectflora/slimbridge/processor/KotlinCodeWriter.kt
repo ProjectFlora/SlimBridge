@@ -108,13 +108,20 @@ private class Writer(private val module: ModuleModel) {
         use("Bridge")
         val fullName = NameRules.fullName(module.moduleName, event.member)
         val payload = event.payload
+        // The emit helper's signature names the payload type, so its
+        // visibility is the narrower of the generated object's (which
+        // mirrors the module's) and the payload type's effective visibility:
+        // a public helper whose parameter names an internal type does not
+        // compile, internal in either case is fine.
+        val visibility =
+            if (module.visibility == "internal" || event.payloadVisibility == "internal") "internal" else "public"
         if (payload == null || event.payloadKotlinType == null) {
-            out.append("    public fun ").append(emitName(event.member)).append("(bridge: Bridge) {\n")
+            out.append("    ").append(visibility).append(" fun ").append(emitName(event.member)).append("(bridge: Bridge) {\n")
             out.append("        bridge.emit(\"").append(fullName).append("\")\n")
             out.append("    }\n\n")
             return
         }
-        out.append("    public fun ").append(emitName(event.member))
+        out.append("    ").append(visibility).append(" fun ").append(emitName(event.member))
         out.append("(bridge: Bridge, data: ").append(event.payloadKotlinType).append(") {\n")
         out.append("        bridge.emit(\"").append(fullName).append("\", ")
         out.append(encodeExpression(payload, "data", 1))

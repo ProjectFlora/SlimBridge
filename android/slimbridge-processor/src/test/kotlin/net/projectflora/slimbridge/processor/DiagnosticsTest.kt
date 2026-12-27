@@ -254,6 +254,19 @@ class DiagnosticsTest {
     )
 
     @Test
+    fun refusesAProtectedRecordMember() = assertDiagnostic(
+        // The review's case (Orca Bot, 6518642205): the constructor is
+        // callable, but the generated encoder reads the member from its own
+        // file, which a protected property forbids.
+        module("""
+            data class P(protected val secret: Int)
+
+            @SlimBridgeMethod fun f(params: P): String = "x"
+        """.trimIndent()),
+        "the record member",
+    )
+
+    @Test
     fun refusesARecordWithAPrivateConstructor() = assertDiagnostic(
         // The review's case (Orca Bot, 5063491792): the properties are
         // public, but the generated decoder calls the constructor from its

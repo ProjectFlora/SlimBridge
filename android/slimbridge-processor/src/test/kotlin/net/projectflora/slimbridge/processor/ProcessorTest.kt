@@ -312,6 +312,39 @@ class ProcessorTest {
     }
 
     @Test
+    fun keepsAnInternalPayloadOutOfAPublicSignature() {
+        // The review's case (Orca Bot, 5064004328): an internal payload type
+        // in a public module object, directly and nested in a type argument.
+        // The generated emit helper names the payload in its signature, so it
+        // takes the narrower of the object's and the payload's visibility:
+        // a public helper exposing an internal type does not compile.
+        // kctfork compiles the generated code, so this fixture proves it.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeEvent
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("vismod")
+            object VisibilityModule {
+                internal data class Payload(val value: Int)
+
+                @SlimBridgeEvent internal fun changed(data: Payload) {}
+
+                @SlimBridgeEvent internal fun changedAll(data: List<Payload>) {}
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/VisibilityModuleSlimbridge.kt").readText()
+        assertTrue("direct payload emit not internal:\n$generated", generated.contains("internal fun emitChanged"))
+        assertTrue("nested payload emit not internal:\n$generated", generated.contains("internal fun emitChangedAll"))
+        assertTrue("public emit helper exposed the internal payload:\n$generated", !generated.contains("public fun emit"))
+    }
+
+    @Test
     fun compilesARecordAtTheOptionalMemberLimit() {
         // TypeResolver.MAX_OPTIONAL_MEMBERS (8) optional members: the
         // generated decoder answers every subset (255 constructor branches)

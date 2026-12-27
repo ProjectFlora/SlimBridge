@@ -213,9 +213,12 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
                 return null
             }
             val property = properties.firstOrNull { it.simpleName.asString() == name }
-            if (property != null && Modifier.PRIVATE in property.modifiers) {
+            if (property != null &&
+                (Modifier.PRIVATE in property.modifiers || Modifier.PROTECTED in property.modifiers)
+            ) {
                 // The generated encoder reads every member from its own file:
-                // a private property does not compile there.
+                // a private or protected property does not compile there (a
+                // protected property is readable only from subclasses).
                 diagnostics.recordMemberNotAccessible(name, property)
                 return null
             }

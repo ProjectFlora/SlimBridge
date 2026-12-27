@@ -132,7 +132,7 @@ internal class Diagnostics(private val logger: KSPLogger) {
 
     fun recordMemberNotAccessible(name: String, symbol: KSDeclaration) =
         error(
-            "the record member \"$name\" must not be private: the generated file is a different file and cannot read it",
+            "the record member \"$name\" must not be private or protected: the generated file is a different file and cannot read it",
             symbol,
         )
 
@@ -338,7 +338,24 @@ internal class ModuleAnalyzer(private val diagnostics: Diagnostics) {
         val parameter = parameters.singleOrNull() ?: return EventModel(memberName, null, null)
         val type = parameter.type.resolve()
         val payload = resolver.resolve(type, TypePosition.PAYLOAD) ?: return null
-        return EventModel(memberName, payload, renderKotlinType(type))
+        return EventModel(memberName, payload, renderKotlinType(type), payloadVisibility(type))
+    }
+
+    /**
+     * The payload type's effective visibility: "internal" when the payload
+     * type or any of its type arguments is internal. The generated `emit`
+     * helper is a signature of the generated object: a public helper whose
+     * parameter names an internal type does not compile (the object's own
+     * visibility caps it either way), so the writer takes the narrower of
+     * this and the object's.
+     */
+    private fun payloadVisibility(type: KSType): String {
+        if (Modifier.INTERNAL in type.declaration.modifiers) return "internal"
+        for (argument in type.arguments) {
+            val argumentType = argument.type?.resolve() ?: continue
+            if (payloadVisibility(argumentType) == "internal") return "internal"
+        }
+        return "public"
     }
 
     /** The module and everything enclosing it must be nameable from the generated file. */
