@@ -175,7 +175,7 @@ public object DemoModuleSlimbridge {
     internal fun asInteger(value: JsonValue, path: String): Int {
         val number = value as? JsonNumber ?: throw invalidParams(path)
         val result = number.toDouble()
-        if (!result.isFinite() || result != Math.floor(result)
+        if (!result.isFinite() || result != kotlin.math.floor(result)
             || result < Int.MIN_VALUE.toDouble() || result > Int.MAX_VALUE.toDouble()
         ) throw invalidParams(path)
         return result.toInt()
@@ -184,7 +184,7 @@ public object DemoModuleSlimbridge {
     internal fun asLong(value: JsonValue, path: String): Long {
         val number = value as? JsonNumber ?: throw invalidParams(path)
         val result = number.toDouble()
-        if (!result.isFinite() || result != Math.floor(result)
+        if (!result.isFinite() || result != kotlin.math.floor(result)
             || result >= Long.MAX_VALUE.toDouble() || result < Long.MIN_VALUE.toDouble()
         ) throw invalidParams(path)
         return result.toLong()

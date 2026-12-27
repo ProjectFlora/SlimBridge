@@ -409,6 +409,44 @@ class ProcessorTest {
         assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
     }
 
+    @Test
+    fun compilesWhenTheAppPackageDeclaresAMathClass() {
+        // The review's case (Orca Bot, 5065596384): the generated file lives
+        // in the app's package, so a class named Math declared there takes
+        // precedence over java.lang.Math for an unqualified reference, and
+        // the integer helpers' floor check failed to compile. The helpers
+        // call the qualified kotlin.math.floor instead. The Int, Long, and
+        // integer-enum members reach both helpers (asInteger and asLong).
+        // kctfork compiles the generated code, so a regression fails here.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeEnumIntValue
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            class Math
+
+            @SlimBridgeModule("mathshadow")
+            object MathShadowModule {
+                enum class Grade {
+                    @SlimBridgeEnumIntValue(0) LOW,
+                }
+
+                data class P(val count: Int, val rate: Long, val grade: Grade)
+
+                @SlimBridgeMethod
+                fun f(params: P): Int = params.count
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/MathShadowModuleSlimbridge.kt").readText()
+        assertTrue("floor call not qualified:\n$generated", generated.contains("kotlin.math.floor(result)"))
+    }
+
     private fun assertGolden(resource: String, actual: String) {
         val stream = javaClass.getResourceAsStream("/$resource")
         if (stream == null) {

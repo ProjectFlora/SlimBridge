@@ -576,10 +576,13 @@ private class Writer(private val module: ModuleModel) {
             // checks finiteness, integrality, and the destination range
             // before narrowing (the exact-text conversions would reject that
             // input). Both Int bounds are exact as doubles, so both include.
+            // The floor call is qualified: the generated file shares the
+            // app's package, where a class named Math takes precedence over
+            // java.lang.Math for an unqualified reference.
             out.append("    internal fun asInteger(value: JsonValue, path: String): Int {\n")
             out.append("        val number = value as? JsonNumber ?: throw invalidParams(path)\n")
             out.append("        val result = number.toDouble()\n")
-            out.append("        if (!result.isFinite() || result != Math.floor(result)\n")
+            out.append("        if (!result.isFinite() || result != kotlin.math.floor(result)\n")
             out.append("            || result < Int.MIN_VALUE.toDouble() || result > Int.MAX_VALUE.toDouble()\n")
             out.append("        ) throw invalidParams(path)\n")
             out.append("        return result.toInt()\n")
@@ -595,7 +598,7 @@ private class Writer(private val module: ModuleModel) {
             out.append("    internal fun asLong(value: JsonValue, path: String): Long {\n")
             out.append("        val number = value as? JsonNumber ?: throw invalidParams(path)\n")
             out.append("        val result = number.toDouble()\n")
-            out.append("        if (!result.isFinite() || result != Math.floor(result)\n")
+            out.append("        if (!result.isFinite() || result != kotlin.math.floor(result)\n")
             out.append("            || result >= Long.MAX_VALUE.toDouble() || result < Long.MIN_VALUE.toDouble()\n")
             out.append("        ) throw invalidParams(path)\n")
             out.append("        return result.toLong()\n")
