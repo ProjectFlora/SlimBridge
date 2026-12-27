@@ -3184,6 +3184,54 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testRefusesAWitnessThroughAModuleAliasTheRecordShadows() {
+        // The module's WireEncoder names the protocol: its right-hand side
+        // resolves in module scope, where the record's own Encoder alias is
+        // out of sight. The witness through WireEncoder implements Encodable
+        // even though the record shadows the name locally, and must be
+        // recognized — the local shadowing ends where the module scope
+        // begins.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                typealias WireEncoder = Encoder
+
+                struct P: Codable, Sendable {
+                    typealias Encoder = Int
+
+                    var value: Int
+
+                    func encode(to encoder: WireEncoder) throws { }
+                }
+
+                @SlimBridgeMethod
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                typealias WireEncoder = Encoder
+
+                struct P: Codable, Sendable {
+                    typealias Encoder = Int
+
+                    var value: Int
+
+                    func encode(to encoder: WireEncoder) throws { }
+                }
+                static func f(_ params: P) async throws -> Int { 1 }
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "type P declares its own encode(to:): the definition file describes the wire format of the synthesized Codable, and custom coding can give the type any shape (a single-value container, for one, encodes the whole value as one bare value; an enum can write values other than its raw values), which the macro cannot describe",
+                    line: 10, column: 9),
+            ],
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesACanonicallyAmbiguousEnumRawValue() {
         // Swift's string equality is canonical equivalence: the precomposed
         // e-acute also matches the decomposed spelling (e plus a combining

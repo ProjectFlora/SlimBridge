@@ -420,10 +420,14 @@ final class MethodDefinitionBuilder {
     /// where the alias is declared — Swift resolves the record's or enum's
     /// own aliases in its scope (shadowing the module's names), and a module
     /// alias's right-hand side in module scope even after the chain started
-    /// in the record. A name the record's or enum's scope shadows — an alias
-    /// or a concrete type declaration of that name — is the shadowing
-    /// declaration, not the standard-library spelling, so a bare match is
-    /// only the protocol where no shadowing declaration holds the name. A
+    /// in the record. A name a declaration in scope shadows — an alias or a
+    /// concrete type of that name — is the shadowing declaration, not the
+    /// standard-library spelling, so a bare match is only the protocol where
+    /// no shadowing declaration holds the name; the record's or enum's own
+    /// declarations shadow only while the chain is in the local scope, and
+    /// the module's declarations shadow in both (a module alias's
+    /// right-hand side resolves in module scope, where the local names are
+    /// out of sight). A
     /// spelling qualified with the module type's own name (`S.Code`) names a
     /// module-level declaration: its trailing name resolves through the
     /// module's aliases. The visited names are per scope: the record's alias
@@ -466,12 +470,18 @@ final class MethodDefinitionBuilder {
             guard let identifier = current.as(IdentifierTypeSyntax.self) else { return false }
             let bare = unescapedIdentifier(identifier.name.text)
             // The bare spelling is the protocol only where no declaration in
-            // scope shadows the name: an alias or a concrete type of that
-            // name resolves to the shadowing declaration, and the witness
-            // check must not mistake the resulting overload for a custom one.
-            if bare == name, localAliases[bare] == nil, moduleAliasTargets[bare] == nil,
-               typeDecls[bare] == nil, !localTypes.contains(bare) {
-                return true
+            // scope shadows the name. Shadowing is scope-relative: the
+            // record's or enum's own aliases and types shadow the name only
+            // while the chain is in the local scope — once the chain steps
+            // into a module alias, its right-hand side resolves in module
+            // scope, where the local names are out of sight and only the
+            // module's declarations shadow. A shadowed name falls through:
+            // the alias chain below resolves it, or stops where none follows.
+            if bare == name {
+                let shadowed = moduleAliasTargets[bare] != nil || typeDecls[bare] != nil
+                    || (inLocalScope
+                        && (localAliases[bare] != nil || localTypes.contains(bare)))
+                if !shadowed { return true }
             }
             if inLocalScope {
                 if let localTarget = localAliases[bare] {
