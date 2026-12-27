@@ -160,6 +160,20 @@ class DiagnosticsTest {
     )
 
     @Test
+    fun refusesAVarargMethod() = assertDiagnostic(
+        // The review's case (Orca Bot, 5066173132): KSP resolves the vararg
+        // parameter to its element type, so the record-or-map check passes;
+        // the generated call passes a single map and Kotlin selects the
+        // unannotated overload. The fixture carries both overloads the review
+        // describes: the annotated vararg and the unannotated non-vararg one.
+        module("""
+            @SlimBridgeMethod fun go(vararg p: Map<String, Int>): Int = p.size
+            fun go(p: Map<String, Int>): Int = 123
+        """.trimIndent()),
+        "vararg",
+    )
+
+    @Test
     fun refusesAUnitParameter() = assertDiagnostic(
         module("""
             @SlimBridgeMethod fun unit(params: Unit): Int = 0
@@ -376,6 +390,29 @@ class DiagnosticsTest {
         """.trimIndent()),
         "optional members",
     )
+
+    @Test
+    fun refusesARecordWhoseDecoderWouldNotFitOneMethod() {
+        // The review's case (Orca Bot, 6521163418): 100 required and 8
+        // optional members pass the optional-member limit, but the decoder's
+        // 256 branches each repeat the 100 required arguments — 26624
+        // constructor arguments, which the JVM rejects with "Method too
+        // large". The bound rejects the record at its declaration instead of
+        // generating a decoder that does not compile.
+        val required = (1..100).joinToString(",\n") { "val r$it: Int" }
+        val optional = (1..8).joinToString(",\n") { "val o$it: Int = $it" }
+        assertDiagnostic(
+            module("""
+                data class P(
+                $required,
+                $optional
+                )
+
+                @SlimBridgeMethod fun f(params: P): String = "x"
+            """.trimIndent()),
+            "constructor arguments do not fit",
+        )
+    }
 
     // ------------------------------------------------------------------ enums
 

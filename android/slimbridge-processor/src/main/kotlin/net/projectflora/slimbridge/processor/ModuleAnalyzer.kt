@@ -60,6 +60,13 @@ internal class Diagnostics(private val logger: KSPLogger) {
             symbol,
         )
 
+    fun functionHasVarargParameter(symbol: KSNode) =
+        error(
+            "the annotated method must not declare a vararg parameter: the generated call passes a single value, " +
+                "and Kotlin overload resolution selects an unannotated non-vararg overload when the object declares one",
+            symbol,
+        )
+
     fun moduleNameInvalid(name: String, symbol: KSNode) =
         error(
             "\"$name\" is not a valid module name: one lowerCamelCase segment, and never \"slimbridge\" (protocol section 8)",
@@ -133,6 +140,14 @@ internal class Diagnostics(private val logger: KSPLogger) {
         error(
             "a record has $count optional members: the generated decoder answers every subset of them, " +
                 "and more than ${TypeResolver.MAX_OPTIONAL_MEMBERS} do not fit into one method",
+            symbol,
+        )
+
+    fun recordDecoderTooLarge(symbol: KSDeclaration, required: Int, optional: Int, decoderArgs: Long) =
+        error(
+            "a record has $required required and $optional optional members: the generated decoder answers every subset of the optional members, " +
+                "repeating all $required required arguments in each of the ${1L shl optional} constructor branches, " +
+                "and the $decoderArgs constructor arguments do not fit into one method (the bound is ${TypeResolver.MAX_DECODER_ARGS})",
             symbol,
         )
 
@@ -332,6 +347,17 @@ internal class ModuleAnalyzer(private val diagnostics: Diagnostics) {
             return null
         }
         val params = parameters.singleOrNull()?.let { parameter ->
+            if (parameter.isVararg) {
+                // KSP resolves a vararg parameter to its element type, so the
+                // record-or-map check below passes; the generated call then
+                // passes a single value, and Kotlin resolves it to an
+                // unannotated non-vararg overload when the object declares
+                // one — the annotated method is silently never invoked. An
+                // event function is never called by the generated code, so
+                // only methods carry this check.
+                diagnostics.functionHasVarargParameter(function)
+                return null
+            }
             val expr = resolver.resolve(parameter.type.resolve(), TypePosition.PARAMS) ?: return null
             val isRecord = expr is TypeExpr.Ref && resolver.defs()[expr.name] is DefModel.Record
             if (!isRecord && expr !is TypeExpr.MapType) {

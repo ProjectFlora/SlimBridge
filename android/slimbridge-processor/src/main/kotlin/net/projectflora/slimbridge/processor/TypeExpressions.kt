@@ -246,6 +246,23 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
             diagnostics.tooManyOptionalMembers(declaration, optionalCount)
             return null
         }
+        // The decoder answers every subset of the optional members: each of
+        // the 2^optionalCount constructor branches repeats every required
+        // argument, so the required members multiply the branch count into
+        // the method's size. Bound the constructor arguments the decoder
+        // emits in total — required x branches, plus each optional member's
+        // appearance in half the branches — so the generated method stays
+        // within the JVM's per-method limit (the review's case: 100 required
+        // and 8 optional members compiled to a decodeArgs method too large
+        // for the JVM).
+        val requiredCount = props.count { it.required }
+        val optionalEmissions =
+            if (optionalCount > 0) optionalCount.toLong() * (1L shl (optionalCount - 1)) else 0L
+        val decoderArgs = requiredCount.toLong() * (1L shl optionalCount) + optionalEmissions
+        if (decoderArgs > MAX_DECODER_ARGS) {
+            diagnostics.recordDecoderTooLarge(declaration, requiredCount, optionalCount, decoderArgs)
+            return null
+        }
         return DefModel.Record(declaration.qualifiedName?.asString() ?: simpleName, props)
     }
 
@@ -363,6 +380,20 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
          * not fit into one JVM method.
          */
         const val MAX_OPTIONAL_MEMBERS = 8
+
+        /**
+         * The most constructor arguments one record's generated decoder may
+         * emit across all of its branches. Every branch answering a subset of
+         * the optional members repeats all the required arguments, so the
+         * required members multiply the branch count into the method's size;
+         * past this bound the JVM's per-method limit rejects the generated
+         * decoder with "Method too large". Calibrated empirically at the
+         * worst-case optional count (8): 64 required and 8 optional members
+         * (17408 arguments) compile, 96 required (25600) do not. 16384 is a
+         * power of two below the highest compiling count, so every allowed
+         * record's decoder fits one method.
+         */
+        const val MAX_DECODER_ARGS = 16384
 
         /** The safe-integer bound of spec section 6 (2^53 - 1). */
         const val MAX_SAFE_INTEGER = 9007199254740991L

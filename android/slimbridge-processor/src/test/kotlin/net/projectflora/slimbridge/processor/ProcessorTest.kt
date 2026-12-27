@@ -207,7 +207,9 @@ class ProcessorTest {
         assertTrue("local not quoted:\n$generated", generated.contains("val _argIn: kotlin.String"))
         assertTrue("named argument not quoted:\n$generated", generated.contains("`in` = _argIn"))
         assertTrue("property access not quoted:\n$generated", generated.contains("_value.`in`"))
-        assertTrue("enum entry not quoted:\n$generated", generated.contains("Keyword.`in`"))
+        // The enum entry reference goes through an import alias; the entry
+        // name is still quoted after it.
+        assertTrue("enum entry not quoted:\n$generated", generated.contains("_sbT1.`in`"))
         assertTrue("wire value quoted:\n$generated", generated.contains("\"in\" to (JsonString(_value.`in`))"))
     }
 
@@ -235,7 +237,9 @@ class ProcessorTest {
         val result = compilation.compile()
         assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/KeywordCallModuleSlimbridge.kt").readText()
-        assertTrue("call not quoted:\n$generated", generated.contains("KeywordCallModule.`when`()"))
+        // The module reference goes through an import alias; the call site
+        // still quotes the escaped declaration name after it.
+        assertTrue("call not quoted:\n$generated", generated.contains("_sbT0.`when`()"))
     }
 
     @Test
@@ -262,17 +266,20 @@ class ProcessorTest {
         val result = compilation.compile()
         assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/EscapedCallModuleSlimbridge.kt").readText()
-        assertTrue("call not quoted:\n$generated", generated.contains("EscapedCallModule.`say hello`()"))
+        // The module reference goes through an import alias; the call site
+        // still quotes the escaped declaration name after it.
+        assertTrue("call not quoted:\n$generated", generated.contains("_sbT0.`say hello`()"))
     }
 
     @Test
     fun quotesAnEscapedModuleNameEverywhere() {
         // The review's case (Orca Bot, 5063491797): a module object whose
         // declaration name only exists escaped (a space here) while the wire
-        // name stays plain. The generated object name, the call site's module
-        // reference, and the qualified names of the types nested in the module
-        // object all carry that segment, so every generated use of them quotes
-        // it. kctfork compiles the generated code, so this fixture proves it.
+        // name stays plain. The generated object name, the import aliases of
+        // the module reference and of the types nested in the module object,
+        // and the qualified names in type positions all carry that segment,
+        // so every generated use of them quotes it. kctfork compiles the
+        // generated code, so this fixture proves it.
         val compilation = ProcessorCompilation.compile(
             """
             package demo
@@ -305,10 +312,15 @@ class ProcessorTest {
         assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/Demo ModuleSlimbridge.kt").readText()
         assertTrue("object name not quoted:\n$generated", generated.contains("object `Demo ModuleSlimbridge` {"))
-        assertTrue("call site not quoted:\n$generated", generated.contains("demo.`Demo Module`.greet(decodeGreeting(params, \"\"))"))
+        // The escaped module segment is quoted in the import aliases, which
+        // carry the expression-position references, and in the type
+        // positions, which keep the qualified name.
+        assertTrue("module import not quoted:\n$generated", generated.contains("import demo.`Demo Module` as _sbT0"))
+        assertTrue("nested type import not quoted:\n$generated", generated.contains("import demo.`Demo Module`.Greeting as _sbT2"))
+        assertTrue("call site not aliased:\n$generated", generated.contains("_sbT0.greet(decodeGreeting(params, \"\"))"))
         assertTrue("decoder type not quoted:\n$generated", generated.contains("): demo.`Demo Module`.Greeting {"))
-        assertTrue("constructor call not quoted:\n$generated", generated.contains("return demo.`Demo Module`.Greeting(message = _argMessage)"))
-        assertTrue("enum reference not quoted:\n$generated", generated.contains("demo.`Demo Module`.Grade.LOW"))
+        assertTrue("constructor call not aliased:\n$generated", generated.contains("return _sbT2(message = _argMessage)"))
+        assertTrue("enum reference not aliased:\n$generated", generated.contains("_sbT1.LOW"))
         assertTrue("emit parameter not quoted:\n$generated", generated.contains("data: demo.`Demo Module`.Greeting"))
     }
 
@@ -418,7 +430,12 @@ class ProcessorTest {
         // the integer helpers' floor check failed to compile. The helpers
         // call the qualified kotlin.math.floor instead. The Int, Long, and
         // integer-enum members reach both helpers (asInteger and asLong).
-        // kctfork compiles the generated code, so a regression fails here.
+        // The follow-up (Orca Bot, 6521163418): a same-package Int or Long
+        // class shadows the bare type and bound references in the helpers'
+        // signatures, so the record must spell kotlin.Int/kotlin.Long (as a
+        // real app would when it shadows them) and the helpers qualify the
+        // type and the range bounds. kctfork compiles the generated code, so
+        // a regression fails here.
         val compilation = ProcessorCompilation.compile(
             """
             package demo
@@ -428,6 +445,8 @@ class ProcessorTest {
             import net.projectflora.slimbridge.SlimBridgeModule
 
             class Math
+            class Int
+            class Long
 
             @SlimBridgeModule("mathshadow")
             object MathShadowModule {
@@ -435,10 +454,10 @@ class ProcessorTest {
                     @SlimBridgeEnumIntValue(0) LOW,
                 }
 
-                data class P(val count: Int, val rate: Long, val grade: Grade)
+                data class P(val count: kotlin.Int, val rate: kotlin.Long, val grade: Grade)
 
                 @SlimBridgeMethod
-                fun f(params: P): Int = params.count
+                fun f(params: P): kotlin.Int = params.count
             }
             """.trimIndent(),
         )
@@ -446,6 +465,10 @@ class ProcessorTest {
         assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/MathShadowModuleSlimbridge.kt").readText()
         assertTrue("floor call not qualified:\n$generated", generated.contains("kotlin.math.floor(result)"))
+        assertTrue("Int helper return type not qualified:\n$generated", generated.contains("asInteger(value: JsonValue, path: String): kotlin.Int"))
+        assertTrue("Long helper return type not qualified:\n$generated", generated.contains("asLong(value: JsonValue, path: String): kotlin.Long"))
+        assertTrue("Int bounds not qualified:\n$generated", generated.contains("kotlin.Int.MIN_VALUE.toDouble()") && generated.contains("kotlin.Int.MAX_VALUE.toDouble()"))
+        assertTrue("Long bounds not qualified:\n$generated", generated.contains("kotlin.Long.MAX_VALUE.toDouble()") && generated.contains("kotlin.Long.MIN_VALUE.toDouble()"))
     }
 
     @Test
@@ -456,8 +479,11 @@ class ProcessorTest {
         // resolved the leading demo to the local), so the generated file did
         // not compile. The decoder's locals carry the generated _arg prefix;
         // the JSON keys and the named constructor arguments keep the
-        // property's own name. kctfork compiles the generated code, so this
-        // fixture proves it.
+        // property's own name. The follow-up (Orca Bot, 6521163418): the
+        // constructor calls now go through an import alias (_sbT1 here), so
+        // they carry no package segment to shadow at all — the _arg prefix
+        // alone could not cover a package named like a generated local.
+        // kctfork compiles the generated code, so this fixture proves it.
         val compilation = ProcessorCompilation.compile(
             """
             package demo
@@ -479,8 +505,127 @@ class ProcessorTest {
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/LocalShadowModuleSlimbridge.kt").readText()
         assertTrue("required local not prefixed:\n$generated", generated.contains("val _argDemo: kotlin.Int"))
         assertTrue("optional local not prefixed:\n$generated", generated.contains("val _argOpt: kotlin.String?"))
-        assertTrue("named argument lost the property name:\n$generated", generated.contains("demo.LocalShadowModule.Args(demo = _argDemo, opt = _argOpt!!)"))
-        assertTrue("fallback branch not prefixed:\n$generated", generated.contains("demo.LocalShadowModule.Args(demo = _argDemo)"))
+        assertTrue("constructor call not aliased:\n$generated", generated.contains("import demo.LocalShadowModule.Args as _sbT1"))
+        assertTrue("named argument lost the property name:\n$generated", generated.contains("_sbT1(demo = _argDemo, opt = _argOpt!!)"))
+        assertTrue("fallback branch not prefixed:\n$generated", generated.contains("_sbT1(demo = _argDemo)"))
+    }
+
+    @Test
+    fun compilesWhenThePackageRootIsADecoderLocalName() {
+        // The review's case (Orca Bot, 6521163418): package _argDemo with a
+        // record property demo made the decoder's local _argDemo shadow the
+        // package segment of the generated constructor call, so the compiler
+        // failed to resolve the Api segment. The constructor calls go through
+        // import aliases now, which carry no package segment to shadow.
+        // kctfork compiles the generated code, so this fixture proves it.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package _argDemo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("argshadow")
+            object Api {
+                data class Args(val demo: Int)
+
+                @SlimBridgeMethod
+                fun f(params: Args): Int = params.demo
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+    }
+
+    @Test
+    fun compilesWhenThePackageRootIsTheHandlerParameterName() {
+        // The review's case (Orca Bot, 6521163418): a module in package
+        // params made the handler call resolve its leading params segment to
+        // the handler's JsonObject parameter. The module reference goes
+        // through an import alias now. kctfork compiles the generated code.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package params
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("paramshadow")
+            object ShadowModule {
+                data class P(val x: Int)
+
+                @SlimBridgeMethod
+                fun f(params: P): Int = params.x
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+    }
+
+    @Test
+    fun compilesWhenThePackageRootIsAnEnumDecoderLocalName() {
+        // The review's case (Orca Bot, 6521163418): a string enum in package
+        // _text made the decoder's _text local shadow the package segment of
+        // the entry references. The entry references go through an import
+        // alias now. kctfork compiles the generated code.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package _text
+
+            import net.projectflora.slimbridge.SlimBridgeEnumValue
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("textshadow")
+            object ShadowModule {
+                enum class Kind {
+                    @SlimBridgeEnumValue("a") A,
+                }
+
+                data class P(val kind: Kind)
+
+                @SlimBridgeMethod
+                fun f(params: P): String = params.kind.name
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+    }
+
+    @Test
+    fun compilesAWideRecordWithinTheDecoderBound() {
+        // The review's case (Orca Bot, 6521163418): the decoder-argument
+        // bound rejects records whose decoder would not fit one JVM method,
+        // but a wide record within the bound must still generate a decoder
+        // that compiles. 48 required and 8 optional members emit 13312
+        // constructor arguments, within the 16384 bound; the probe behind the
+        // bound confirmed this shape compiles. kctfork compiles the generated
+        // decoder, so a regression fails here.
+        val required = (1..48).joinToString(",\n") { "val r$it: Int" }
+        val optional = (1..8).joinToString(",\n") { "val o$it: Int = $it" }
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("widerecord")
+            object WideRecordModule {
+                data class P(
+                $required,
+                $optional
+                )
+
+                @SlimBridgeMethod fun f(params: P): String = "x"
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
     }
 
     private fun assertGolden(resource: String, actual: String) {

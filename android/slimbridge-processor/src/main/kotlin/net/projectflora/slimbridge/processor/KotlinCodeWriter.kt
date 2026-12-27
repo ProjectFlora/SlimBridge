@@ -50,6 +50,10 @@ private class Writer(private val module: ModuleModel) {
     /** The shared helpers a decoded or encoded value actually calls. */
     private val usedHelpers = sortedSetOf<String>()
 
+    /** Import aliases for the qualified names referenced in expressions. */
+    private val typeAliases = sortedMapOf<String, String>()
+    private var aliasCount = 0
+
     fun generate(): String {
         val objectBody = StringBuilder()
         writeMethodsMap(objectBody)
@@ -206,8 +210,11 @@ private class Writer(private val module: ModuleModel) {
         // decoded params' types carry the overload resolution to the
         // annotated signature. The module object and the declaration may
         // carry names Kotlin reads only escaped — a keyword, or a backticked
-        // name with a space — so the call site quotes both.
-        return "${quoteSegments(module.moduleType)}.${quote(method.declarationName)}($args)"
+        // name with a space — so the call site quotes both. The module
+        // reference goes through an import alias: the handler's params
+        // parameter shadows the package segment of the qualified name when
+        // the module lives in a package named params (the review's case).
+        return "${typeAlias(module.moduleType)}.${quote(method.declarationName)}($args)"
     }
 
     // ----------------------------------------------------------- named types
@@ -224,6 +231,11 @@ private class Writer(private val module: ModuleModel) {
         use("JsonObject")
         markHelper("invalidParams")
         val typeName = quoteSegments(def.qualifiedName)
+        // The constructor calls below go through an import alias: the
+        // decoder's locals can shadow the leading package segment of the
+        // qualified name (a record property named like the package root —
+        // the review's case), the alias carries no package segment.
+        val typeRef = typeAlias(def.qualifiedName)
         out.append("    internal fun decode").append(name)
         out.append("(_source: JsonValue, _path: String): ").append(typeName).append(" {\n")
         out.append("        val _obj = _source as? JsonObject ?: throw invalidParams(_path)\n")
@@ -252,7 +264,7 @@ private class Writer(private val module: ModuleModel) {
         val optional = def.props.filterNot { it.required }
         val required = def.props.filter { it.required }
         if (optional.isEmpty()) {
-            out.append("        return ").append(typeName).append(constructorArgs(required, emptyList())).append("\n")
+            out.append("        return ").append(typeRef).append(constructorArgs(required, emptyList())).append("\n")
         } else {
             // Every subset of the present optional members, supersets first
             // (a larger mask always sorts above its subsets), so the first
@@ -263,11 +275,11 @@ private class Writer(private val module: ModuleModel) {
                 val present = optional.filterIndexed { index, _ -> (mask shr index) and 1 == 1 }
                 out.append("        if (")
                 out.append(present.joinToString(" && ") { "_has" + capitalize(it.name) })
-                out.append(") return ").append(typeName)
+                out.append(") return ").append(typeRef)
                 out.append(constructorArgs(required, present))
                 out.append("\n")
             }
-            out.append("        return ").append(typeName).append(constructorArgs(required, emptyList())).append("\n")
+            out.append("        return ").append(typeRef).append(constructorArgs(required, emptyList())).append("\n")
         }
         out.append("    }\n\n")
     }
@@ -304,6 +316,11 @@ private class Writer(private val module: ModuleModel) {
         use("JsonValue")
         markHelper("invalidParams")
         val typeName = quoteSegments(def.qualifiedName)
+        // The entry references below go through an import alias: the _text
+        // and _long locals shadow the leading package segment of the
+        // qualified name when the enum lives in a package named _text or
+        // _long (the review's case), the alias carries no package segment.
+        val typeRef = typeAlias(def.qualifiedName)
         out.append("    internal fun decode").append(name)
         out.append("(_source: JsonValue, _path: String): ").append(typeName).append(" {\n")
         when (def) {
@@ -313,7 +330,7 @@ private class Writer(private val module: ModuleModel) {
                 out.append("        return when (_text.value) {\n")
                 for (entry in def.entries) {
                     out.append("            \"").append(escape(entry.value)).append("\" -> ")
-                    out.append(typeName).append(".").append(quote(entry.entryName)).append("\n")
+                    out.append(typeRef).append(".").append(quote(entry.entryName)).append("\n")
                 }
                 out.append("            else -> throw invalidParams(_path)\n")
             }
@@ -328,7 +345,7 @@ private class Writer(private val module: ModuleModel) {
                 out.append("        return when (_long) {\n")
                 for (entry in def.entries) {
                     out.append("            ").append(entry.value).append("L -> ")
-                    out.append(typeName).append(".").append(quote(entry.entryName)).append("\n")
+                    out.append(typeRef).append(".").append(quote(entry.entryName)).append("\n")
                 }
                 out.append("            else -> throw invalidParams(_path)\n")
             }
@@ -360,20 +377,24 @@ private class Writer(private val module: ModuleModel) {
 
     private fun writeEnumEncoder(out: StringBuilder, name: String, def: DefModel) {
         val typeName = quoteSegments(def.qualifiedName)
+        // The when-branch entry references below go through an import
+        // alias, like the decoder's: a package segment of the qualified name
+        // can be shadowed by a local or parameter in expression position.
+        val typeRef = typeAlias(def.qualifiedName)
         out.append("    internal fun encode").append(name)
         out.append("(_value: ").append(typeName).append("): JsonValue = when (_value) {\n")
         when (def) {
             is DefModel.StringEnum -> {
                 use("JsonString")
                 for (entry in def.entries) {
-                    out.append("        ").append(typeName).append(".").append(quote(entry.entryName))
+                    out.append("        ").append(typeRef).append(".").append(quote(entry.entryName))
                     out.append(" -> JsonString(\"").append(escape(entry.value)).append("\")\n")
                 }
             }
             is DefModel.IntEnum -> {
                 use("JsonNumber")
                 for (entry in def.entries) {
-                    out.append("        ").append(typeName).append(".").append(quote(entry.entryName))
+                    out.append("        ").append(typeRef).append(".").append(quote(entry.entryName))
                     out.append(" -> JsonNumber.of(").append(entry.value).append("L)\n")
                 }
             }
@@ -589,14 +610,15 @@ private class Writer(private val module: ModuleModel) {
             // checks finiteness, integrality, and the destination range
             // before narrowing (the exact-text conversions would reject that
             // input). Both Int bounds are exact as doubles, so both include.
-            // The floor call is qualified: the generated file shares the
-            // app's package, where a class named Math takes precedence over
-            // java.lang.Math for an unqualified reference.
-            out.append("    internal fun asInteger(value: JsonValue, path: String): Int {\n")
+            // The floor call and the Int type and bounds are qualified: the
+            // generated file shares the app's package, where a class named
+            // Math, Int, or Long takes precedence over the kotlin standard
+            // declaration for an unqualified reference.
+            out.append("    internal fun asInteger(value: JsonValue, path: String): kotlin.Int {\n")
             out.append("        val number = value as? JsonNumber ?: throw invalidParams(path)\n")
             out.append("        val result = number.toDouble()\n")
             out.append("        if (!result.isFinite() || result != kotlin.math.floor(result)\n")
-            out.append("            || result < Int.MIN_VALUE.toDouble() || result > Int.MAX_VALUE.toDouble()\n")
+            out.append("            || result < kotlin.Int.MIN_VALUE.toDouble() || result > kotlin.Int.MAX_VALUE.toDouble()\n")
             out.append("        ) throw invalidParams(path)\n")
             out.append("        return result.toInt()\n")
             out.append("    }\n\n")
@@ -608,11 +630,13 @@ private class Writer(private val module: ModuleModel) {
             // range. (double)Long.MaxValue rounds to 2^63, so the upper
             // bound is exclusive — the value 2^63 itself is out of range
             // (the .NET converter of method-definitions.md does the same).
-            out.append("    internal fun asLong(value: JsonValue, path: String): Long {\n")
+            // The type and bounds are qualified for the same shadowing
+            // reason as the Int helper above.
+            out.append("    internal fun asLong(value: JsonValue, path: String): kotlin.Long {\n")
             out.append("        val number = value as? JsonNumber ?: throw invalidParams(path)\n")
             out.append("        val result = number.toDouble()\n")
             out.append("        if (!result.isFinite() || result != kotlin.math.floor(result)\n")
-            out.append("            || result >= Long.MAX_VALUE.toDouble() || result < Long.MIN_VALUE.toDouble()\n")
+            out.append("            || result >= kotlin.Long.MAX_VALUE.toDouble() || result < kotlin.Long.MIN_VALUE.toDouble()\n")
             out.append("        ) throw invalidParams(path)\n")
             out.append("        return result.toLong()\n")
             out.append("    }\n\n")
@@ -656,6 +680,23 @@ private class Writer(private val module: ModuleModel) {
     private fun use(libraryType: String) {
         imports.add("net.projectflora.slimbridge.$libraryType")
     }
+
+    /**
+     * The import alias for [qualifiedName], registered on first use. Type
+     * references in expression position go through the alias: the leading
+     * package segment of a qualified name can be shadowed by a local or
+     * parameter of the generated file — a record property named like the
+     * package root, the handler's params parameter, the enum decoder's _text
+     * local (the review's cases) — while the alias is a plain name no
+     * generated code shadows. Type positions keep the qualified name: a
+     * local does not shadow a type name there.
+     */
+    private fun typeAlias(qualifiedName: String): String =
+        typeAliases.getOrPut(qualifiedName) {
+            val alias = "_sbT" + aliasCount++
+            imports.add("${quoteSegments(qualifiedName)} as $alias")
+            alias
+        }
 
     private fun markHelper(name: String) {
         usedHelpers.add(name)
