@@ -177,9 +177,14 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
         val existing = defs[simpleName]
         if (existing != null) {
             // The same type reached again is fine; a different type with the
-            // same simple name cannot share one `$defs` key.
+            // same simple name cannot share one `$defs` key. Generation stops
+            // here, like the reservation branch below: the completed
+            // definition stays, and returning a reference to it for the other
+            // type would write the output files of a module the diagnostic
+            // rejected.
             if (existing.qualifiedName != declaration.qualifiedName?.asString()) {
                 diagnostics.conflictingDefName(declaration)
+                return null
             }
             return TypeExpr.Ref(simpleName)
         }

@@ -12,7 +12,10 @@
 package net.projectflora.slimbridge.processor
 
 import com.tschuchort.compiletesting.KotlinCompilation
+import com.tschuchort.compiletesting.kspSourcesDir
+import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -394,6 +397,50 @@ class DiagnosticsTest {
         """.trimIndent()),
         "two types named",
     )
+
+    @Test
+    fun refusesCompletedRecordsThatShareADefNameAndWritesNoOutput() {
+        // The review's case (Orca Bot, 5067730953): one method uses
+        // First.Item and a later method uses Second.Item. The first
+        // definition is already complete in $defs when the second claim
+        // arrives: this branch logged the diagnostic but returned a
+        // reference to the first type, so the analyzer still produced a
+        // model and the processor wrote both output files for the rejected
+        // module. It returns null now, like the reservation branch, and
+        // neither file is written.
+        val compilation = ProcessorCompilation.compile(
+            module("""
+                object First {
+                    data class Item(val value: Int)
+                }
+
+                object Second {
+                    data class Item(val value: Int)
+                }
+
+                @SlimBridgeMethod fun f(params: First.Item): String = "x"
+                @SlimBridgeMethod fun g(params: Second.Item): String = "y"
+            """.trimIndent()),
+        )
+        val result = compilation.compile()
+        assertEquals(
+            "expected a diagnostic; compilation ended ${result.exitCode}:\n${result.messages}",
+            KotlinCompilation.ExitCode.COMPILATION_ERROR,
+            result.exitCode,
+        )
+        assertTrue(
+            "diagnostic \"two types named\" missing from:\n${result.messages}",
+            result.messages.contains("two types named"),
+        )
+        assertFalse(
+            "generated source written for a rejected module: ${compilation.kspSourcesDir}",
+            File(compilation.kspSourcesDir, "kotlin/demo/DemoModuleSlimbridge.kt").exists(),
+        )
+        assertFalse(
+            "definition file written for a rejected module: ${compilation.kspSourcesDir}",
+            File(compilation.kspSourcesDir, "resources/slimbridge/demo.json").exists(),
+        )
+    }
 
     @Test
     fun refusesARecordWithTooManyOptionalMembers() = assertDiagnostic(

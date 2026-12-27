@@ -125,7 +125,7 @@ private class Writer(private val module: ModuleModel) {
         out.append("        install(bridge::register, bridge::unregister)\n")
         out.append("    }\n\n")
         out.append("    internal fun install(\n")
-        out.append("        register: (kotlin.String, suspend (JsonObject) -> JsonValue) -> Unit,\n")
+        out.append("        register: (kotlin.String, suspend (JsonObject) -> JsonValue) -> kotlin.Unit,\n")
         out.append("        unregister: (kotlin.String) -> kotlin.Boolean,\n")
         out.append("    ) {\n")
         out.append("        val installed = mutableListOf<kotlin.String>()\n")

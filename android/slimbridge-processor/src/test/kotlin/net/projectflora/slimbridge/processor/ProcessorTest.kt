@@ -525,7 +525,7 @@ class ProcessorTest {
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/StringShadowModuleSlimbridge.kt").readText()
         assertTrue("methods map not qualified:\n$generated", generated.contains("internal val methods: kotlin.collections.Map<kotlin.String, suspend (JsonObject) -> JsonValue>"))
         assertTrue("linkedMapOf not qualified:\n$generated", generated.contains("linkedMapOf<kotlin.String, suspend (JsonObject) -> JsonValue>("))
-        assertTrue("register parameter not qualified:\n$generated", generated.contains("register: (kotlin.String, suspend (JsonObject) -> JsonValue) -> Unit"))
+        assertTrue("register parameter not qualified:\n$generated", generated.contains("register: (kotlin.String, suspend (JsonObject) -> JsonValue) -> kotlin.Unit"))
         assertTrue("unregister parameter not qualified:\n$generated", generated.contains("unregister: (kotlin.String) -> kotlin.Boolean"))
         assertTrue("installed list not qualified:\n$generated", generated.contains("mutableListOf<kotlin.String>()"))
         assertTrue("decoder path not qualified:\n$generated", generated.contains("decodeP(_source: JsonValue, _path: kotlin.String)"))
@@ -534,6 +534,39 @@ class ProcessorTest {
         assertTrue("asDouble not qualified:\n$generated", generated.contains("internal fun asDouble(value: JsonValue, path: kotlin.String): kotlin.Double"))
         assertTrue("childPath not qualified:\n$generated", generated.contains("internal fun childPath(path: kotlin.String, name: kotlin.String): kotlin.String"))
         assertTrue("buildMap not qualified:\n$generated", generated.contains("buildMap<kotlin.String, JsonValue>"))
+    }
+
+    @Test
+    fun compilesWhenTheAppPackageDeclaresAUnitClass() {
+        // The review's case (Orca Bot, 5067730949): the generated file shares
+        // the app's package, so a class named Unit declared there takes
+        // precedence over kotlin.Unit for the bare return type of the
+        // register callback in the install signature. Bridge.register returns
+        // kotlin.Unit, so Kotlin rejected the callable reference and the app
+        // failed to compile. The generated signature qualifies Unit now
+        // (kotlin.Unit), like the other standard-library types of the
+        // String fixture. kctfork compiles the generated code, so a
+        // regression fails here.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            class Unit
+
+            @SlimBridgeModule("unitshadow")
+            object UnitShadowModule {
+                @SlimBridgeMethod("ping")
+                fun ping(): kotlin.String = "pong"
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/UnitShadowModuleSlimbridge.kt").readText()
+        assertTrue("register callback return not qualified:\n$generated", generated.contains("register: (kotlin.String, suspend (JsonObject) -> JsonValue) -> kotlin.Unit"))
     }
 
     @Test

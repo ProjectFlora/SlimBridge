@@ -34,7 +34,7 @@ public object DemoModuleSlimbridge {
     }
 
     internal fun install(
-        register: (kotlin.String, suspend (JsonObject) -> JsonValue) -> Unit,
+        register: (kotlin.String, suspend (JsonObject) -> JsonValue) -> kotlin.Unit,
         unregister: (kotlin.String) -> kotlin.Boolean,
     ) {
         val installed = mutableListOf<kotlin.String>()
