@@ -38,6 +38,23 @@ class DiagnosticsTest {
         "declared more than once",
     )
 
+    // ----------------------------------------------------------- generated names
+
+    @Test
+    fun refusesGeneratedRegistrationNamesThatCollide() = assertDiagnostic(
+        annotated(
+            """
+            @SlimBridgeModule("first") object First {
+                @SlimBridgeModule("firstApi") object Api
+            }
+            @SlimBridgeModule("second") object Second {
+                @SlimBridgeModule("secondApi") object Api
+            }
+            """.trimIndent(),
+        ),
+        "generate the registration name",
+    )
+
     // ------------------------------------------------------------- placement
 
     @Test

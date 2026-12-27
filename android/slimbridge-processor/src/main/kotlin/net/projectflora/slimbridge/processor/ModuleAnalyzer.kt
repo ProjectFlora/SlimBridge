@@ -88,6 +88,12 @@ internal class Diagnostics(private val logger: KSPLogger) {
     fun duplicateModuleName(name: String, symbol: KSNode) =
         error("the module name \"$name\" is declared more than once in this compilation", symbol)
 
+    fun duplicateGeneratedName(name: String, symbol: KSNode) =
+        error(
+            "two modules in one package generate the registration name \"$name\": the generated file cannot hold both",
+            symbol,
+        )
+
     fun tooManyParameters(symbol: KSNode) =
         error("a bridge function takes no parameter or exactly one", symbol)
 

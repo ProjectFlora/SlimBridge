@@ -396,7 +396,10 @@ not be `private` or `protected`: the generated encoder reads the members, and
 the decoder constructs the record, from its own file. Member names follow the
 protocol's rules, and a type the method
 definition format cannot describe is a compile-time error, so a malformed
-declaration never reaches the wire.
+declaration never reaches the wire. Two modules in one package may not
+generate the same registration name: the name comes from the module object's
+own name, so two same-named nested objects (`First.Api` and `Second.Api` in
+one package) collide, and both declarations are a compile-time error.
 
 ### Enum wire values
 

@@ -6,9 +6,10 @@
 //
 // One round sees every module in the compilation (the dependencies of the
 // generated files are all sources), so a module whose record types live in
-// another file is described completely, and a module name declared twice is
-// reported instead of colliding in the output. A module with any diagnostic
-// generates no code.
+// another file is described completely, and declarations that would collide
+// in the output — a module name declared twice, or the same generated
+// registration name twice in one package — are reported instead. A module
+// with any diagnostic generates no code.
 //
 
 package net.projectflora.slimbridge.processor
@@ -71,14 +72,31 @@ internal class SlimBridgeProcessor(
             }
         }
 
-        // Analyze and emit each module that carries no diagnostic: the
-        // analyzer reports a module's problems and returns null for it.
+        // Analyze each module that carries no diagnostic: the analyzer
+        // reports a module's problems and returns null for it.
+        val analyzed = ArrayList<AnalyzedModule>()
         for (item in declared) {
             val moduleName = item.moduleName ?: continue // already reported
             if (moduleName in duplicatedNames) continue // already reported
             val analyzer = ModuleAnalyzer(diagnostics)
             val model = analyzer.analyze(item.declaration, moduleName) ?: continue
-            emit(model)
+            analyzed.add(AnalyzedModule(item.declaration, model))
+        }
+
+        // Two modules that generate the same registration name in one
+        // package would write the same file. The name comes from the
+        // object's simple name, so same-named nested objects collide even
+        // with different module names: both declarations are reported and
+        // neither generates. The check runs after the analysis, so a module
+        // that already carries a diagnostic (and generates nothing) never
+        // collides.
+        val byGeneratedName = analyzed.groupBy { it.model.packageName to it.model.generatedName }
+        for ((target, list) in byGeneratedName) {
+            if (list.size == 1) {
+                emit(list.single().model)
+            } else {
+                for (item in list) diagnostics.duplicateGeneratedName(target.second, item.declaration)
+            }
         }
         return emptyList()
     }
@@ -102,6 +120,9 @@ internal class SlimBridgeProcessor(
     }
 
     private class DeclaredModule(val declaration: KSClassDeclaration, val moduleName: String?)
+
+    /** A module that passed the analysis: its declaration and its model. */
+    private class AnalyzedModule(val declaration: KSClassDeclaration, val model: ModuleModel)
 
     /** Emits the module's generated registration source and definition file. */
     private fun emit(model: ModuleModel) {
