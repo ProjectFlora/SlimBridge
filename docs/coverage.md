@@ -70,6 +70,7 @@ Outside the measurement:
 
 - **WebKit and the WKWebView process**: the integration test drives a real WKWebView, but WebKit runs out of process and is not this repository's code. Only the Swift side of the bridge is instrumented.
 - **The injected JS shim** (`apple/Sources/SlimBridge/Resources/slimbridge.js`): a generated JavaScript resource; its source coverage belongs to the `js` flag.
+- **The macro targets** (`apple/Sources/SlimBridgeMacros/` and `apple/Sources/SlimBridgeMacroImplementation/`, #54): build-time tools — a macro is a compiler plugin and is never linked into the app or the adapter library, so its sources stay out of the report like the `js_scripts` component's command-line tools do. The expansion tests run the implementation in the test process, so the export step's ignore regex drops those records; the report still holds only `apple/Sources/SlimBridge/`.
 - **The conformance suite** (`ConformanceTests`): skipped in this lane, and the conformance runners (`ci-apple-conformance.yml`) do not instrument coverage.
 - **The iOS build and the iOS Simulator runs**: the lane builds for iOS without running tests, and the simulator conformance job has no coverage step.
 - **The example app** (`examples/apple/`): an Xcode project outside the SwiftPM package; `swift test` never builds it, so it never appears in the report.
@@ -84,6 +85,7 @@ Outside the measurement:
 - **The instrumented emulator tests** (`connectedDebugAndroidTest`): Kover does not support on-device instrumented tests, and device-side coverage would need AGP's Emma-style `.ec` instrumentation on the emulator job. Decision (#188): unit tests only; the `android-instrumented` job stays uninstrumented. The suite drives a real WebView, which runs out of process and is not this repository's code, and the injected shim's source coverage belongs to the `js` flag.
 - **The release variant's test run**: `build` runs the same suite for the release variant too; only the debug variant's report is generated and uploaded, so the flag is not measured twice.
 - **The generated shim copy** (`android/slimbridge/src/main/assets/slimbridge/slimbridge.js`): a generated JavaScript asset; it is not Kotlin code and never appears in the JaCoCo report, and the `android_adapter` component excludes it anyway.
+- **The annotation processor module** (`android/slimbridge-processor/`, #55): a build-time tool whose own test suite (`:slimbridge-processor:test`, part of `./gradlew build`) runs under kctfork instead of the real build. Kover instruments `:slimbridge` only, so the processor is outside the `android` flag, and no component covers it: `android_adapter` is limited to `android/slimbridge/src/main/**`.
 - **Test Analytics**: the JUnit test-results upload (#166) stays a separate step with its own report source ([test-analytics.md](test-analytics.md)).
 
 ## What the windows measurement covers

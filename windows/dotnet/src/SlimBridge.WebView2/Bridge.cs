@@ -96,6 +96,14 @@ public sealed class Bridge : IDisposable
     private SynchronizationContext? _syncContext;
 
     /// <summary>
+    /// The CSP sandbox state of the top-level document (issue #196): the
+    /// navigation in progress, the classification of its response, and the
+    /// state of the committed document that messages are judged by. See the
+    /// class for the event ordering it handles.
+    /// </summary>
+    private readonly SandboxTracker _sandbox = new();
+
+    /// <summary>
     /// Whether the ready signal is held back (conformance testing only, see
     /// <see cref="AttachForConformanceAsync"/>): while it is held, neither the
     /// attach of a loaded page nor a completed navigation sends
@@ -153,12 +161,25 @@ public sealed class Bridge : IDisposable
     /// only by <see cref="AllowedOrigins.Any"/>. The <c>slimbridge</c> module
     /// (the handshake) is not subject to allowlists.
     ///
-    /// Known limitation: the origin is taken from the document's URL, the
-    /// message <c>Source</c>, because WebView2 does not report the document's
-    /// security origin. A top-level document sandboxed by a
-    /// <c>Content-Security-Policy: sandbox</c> header is therefore treated as
-    /// its URL's origin, not as opaque. Do not serve untrusted content as a
-    /// sandboxed top-level document from an allowlisted origin (issue #196).
+    /// A top-level document that its server sandboxes with a
+    /// <c>Content-Security-Policy: sandbox</c> header (without
+    /// <c>allow-same-origin</c>) is treated as opaque, as the Apple and
+    /// Android adapters treat it: the adapter reads the document's response
+    /// headers and reports its messages without an origin (issue #196). The
+    /// origin is otherwise taken from the document's URL, the message
+    /// <c>Source</c>, because WebView2 does not report the document's
+    /// security origin. A document the adapter cannot classify — one whose
+    /// response it is not told about, synthesized by a service worker or
+    /// served from a cache without a response event, or one that committed
+    /// before its response was seen — is reported without an origin for its
+    /// whole life: a response dispatched after the commit is ignored, because
+    /// the event has no ordering guarantee and the API offers no evidence
+    /// that the response belongs to the top-level navigation, and the previous
+    /// document's origin never authorizes it. A document that committed before
+    /// the bridge attached is unknown too — its response arrived before the
+    /// bridge subscribed, and WebView2 offers no API to classify it after the
+    /// fact — until the next observed navigation classifies its own document
+    /// (windows/README.md, "Origins and frames").
     /// </summary>
     /// <exception cref="BridgeRegistrationException">With
     /// <see cref="BridgeRegistrationException.Reason.InvalidModule"/> when
@@ -181,7 +202,15 @@ public sealed class Bridge : IDisposable
     /// Sets the origins of the pages that <see cref="Emit"/> and
     /// <see cref="CallAsync"/> may deliver to (spec section 12.1). It replaces
     /// the previous delivery allowlist and applies to the next message sent,
-    /// including messages already waiting for the handshake.
+    /// including messages already waiting for the handshake. Switching to a
+    /// rule that decides delivery without the document's withheld CSP
+    /// classification also releases a connected document whose classification
+    /// is unknown from the hold: the messages held for it are flushed here, in
+    /// order, like the classification's own flush (issue #196). A rule that
+    /// allows an opaque origin (<see cref="AllowedOrigins.Any"/>) delivers the
+    /// held messages to the document as an opaque origin's; an explicitly
+    /// empty list — which allows no origin, so no classification could make
+    /// delivery eligible under it — refuses them, like a closed delivery's.
     ///
     /// Delivery is closed by default: without a delivery allowlist, no event
     /// is delivered and every call fails with -32004 (Not connected). The
@@ -195,14 +224,17 @@ public sealed class Bridge : IDisposable
     /// entry of <paramref name="allowed"/> is not an origin of the form
     /// <c>scheme://host</c> or <c>scheme://host:port</c>. The allowlist does
     /// not change then.</exception>
-    public void SetDeliveryAllowedOrigins(AllowedOrigins allowed) => _core.SetDeliveryAllowedOrigins(allowed);
+    public void SetDeliveryAllowedOrigins(AllowedOrigins allowed) => _core.SetDeliveryAllowedOrigins(allowed, Send);
 
     /// <summary>
     /// Removes the delivery allowlist: no event or call is delivered to the
     /// page anymore, until <see cref="SetDeliveryAllowedOrigins"/> sets one
-    /// again. Returns whether the bridge had a delivery allowlist.
+    /// again. The messages held for the page's unknown CSP classification are
+    /// settled or dropped here, like the gate refuses them, instead of
+    /// waiting for a classification that can no longer make delivery
+    /// eligible. Returns whether the bridge had a delivery allowlist.
     /// </summary>
-    public bool RemoveDeliveryAllowedOrigins() => _core.RemoveDeliveryAllowedOrigins();
+    public bool RemoveDeliveryAllowedOrigins() => _core.RemoveDeliveryAllowedOrigins(Send);
 
     /// <summary>
     /// Sends an event to the page (spec section 6): the page's bridge dispatches
@@ -336,6 +368,9 @@ public sealed class Bridge : IDisposable
             webView.WebMessageReceived += OnWebMessageReceived;
             webView.ContentLoading += OnContentLoading;
             webView.NavigationCompleted += OnNavigationCompleted;
+            webView.NavigationStarting += OnNavigationStarting;
+            webView.FrameNavigationStarting += OnFrameNavigationStarting;
+            webView.WebResourceResponseReceived += OnWebResourceResponseReceived;
         }
         catch (COMException error)
         {
@@ -351,7 +386,21 @@ public sealed class Bridge : IDisposable
             if (_state != State.Detached) _state = State.New;
             throw new WebView2NotSupportedException(error);
         }
-        if (pageLoaded && _state == State.Attached && !_readyHeld) _core.SendReady(Send);
+        if (pageLoaded && _state == State.Attached)
+        {
+            // The page was loaded before the attach: its navigation and
+            // response happened before the subscriptions, and WebView2 offers
+            // no API to classify a document after the fact, so its
+            // classification is unknown until the next observed navigation
+            // classifies its own document (issue #196). The core is told so:
+            // the document's messages are reported without an origin, and
+            // delivery waits for the classification under an exact-origin
+            // allowlist. The tracker is fresh at every attach, so this reports
+            // the unknown state; a document observed from its start is
+            // classified at its ContentLoading instead.
+            _core.DocumentClassification(_sandbox.DocumentSandboxed, null, Send);
+            if (!_readyHeld) _core.SendReady(Send);
+        }
     }
 
     /// <summary>
@@ -425,6 +474,9 @@ public sealed class Bridge : IDisposable
         webView.WebMessageReceived -= OnWebMessageReceived;
         webView.ContentLoading -= OnContentLoading;
         webView.NavigationCompleted -= OnNavigationCompleted;
+        webView.NavigationStarting -= OnNavigationStarting;
+        webView.FrameNavigationStarting -= OnFrameNavigationStarting;
+        webView.WebResourceResponseReceived -= OnWebResourceResponseReceived;
     }
 
     /// <summary>
@@ -503,7 +555,95 @@ public sealed class Bridge : IDisposable
             // No source, no origin: treated as opaque, so it fails closed.
             source = null;
         }
+        // A document sandboxed by its Content-Security-Policy header into an
+        // opaque origin (issue #196) is reported without a source, like a
+        // document whose URL has no origin: the core treats it as opaque.
+        // So is a document whose classification is unknown — one that
+        // committed before its response was seen, or before the bridge
+        // attached: its messages are reported without an origin until the
+        // next observed navigation classifies a document.
+        if (_sandbox.DocumentSandboxed != false) source = null;
         _core.Receive(text, source, Send);
+    }
+
+    /// <summary>
+    /// Tracks the URL of the top-level navigation in progress, so that the
+    /// response handler can recognize the main-frame document's response
+    /// (issue #196). Redirects raise this event again with the same
+    /// navigation id, so the tracked URL follows the chain to its final URL.
+    /// The committed document's state is not reset here: a message from the
+    /// document being left, arriving before the navigation commits, keeps
+    /// that document's state.
+    /// </summary>
+    private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        _sandbox.NavigationStarting(e.NavigationId, e.Uri);
+    }
+
+    /// <summary>
+    /// Records an iframe's navigation, so that its response is not taken for
+    /// the document's when both have the same URL (issue #196).
+    /// </summary>
+    private void OnFrameNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e) =>
+        _sandbox.FrameNavigationStarting(e.Uri);
+
+    /// <summary>
+    /// Reads the <c>Content-Security-Policy</c> headers of the main-frame
+    /// document's response and records the classification for the document
+    /// (issue #196). The event is raised when the response headers have been
+    /// read, before the body, but with no ordering guarantee against the other
+    /// navigation events: the tracker binds the classification to the
+    /// committed document. A response dispatched after the commit is ignored —
+    /// the commit ends the tracking, and the API offers no evidence that a
+    /// late same-URL response belongs to the top-level navigation. Responses
+    /// that are not the document's do not change the state.
+    /// </summary>
+    private void OnWebResourceResponseReceived(object? sender, CoreWebView2WebResourceResponseReceivedEventArgs e)
+    {
+        try
+        {
+            string requestUri = e.Request.Uri;
+            // Without a navigation there is no document response to check.
+            if (!_sandbox.IsTrackedUrl(requestUri)) return;
+            // One pass over the headers: the document's Content-Type, and
+            // every Content-Security-Policy value (a response may carry
+            // several). Header names are case-insensitive.
+            string? contentType = null;
+            List<string> policies = new();
+            foreach (KeyValuePair<string, string> header in e.Response.Headers)
+            {
+                if (header.Key.Equals("Content-Security-Policy", StringComparison.OrdinalIgnoreCase))
+                {
+                    policies.Add(header.Value);
+                }
+                else if (contentType is null && header.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                {
+                    contentType = header.Value;
+                }
+            }
+            // Only a document response decides the document's origin: an
+            // image or script at the same URL is not the document the shim
+            // runs in, and neither is a redirect.
+            bool isDocument = contentType is not null && IsHtml(contentType)
+                && e.Response.StatusCode is not (301 or 302 or 303 or 307 or 308);
+            // The classification is recorded as pending for the document: it
+            // takes effect when the document commits (ContentLoading). A
+            // response dispatched after the commit is ignored by the tracker.
+            _sandbox.Response(requestUri, e.Request.Headers, isDocument ? policies : null);
+        }
+        catch (COMException)
+        {
+            // The response may be gone by now; the state keeps what it has.
+        }
+    }
+
+    /// <summary>The MIME type of a <c>Content-Type</c> header value is an HTML document type.</summary>
+    private static bool IsHtml(string contentType)
+    {
+        // The type before any parameter, like "text/html; charset=utf-8".
+        string type = contentType.Split(';')[0].Trim();
+        return type.Equals("text/html", StringComparison.OrdinalIgnoreCase)
+            || type.Equals("application/xhtml+xml", StringComparison.OrdinalIgnoreCase);
     }
 
     private void OnContentLoading(object? sender, CoreWebView2ContentLoadingEventArgs e)
@@ -515,11 +655,28 @@ public sealed class Bridge : IDisposable
         // same-page navigation (a hash or the history API) or for a page
         // restored from the back/forward cache, which keep their context and
         // their handshake.
+        //
+        // The new document's classification takes effect here: the tracker
+        // binds the response it recorded to the committed document, or the
+        // classification is unknown for the document's whole life — a
+        // response dispatched after the commit is ignored, and the previous
+        // document's state does not carry over (issue #196). The core judges
+        // the new page's messages by the same state: while it is unknown, the
+        // page's origin is withheld and its hello's queue waits for the
+        // classification.
+        _sandbox.ContentLoading(e.NavigationId);
         _core.PageStarted();
+        _core.DocumentClassification(_sandbox.DocumentSandboxed, null, Send);
     }
 
     private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
+        if (_sandbox.NavigationCompleted(e.NavigationId, e.IsSuccess))
+        {
+            // A page restored from the back/forward cache: its classification
+            // is not known any more (issue #196).
+            _core.DocumentClassification(null, null, Send);
+        }
         if (!e.IsSuccess) return;
         // The page has loaded and can receive messages: the ready signal
         // (spec section 13.4). A page that answered its hello first is already
@@ -566,8 +723,9 @@ public sealed class WebView2NotSupportedException : NotSupportedException
     /// <summary>
     /// The Runtime lacks one of the <c>ICoreWebView2</c> interfaces the bridge
     /// needs: <c>AddScriptToExecuteOnDocumentCreatedAsync</c>,
-    /// <c>WebMessageReceived</c>, <c>PostWebMessageAsString</c>, and
-    /// <c>NavigationCompleted</c>.
+    /// <c>WebMessageReceived</c>, <c>PostWebMessageAsString</c>,
+    /// <c>NavigationCompleted</c>, <c>NavigationStarting</c>,
+    /// <c>FrameNavigationStarting</c>, and <c>WebResourceResponseReceived</c>.
     /// </summary>
     public WebView2NotSupportedException(Exception cause)
         : base(

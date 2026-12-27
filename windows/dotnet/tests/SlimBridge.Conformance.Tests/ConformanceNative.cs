@@ -12,7 +12,8 @@ namespace SlimBridge.Conformance.Tests;
 
 /// <summary>
 /// Registers the <c>conformance</c> module on the <see cref="Bridge"/> under
-/// test, and allows the runner page's origin for it.
+/// test, and allows the runner page for it — an exact origin, or any origin
+/// for a page that loads before the attach (see <see cref="Register"/>).
 ///
 /// Every method checks its params as conformance/README.md's table says; params
 /// that do not follow it are answered with -32602 (Invalid params).
@@ -41,17 +42,26 @@ internal static class ConformanceNative
         new(JsonSerializerDefaults.Web) { MaxDepth = JsonParser.MaxDepth };
 
     /// <summary>
-    /// Registers the native test API on <paramref name="bridge"/>, allowing
-    /// <paramref name="allowedOrigin"/> (the runner page's origin) for the
-    /// <c>conformance</c> module and for native-to-JS delivery (spec section
-    /// 12.1), which <c>conformance.emit</c> and <c>conformance.callJs</c>
-    /// use. Must run on the thread that owns the web view, like every bridge
-    /// method.
+    /// Registers the native test API on <paramref name="bridge"/>, and allows
+    /// the runner page for the <c>conformance</c> module and for native-to-JS
+    /// delivery (spec section 12.1), which <c>conformance.emit</c> and
+    /// <c>conformance.callJs</c> use. Must run on the thread that owns the web
+    /// view, like every bridge method.
+    ///
+    /// A page that loads before the attach (<paramref name="afterLoad"/>)
+    /// commits its document before the adapter's subscriptions exist, and
+    /// WebView2 offers no API to classify it after the fact: its document
+    /// stays unknown — reported without an origin — until the next observed
+    /// navigation (issue #196). No exact origin can ever match it, so the
+    /// module and delivery allow <see cref="AllowedOrigins.Any"/> there — the
+    /// case tests the late-attachment handshake contract, not an allowlist —
+    /// while every other page keeps its exact origin.
     /// </summary>
-    public static void Register(Bridge bridge, string allowedOrigin)
+    public static void Register(Bridge bridge, string allowedOrigin, bool afterLoad)
     {
-        bridge.SetAllowedOrigins(Module, AllowedOrigins.Origins(allowedOrigin));
-        bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins(allowedOrigin));
+        AllowedOrigins origins = afterLoad ? AllowedOrigins.Any : AllowedOrigins.Origins(allowedOrigin);
+        bridge.SetAllowedOrigins(Module, origins);
+        bridge.SetDeliveryAllowedOrigins(origins);
 
         // An absent `params` already arrives as `{}` (spec section 4), and the
         // params element answers directly: the document backing it lives until

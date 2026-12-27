@@ -1,0 +1,1 @@
+{"format":1,"module":"kinds","methods":{"everything":{"params":{"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}},"result":{"type":"array","items":{"$ref":"#/$defs/Grade"}}}},"events":{},"$defs":{"Grade":{"type":"integer","enum":[0,1]}}}

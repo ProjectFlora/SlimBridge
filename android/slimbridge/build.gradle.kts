@@ -4,9 +4,21 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kover)
+    // KSP (#55): the annotation processor runs over the unit-test sources
+    // only, so the annotated fixtures and their parity tests compile against
+    // the generated registration code. The processor never reaches the
+    // published AAR (it is a test-only dependency, below).
+    alias(libs.plugins.ksp)
     id("maven-publish")
     id("signing")
 }
+
+// The composite-build coordinates (android/README.md, "Applying the processor
+// in an app build"): an app that includeBuild's this android build can depend
+// on the library as net.project-flora:slimbridge and Gradle substitutes these
+// coordinates for the included project. The publication sets its own groupId
+// below, so this does not change the published artifacts.
+group = "net.project-flora"
 
 android {
     namespace = "net.projectflora.slimbridge"
@@ -86,6 +98,11 @@ dependencies {
     implementation(libs.androidx.webkit)
 
     testImplementation(libs.junit)
+
+    // The annotation processor (#55) over the unit-test sources: the annotated
+    // fixtures and their parity tests in src/test compile against the code the
+    // processor generates. Test-only; the processor is never in the AAR.
+    kspTest(project(":slimbridge-processor"))
 
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)

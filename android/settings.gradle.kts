@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "slimbridge-android"
 include(":slimbridge")
+include(":slimbridge-processor")

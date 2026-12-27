@@ -2,6 +2,8 @@
 // A JSON value, as the bridge reads it from a message and writes it to one.
 //
 
+import Foundation
+
 /// A JSON value ([RFC 8259](https://www.rfc-editor.org/rfc/rfc8259)).
 ///
 /// Numbers keep the exact text they were written with (`.number("0.80")`),
@@ -406,6 +408,38 @@ extension JSONValue: Codable {
                 }
             }
             try container.encode(byName)
+        }
+    }
+}
+
+extension JSONValue {
+    /// Encodes `value` and parses the result into a ``JSONValue``.
+    ///
+    /// The typed emit helpers that the `@SlimBridgeModule` macro generates
+    /// (issue #54) use it to turn an event payload into the `data` of
+    /// ``Bridge/emit(_:data:)``, which takes a ``JSONValue``. The encoding
+    /// matches the typed `register` and `call` overloads: `JSONEncoder` with
+    /// no escaped slashes. ``Bridge/emit(_:data:)`` validates the value it
+    /// receives, so an event whose payload holds a number that is not valid
+    /// JSON number text is still refused there.
+    ///
+    /// - Throws: a ``BridgeError`` with -32603 (Internal error) when `value`
+    ///   cannot be encoded, as a `JSONEncoder` that throws does.
+    public static func encode<T: Encodable>(_ value: T) throws -> JSONValue {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let text: String
+        do {
+            text = String(decoding: try encoder.encode(value), as: UTF8.self)
+        } catch {
+            throw BridgeError(code: ErrorCode.internalError, message: "Could not encode the value as JSON")
+        }
+        do {
+            return try JSONParser.parse(text)
+        } catch {
+            // `JSONEncoder` only writes valid JSON text, so this cannot
+            // happen; keep it an internal error rather than a crash.
+            throw BridgeError(code: ErrorCode.internalError, message: "Could not encode the value as JSON")
         }
     }
 }
