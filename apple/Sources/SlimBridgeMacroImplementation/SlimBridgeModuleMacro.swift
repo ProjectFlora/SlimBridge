@@ -259,6 +259,21 @@ public struct SlimBridgeModuleMacro: MemberMacro {
                        !isVoidType(returnClause.type, aliasNames: aliasNames, typeDecls: typeDecls) {
                         resultType = returnClause.type
                     }
+                    // The binding preserves a global-actor qualifier: the
+                    // unqualified function type loses the isolation, which
+                    // Swift 6 rejects (SE-0316). `@MainActor` is the standard
+                    // library's global actor; another actor's qualifier
+                    // cannot be told from an arbitrary attribute at expansion
+                    // time, and such a method's unqualified binding fails to
+                    // compile as it does today.
+                    var actorQualifier = ""
+                    for attribute in function.attributes {
+                        guard let attribute = attribute.as(AttributeSyntax.self) else { continue }
+                        if macroAttributeName(of: attribute) == "MainActor" {
+                            actorQualifier = attribute.trimmed.description + " "
+                            break
+                        }
+                    }
                     methods.append(CollectedMethod(
                         memberName: memberName,
                         functionName: function.name.text,
@@ -267,7 +282,8 @@ public struct SlimBridgeModuleMacro: MemberMacro {
                         resultType: resultType,
                         isAsync: function.signature.effectSpecifiers?.asyncSpecifier != nil,
                         isThrows: function.signature.effectSpecifiers?.throwsClause != nil,
-                        isVariadic: parameters.first?.ellipsis != nil))
+                        isVariadic: parameters.first?.ellipsis != nil,
+                        actorQualifier: actorQualifier))
                 }
             }
         }
@@ -366,7 +382,7 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             // the annotated method's type, so the generated handler always
             // forwards to it. The result-less binding types as `()`: a module
             // may shadow the name `Void` with a record of its own.
-            var invokeType = "("
+            var invokeType = method.actorQualifier + "("
             if let paramsType = method.paramsType {
                 invokeType += paramsType.trimmed.description
                 // A variadic declaration's function type carries the
@@ -387,7 +403,9 @@ public struct SlimBridgeModuleMacro: MemberMacro {
             }
             var callPrefix = ""
             if method.isThrows { callPrefix += "try " }
-            if method.isAsync { callPrefix += "await " }
+            // The isolating call of an actor-qualified synchronous function
+            // hops actors: the async closure awaits it like an async call.
+            if method.isAsync || !method.actorQualifier.isEmpty { callPrefix += "await " }
             let call = method.resultType != nil
                 ? "return \(callPrefix)invoke\(argument)"
                 : "\(callPrefix)invoke\(argument)"

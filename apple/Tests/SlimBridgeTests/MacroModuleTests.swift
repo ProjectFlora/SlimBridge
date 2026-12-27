@@ -204,6 +204,27 @@ struct VariadicModule: SlimBridgeModule {
     }
 }
 
+/// A module whose annotated method is an ordinary synchronous `@MainActor`
+/// function: the generated binding preserves the actor qualifier in the
+/// function type — the unqualified synchronous type loses the isolation and
+/// Swift 6 rejects the conversion — and awaits the isolating call from the
+/// bridge's async closure. The compiled fixture is the point: the module
+/// only builds if the binding carries the qualifier, and the handler returns
+/// its answer only from the main thread, so the wire assertion proves the
+/// isolating call ran there.
+@SlimBridgeModule("actormod")
+struct ActorModule: SlimBridgeModule {
+    struct EchoParams: Codable, Sendable {
+        var n: Int
+    }
+
+    @MainActor
+    @SlimBridgeMethod
+    static func echo(_ params: EchoParams) -> Int {
+        Thread.isMainThread ? params.n : -1
+    }
+}
+
 /// A file-scope `private` module: declarations elsewhere in the file can name
 /// the type, but its `private` members are not accessible to them, so the
 /// generated helpers carry `fileprivate`. The fixture only builds — and the
@@ -625,6 +646,20 @@ final class MacroModuleTests: XCTestCase {
         let bridge = try await connectedBridge(forModules: ["variadic"])
         try VariadicModule.register(on: bridge)
         let result = try await call(bridge, #"{"id":"1","method":"variadic.count","params":{"n":2}}"#)
+        XCTAssertEqual(result, ["id": "1", "result": 2])
+    }
+
+    @MainActor
+    func testASynchronousMainActorHandlerRunsOnTheMainThread() async throws {
+        // The compiled fixture is the point: ActorModule's handler is a
+        // synchronous @MainActor function, and the module only builds if the
+        // generated binding preserves the actor qualifier in the function
+        // type and awaits the isolating call from the async closure. The
+        // handler returns its answer only from the main thread, so the wire
+        // answer (2, not -1) proves the call ran there.
+        let bridge = try await connectedBridge(forModules: ["actormod"])
+        try ActorModule.register(on: bridge)
+        let result = try await call(bridge, #"{"id":"1","method":"actormod.echo","params":{"n":2}}"#)
         XCTAssertEqual(result, ["id": "1", "result": 2])
     }
 

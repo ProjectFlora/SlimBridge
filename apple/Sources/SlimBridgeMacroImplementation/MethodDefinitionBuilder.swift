@@ -47,6 +47,12 @@ struct CollectedMethod {
     /// references has the variadic type `(P...) -> R`, which the non-variadic
     /// function type cannot convert to.
     let isVariadic: Bool
+    /// The global-actor qualifier the declared function carries, as written
+    /// (`"@MainActor "`), or `""` when it carries none. The generated binding
+    /// preserves it in the function type: the unqualified synchronous type
+    /// loses the isolation, which Swift 6 rejects (SE-0316), and the call
+    /// from the bridge's async closure is awaited.
+    let actorQualifier: String
 }
 
 /// An event collected from the module declaration.

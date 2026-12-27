@@ -3373,6 +3373,62 @@ final class MacroExpansionTests: XCTestCase {
         )
     }
 
+    func testPreservesTheActorQualifierInTheHandlerBinding() {
+        // A synchronous @MainActor method: the binding preserves the
+        // qualifier in the function type — the unqualified synchronous type
+        // loses the isolation and Swift 6 rejects the conversion (SE-0316) —
+        // and the bridge's async closure awaits the isolating call.
+        assertMacroExpansion(
+            """
+            @SlimBridgeModule("m")
+            struct S {
+                struct P: Codable, Sendable {
+                    var n: Int
+                }
+
+                @MainActor
+                @SlimBridgeMethod
+                static func read(_ params: P) -> Int { params.n }
+            }
+            """,
+            expandedSource: """
+            struct S {
+                struct P: Codable, Sendable {
+                    var n: Int
+                }
+
+                @MainActor
+                static func read(_ params: P) -> Int { params.n }
+
+                static var moduleName: Swift.String {
+                    "m"
+                }
+
+                static var methodDefinitionJSON: Swift.String {
+                    "{\\"format\\":1,\\"module\\":\\"m\\",\\"methods\\":{\\"read\\":{\\"params\\":{\\"$ref\\":\\"#/$defs/P\\"},\\"result\\":{\\"type\\":\\"integer\\"}}},\\"events\\":{},\\"$defs\\":{\\"P\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"n\\":{\\"type\\":\\"integer\\"}},\\"required\\":[\\"n\\"]}}}"
+                }
+
+                @MainActor static func register(on bridge: SlimBridge.Bridge) throws {
+                    var installed: [Swift.String] = []
+                    do {
+                        try bridge.register("m.read") { (params: P) async throws -> Int in
+                            let invoke: @MainActor (P) -> Int = Self.read(_:)
+                            return await invoke(params)
+                        }
+                        installed.append("m.read")
+                    } catch {
+                        for name in installed {
+                            bridge.unregister(name)
+                        }
+                        throw error
+                    }
+                }
+            }
+            """,
+            macros: expansionMacros()
+        )
+    }
+
     func testRefusesACanonicallyAmbiguousEnumRawValue() {
         // Swift's string equality is canonical equivalence: the precomposed
         // e-acute also matches the decomposed spelling (e plus a combining
