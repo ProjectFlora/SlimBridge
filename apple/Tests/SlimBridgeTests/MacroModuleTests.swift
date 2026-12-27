@@ -225,6 +225,25 @@ struct ActorModule: SlimBridgeModule {
     }
 }
 
+/// A module declaring the identity check's former name as one of its own
+/// bridge methods while exposing bare scalars: the generated checks are
+/// statements inside `register(on:)` and introduce no member of their own, so
+/// a module may declare any name its own code uses. The compiled fixture is
+/// the point: the module only builds if the generated code collides with
+/// nothing.
+@SlimBridgeModule("collidecheck")
+struct ScalarNameCollisionModule: SlimBridgeModule {
+    struct EchoParams: Codable, Sendable {
+        var n: Int
+    }
+
+    @SlimBridgeMethod
+    static func verifyScalarSpelling() -> Int { 1 }
+
+    @SlimBridgeMethod
+    static func read(_ params: EchoParams) -> Int { params.n }
+}
+
 /// A module whose type carries `@MainActor`: its synchronous method inherits
 /// the isolation, and the generated binding preserves the qualifier while
 /// the metadata witnesses are `nonisolated` to satisfy the protocol's
@@ -685,6 +704,21 @@ final class MacroModuleTests: XCTestCase {
         try ActorModule.register(on: bridge)
         let result = try await call(bridge, #"{"id":"1","method":"actormod.echo","params":{"n":2}}"#)
         XCTAssertEqual(result, ["id": "1", "result": 2])
+    }
+
+    @MainActor
+    func testAModuleMayDeclareTheCheckNameWhileExposingBareScalars() async throws {
+        // The compiled fixture is the point: ScalarNameCollisionModule
+        // declares `verifyScalarSpelling` as a bridge method while exposing
+        // bare scalars — the generated identity checks are statements inside
+        // register(on:), introducing no member of their own, so nothing
+        // collides. The assertions check both handlers really run.
+        let bridge = try await connectedBridge(forModules: ["collidecheck"])
+        try ScalarNameCollisionModule.register(on: bridge)
+        let named = try await call(bridge, #"{"id":"1","method":"collidecheck.verifyScalarSpelling"}"#)
+        XCTAssertEqual(named, ["id": "1", "result": 1])
+        let read = try await call(bridge, #"{"id":"2","method":"collidecheck.read","params":{"n":2}}"#)
+        XCTAssertEqual(read, ["id": "2", "result": 2])
     }
 
     @MainActor

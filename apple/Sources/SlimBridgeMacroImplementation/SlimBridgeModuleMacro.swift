@@ -370,45 +370,23 @@ public struct SlimBridgeModuleMacro: MemberMacro {
                 \(swiftStringLiteral(definitionJSON))
             }
             """))
+        // The compile-time identity check for the bare scalar spellings the
+        // definitions exposed lives inside register(on:), the one member every
+        // module generates: a named helper of its own could collide with a
+        // member the module declares — or extends elsewhere, outside the
+        // macro's view — and the check needs no name at all.
+        let scalarChecks = builder.exposedScalarNames.sorted()
+            .map { "let _: Swift.\($0).Type = \($0).self" }
         members.append(DeclSyntax(stringLiteral: registerSource(
-            methods: methods, moduleName: moduleName, accessPrefix: accessPrefix)))
+            methods: methods, moduleName: moduleName, accessPrefix: accessPrefix, scalarChecks: scalarChecks)))
         for event in events {
             members.append(DeclSyntax(stringLiteral: emitHelperSource(
                 for: event, moduleName: moduleName, accessPrefix: accessPrefix, typeDecls: typeDecls)))
-        }
-        // Every bare scalar spelling the definitions exposed gets a
-        // compile-time identity check: a file-scope typealias can shadow the
-        // bare name outside the macro's view — the wire follows the shadowed
-        // resolution while the definition still advertises the scalar — and
-        // the check fails the app's build instead of shipping a definition
-        // the wire contradicts. Canonical `Swift.`-qualified spellings cannot
-        // be shadowed and are not checked.
-        if !builder.exposedScalarNames.isEmpty {
-            members.append(DeclSyntax(stringLiteral: scalarIdentityCheckSource(
-                names: builder.exposedScalarNames.sorted())))
         }
         return members
     }
 
     // MARK: - Generated code
-
-    /// The compile-time identity check for the bare scalar spellings the
-    /// definitions exposed: each name is assigned to the standard library's
-    /// metatype, so a typealias shadowing the name — at file scope, outside
-    /// the macro's view, where the wire follows the shadowed resolution —
-    /// fails the app's build instead of shipping a definition the wire
-    /// contradicts. The wire resolves the same bare spelling everywhere the
-    /// definition exposes a scalar — results, params, record members, map
-    /// values, and map keys — so the checks cover all of them at once. The
-    /// check is internal and never called: it exists only for the compiler.
-    private static func scalarIdentityCheckSource(names: [String]) -> String {
-        let checks = names.map { "let _: Swift.\($0).Type = \($0).self" }.joined(separator: "\n")
-        return """
-            private static func verifyScalarSpelling() {
-            \(checks)
-            }
-            """
-    }
 
     /// The `register(on:)` function: one `bridge.register` call per method, in
     /// declaration order, each forwarding to the declared static function.
@@ -427,8 +405,21 @@ public struct SlimBridgeModuleMacro: MemberMacro {
     /// once more. Without the rollback the earlier handlers stay callable,
     /// and a retry fails on the first handler the call had already installed.
     private static func registerSource(
-        methods: [CollectedMethod], moduleName: String, accessPrefix: String
+        methods: [CollectedMethod], moduleName: String, accessPrefix: String, scalarChecks: [String]
     ) -> String {
+        // The compile-time identity check for the bare scalar spellings the
+        // definitions exposed: each name is assigned to the standard
+        // library's metatype, so a file-scope typealias shadowing the name —
+        // outside the macro's view, where the wire follows the shadowed
+        // resolution — fails the app's build instead of shipping a definition
+        // the wire contradicts. The checks are statements here rather than a
+        // named helper: a name could collide with a member the module
+        // declares, or extends with outside the macro's view, and the check
+        // introduces nothing nameable. Canonical `Swift.`-qualified spellings
+        // cannot be shadowed and are not checked.
+        let checkSource = scalarChecks.isEmpty
+            ? ""
+            : scalarChecks.joined(separator: "\n") + "\n"
         var blocks: [String] = []
         for method in methods {
             let fullName = moduleName + "." + method.memberName
@@ -503,13 +494,13 @@ public struct SlimBridgeModuleMacro: MemberMacro {
         guard !blocks.isEmpty else {
             return """
                 @MainActor \(accessPrefix)static func register(on bridge: SlimBridge.Bridge) throws {
-                }
+                \(checkSource)}
                 """
         }
         let body = blocks.joined(separator: "\n")
         return """
             @MainActor \(accessPrefix)static func register(on bridge: SlimBridge.Bridge) throws {
-            var installed: [Swift.String] = []
+            \(checkSource)var installed: [Swift.String] = []
             do {
             \(body)
             } catch {
