@@ -5,10 +5,7 @@
 package demo
 
 import demo.DemoModule as _sbT0
-import demo.DemoModule.Box as _sbT1
 import demo.DemoModule.Grade as _sbT2
-import demo.DemoModule.Node as _sbT3
-import demo.DemoModule.Reading as _sbT4
 import demo.DemoModule.Unit as _sbT5
 import net.projectflora.slimbridge.Bridge
 import net.projectflora.slimbridge.BridgeError
@@ -19,6 +16,10 @@ import net.projectflora.slimbridge.JsonNumber
 import net.projectflora.slimbridge.JsonObject
 import net.projectflora.slimbridge.JsonString
 import net.projectflora.slimbridge.JsonValue
+
+private typealias _sbT1 = demo.DemoModule.Box
+private typealias _sbT3 = demo.DemoModule.Node
+private typealias _sbT4 = demo.DemoModule.Reading
 
 public object DemoModuleSlimbridge {
     internal val methods: kotlin.collections.Map<kotlin.String, suspend (JsonObject) -> JsonValue> = linkedMapOf<kotlin.String, suspend (JsonObject) -> JsonValue>(

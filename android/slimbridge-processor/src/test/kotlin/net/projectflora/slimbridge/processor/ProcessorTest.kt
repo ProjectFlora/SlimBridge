@@ -20,6 +20,7 @@ import com.tschuchort.compiletesting.kspSourcesDir
 import com.tschuchort.compiletesting.symbolProcessorProviders
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -167,6 +168,73 @@ class ProcessorTest {
     }
 
     @Test
+    fun acceptsASecondaryConstructorWhoseParameterTypeCannotTakeTheArguments() {
+        // The review's case (Orca Bot, 6524028098, comment 5068717965): a
+        // secondary constructor sharing the required member's name but with
+        // a type the generated argument cannot flow into (a String argument
+        // into an Int parameter). The constructor is inapplicable to every
+        // call the decoder emits — Kotlin 2.2.10 selects the primary
+        // constructor — so the record is accepted. kctfork compiles the
+        // generated code, and the decoder still calls the primary
+        // constructor by named arguments.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("incompatible")
+            object IncompatibleModule {
+                data class Args(val key: String, val value: String = "primary") {
+                    constructor(key: Int) : this(key.toString(), "secondary")
+                }
+
+                @SlimBridgeMethod
+                fun f(params: Args): String = params.value
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/IncompatibleModuleSlimbridge.kt").readText()
+        assertTrue("the decoder no longer calls the constructor by named arguments:\n$generated", generated.contains("key = _argKey"))
+    }
+
+    @Test
+    fun acceptsASecondaryConstructorThatCannotTakeANullableMemberArgument() {
+        // The nullability side of the refinement: the decoder's argument for
+        // a nullable member keeps its nullability (a present optional member
+        // arrives as itself, never `!!`), so it never flows into the
+        // constructor's non-null String parameter, and the compiler cannot
+        // select the constructor for any emitted call. The constructor's
+        // second parameter keeps its JVM signature apart from the primary
+        // constructor's (String and String? erase the same).
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("nullable")
+            object NullableModule {
+                data class P(val v: String? = null) {
+                    constructor(v: String, extra: Int = 0) : this(v as String?)
+                }
+
+                @SlimBridgeMethod
+                fun f(params: P): String = params.v ?: "none"
+            }
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/NullableModuleSlimbridge.kt").readText()
+        assertTrue("the decoder no longer calls the constructor by named arguments:\n$generated", generated.contains("return _sbT1(v = _argV)"))
+    }
+
+    @Test
     fun escapesControlCharactersInEnumWireValues() {
         // The annotation values carry real control characters (the source's
         // \n and \t escapes): the definition file escapes them as JSON, and
@@ -306,11 +374,12 @@ class ProcessorTest {
     fun quotesAnEscapedModuleNameEverywhere() {
         // The review's case (Orca Bot, 5063491797): a module object whose
         // declaration name only exists escaped (a space here) while the wire
-        // name stays plain. The generated object name, the import aliases of
-        // the module reference and of the types nested in the module object,
-        // and the qualified names in type positions all carry that segment,
-        // so every generated use of them quotes it. kctfork compiles the
-        // generated code, so this fixture proves it.
+        // name stays plain. The generated object name, the generated aliases
+        // (import aliases and the record typealias) of the module reference
+        // and of the types nested in the module object, and the qualified
+        // names in type positions all carry that segment, so every generated
+        // use of them quotes it. kctfork compiles the generated code, so
+        // this fixture proves it.
         val compilation = ProcessorCompilation.compile(
             """
             package demo
@@ -343,11 +412,11 @@ class ProcessorTest {
         assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/Demo ModuleSlimbridge.kt").readText()
         assertTrue("object name not quoted:\n$generated", generated.contains("object `Demo ModuleSlimbridge` {"))
-        // The escaped module segment is quoted in the import aliases, which
-        // carry the expression-position references, and in the type
-        // positions, which keep the qualified name.
+        // The escaped module segment is quoted in the import aliases and the
+        // record typealias, which carry the expression-position references,
+        // and in the type positions, which keep the qualified name.
         assertTrue("module import not quoted:\n$generated", generated.contains("import demo.`Demo Module` as _sbT0"))
-        assertTrue("nested type import not quoted:\n$generated", generated.contains("import demo.`Demo Module`.Greeting as _sbT2"))
+        assertTrue("record typealias not quoted:\n$generated", generated.contains("private typealias _sbT2 = demo.`Demo Module`.Greeting"))
         assertTrue("call site not aliased:\n$generated", generated.contains("_sbT0.greet(decodeGreeting(params, \"\"))"))
         assertTrue("decoder type not quoted:\n$generated", generated.contains("): demo.`Demo Module`.Greeting {"))
         assertTrue("constructor call not aliased:\n$generated", generated.contains("return _sbT2(message = _argMessage)"))
@@ -609,9 +678,12 @@ class ProcessorTest {
         // not compile. The decoder's locals carry the generated _arg prefix;
         // the JSON keys and the named constructor arguments keep the
         // property's own name. The follow-up (Orca Bot, 6521163418): the
-        // constructor calls now go through an import alias (_sbT1 here), so
+        // constructor calls go through a generated alias (_sbT1 here), so
         // they carry no package segment to shadow at all — the _arg prefix
         // alone could not cover a package named like a generated local.
+        // The alias is a file-level private typealias (see
+        // constructsTheRecordWhenAPackageFunctionSharesItsName for why the
+        // record reference is type-only).
         // kctfork compiles the generated code, so this fixture proves it.
         val compilation = ProcessorCompilation.compile(
             """
@@ -634,9 +706,46 @@ class ProcessorTest {
         val generated = File(compilation.kspSourcesDir, "kotlin/demo/LocalShadowModuleSlimbridge.kt").readText()
         assertTrue("required local not prefixed:\n$generated", generated.contains("val _argDemo: kotlin.Int"))
         assertTrue("optional local not prefixed:\n$generated", generated.contains("val _argOpt: kotlin.String?"))
-        assertTrue("constructor call not aliased:\n$generated", generated.contains("import demo.LocalShadowModule.Args as _sbT1"))
+        assertTrue("constructor call not aliased:\n$generated", generated.contains("private typealias _sbT1 = demo.LocalShadowModule.Args"))
         assertTrue("named argument lost the property name:\n$generated", generated.contains("_sbT1(demo = _argDemo, opt = _argOpt!!)"))
         assertTrue("fallback branch not prefixed:\n$generated", generated.contains("_sbT1(demo = _argDemo)"))
+    }
+
+    @Test
+    fun constructsTheRecordWhenAPackageFunctionSharesItsName() {
+        // The review's case (Orca Bot, 6524028098, comment 5068717959): a
+        // top-level record beside a same-named top-level function of its
+        // package. An import alias carried every declaration of the name
+        // under the alias, so the decoder's no-arg constructor call could
+        // resolve to the function, and the handler received "factory" where
+        // the constructor's documented default is "declared". The generated
+        // file constructs through a file-level private typealias, which is
+        // type-only and can never alias the function. kctfork compiles the
+        // generated code; the parity fixture proves the handler's answer.
+        val compilation = ProcessorCompilation.compile(
+            """
+            package demo
+
+            import net.projectflora.slimbridge.SlimBridgeMethod
+            import net.projectflora.slimbridge.SlimBridgeModule
+
+            @SlimBridgeModule("factory")
+            object FactoryModule {
+                @SlimBridgeMethod
+                fun f(params: Labeled): String = params.label
+            }
+
+            data class Labeled(val label: String = "declared")
+
+            fun Labeled(): Labeled = Labeled("factory")
+            """.trimIndent(),
+        )
+        val result = compilation.compile()
+        assertEquals(result.messages, KotlinCompilation.ExitCode.OK, result.exitCode)
+        val generated = File(compilation.kspSourcesDir, "kotlin/demo/FactoryModuleSlimbridge.kt").readText()
+        assertTrue("record not aliased by a typealias:\n$generated", generated.contains("private typealias _sbT1 = demo.Labeled"))
+        assertFalse("record imported under an alias:\n$generated", generated.contains("import demo.Labeled as"))
+        assertTrue("no-arg constructor call not through the alias:\n$generated", generated.contains("return _sbT1()"))
     }
 
     @Test
@@ -645,7 +754,8 @@ class ProcessorTest {
         // record property demo made the decoder's local _argDemo shadow the
         // package segment of the generated constructor call, so the compiler
         // failed to resolve the Api segment. The constructor calls go through
-        // import aliases now, which carry no package segment to shadow.
+        // generated aliases now (a file-level private typealias for the
+        // record), which carry no package segment to shadow.
         // kctfork compiles the generated code, so this fixture proves it.
         val compilation = ProcessorCompilation.compile(
             """

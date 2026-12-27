@@ -149,6 +149,17 @@ class AnnotatedModuleTest {
             """{"id":"18","method":"parity.rate","params":{"level":3}}""",
             invalid("18", "level"),
         ),
+        // The factory collision (Orca Bot, 6524028098): the omitted member
+        // takes the constructor's declared default — not the value of the
+        // same-named top-level function Labeled shares its name with.
+        Entry(
+            """{"id":"19","method":"parity.labeled","params":{}}""",
+            """{"id":"19","result":"declared"}""",
+        ),
+        Entry(
+            """{"id":"20","method":"parity.labeled","params":{"label":"given"}}""",
+            """{"id":"20","result":"given"}""",
+        ),
     )
 
     private fun invalid(id: String, path: String) =
@@ -296,10 +307,12 @@ class AnnotatedModuleTest {
             """"failing":{"params":{"${'$'}ref":"#/${'$'}defs/Greeting"},"result":{"type":"string"}},""" +
             """"sum":{"params":{"${'$'}ref":"#/${'$'}defs/Numbers"},"result":{"type":"string"}},""" +
             """"echo":{"params":{"${'$'}ref":"#/${'$'}defs/Reading"},"result":{"type":"number"}},""" +
-            """"rate":{"params":{"${'$'}ref":"#/${'$'}defs/Rating"},"result":{"type":"string"}}},""" +
+            """"rate":{"params":{"${'$'}ref":"#/${'$'}defs/Rating"},"result":{"type":"string"}},""" +
+            """"labeled":{"params":{"${'$'}ref":"#/${'$'}defs/Labeled"},"result":{"type":"string"}}},""" +
             """"events":{"greeted":{"data":{"type":"string"}},"ping":{}},""" +
             """"${'$'}defs":{"Greeting":{"type":"object","properties":{"message":{"type":"string"},""" +
             """"times":{"type":"integer"}},"required":["message"]},""" +
+            """"Labeled":{"type":"object","properties":{"label":{"type":"string"}}},""" +
             """"Numbers":{"type":"object","properties":{"count":{"type":"integer"},"total":{"type":"integer"}},"required":["count","total"]},""" +
             """"Quality":{"type":"integer","enum":[1,2]},""" +
             """"Rating":{"type":"object","properties":{"level":{"${'$'}ref":"#/${'$'}defs/Quality"}},"required":["level"]},""" +
@@ -367,6 +380,14 @@ class AnnotatedModuleTest {
                 else -> throw invalidParams("level")
             }
             JsonString(ParityModule.rate(ParityModule.Rating(quality)))
+        }
+        core.register("parity.labeled") { params ->
+            // The optional member: absent takes the constructor's declared
+            // default — never the same-named package function's value (the
+            // factory collision, Orca Bot 6524028098).
+            val label = if (!params.containsKey("label")) "declared"
+            else (params["label"] as? JsonString)?.value ?: throw invalidParams("label")
+            JsonString(ParityModule.labeled(Labeled(label)))
         }
     }
 

@@ -57,12 +57,31 @@ object ParityModule {
     @SlimBridgeMethod
     fun rate(params: Rating): String = params.level.name
 
+    // The factory-collision case (Orca Bot, review 6524028098): the params
+    // record is the top-level Labeled below, whose name a top-level function
+    // of the same package also carries.
+    @SlimBridgeMethod
+    fun labeled(params: Labeled): String = params.label
+
     @SlimBridgeEvent("greeted")
     fun greeted(payload: String) {}
 
     @SlimBridgeEvent("ping")
     fun ping() {}
 }
+
+// The Orca Bot scenario (review 6524028098, comment 5068717959): a
+// top-level record whose name a top-level function of the same package
+// also carries. The generated registration object is written to this
+// package, and an import alias would carry both declarations under the
+// alias, so the decoder's no-arg constructor call could resolve to the
+// function and the handler would receive "factory" where the constructor's
+// declared default is documented. The generated file constructs through a
+// file-level private typealias, which is type-only; the table entry for
+// the omitted member proves the answer.
+data class Labeled(val label: String = "declared")
+
+fun Labeled(): Labeled = Labeled("factory")
 
 // The app package's shadow of kotlin.RuntimeException (the Orca Bot scenario,
 // review 6523473970): the generated registration object is written to this

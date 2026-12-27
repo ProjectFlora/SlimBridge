@@ -17,6 +17,7 @@
 
 package net.projectflora.slimbridge.processor
 
+import com.google.devtools.ksp.getAllSuperTypes
 import com.google.devtools.ksp.getConstructors
 import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSAnnotation
@@ -236,6 +237,9 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
             return null
         }
         val props = ArrayList<PropModel>()
+        // The declared member types, by name: the secondary-constructor check
+        // below compares the constructor's parameter types against them.
+        val memberKstTypes = HashMap<String, KSType>()
         for (parameter in parameters) {
             val name = parameter.name?.asString() ?: continue
             if (name !in propertyNames) {
@@ -261,15 +265,17 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
                 diagnostics.recordMemberNotAccessible(name, property)
                 return null
             }
-            val memberType = resolve(parameter.type.resolve(), TypePosition.MEMBER) ?: return null
+            val parameterKstType = parameter.type.resolve()
+            val memberType = resolve(parameterKstType, TypePosition.MEMBER) ?: return null
             props.add(
                 PropModel(
                     name,
                     memberType,
                     required = !parameter.hasDefault,
-                    kotlinType = renderKotlinType(parameter.type.resolve()),
+                    kotlinType = renderKotlinType(parameterKstType),
                 ),
             )
+            memberKstTypes[name] = parameterKstType
         }
         // The generated decoder calls the primary constructor by named
         // arguments: the members it leaves out take the primary constructor's
@@ -279,15 +285,17 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
         // constructor's own values instead of the primary's defaults. The
         // emitted calls are the required members plus every subset of the
         // optional ones, and a secondary constructor applies to one of them
-        // exactly when it takes every required member's name and every
-        // parameter of its own that is not a member has a default. Which
-        // constructor the compiler selects for a call is the compiler's to
-        // decide, so such a record is rejected rather than generated against;
-        // the parameter types are not compared, so a constructor sharing the
-        // calls' parameter names is rejected even where a type mismatch would
-        // make it inapplicable. A private or protected secondary constructor
-        // is not callable from the generated file and cannot take a call
-        // over.
+        // exactly when it takes every required member's name, every parameter
+        // of its own that is not a member has a default, and every parameter
+        // that names a member can take the generated argument (the review's
+        // refinement: the argument carries the member's declared type, so a
+        // parameter whose type the member type cannot flow into makes the
+        // constructor inapplicable to every call, and the compiler never
+        // selects it — the record is fine). Which constructor the compiler
+        // selects for an applicable call is the compiler's to decide, so such
+        // a record is rejected rather than generated against. A private or
+        // protected secondary constructor is not callable from the generated
+        // file and cannot take a call over.
         val requiredNames = props.filter { it.required }.map { it.name }.toSet()
         val memberNames = props.map { it.name }.toSet()
         for (secondary in declaration.getConstructors()) {
@@ -296,7 +304,11 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
             val names = secondary.parameters.mapNotNull { it.name?.asString() }.toSet()
             if (!names.containsAll(requiredNames)) continue
             val defaulted = secondary.parameters.filter { it.hasDefault }.mapNotNull { it.name?.asString() }.toSet()
-            if ((names - memberNames).all { it in defaulted }) {
+            val applicable = secondary.parameters.all { param ->
+                val memberType = memberKstTypes[param.name?.asString()]
+                memberType == null || acceptsGeneratedArgument(param.type.resolve(), memberType)
+            }
+            if ((names - memberNames).all { it in defaulted } && applicable) {
                 diagnostics.recordSecondaryConstructor(secondary)
                 return null
             }
@@ -324,6 +336,41 @@ internal class TypeResolver(private val diagnostics: Diagnostics) {
             return null
         }
         return DefModel.Record(declaration.qualifiedName?.asString() ?: simpleName, props)
+    }
+
+    /**
+     * Whether the generated argument for a member — static type
+     * [memberType], the member's declared type; a present optional member
+     * arrives as its own type, non-null after `!!` — can flow into a
+     * secondary-constructor parameter of type [paramType], i.e. whether the
+     * constructor is applicable to the call the decoder emits for that
+     * member. Decided only where the types leave no doubt; everything else
+     * counts as applicable, so an undecided constructor keeps the rejection.
+     */
+    private fun acceptsGeneratedArgument(paramType: KSType, memberType: KSType): Boolean {
+        // A nullable member type never flows into a non-null parameter: the
+        // decoder's argument keeps the member's declared nullability (a
+        // present non-nullable optional arrives as `!!`, so only a nullable
+        // member produces a nullable argument).
+        if (memberType.isMarkedNullable && !paramType.isMarkedNullable) return false
+        // An error type decides nothing: it counts as applicable.
+        if (paramType.isError || memberType.isError) return true
+        val paramDecl = paramType.declaration as? KSClassDeclaration ?: return true
+        val memberDecl = memberType.declaration as? KSClassDeclaration ?: return true
+        // Generics and type arguments would need a full subtype check: they
+        // count as applicable.
+        if (paramDecl.typeParameters.isNotEmpty() || memberDecl.typeParameters.isNotEmpty()) return true
+        if (paramType.arguments.isNotEmpty() || memberType.arguments.isNotEmpty()) return true
+        // A class is its own type. Compared by qualified name: two resolve()
+        // calls may hand back distinct symbol instances for one class.
+        val paramQName = paramDecl.qualifiedName?.asString()
+        if (paramQName == memberDecl.qualifiedName?.asString()) return true
+        // Any takes every argument (getAllSuperTypes does not report the
+        // implicit Any supertype).
+        if (paramQName == "kotlin.Any") return true
+        // Otherwise the argument flows exactly when the member type is a
+        // declared subtype of the parameter type.
+        return memberDecl.getAllSuperTypes().any { it.declaration.qualifiedName?.asString() == paramQName }
     }
 
     /**

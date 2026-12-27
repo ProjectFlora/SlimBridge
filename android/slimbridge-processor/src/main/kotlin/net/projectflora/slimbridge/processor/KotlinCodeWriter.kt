@@ -59,6 +59,9 @@ private class Writer(private val module: ModuleModel) {
 
     /** Import aliases for the qualified names referenced in expressions. */
     private val typeAliases = sortedMapOf<String, String>()
+
+    /** File-level private typealiases for the record types the decoder constructs. */
+    private val constructorAliases = sortedMapOf<String, String>()
     private var aliasCount = 0
 
     fun generate(): String {
@@ -90,6 +93,14 @@ private class Writer(private val module: ModuleModel) {
             out.append("import ").append(import).append("\n")
         }
         out.append("\n")
+        // The record typealiases (constructorAlias) are written after the
+        // imports, at the file's top level, where no local shadows the
+        // leading package segment of a qualified name.
+        for ((qualifiedName, alias) in constructorAliases) {
+            out.append("private typealias ").append(alias)
+                .append(" = ").append(quoteSegments(qualifiedName)).append("\n")
+        }
+        if (constructorAliases.isNotEmpty()) out.append("\n")
         out.append(module.visibility).append(" object ").append(quote(module.generatedName)).append(" {\n")
         out.append(objectBody)
         out.append("}\n")
@@ -245,11 +256,16 @@ private class Writer(private val module: ModuleModel) {
         use("JsonObject")
         markHelper("invalidParams")
         val typeName = quoteSegments(def.qualifiedName)
-        // The constructor calls below go through an import alias: the
-        // decoder's locals can shadow the leading package segment of the
-        // qualified name (a record property named like the package root —
-        // the review's case), the alias carries no package segment.
-        val typeRef = typeAlias(def.qualifiedName)
+        // The constructor calls below go through a file-level private
+        // typealias (constructorAlias): a record can share its name with a
+        // top-level function of the same package (the review's case — a
+        // same-name factory), and an import alias carries every declaration
+        // of the name under the alias, so a call could resolve to the
+        // function instead of the constructor; the typealias is type-only.
+        // Like the import alias it replaces, the alias carries no package
+        // segment for the decoder's locals to shadow (the earlier review's
+        // case: a record property named like the package root).
+        val typeRef = constructorAlias(def.qualifiedName)
         out.append("    internal fun decode").append(name)
         out.append("(_source: JsonValue, _path: kotlin.String): ").append(typeName).append(" {\n")
         out.append("        val _obj = _source as? JsonObject ?: throw invalidParams(_path)\n")
@@ -711,6 +727,21 @@ private class Writer(private val module: ModuleModel) {
             imports.add("${quoteSegments(qualifiedName)} as $alias")
             alias
         }
+
+    /**
+     * The file-level private typealias for a record type the decoder
+     * constructs, registered on first use and written after the imports (see
+     * [typeAlias] for why the reference carries no package segment). A record
+     * can share its name with a top-level function of the same package (the
+     * review's case: `data class Args(...)` beside `fun Args(): Args`): an
+     * import alias carries every declaration of the name under the alias, so
+     * the constructor call `_sbT0()` can resolve to the function, and the
+     * omitted members carry the function's values instead of the constructor's
+     * documented defaults. A typealias is type-only — it can never alias the
+     * function — so the call always stays on the constructor.
+     */
+    private fun constructorAlias(qualifiedName: String): String =
+        constructorAliases.getOrPut(qualifiedName) { "_sbT" + aliasCount++ }
 
     private fun markHelper(name: String) {
         usedHelpers.add(name)

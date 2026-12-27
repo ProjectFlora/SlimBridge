@@ -358,6 +358,22 @@ class DiagnosticsTest {
     )
 
     @Test
+    fun refusesARecordWhoseSecondaryConstructorTakesAMemberWiderType() = assertDiagnostic(
+        // The refinement (Orca Bot, 6524028098) excludes only the
+        // inapplicable constructors: a CharSequence parameter takes the
+        // String argument the decoder emits, so the constructor applies to
+        // the named-argument call and the rejection stands.
+        module("""
+            data class P(val value: String) {
+                constructor(value: CharSequence) : this(value.toString())
+            }
+
+            @SlimBridgeMethod fun f(params: P): String = params.value
+        """.trimIndent()),
+        "secondary constructor",
+    )
+
+    @Test
     fun refusesAPrivateEventPayload() = assertDiagnostic(
         // The review's case (Orca Bot, 5065244308): the event is never
         // called, so the private payload reaches the resolver, but the
