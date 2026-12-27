@@ -107,10 +107,18 @@ jobs:
           # boot has finished.
           xcrun simctl bootstatus "$ID" -b
 
+      # Xcode names the generated schemes by the product count: one package
+      # scheme while the package has a single product (the SlimBridge scheme
+      # before #54), and one scheme per product plus a SlimBridge-Package
+      # umbrella once it has several. Only the umbrella scheme carries the
+      # test action: build-for-testing against the per-product SlimBridge
+      # scheme builds the library but no test target, and
+      # test-without-building then fails with "not currently configured for
+      # the test-without-building action".
       - name: Build the tests for the iOS simulator
         run: |
           xcodebuild build-for-testing \
-            -scheme SlimBridge \
+            -scheme SlimBridge-Package \
             -destination "platform=iOS Simulator,id=$SIMULATOR_ID"
 
       # The test runner passes TEST_RUNNER_-prefixed variables to the tests
@@ -118,7 +126,7 @@ jobs:
       - name: Run the conformance suite on an iOS simulator
         run: |
           TEST_RUNNER_SLIMBRIDGE_CONFORMANCE_REPORT="$REPORT" xcodebuild test-without-building \
-            -scheme SlimBridge \
+            -scheme SlimBridge-Package \
             -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
             -only-testing:SlimBridgeTests/ConformanceTests \
             -only-testing:SlimBridgeTests/ConformanceHarnessVisibilityTests

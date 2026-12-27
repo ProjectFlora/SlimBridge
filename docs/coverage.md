@@ -70,6 +70,7 @@ Outside the measurement:
 
 - **WebKit and the WKWebView process**: the integration test drives a real WKWebView, but WebKit runs out of process and is not this repository's code. Only the Swift side of the bridge is instrumented.
 - **The injected JS shim** (`apple/Sources/SlimBridge/Resources/slimbridge.js`): a generated JavaScript resource; its source coverage belongs to the `js` flag.
+- **The macro targets** (`apple/Sources/SlimBridgeMacros/` and `apple/Sources/SlimBridgeMacroImplementation/`, #54): build-time tools — a macro is a compiler plugin and is never linked into the app or the adapter library, so its sources stay out of the report like the `js_scripts` component's command-line tools do. The expansion tests run the implementation in the test process, so the export step's ignore regex drops those records; the report still holds only `apple/Sources/SlimBridge/`.
 - **The conformance suite** (`ConformanceTests`): skipped in this lane, and the conformance runners (`ci-apple-conformance.yml`) do not instrument coverage.
 - **The iOS build and the iOS Simulator runs**: the lane builds for iOS without running tests, and the simulator conformance job has no coverage step.
 - **The example app** (`examples/apple/`): an Xcode project outside the SwiftPM package; `swift test` never builds it, so it never appears in the report.
