@@ -4,9 +4,10 @@ The script picks the tag a GitHub Release starts its generated notes from.
 The ordering cases mirror Issue #300: `sort -V` places a pre-release such as
 0.7.0-rc.1 after its final version 0.7.0, so the notes of 0.7.1 started at
 0.7.0-rc.1 and repeated pull requests already listed for 0.7.0. The script
-sorts in SemVer order (a pre-release before its final version) and a final
-release skips pre-release tags, so its notes cover everything since the last
-final version.
+sorts in SemVer order (a pre-release before its final version, pre-release
+identifiers compared one by one per section 11), and a final release skips
+pre-release tags, so its notes cover everything since the last final
+version.
 
 The release workflows of .github/workflows/ are exercised too, by reading
 each "Create the GitHub Release" step and running `bash -n` over its own
@@ -177,6 +178,38 @@ class PreviousTagTests(unittest.TestCase):
             previous("v", "v1.0.0-alpha", candidates), "v1.0.0-1")
         self.assertEqual(
             previous("v", "v1.0.0-alpha1", candidates), "v1.0.0-alpha")
+
+    def test_dotted_numeric_identifiers_compare_as_numbers(self):
+        # rc.2 before rc.10: dot-separated identifiers compare one by one
+        # and all-digit identifiers compare as numbers (SemVer section
+        # 11.4), so 2 < 10.
+        candidates = ["v1.0.0-rc.2", "v1.0.0-rc.10"]
+        self.assertEqual(
+            previous("v", "v1.0.0-rc.10", candidates), "v1.0.0-rc.2")
+
+    def test_prerelease_identifier_with_digits_compares_as_text(self):
+        # rc10 before rc2: both are single non-numeric identifiers, so
+        # SemVer compares them as ASCII text ("1" < "2") and rc10 precedes
+        # rc2. sort -V compares the digit runs as numbers (2 < 10) and
+        # reverses the pair: with it, releasing v1.0.0-rc2 among v0.9.0,
+        # v1.0.0-rc10 and v1.0.0-rc2 picked v0.9.0, repeating the changes
+        # already listed for rc10.
+        candidates = ["v0.9.0", "v1.0.0-rc10", "v1.0.0-rc2"]
+        self.assertEqual(
+            previous("v", "v1.0.0-rc2", candidates), "v1.0.0-rc10")
+        self.assertEqual(
+            previous("v", "v1.0.0-rc10", candidates), "v0.9.0")
+
+    def test_dotted_numeric_identifier_before_hyphenated_identifier(self):
+        # alpha.1 before alpha-beta: the identifiers compare one by one and
+        # "alpha" is a prefix of "alpha-beta", so alpha.1 sorts first.
+        # Ordering the whole strings by bytes or by version fields can
+        # reverse the pair: "-" (0x2D) sorts before "." (0x2E), so a
+        # byte-wise comparison puts alpha-beta first, and sort -V did too.
+        candidates = ["v1.0.0-alpha.1", "v1.0.0-alpha-beta"]
+        self.assertEqual(
+            previous("v", "v1.0.0-alpha-beta", candidates),
+            "v1.0.0-alpha.1")
 
     def test_prerelease_after_a_final_takes_the_final(self):
         self.assertEqual(
