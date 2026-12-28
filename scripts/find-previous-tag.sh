@@ -9,8 +9,12 @@
 # Ordering follows semantic-versioning precedence, not plain text or
 # `sort -V` order: a pre-release such as 0.7.0-rc.1 sorts BEFORE its final
 # version 0.7.0 (SemVer section 11), which `sort -V` gets wrong. The sort key
-# turns each "-" into "~", and GNU sort -V sorts a tilde before anything, even
-# an empty string, so 0.7.0~rc.1 lands before 0.7.0.
+# turns the pre-release separator, the first "-" before any "+", into "~",
+# and GNU sort -V sorts a tilde before anything, even an empty string, so
+# 0.7.0~rc.1 lands before 0.7.0. Hyphens inside a pre-release identifier are
+# kept: in 0.7.0-alpha-beta they belong to the identifier "alpha-beta", and
+# turning them into "~" as well would sort the tag before 0.7.0-alpha, which
+# SemVer places after it.
 #
 # A final release skips pre-release tags when looking backwards, so its notes
 # cover everything since the last final release even when pre-releases sit in
@@ -32,17 +36,23 @@ prefix="$1"
 tag="$2"
 
 # Keep the candidates that look like PREFIX{digit}..., build a sort key from
-# the version part with each "-" turned into "~", and carry the original tag
-# after a tab so it can be printed unchanged. sort -V then orders the keys in
-# SemVer order. The second pass walks backwards from the released tag: a final
-# release skips candidates still marked as a pre-release (a "~" left after
-# build metadata is stripped); a pre-release takes the tag right before it.
+# the version part, and carry the original tag after a tab so it can be
+# printed unchanged. In the key, only the pre-release separator, the first "-"
+# before any "+", becomes "~"; hyphens inside a pre-release identifier stay.
+# sort -V then orders the keys in SemVer order. The second pass walks backwards
+# from the released tag: a final release skips candidates still marked as a
+# pre-release (a "~" left after build metadata is stripped); a pre-release
+# takes the tag right before it.
 awk -v prefix="$prefix" '
   index($0, prefix) == 1 {
     rest = substr($0, length(prefix) + 1)
     if (rest ~ /^[0-9]/) {
       key = rest
-      gsub(/-/, "~", key)
+      plus = index(key, "+")
+      dash = index(key, "-")
+      if (dash > 0 && (plus == 0 || dash < plus)) {
+        key = substr(key, 1, dash - 1) "~" substr(key, dash + 1)
+      }
       printf "%s\t%s\n", key, $0
     }
   }

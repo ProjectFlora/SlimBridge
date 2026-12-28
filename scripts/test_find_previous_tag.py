@@ -149,6 +149,21 @@ class PreviousTagTests(unittest.TestCase):
                 "maven-v0.7.0-rc.1", "maven-v0.7.0-rc.2"]),
             "maven-v0.7.0-rc.1")
 
+    def test_hyphen_inside_prerelease_identifier_keeps_semver_order(self):
+        # A prerelease identifier may contain a hyphen, e.g. alpha-beta.
+        # Only the separator between the version part and the prerelease
+        # part becomes "~" in the sort key; turning the identifier's own
+        # hyphen into "~" as well would sort 1.0.0-alpha-beta before
+        # 1.0.0-alpha (a "~" sorts before an empty string), the wrong way
+        # round per SemVer section 11, where 1.0.0-alpha-beta comes after
+        # 1.0.0-alpha and both come after 1.0.0-1 (numeric identifiers rank
+        # below alphanumeric ones).
+        candidates = ["v1.0.0-1", "v1.0.0-alpha", "v1.0.0-alpha-beta"]
+        self.assertEqual(
+            previous("v", "v1.0.0-alpha", candidates), "v1.0.0-1")
+        self.assertEqual(
+            previous("v", "v1.0.0-alpha-beta", candidates), "v1.0.0-alpha")
+
     def test_prerelease_after_a_final_takes_the_final(self):
         self.assertEqual(
             previous("maven-v", "maven-v0.8.0-rc.1", [
