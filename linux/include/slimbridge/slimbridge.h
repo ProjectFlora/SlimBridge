@@ -269,6 +269,18 @@ gboolean slim_bridge_bridge_register_method (SlimBridgeBridge       *bridge,
                                              GDestroyNotify          destroy,
                                              GError                **error);
 
+/**
+ * slim_bridge_bridge_unregister_method:
+ * @bridge: a #SlimBridgeBridge
+ * @method: the method name
+ *
+ * Unregisters the handler of a method. A handler that is running while its
+ * own method is unregistered, or while the bridge is detached, keeps its
+ * `user_data` for the rest of that call, and the `destroy` notify given at
+ * registration runs after the call returns.
+ *
+ * Returns: %TRUE if a handler was registered for @method
+ */
 gboolean slim_bridge_bridge_unregister_method (SlimBridgeBridge *bridge,
                                                const char       *method);
 
