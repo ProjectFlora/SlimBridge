@@ -135,7 +135,7 @@ number above both.
   | --- | --- | --- |
   | `SlimBridge` (Swift) | `v{version}` | [apple/README.md](apple/README.md#releasing) |
   | `slimbridge` (npm) | `js-v{version}` | [js/README.md](js/README.md#publishing) |
-  | `slimbridge` (Maven) | `maven-v{version}` | [android/README.md](android/README.md#publishing) |
+  | `slimbridge`, `slimbridge-processor` (Maven) | `maven-v{version}` | [android/README.md](android/README.md#publishing) |
   | `SlimBridge.Core`, `SlimBridge.WebView2` (NuGet) | `nuget-v{version}` | [windows/README.md](windows/README.md#publishing) |
   | `slimbridge` (Linux) | none of its own: it ships as source in `v{version}` | No registry: build it per [linux/README.md](linux/README.md#building-and-testing) |
 

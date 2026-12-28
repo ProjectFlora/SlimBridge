@@ -18,7 +18,7 @@ Released packages:
 | --- | --- | --- |
 | [`slimbridge`](https://www.npmjs.com/package/slimbridge) ([`js/`](js/)) | Web content | `npm install slimbridge` |
 | `SlimBridge` ([`apple/`](apple/)) | iOS, iPadOS, macOS | Swift Package Manager, from `0.3.0` (see [Installation](apple/README.md#installation)) |
-| `slimbridge` ([`android/`](android/)) | Android | Maven Central, `net.project-flora:slimbridge`, from `0.4.0` (see [Publishing](android/README.md#publishing)) |
+| `slimbridge` ([`android/`](android/)) | Android | Maven Central, `net.project-flora:slimbridge`, from `0.4.0`, and the optional annotation processor `net.project-flora:slimbridge-processor`, from `0.7.0` (see [Publishing](android/README.md#publishing)) |
 | [`SlimBridge.WebView2`](https://www.nuget.org/packages/SlimBridge.WebView2) ([`windows/`](windows/)) | Windows (WPF, WinForms) | NuGet, `dotnet add package SlimBridge.WebView2` (brings `SlimBridge.Core`), from `0.5.0` (see [Publishing](windows/README.md#publishing)) |
 | `slimbridge` (C library) ([`linux/`](linux/)) | Linux (WebKitGTK) | Source, from `0.6.0` (see [Building and testing](linux/README.md#building-and-testing)) |
 

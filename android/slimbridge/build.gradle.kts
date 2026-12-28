@@ -175,10 +175,11 @@ afterEvaluate {
         repositories {
             // A local staging directory the release workflow zips and uploads to
             // Maven Central. It is never a remote repository here, so a plain
-            // `./gradlew build` publishes nowhere.
+            // `./gradlew build` publishes nowhere. slimbridge-processor stages
+            // into the same directory, so one deployment holds both (#308).
             maven {
                 name = "staging"
-                url = uri(layout.buildDirectory.dir("staging-repo"))
+                url = uri(rootProject.layout.buildDirectory.dir("staging-repo"))
             }
         }
     }
