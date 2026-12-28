@@ -504,6 +504,143 @@ test_release_from_diagnostic (Fixture      *f,
   g_source_remove (timer);
 }
 
+/* The callback of a call that detach rejects: it finishes the call, records
+ * whether it was rejected with -32004, and releases the test's last
+ * reference to the bridge, like an app's cleanup. */
+typedef struct
+{
+  Fixture  *fixture;
+  gboolean  called;
+  gboolean  rejected;
+} ReleaseOutcome;
+
+static void
+on_call_release (GObject      *source,
+                 GAsyncResult *result,
+                 gpointer      user_data)
+{
+  ReleaseOutcome *outcome = user_data;
+  GError         *error = NULL;
+  char           *error_data = NULL;
+  char           *value = slim_bridge_bridge_call_finish (SLIM_BRIDGE_BRIDGE (source), result, &error_data,
+                                                          &error);
+
+  g_free (value);
+  g_free (error_data);
+  outcome->called = TRUE;
+  outcome->rejected = error != NULL && error->domain == SLIM_BRIDGE_PROTOCOL_ERROR
+                      && error->code == SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED;
+  g_clear_error (&error);
+  g_clear_object (&outcome->fixture->bridge); /* the last reference */
+}
+
+typedef struct
+{
+  SlimBridgeBridge *bridge;
+  gboolean          done;
+} DetachJob;
+
+static gboolean
+run_detach (gpointer data)
+{
+  DetachJob *job = data;
+
+  slim_bridge_bridge_detach (job->bridge);
+  job->done = TRUE;
+  return G_SOURCE_REMOVE;
+}
+
+/* The app may release the bridge from the callback of a call that detach
+ * rejects: GLib runs that callback right there when the detach happens in
+ * a main loop iteration. Run under ASan, this checks that nothing touches
+ * the bridge or its core afterwards, and that the bridge is finalized
+ * then. */
+static void
+test_release_from_call_on_detach (Fixture      *f,
+                                  gconstpointer data)
+{
+  ReleaseOutcome outcome = { f, FALSE, FALSE };
+  DetachJob      job = { f->bridge, FALSE };
+  gpointer       weak = f->bridge;
+  gboolean       timed_out = FALSE;
+  guint          timer;
+
+  webkit_web_view_load_html (f->web_view, page, BASE_URI);
+  wait_for_reports (f, 1);
+
+  /* A call the page never answers: detach rejects it, and its callback
+   * runs inside the detach and releases the test's last reference. */
+  slim_bridge_bridge_call (f->bridge, "page.never", NULL, 0, NULL, on_call_release, &outcome);
+  g_object_add_weak_pointer (G_OBJECT (f->bridge), &weak);
+
+  /* Detach from a main loop iteration, so GLib runs the rejected call's
+   * callback inside the detach. */
+  g_idle_add (run_detach, &job);
+  timer = g_timeout_add_seconds (TIMEOUT_SECONDS, on_timeout, &timed_out);
+  while (!job.done && !timed_out)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_false (timed_out);
+  g_source_remove (timer);
+  g_assert_true (outcome.called);
+  g_assert_true (outcome.rejected);
+  g_assert_null (f->bridge);
+  g_assert_null (weak);
+}
+
+typedef struct
+{
+  Fixture *fixture;
+  gboolean done;
+} RemovalJob;
+
+static gboolean
+remove_web_view (gpointer data)
+{
+  RemovalJob *job = data;
+
+#if SLIM_BRIDGE_WEBKIT_6
+  gtk_window_set_child (GTK_WINDOW (job->fixture->window), NULL);
+#else
+  gtk_container_remove (GTK_CONTAINER (job->fixture->window), GTK_WIDGET (job->fixture->web_view));
+#endif
+  job->done = TRUE;
+  return G_SOURCE_REMOVE;
+}
+
+/* Destroying the web view detaches the bridge like an explicit detach
+ * does, so the same release must not free the bridge or its core while
+ * the detach still uses them. Run under ASan, this checks that nothing
+ * touches them afterwards, and that the bridge is finalized then. */
+static void
+test_release_from_call_on_web_view_gone (Fixture      *f,
+                                         gconstpointer data)
+{
+  ReleaseOutcome outcome = { f, FALSE, FALSE };
+  RemovalJob     job = { f, FALSE };
+  gpointer       weak = f->bridge;
+  gboolean       timed_out = FALSE;
+  guint          timer;
+
+  webkit_web_view_load_html (f->web_view, page, BASE_URI);
+  wait_for_reports (f, 1);
+  slim_bridge_bridge_call (f->bridge, "page.never", NULL, 0, NULL, on_call_release, &outcome);
+  g_object_add_weak_pointer (G_OBJECT (f->bridge), &weak);
+
+  /* Remove the web view from a main loop iteration: it is finalized
+   * there, on_web_view_gone detaches, and the rejected call's callback
+   * runs inside the detach, releasing the last reference. */
+  g_idle_add (remove_web_view, &job);
+  timer = g_timeout_add_seconds (TIMEOUT_SECONDS, on_timeout, &timed_out);
+  while (!job.done && !timed_out)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_false (timed_out);
+  g_source_remove (timer);
+  g_assert_true (outcome.called);
+  g_assert_true (outcome.rejected);
+  g_assert_null (f->bridge);
+  g_assert_null (weak);
+}
+
 /* A second view shares the attached view's user content manager: it gets the
  * scripts too, but the bridge serves only the attached view. */
 static void
@@ -662,6 +799,10 @@ main (int    argc,
               teardown);
   g_test_add ("/webview/release-from-diagnostic", Fixture, GINT_TO_POINTER (TRUE), setup,
               test_release_from_diagnostic, teardown);
+  g_test_add ("/webview/release-from-call-on-detach", Fixture, NULL, setup,
+              test_release_from_call_on_detach, teardown);
+  g_test_add ("/webview/release-from-call-on-web-view-gone", Fixture, NULL, setup,
+              test_release_from_call_on_web_view_gone, teardown);
   g_test_add ("/webview/shared-manager", Fixture, NULL, setup, test_shared_manager, teardown);
   g_test_add ("/webview/origin-not-allowed", Fixture, NULL, setup, test_origin_not_allowed, teardown);
   g_test_add_func ("/webview/attach-rules", test_attach_rules);
