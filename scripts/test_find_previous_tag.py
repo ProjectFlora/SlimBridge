@@ -164,6 +164,20 @@ class PreviousTagTests(unittest.TestCase):
         self.assertEqual(
             previous("v", "v1.0.0-alpha-beta", candidates), "v1.0.0-alpha")
 
+    def test_prerelease_that_is_a_prefix_of_another_keeps_semver_order(self):
+        # alpha sorts before alpha1 (SemVer section 11.4.1: identifiers are
+        # compared lexically, so the shorter one that is a prefix of the
+        # other comes first), and both sort after the numeric identifier 1.
+        # The original tag carried after the sort key must not take part in
+        # the comparison: sorting whole records lets the tag text after the
+        # tab decide, which orders v1.0.0-alpha1 before v1.0.0-alpha when
+        # one key is a prefix of the other (both GNU and BSD sort -V do this).
+        candidates = ["v1.0.0-1", "v1.0.0-alpha", "v1.0.0-alpha1"]
+        self.assertEqual(
+            previous("v", "v1.0.0-alpha", candidates), "v1.0.0-1")
+        self.assertEqual(
+            previous("v", "v1.0.0-alpha1", candidates), "v1.0.0-alpha")
+
     def test_prerelease_after_a_final_takes_the_final(self):
         self.assertEqual(
             previous("maven-v", "maven-v0.8.0-rc.1", [

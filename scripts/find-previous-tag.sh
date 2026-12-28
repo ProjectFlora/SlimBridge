@@ -34,15 +34,19 @@ if [ "$#" -ne 2 ]; then
 fi
 prefix="$1"
 tag="$2"
+tab=$'\t'
 
 # Keep the candidates that look like PREFIX{digit}..., build a sort key from
 # the version part, and carry the original tag after a tab so it can be
 # printed unchanged. In the key, only the pre-release separator, the first "-"
 # before any "+", becomes "~"; hyphens inside a pre-release identifier stay.
-# sort -V then orders the keys in SemVer order. The second pass walks backwards
-# from the released tag: a final release skips candidates still marked as a
-# pre-release (a "~" left after build metadata is stripped); a pre-release
-# takes the tag right before it.
+# The sort version-sorts the key field only (-t tab -k1,1): the carried tag
+# must not take part in the comparison, or a key that is a prefix of another
+# (1.0.0~alpha vs 1.0.0~alpha1) would be ordered by the tag text after the
+# tab instead of by the key, putting v1.0.0-alpha1 before v1.0.0-alpha.
+# The second pass walks backwards from the released tag: a final release
+# skips candidates still marked as a pre-release (a "~" left after build
+# metadata is stripped); a pre-release takes the tag right before it.
 awk -v prefix="$prefix" '
   index($0, prefix) == 1 {
     rest = substr($0, length(prefix) + 1)
@@ -56,7 +60,7 @@ awk -v prefix="$prefix" '
       printf "%s\t%s\n", key, $0
     }
   }
-' | sort -V | awk -F'\t' -v tag="$tag" '
+' | sort -t "$tab" -k1,1 -V | awk -F'\t' -v tag="$tag" '
   {
     key = $1
     sub(/\+.*/, "", key)
