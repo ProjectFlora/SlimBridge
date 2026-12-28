@@ -5,19 +5,21 @@
  * directory. With --check, writes nothing and fails if any checked-in file is
  * stale or any file in the output directory is orphaned.
  *
- *   node scripts/generate.ts --definitions <dir> --out <dir> [--import-source <spec>]
- *   node scripts/generate.ts --definitions <dir> --out <dir> --check
+ *   slimbridge-generate --definitions <dir> --out <dir> [--import-source <spec>]
+ *   slimbridge-generate --definitions <dir> --out <dir> --check
  *
- * (npm run generate, npm run check:generate; --import-source defaults to
- * "slimbridge", the published package name.)
+ * bin.ts runs it as the published command; npm run generate and npm run
+ * check:generate run it on this repository's fixtures. --import-source defaults
+ * to "slimbridge", the published package name. These two files are the only ones
+ * in src/ that use Node APIs, so they build separately (tsconfig.cli.json).
  */
 
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { parseDefinitionFile } from '../src/generate/definitions.ts';
-import { emitModule } from '../src/generate/emit.ts';
+import { parseDefinitionFile } from './definitions.ts';
+import { emitModule } from './emit.ts';
 
 export interface GenerateOptions {
   /** The directory with the {module}.json definition files. */
@@ -30,7 +32,7 @@ export interface GenerateOptions {
   readonly importSource: string;
 }
 
-const USAGE = `Usage: node scripts/generate.ts --definitions <dir> --out <dir> [--check] [--import-source <spec>]`;
+const USAGE = `Usage: slimbridge-generate --definitions <dir> --out <dir> [--check] [--import-source <spec>]`;
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -137,7 +139,7 @@ export async function runGenerate(options: GenerateOptions): Promise<number> {
       if (!generated.has(name)) stale.push(name);
     }
     if (stale.length > 0) {
-      console.error('Stale generated types (run `npm run generate` in js/ and commit the result):');
+      console.error('Stale generated types (run the same command without --check and commit the result):');
       for (const name of [...new Set(stale)].sort()) {
         console.error(`  ${path.join(fileURLToPath(outDir), name)}`);
       }
@@ -205,8 +207,4 @@ export async function main(argv: readonly string[]): Promise<number> {
     check,
     importSource,
   });
-}
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  process.exitCode = await main(process.argv.slice(2));
 }
