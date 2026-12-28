@@ -15,7 +15,7 @@ of the document that sent each message (see [Transport](#transport)), with
 the per-module origin allowlist and the delivery allowlist
 ([#50](https://github.com/ProjectFlora/SlimBridge/issues/50); see
 [Origins and frames](#origins-and-frames)). It ships as source from 0.6.0:
-there is no registry for a C library, so the `v0.6.0` tag is its release, and
+there is no registry for a C library, so each `v{version}` tag is a release, and
 [`meson.build`](meson.build) records the version like the other packages that
 do (see [Versioning and releases](../CONTRIBUTING.md#versioning-and-releases)).
 The shared conformance suite runs against it in a real `WebKitWebView` in CI
