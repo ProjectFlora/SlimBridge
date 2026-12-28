@@ -904,31 +904,59 @@ send_hello_result (SbCore     *core,
   g_string_free (out, TRUE);
 }
 
-/* The versions of a hello, or NULL unless they are a non-empty array of
- * unique integers from 1 to 2147483647. */
-static GHashTable *
+static gint
+compare_versions (gconstpointer a,
+                  gconstpointer b)
+{
+  gint32 left = *(const gint32 *) a;
+  gint32 right = *(const gint32 *) b;
+
+  return (left > right) - (left < right);
+}
+
+/* The versions (gint32) of a hello in ascending order, or NULL unless they
+ * are a non-empty array of unique integers from 1 to 2147483647. They are
+ * sorted, not hashed, to find duplicates: the page chooses them, and numbers
+ * that collide would cost quadratic time. */
+static GArray *
 offered_versions (const SbJsonNode *params,
                   const char       *text)
 {
   const SbJsonNode *versions = sb_json_object_get (params, "versions");
-  GHashTable       *set;
+  GArray           *offered;
 
   if (versions == NULL || versions->type != SB_JSON_ARRAY || versions->children == NULL || versions->children->len == 0)
     return NULL;
-  set = g_hash_table_new (g_direct_hash, g_direct_equal);
+  offered = g_array_sized_new (FALSE, FALSE, sizeof (gint32), versions->children->len);
   for (guint i = 0; i < versions->children->len; i++)
     {
       const SbJsonNode *element = g_ptr_array_index (versions->children, i);
       gint32            version;
 
-      if (element->type != SB_JSON_NUMBER || !sb_json_number_to_int32 (text + element->start, element->end - element->start, &version) || version < 1 || g_hash_table_contains (set, GINT_TO_POINTER (version)))
+      if (element->type != SB_JSON_NUMBER || !sb_json_number_to_int32 (text + element->start, element->end - element->start, &version) || version < 1)
         {
-          g_hash_table_unref (set);
+          g_array_unref (offered);
           return NULL;
         }
-      g_hash_table_add (set, GINT_TO_POINTER (version));
+      g_array_append_val (offered, version);
     }
-  return set;
+  g_array_sort (offered, compare_versions);
+  for (guint i = 1; i < offered->len; i++)
+    {
+      if (g_array_index (offered, gint32, i - 1) == g_array_index (offered, gint32, i))
+        {
+          g_array_unref (offered);
+          return NULL;
+        }
+    }
+  return offered;
+}
+
+static gboolean
+offers_version (GArray *offered,
+                gint32  version)
+{
+  return g_array_binary_search (offered, &version, compare_versions, NULL);
 }
 
 /* Parses the value @node of @text again, with @levels levels as nodes. The
@@ -951,7 +979,7 @@ hello (SbCore           *core,
 {
   /* params (1), versions (2), its elements (3). */
   SbJsonNode *params = params_node != NULL ? reparse (params_node, text, 3) : NULL;
-  GHashTable *offered = offered_versions (params, params_node != NULL ? text + params_node->start : NULL);
+  GArray     *offered = offered_versions (params, params_node != NULL ? text + params_node->start : NULL);
   gint        version = 0;
 
   sb_json_node_free (params);
@@ -966,19 +994,19 @@ hello (SbCore           *core,
     {
       gint fixed = core->page->version;
 
-      if (g_hash_table_contains (offered, GINT_TO_POINTER (fixed)))
+      if (offers_version (offered, fixed))
         send_hello_result (core, id, fixed);
       else
         send_version_mismatch (core, id, &fixed, 1);
-      g_hash_table_unref (offered);
+      g_array_unref (offered);
       return;
     }
   for (gsize i = 0; i < G_N_ELEMENTS (supported_versions); i++)
     {
-      if (g_hash_table_contains (offered, GINT_TO_POINTER (supported_versions[i])) && supported_versions[i] > version)
+      if (offers_version (offered, supported_versions[i]) && supported_versions[i] > version)
         version = supported_versions[i];
     }
-  g_hash_table_unref (offered);
+  g_array_unref (offered);
   if (version == 0)
     {
       send_version_mismatch (core, id, supported_versions, G_N_ELEMENTS (supported_versions));
