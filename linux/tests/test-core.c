@@ -865,6 +865,93 @@ test_detach (Fixture      *f,
   assert_nothing_sent (f, 1);
 }
 
+/* #297: a handler that unregisters its own method or detaches the bridge
+ * while it runs keeps its user_data for the rest of the call, and the app's
+ * destroy notify runs only after the call returns. */
+
+typedef struct
+{
+  SbCore     *core;
+  const char *method;
+  const char *text;
+} LifetimeData;
+
+static gboolean user_data_destroyed;
+
+static void
+user_data_free (gpointer data)
+{
+  user_data_destroyed = TRUE;
+  g_free (data);
+}
+
+static void
+unregister_op_handler (SlimBridgeBridge     *bridge,
+                       SlimBridgeInvocation *invocation,
+                       gpointer              user_data)
+{
+  LifetimeData *data = user_data;
+
+  g_assert_true (sb_core_unregister (data->core, data->method));
+  g_assert_false (user_data_destroyed);
+  slim_bridge_invocation_return_result (invocation, data->text);
+}
+
+static void
+test_unregister_during_dispatch (Fixture      *f,
+                                 gconstpointer unused)
+{
+  LifetimeData *lifetime;
+  GError        *error = NULL;
+
+  user_data_destroyed = FALSE;
+  connect_page (f);
+  lifetime = g_new0 (LifetimeData, 1);
+  lifetime->core = f->core;
+  lifetime->method = "a.once";
+  lifetime->text = "\"still here\"";
+  g_assert_true (sb_core_register (f->core, "a.once", unregister_op_handler, lifetime, user_data_free, &error));
+  g_assert_no_error (error);
+  receive (f, "{\"id\":\"js-2\",\"method\":\"a.once\"}");
+  /* The answer was built from user_data after the unregister, intact. */
+  assert_sent (f, "{\"id\":\"js-2\",\"result\":\"still here\"}");
+  g_assert_true (user_data_destroyed);
+}
+
+static void
+detach_op_handler (SlimBridgeBridge     *bridge,
+                   SlimBridgeInvocation *invocation,
+                   gpointer              user_data)
+{
+  LifetimeData *data = user_data;
+
+  sb_core_detach (data->core);
+  g_assert_false (user_data_destroyed);
+  slim_bridge_invocation_return_result (invocation, data->text);
+}
+
+static void
+test_detach_during_dispatch (Fixture      *f,
+                             gconstpointer unused)
+{
+  LifetimeData *lifetime;
+  GError        *error = NULL;
+
+  user_data_destroyed = FALSE;
+  connect_page (f);
+  lifetime = g_new0 (LifetimeData, 1);
+  lifetime->core = f->core;
+  lifetime->text = "\"still here\"";
+  g_assert_true (sb_core_register (f->core, "a.close", detach_op_handler, lifetime, user_data_free, &error));
+  g_assert_no_error (error);
+  receive (f, "{\"id\":\"js-2\",\"method\":\"a.close\"}");
+  g_assert_true (sb_core_is_detached (f->core));
+  /* The detach silenced the bridge, so the answer is dropped; the handler
+   * ran to completion with its user_data, freed only after the call. */
+  assert_nothing_sent (f, 1);
+  g_assert_true (user_data_destroyed);
+}
+
 /* The spec's example messages: valid ones parse, and no message, valid or
  * not, upsets the core. */
 static void
@@ -1240,6 +1327,8 @@ main (int    argc,
   ADD ("/core/answer-from-thread", test_answer_from_thread);
   ADD ("/core/registration", test_registration);
   ADD ("/core/detach", test_detach);
+  ADD ("/core/unregister-during-dispatch", test_unregister_during_dispatch);
+  ADD ("/core/detach-during-dispatch", test_detach_during_dispatch);
   ADD ("/core/spec-examples", test_spec_examples);
   ADD ("/core/origin-allowlist", test_origin_allowlist);
   ADD ("/core/origin-before-handshake", test_origin_before_handshake);
