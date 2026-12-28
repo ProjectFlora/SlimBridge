@@ -70,6 +70,11 @@ jobs:
         working-directory: js
         run: npm run check:pack
 
+      # The slimbridge-generate command must work from the installed package.
+      - name: Run the installed generator command
+        working-directory: js
+        run: npm run check:bin
+
       # The tarball is built and checked here, in a job without id-token, so a
       # compromised dependency or install script cannot reach the OIDC token the
       # publish job exchanges for a publish token.

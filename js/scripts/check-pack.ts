@@ -9,7 +9,14 @@
 import { execFileSync } from 'node:child_process';
 
 /** Files every published tarball must contain. */
-const REQUIRED_FILES: readonly string[] = ['LICENSE', 'package.json', 'README.md', 'dist/index.js'];
+const REQUIRED_FILES: readonly string[] = [
+  'LICENSE',
+  'package.json',
+  'README.md',
+  'dist/index.js',
+  'dist/generate/bin.js',
+  'dist/generate/cli.js',
+];
 
 interface PackResult {
   readonly files: readonly { readonly path: string }[];

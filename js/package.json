@@ -23,6 +23,9 @@
       "default": "./dist/index.js"
     }
   },
+  "bin": {
+    "slimbridge-generate": "dist/generate/bin.js"
+  },
   "files": [
     "dist"
   ],
@@ -31,10 +34,11 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsc --project tsconfig.build.json && node scripts/shim.ts",
+    "build": "tsc --project tsconfig.build.json && tsc --project tsconfig.cli.json && node scripts/shim.ts",
     "build:shim": "node scripts/shim.ts",
     "check:shim": "node scripts/shim.ts --check",
     "check:pack": "node scripts/check-pack.ts",
+    "check:bin": "node scripts/check-bin.ts",
     "prepack": "node scripts/license.ts",
     "typecheck": "tsc --project tsconfig.json",
     "test": "node --test \"test/**/*.test.ts\"",
@@ -43,8 +47,8 @@
     "conformance": "node ../conformance/reference/run.ts",
     "build:cases": "node ../conformance/reference/build-cases.ts",
     "check:cases": "node ../conformance/reference/build-cases.ts --check",
-    "generate": "node scripts/generate.ts --definitions test/fixtures/method-definitions/apple --out test/fixtures/generated/apple --import-source ../../../../src/index.ts && node scripts/generate.ts --definitions test/fixtures/method-definitions/android --out test/fixtures/generated/android --import-source ../../../../src/index.ts",
-    "check:generate": "node scripts/generate.ts --definitions test/fixtures/method-definitions/apple --out test/fixtures/generated/apple --check --import-source ../../../../src/index.ts && node scripts/generate.ts --definitions test/fixtures/method-definitions/android --out test/fixtures/generated/android --check --import-source ../../../../src/index.ts"
+    "generate": "node src/generate/bin.ts --definitions test/fixtures/method-definitions/apple --out test/fixtures/generated/apple --import-source ../../../../src/index.ts && node src/generate/bin.ts --definitions test/fixtures/method-definitions/android --out test/fixtures/generated/android --import-source ../../../../src/index.ts",
+    "check:generate": "node src/generate/bin.ts --definitions test/fixtures/method-definitions/apple --out test/fixtures/generated/apple --check --import-source ../../../../src/index.ts && node src/generate/bin.ts --definitions test/fixtures/method-definitions/android --out test/fixtures/generated/android --check --import-source ../../../../src/index.ts"
   },
   "overrides": {
     "glob": "^14.0.6",

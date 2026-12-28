@@ -161,6 +161,13 @@ jobs:
         working-directory: js
         run: npm run check:pack
 
+      # Packs the package, installs it into an empty project, and runs the
+      # slimbridge-generate command through node_modules/.bin (#309).
+      - name: Run the installed generator command
+        if: inputs.platform == 'js'
+        working-directory: js
+        run: npm run check:bin
+
       # The SwiftPM manifest at the root defines the Apple target under apple/.
       # `swift test` runs the unit tests and the WKWebView integration test on
       # macOS; the xcodebuild step checks that the package also builds for iOS.

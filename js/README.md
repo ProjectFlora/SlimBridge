@@ -521,7 +521,10 @@ without running it, so it would not catch one either. The `src/` and `shim/`
 sources are written against the web platform only, so the gap does not open
 in practice, and the package build of `src/` loads no Node types at all
 (`tsconfig.build.json` sets `"types": []`), so a Node-global reference in
-`src/` fails the build even if it passed the type check. esbuild does not
+`src/` fails the build even if it passed the type check. The exception is the
+`slimbridge-generate` command (`src/generate/cli.ts` and `bin.ts`): it runs in
+Node.js, builds separately with the Node types (`tsconfig.cli.json`), and is
+never loaded by the library entry point. esbuild does not
 polyfill built-ins at any target, so an out-of-target built-in that did
 reach a bundle would fail at runtime on the affected engines.
 
@@ -529,8 +532,9 @@ reach a bundle would fail at runtime on the affected engines.
 
 The [method definition format](../spec/method-definitions.md) describes one
 native module — its methods, their params and results, its events — as a JSON
-file per module, emitted by the native tools at build time.
-[`scripts/generate.ts`](scripts/generate.ts) reads a definitions directory
+file per module, emitted by the native tools at build time. The package's
+`slimbridge-generate` command, available from 0.7.0
+([`src/generate/cli.ts`](src/generate/cli.ts)), reads a definitions directory
 and writes one typed TypeScript wrapper per module: the named types from the
 file's `$defs`, a facade interface with one typed method per native method
 and one typed listener per event, and a factory that wraps a bridge with
@@ -538,8 +542,11 @@ them — the typed wrappers for `bridge.call` and `bridge.on` the format
 foresees.
 
 ```sh
-node scripts/generate.ts --definitions <dir> --out <dir> [--check] [--import-source <spec>]
+npx slimbridge-generate --definitions <dir> --out <dir> [--check] [--import-source <spec>]
 ```
+
+Run it in a project that has `slimbridge` installed. Without it, `npx` looks for
+a package named `slimbridge-generate` on npm, which is not part of SlimBridge.
 
 - `--definitions`: the directory with the `{module}.json` files (spec §10's
   recommended `slimbridge/` directory of an app; one file per module).
@@ -547,7 +554,7 @@ node scripts/generate.ts --definitions <dir> --out <dir> [--check] [--import-sou
 - `--check`: writes nothing and fails if a checked-in wrapper is stale, or a
   file in the output directory no longer has a definition file behind it.
   This is the staleness check the spec asks of the generator: regenerate and
-  diff in CI (`npm run check:generate`, run by the js CI lane).
+  diff in CI (in this repository, `npm run check:generate`).
 - `--import-source`: the module specifier the wrappers import the library
   types from; `slimbridge`, the published package, by default.
 
@@ -596,6 +603,7 @@ npm test              # node --test, running the TypeScript tests directly
 npm run check:shim    # fails if a native copy of the shim is stale
 npm run check:generate # fails if the generated types under test/fixtures/generated are stale
 npm run build         # emits dist/ with type declarations, then builds and copies the shim
+npm run check:bin     # after a build: installs the package and runs slimbridge-generate
 npm run conformance # runs the conformance suite against the Node reference native side
 ```
 
@@ -636,7 +644,8 @@ this package:
 3. The [`release-js.yml`](../.github/workflows/release-js.yml) workflow
    verifies that the tag matches the version in `package.json`, runs the
    type check, tests, shim check, and build, checks the files the package
-   would contain (`npm run check:pack`), and publishes through npm trusted
+   would contain (`npm run check:pack`), runs the installed generator command
+   (`npm run check:bin`), and publishes through npm trusted
    publishing, with provenance.
 4. Once the package is on npm, the same workflow creates the GitHub Release
    `slimbridge {version} (JS)` for the tag, with notes generated from the
@@ -694,5 +703,7 @@ in the repository: the `prepack` script
 always packs a `LICENSE` in the package root. `npm run check:pack`
 ([`scripts/check-pack.ts`](scripts/check-pack.ts)) runs
 `npm pack --dry-run --json` and fails if `LICENSE`, `package.json`,
-`README.md`, or `dist/index.js` would be missing; the js CI job and the
-release workflow run it after the build.
+`README.md`, `dist/index.js`, or the `slimbridge-generate` command would be
+missing. `npm run check:bin` ([`scripts/check-bin.ts`](scripts/check-bin.ts))
+installs the packed tarball into an empty project and runs the command. The
+js CI job and the release workflow run both after the build.
