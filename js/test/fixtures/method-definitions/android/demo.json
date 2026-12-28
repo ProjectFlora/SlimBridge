@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "add": {
+      "description": "Adds two integers",
+      "params": { "$ref": "#/$defs/AddParams" },
+      "result": { "type": "integer" }
+    },
+    "status": {
+      "description": "Reports the device model",
+      "result": { "$ref": "#/$defs/Status" }
+    }
+  },
+  "events": {
+    "tick": {
+      "description": "Sent with the tick count",
+      "data": {
+        "type": "object",
+        "properties": {
+          "count": { "type": "integer" }
+        },
+        "required": ["count"]
+      }
+    }
+  },
+  "$defs": {
+    "AddParams": {
+      "type": "object",
+      "properties": {
+        "a": { "type": "integer" },
+        "b": { "type": "integer" }
+      },
+      "required": ["a", "b"]
+    },
+    "Status": {
+      "type": "object",
+      "properties": {
+        "model": { "type": "string" }
+      },
+      "required": ["model"]
+    }
+  }
+}

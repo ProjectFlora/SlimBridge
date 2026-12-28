@@ -42,7 +42,9 @@
     "test:conformance": "node --test test/conformance.test.ts",
     "conformance": "node ../conformance/reference/run.ts",
     "build:cases": "node ../conformance/reference/build-cases.ts",
-    "check:cases": "node ../conformance/reference/build-cases.ts --check"
+    "check:cases": "node ../conformance/reference/build-cases.ts --check",
+    "generate": "node scripts/generate.ts --definitions test/fixtures/method-definitions/apple --out test/fixtures/generated/apple --import-source ../../../../src/index.ts && node scripts/generate.ts --definitions test/fixtures/method-definitions/android --out test/fixtures/generated/android --import-source ../../../../src/index.ts",
+    "check:generate": "node scripts/generate.ts --definitions test/fixtures/method-definitions/apple --out test/fixtures/generated/apple --check --import-source ../../../../src/index.ts && node scripts/generate.ts --definitions test/fixtures/method-definitions/android --out test/fixtures/generated/android --check --import-source ../../../../src/index.ts"
   },
   "overrides": {
     "glob": "^14.0.6",

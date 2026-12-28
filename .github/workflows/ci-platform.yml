@@ -126,13 +126,14 @@ jobs:
           cache: npm
           cache-dependency-path: js/package-lock.json
 
-      - name: Type-check, test, check the shim copies, and build the JS package
+      - name: Type-check, test, check the generated types and shim copies, and build the JS package
         if: inputs.platform == 'js'
         working-directory: js
         run: |
           npm ci
           npm run typecheck
           npm test
+          npm run check:generate
           npm run check:shim
           npm run build
 

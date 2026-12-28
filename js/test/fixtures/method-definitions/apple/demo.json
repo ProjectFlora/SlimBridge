@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "module": "demo",
+  "methods": {
+    "add": {
+      "description": "Adds two integers; answers application error code 1 when the sum overflows",
+      "params": { "$ref": "#/$defs/AddParams" },
+      "result": { "type": "integer" },
+      "errors": [1]
+    },
+    "status": {
+      "description": "Reports the platform and the current time",
+      "result": { "$ref": "#/$defs/Status" }
+    }
+  },
+  "events": {
+    "tick": {
+      "description": "Sent with the tick count and its time",
+      "data": {
+        "type": "object",
+        "properties": {
+          "count": { "type": "integer" },
+          "at": { "type": "string" }
+        },
+        "required": ["count", "at"]
+      }
+    }
+  },
+  "$defs": {
+    "AddParams": {
+      "type": "object",
+      "properties": {
+        "a": { "type": "integer" },
+        "b": { "type": "integer" }
+      },
+      "required": ["a", "b"]
+    },
+    "Status": {
+      "type": "object",
+      "properties": {
+        "platform": { "type": "string" },
+        "time": { "type": "string" }
+      },
+      "required": ["platform", "time"]
+    }
+  }
+}
