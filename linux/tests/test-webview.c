@@ -509,9 +509,9 @@ test_release_from_diagnostic (Fixture      *f,
  * reference to the bridge, like an app's cleanup. */
 typedef struct
 {
-  Fixture  *fixture;
-  gboolean  called;
-  gboolean  rejected;
+  Fixture *fixture;
+  gboolean called;
+  gboolean rejected;
 } ReleaseOutcome;
 
 static void
@@ -528,8 +528,7 @@ on_call_release (GObject      *source,
   g_free (value);
   g_free (error_data);
   outcome->called = TRUE;
-  outcome->rejected = error != NULL && error->domain == SLIM_BRIDGE_PROTOCOL_ERROR
-                      && error->code == SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED;
+  outcome->rejected = error != NULL && error->domain == SLIM_BRIDGE_PROTOCOL_ERROR && error->code == SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED;
   g_clear_error (&error);
   g_clear_object (&outcome->fixture->bridge); /* the last reference */
 }
@@ -590,7 +589,6 @@ test_release_from_call_on_detach (Fixture      *f,
 typedef struct
 {
   Fixture *fixture;
-  gboolean done;
 } RemovalJob;
 
 static gboolean
@@ -603,7 +601,6 @@ remove_web_view (gpointer data)
 #else
   gtk_container_remove (GTK_CONTAINER (job->fixture->window), GTK_WIDGET (job->fixture->web_view));
 #endif
-  job->done = TRUE;
   return G_SOURCE_REMOVE;
 }
 
@@ -616,7 +613,7 @@ test_release_from_call_on_web_view_gone (Fixture      *f,
                                          gconstpointer data)
 {
   ReleaseOutcome outcome = { f, FALSE, FALSE };
-  RemovalJob     job = { f, FALSE };
+  RemovalJob     job = { f };
   gpointer       weak = f->bridge;
   gboolean       timed_out = FALSE;
   guint          timer;
@@ -626,12 +623,14 @@ test_release_from_call_on_web_view_gone (Fixture      *f,
   slim_bridge_bridge_call (f->bridge, "page.never", NULL, 0, NULL, on_call_release, &outcome);
   g_object_add_weak_pointer (G_OBJECT (f->bridge), &weak);
 
-  /* Remove the web view from a main loop iteration: it is finalized
-   * there, on_web_view_gone detaches, and the rejected call's callback
-   * runs inside the detach, releasing the last reference. */
+  /* Remove the web view from a main loop iteration: once it is finalized,
+   * on_web_view_gone detaches, and the rejected call's callback runs inside
+   * the detach, releasing the last reference. The call's delivery may still
+   * be in flight, and it keeps the view alive until it completes, so the
+   * finalization can land a little later: wait for the callback itself. */
   g_idle_add (remove_web_view, &job);
   timer = g_timeout_add_seconds (TIMEOUT_SECONDS, on_timeout, &timed_out);
-  while (!job.done && !timed_out)
+  while (!outcome.called && !timed_out)
     g_main_context_iteration (NULL, TRUE);
   g_assert_false (timed_out);
   g_source_remove (timer);
