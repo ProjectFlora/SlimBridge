@@ -88,6 +88,22 @@ export async function runGenerate(options: GenerateOptions): Promise<number> {
     }
   }
 
+  // The output name is {module}.ts: two modules whose names fold to the same
+  // letters would write one file twice on a case-insensitive filesystem, and
+  // the next --check would fail on the survivor. Report the collision instead.
+  const foldedNames = new Map<string, string>();
+  for (const name of modules.keys()) {
+    const folded = name.toLowerCase();
+    const other = foldedNames.get(folded);
+    if (other !== undefined) {
+      console.error(
+        `Two modules produce the same output file on case-insensitive filesystems: "${other}" (${other}.ts) and "${name}" (${name}.ts); rename one module`,
+      );
+      return 1;
+    }
+    foldedNames.set(folded, name);
+  }
+
   const expected = [...generated.keys()].sort();
   if (options.check) {
     const stale: string[] = [];
@@ -100,8 +116,14 @@ export async function runGenerate(options: GenerateOptions): Promise<number> {
     let existing: string[] = [];
     try {
       existing = (await readdir(outDir)).filter((name) => name.endsWith('.ts')).sort();
-    } catch {
-      // No output directory yet: nothing can be orphaned.
+    } catch (error) {
+      // ENOENT: no output directory yet, nothing can be orphaned. Any other
+      // failure (the path is a file, no read permission) hides orphaned
+      // wrappers: report it instead of passing the check.
+      if ((error as { code?: unknown }).code !== 'ENOENT') {
+        console.error(`Cannot read the output directory ${fileURLToPath(outDir)}: ${message(error)}`);
+        return 1;
+      }
     }
     for (const name of existing) {
       if (!generated.has(name)) stale.push(name);

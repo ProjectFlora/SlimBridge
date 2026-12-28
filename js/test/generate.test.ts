@@ -666,6 +666,51 @@ describe('emitModule', () => {
     assert.match(text, /export interface Mod \{\n  bare\(options\?: CallOptions\): Promise<null>;/);
     assert.match(text, /closes \*\\\/ comments/);
   });
+
+  test('sorts the application error codes in the JSDoc', () => {
+    // The codes are a set: [5, 2] and [2, 5] declare the same contract, and
+    // the JSDoc must not depend on the order they were written in.
+    const text = emitOf({
+      format: 1,
+      module: 'mod',
+      methods: { coded: { description: 'Unsorted codes', errors: [5, 2], result: { type: 'null' } } },
+      events: {},
+    });
+    assert.match(text, /Application error codes: 2, 5\./);
+  });
+
+  test('emits the empty JSON object type for empty records', () => {
+    // An empty record is the empty JSON object: {} as a TypeScript type would
+    // accept any non-nullish value, so params, results, event data, and the
+    // named $defs entry all carry the never index signature instead.
+    const text = emitOf({
+      format: 1,
+      module: 'mod',
+      methods: { go: { params: { type: 'object', properties: {} }, result: { $ref: '#/$defs/Empty' } } },
+      events: { ping: { data: { type: 'object', properties: {} } } },
+      $defs: { Empty: { type: 'object', properties: {} } },
+    });
+    assert.match(text, /go\(params: \{ \[key: string\]: never \}, options\?: CallOptions\): Promise<Empty>;/);
+    assert.match(text, /onPing\(listener: \(data: \{ \[key: string\]: never \}\) => void\): \(\) => void;/);
+    assert.match(text, /export interface Empty \{\n  \[key: string\]: never;\n\}/);
+  });
+
+  test('the empty-record type accepts the empty JSON object and rejects everything else', () => {
+    // Type-level assertions, checked by npm run typecheck: each expect-error
+    // directive below fails the check when the type stops rejecting.
+    type EmptyRecord = { [key: string]: never };
+    const accepted: EmptyRecord = {};
+    // @ts-expect-error a primitive is not the empty JSON object
+    const rejectedPrimitive: EmptyRecord = 42;
+    // @ts-expect-error an array is not the empty JSON object
+    const rejectedArray: EmptyRecord = [];
+    // @ts-expect-error a populated object is not the empty record
+    const rejectedPopulated: EmptyRecord = { a: 1 };
+    assert.ok(accepted !== undefined && accepted !== null);
+    void rejectedPrimitive;
+    void rejectedArray;
+    void rejectedPopulated;
+  });
 });
 
 describe('determinism', () => {
@@ -674,7 +719,7 @@ describe('determinism', () => {
       format: 1,
       module: 'mod',
       methods: {
-        alpha: { result: { type: 'string' } },
+        alpha: { errors: [3, 1], result: { type: 'string' } },
         beta: { result: { type: 'integer' } },
       },
       events: {
@@ -699,7 +744,7 @@ describe('determinism', () => {
       },
       methods: {
         beta: { result: { type: 'integer' } },
-        alpha: { result: { type: 'string' } },
+        alpha: { errors: [1, 3], result: { type: 'string' } },
       },
     };
     assert.equal(emitOf(first), emitOf(second));
@@ -804,6 +849,53 @@ describe('runGenerate', () => {
         1,
         'missing definitions directory',
       );
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('rejects two modules whose output filenames fold together, reporting both', async () => {
+    // fooBar and foobar write the same {module}.ts on a case-insensitive
+    // filesystem: one wrapper would silently replace the other.
+    const { defs, out, cleanup } = await tempDirs();
+    try {
+      await writeFile(new URL('a.json', defs), JSON.stringify({ format: 1, module: 'fooBar', methods: {}, events: {} }));
+      await writeFile(new URL('b.json', defs), JSON.stringify({ format: 1, module: 'foobar', methods: {}, events: {} }));
+      const options = { definitionsDir: defs, outDir: out, importSource: 'slimbridge' } as const;
+      const lines: string[] = [];
+      const log = console.log;
+      const error = console.error;
+      console.log = (line: unknown) => {
+        lines.push(String(line));
+      };
+      console.error = (line: unknown) => {
+        lines.push(String(line));
+      };
+      let code = -1;
+      try {
+        code = await runGenerate({ ...options, check: false });
+      } finally {
+        console.log = log;
+        console.error = error;
+      }
+      assert.equal(code, 1);
+      const reported = lines.join('\n');
+      assert.ok(reported.includes('fooBar') && reported.includes('foobar'), reported);
+      assert.equal(await quiet(() => runGenerate({ ...options, check: true })), 1, 'the check rejects it too');
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('fails the check when the output path is a file, not a directory', async () => {
+    // With zero definitions the directory scan is the only orphan detection;
+    // a swallowed error there would pass the check against a file.
+    const { defs, out, cleanup } = await tempDirs();
+    try {
+      const outFile = new URL('../out-file', out);
+      await writeFile(outFile, 'the output path is a file, not a directory');
+      const options = { definitionsDir: defs, outDir: outFile, importSource: 'slimbridge' } as const;
+      assert.equal(await quiet(() => runGenerate({ ...options, check: true })), 1);
     } finally {
       await cleanup();
     }

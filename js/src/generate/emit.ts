@@ -146,7 +146,8 @@ function jsdoc(description: string | undefined, errors: readonly number[] | unde
   }
   if (errors !== undefined && errors.length > 0) {
     if (parts.length > 0) parts.push('');
-    parts.push(`Application error codes: ${errors.join(', ')}.`);
+    // Sorted, so the JSDoc depends on the declared codes, not on their order.
+    parts.push(`Application error codes: ${[...errors].sort((a, b) => a - b).join(', ')}.`);
   }
   if (parts.length === 0) return [];
   if (parts.length === 1) return [`  /** ${parts[0]} */`];
@@ -214,8 +215,15 @@ function emitDef(
   const inlineMaps = cyclicDefs.has(name);
   switch (expr.kind) {
     case 'record': {
+      const propNames = Object.keys(expr.properties).sort();
+      if (propNames.length === 0) {
+        // An empty record is the empty JSON object: as an empty interface it
+        // would accept any non-nullish value, so it carries the never index
+        // signature instead, which rejects primitives and arrays at compile time.
+        return [`export interface ${name} {`, '  [key: string]: never;', '}'];
+      }
       const lines = [`export interface ${name} {`];
-      for (const prop of Object.keys(expr.properties).sort()) {
+      for (const prop of propNames) {
         const value = expr.properties[prop];
         if (value === undefined) continue;
         const text = emitType(value, defs, inlineMaps);
@@ -272,7 +280,9 @@ function emitType(expr: TypeExpression, defs: Readonly<Record<string, TypeExpres
         const text = emitType(value, defs, inlineMaps);
         parts.push(expr.required.includes(prop) ? `${prop}: ${text}` : `${prop}?: ${text}`);
       }
-      return parts.length === 0 ? '{}' : `{ ${parts.join('; ')} }`;
+      // An empty record is the empty JSON object: {} as a TypeScript type
+      // would accept any non-nullish value, the never index signature does not.
+      return parts.length === 0 ? '{ [key: string]: never }' : `{ ${parts.join('; ')} }`;
     }
     case 'map':
       return inlineMaps
