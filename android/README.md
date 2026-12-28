@@ -423,13 +423,6 @@ app's runtime — and runs over the app's sources with
 [KSP](https://kotlinlang.org/docs/ksp-overview.html):
 
 ```kotlin
-// settings.gradle.kts: include the processor from a composite build, until
-// it is published (its publication is tracked like the library's was, #39/#177).
-// The dependencies below then resolve to the included build: Gradle
-// substitutes its own projects for these coordinates, so nothing is
-// downloaded for them and the versions do not matter.
-includeBuild("path/to/slimbridge/android")
-
 // app/build.gradle.kts
 plugins {
     id("com.android.application")
@@ -437,14 +430,16 @@ plugins {
 }
 
 dependencies {
-    implementation("net.project-flora:slimbridge:0.6.0")
-    ksp("net.project-flora:slimbridge-processor:0.6.0")
+    implementation("net.project-flora:slimbridge:0.7.0")
+    ksp("net.project-flora:slimbridge-processor:0.7.0")
 }
 ```
 
-A `project(":slimbridge-processor")` dependency does not work here: it names
-a subproject of the app's own build, which the composite build does not have.
-The coordinate form above is what the included build substitutes.
+The processor is on Maven Central from 0.7.0. Use the same version for both
+dependencies: the processor generates code against the library of its own
+release. To build against a checkout of this repository instead, add
+`includeBuild("path/to/slimbridge/android")` to `settings.gradle.kts`; Gradle
+then substitutes its projects for these coordinates.
 
 The generated registration object is compiled with the app; call
 `SensorModuleSlimbridge.register(bridge)` where the hand-registered module
@@ -685,9 +680,12 @@ pulls the report while the app is still installed, validates it, uploads it as
 
 ## Publishing
 
-The library publishes to Maven Central as `net.project-flora:slimbridge`
-(#177, replacing the first decision in
-[#39](https://github.com/ProjectFlora/SlimBridge/issues/39)). The Maven group
+The library publishes to Maven Central as `net.project-flora:slimbridge`, and
+the [annotation processor](#applying-the-processor-in-an-app-build) as
+`net.project-flora:slimbridge-processor` from 0.7.0 (#308). Both go up in one
+deployment, with one version, so a release never publishes only one of them.
+The library's coordinates were decided in #177, replacing the first decision in
+[#39](https://github.com/ProjectFlora/SlimBridge/issues/39). The Maven group
 `net.project-flora` matches the other Project Flora libraries and the
 verified Central Portal namespace; the Kotlin package and Android namespace
 stay `net.projectflora.slimbridge` (see
@@ -707,9 +705,10 @@ this package:
 3. The
    [`release-android.yml`](../.github/workflows/release-android.yml) workflow
    verifies that the tag matches the recorded version, builds and tests the
-   library, signs the release variant — the AAR, its POM, the Gradle module
-   metadata, the sources jar, and a javadoc jar generated from the KDoc — and
-   uploads them to Maven Central through the
+   library and the processor, signs the release variant — the AAR, its POM, the
+   Gradle module metadata, the sources jar, and a javadoc jar generated from the
+   KDoc — and the processor's jar with the same companion files, and uploads
+   them to Maven Central through the
    [Central Portal Publisher API](https://central.sonatype.org/publish/publish-portal-api/),
    then creates the GitHub Release `slimbridge {version} (Android)`.
 4. The [`ci-android.yml`](../.github/workflows/ci-android.yml) workflow
@@ -721,8 +720,8 @@ this package:
    ([`scripts/test_publish_maven_central.py`](../scripts/test_publish_maven_central.py),
    in the "Shell scripts and CI paths" check).
 
-The AAR, the sources jar, and the javadoc jar each carry the repository's
-root [`LICENSE`](../LICENSE) under `META-INF/`, as Apache-2.0 Section 4(a)
+The AAR, the processor's jar, and the sources and javadoc jars each carry the
+repository's root [`LICENSE`](../LICENSE) under `META-INF/`, as Apache-2.0 Section 4(a)
 asks (#241). The build packs the root file, so there is no copy to keep in
 sync; the dry-run and the release workflow fail if an archive lacks it or
 carries a different text.
@@ -748,15 +747,17 @@ The first `maven-v*` tag needs, once:
 ### Staging the artifacts locally
 
 The signing environment variables configure the build's signing
-([`slimbridge/build.gradle.kts`](slimbridge/build.gradle.kts)):
+([`slimbridge/build.gradle.kts`](slimbridge/build.gradle.kts) and
+[`slimbridge-processor/build.gradle.kts`](slimbridge-processor/build.gradle.kts)):
 
 ```sh
 cd android
 SLIMBRIDGE_SIGNING_KEY="$(cat signing-key.asc)" \
-  ./gradlew :slimbridge:publishAllPublicationsToStagingRepository
+  ./gradlew :slimbridge:publishAllPublicationsToStagingRepository \
+  :slimbridge-processor:publishAllPublicationsToStagingRepository
 ```
 
-The artifacts land in `slimbridge/build/staging-repo/`, in the Maven repository
+The artifacts land in `build/staging-repo/`, in the Maven repository
 layout the Central Portal upload expects. Without the signing variables the
 build still produces them, unsigned.
 
@@ -781,7 +782,7 @@ So check the deployment before rerunning anything:
      "https://central.sonatype.com/api/v1/publisher/status?id=$DEPLOYMENT_ID"
    ```
 
-3. If it reports `PUBLISHED`, the library is on Maven Central: do not rerun
+3. If it reports `PUBLISHED`, both artifacts are on Maven Central: do not rerun
    the workflow. Create the GitHub Release by hand, with the title and notes
    the workflow would have used (for a version with a pre-release part, pass
    `--prerelease --latest=false` instead of `--latest`, as the workflow does):
@@ -789,7 +790,7 @@ So check the deployment before rerunning anything:
    ```sh
    gh release create "maven-v{version}" --verify-tag \
      --title "slimbridge {version} (Android)" --generate-notes --latest \
-     --notes "Maven Central: https://central.sonatype.com/artifact/net.project-flora/slimbridge/{version}"
+     --notes "Maven Central: slimbridge {version}: https://central.sonatype.com/artifact/net.project-flora/slimbridge/{version} and slimbridge-processor {version}: https://central.sonatype.com/artifact/net.project-flora/slimbridge-processor/{version}"
    ```
 
 4. If it reports `FAILED`, fix the cause (the job log and the Portal show
