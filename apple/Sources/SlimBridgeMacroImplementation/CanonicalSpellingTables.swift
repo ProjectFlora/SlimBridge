@@ -4,9 +4,13 @@
 //
 // Unicode data for the canonical-spelling check of string enum raw values
 // (CanonicalSpelling.swift), derived from canonical decompositions only.
-// Source: Python 3.15.3, unicodedata (Unicode
+// Source: Python 3.15.2, unicodedata (Unicode
 // 17.0.0). See the generator script's docstring for
 // what each table means and why it is complete for the check's conditions.
+//
+// The tables are derived from the Unicode Character Database, which is
+// provided under the Unicode License v3 (Unicode-3.0). Its copyright and
+// permission notice is in THIRD-PARTY-NOTICES.md at the repository root.
 //
 
 

@@ -107,6 +107,10 @@ def main():
 // {unicodedata.unidata_version}). See the generator script's docstring for
 // what each table means and why it is complete for the check's conditions.
 //
+// The tables are derived from the Unicode Character Database, which is
+// provided under the Unicode License v3 (Unicode-3.0). Its copyright and
+// permission notice is in THIRD-PARTY-NOTICES.md at the repository root.
+//
 
 """
 

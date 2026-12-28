@@ -597,3 +597,10 @@ A pushed tag is what SwiftPM resolves even if the workflow fails, so check the
 package before tagging, and do not move or delete a tag once it is pushed:
 SwiftPM caches resolved versions, and apps pin them in `Package.resolved`.
 Fix a bad release with a new version instead.
+
+## Third-party notices
+
+The macro target (`SlimBridgeMacroImplementation`) contains tables derived
+from the Unicode Character Database. The Unicode license notice is in
+[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). The macro target is a
+compiler plugin that runs at build time, and it is not linked into apps.

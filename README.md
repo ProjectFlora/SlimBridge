@@ -146,6 +146,10 @@ incoming contributions explicit (no separate CLA), its explicit patent grant
 helps corporate adoption, and it is widely used on npm, so it does not
 disadvantage the JavaScript package.
 
+The Swift macro target contains tables derived from the Unicode Character
+Database. The Unicode license notice is in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). This repository is developed with the
