@@ -50,6 +50,9 @@ FIXTURES = {
   # The Windows example app builds the adapter through a project reference,
   # so only the windows caller triggers on it.
   'examples/windows/ExampleApp.csproj' => %w[windows],
+  # The Linux build compiles the example into the slimbridge-example target
+  # (linux/meson.build), so only the linux caller may trigger on it (#299).
+  'examples/linux/main.c' => %w[linux],
   'scripts/run-android-conformance.sh' => %w[conformance],
   # The Windows publish dry-run reads the PDB verification script.
   'scripts/verify-sourcelink.cs' => %w[windows],
