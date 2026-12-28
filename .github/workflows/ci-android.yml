@@ -137,7 +137,7 @@ jobs:
 
       - name: Stage the signed publish
         working-directory: android
-        run: ./gradlew :slimbridge:publishAllPublicationsToStagingRepository
+        run: ./gradlew :slimbridge:publishAllPublicationsToStagingRepository :slimbridge-processor:publishAllPublicationsToStagingRepository
 
       - name: Verify the staged artifacts
         run: |
@@ -151,40 +151,52 @@ jobs:
             echo "Could not read the groupId from android/slimbridge/build.gradle.kts" >&2
             exit 1
           fi
-          dir="android/slimbridge/build/staging-repo/$group_path/slimbridge/$version"
-          base="slimbridge-$version"
-          # Every artifact Maven Central requires, and its signature.
-          for artifact in "$base.aar" "$base.pom" "$base.module" \
-                          "$base-sources.jar" "$base-javadoc.jar"; do
-            if [ ! -f "$dir/$artifact" ]; then
-              echo "Missing $dir/$artifact" >&2
-              exit 1
-            fi
-            if [ ! -f "$dir/$artifact.asc" ]; then
-              echo "Missing the signature of $artifact" >&2
-              exit 1
-            fi
+          # The library and the annotation processor (#308) stage into one
+          # directory, which the release uploads as one deployment.
+          for package in slimbridge:aar slimbridge-processor:jar; do
+            name="${package%%:*}"
+            dir="android/build/staging-repo/$group_path/$name/$version"
+            base="$name-$version"
+            main="$base.${package##*:}"
+            # Every artifact Maven Central requires, and its signature.
+            for artifact in "$main" "$base.pom" "$base.module" \
+                            "$base-sources.jar" "$base-javadoc.jar"; do
+              if [ ! -f "$dir/$artifact" ]; then
+                echo "Missing $dir/$artifact" >&2
+                exit 1
+              fi
+              if [ ! -f "$dir/$artifact.asc" ]; then
+                echo "Missing the signature of $artifact" >&2
+                exit 1
+              fi
+            done
+            # Every signature verifies.
+            for sig in "$dir"/*.asc; do
+              if ! gpg --verify "$sig" "${sig%.asc}" >/dev/null 2>&1; then
+                echo "Bad signature: $sig" >&2
+                exit 1
+              fi
+            done
+            # The POM carries the metadata Maven Central requires.
+            for element in name description url license developer scm; do
+              if ! grep -q "<$element" "$dir/$base.pom"; then
+                echo "The POM of $name has no <$element> element" >&2
+                exit 1
+              fi
+            done
+            # Every archive carries the root LICENSE under META-INF/, byte for
+            # byte (Apache-2.0 Section 4(a), #241).
+            for archive in "$main" "$base-sources.jar" "$base-javadoc.jar"; do
+              if ! unzip -p "$dir/$archive" META-INF/LICENSE | cmp -s - LICENSE; then
+                echo "$archive has no META-INF/LICENSE matching the root LICENSE" >&2
+                exit 1
+              fi
+            done
+            echo "The staged publish is complete: $dir"
           done
-          # Every signature verifies.
-          for sig in "$dir"/*.asc; do
-            if ! gpg --verify "$sig" "${sig%.asc}" >/dev/null 2>&1; then
-              echo "Bad signature: $sig" >&2
-              exit 1
-            fi
-          done
-          # The POM carries the metadata Maven Central requires.
-          for element in name description url license developer scm; do
-            if ! grep -q "<$element" "$dir/$base.pom"; then
-              echo "The POM has no <$element> element" >&2
-              exit 1
-            fi
-          done
-          # Every archive carries the root LICENSE under META-INF/, byte for
-          # byte (Apache-2.0 Section 4(a), #241).
-          for archive in "$base.aar" "$base-sources.jar" "$base-javadoc.jar"; do
-            if ! unzip -p "$dir/$archive" META-INF/LICENSE | cmp -s - LICENSE; then
-              echo "$archive has no META-INF/LICENSE matching the root LICENSE" >&2
-              exit 1
-            fi
-          done
-          echo "The staged publish is complete: $dir"
+          # The processor is a build-time tool: the library must not bring it
+          # into an app's runtime.
+          if grep -q slimbridge-processor "android/build/staging-repo/$group_path/slimbridge/$version/slimbridge-$version.pom"; then
+            echo "The library's POM depends on slimbridge-processor" >&2
+            exit 1
+          fi

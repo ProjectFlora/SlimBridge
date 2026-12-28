@@ -1,7 +1,8 @@
 name: Release - android
 
-# Builds and tests the Android library at a release tag, publishes it to Maven
-# Central, then creates its GitHub Release. The `maven-` prefix separates this
+# Builds and tests the Android library and its annotation processor at a
+# release tag, publishes both to Maven Central in one deployment, then creates
+# their GitHub Release. The `maven-` prefix separates this
 # package's tags from the tags of the other packages in this repository (`v*`
 # for SwiftPM, `js-v*` for npm); every tag of a release goes on the same
 # commit (CONTRIBUTING.md, "Versioning and releases").
@@ -87,7 +88,7 @@ jobs:
           # SLIMBRIDGE_SIGNING_KEY_ID / SLIMBRIDGE_SIGNING_PASSWORD; the key
           # has no passphrase and one signing key, so only the key is passed.
           SLIMBRIDGE_SIGNING_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-        run: ./gradlew build :slimbridge:publishAllPublicationsToStagingRepository
+        run: ./gradlew build :slimbridge:publishAllPublicationsToStagingRepository :slimbridge-processor:publishAllPublicationsToStagingRepository
 
       # Apache-2.0 Section 4(a) (#241): every published archive carries the
       # root LICENSE under META-INF/, byte for byte. The same check as
@@ -102,13 +103,16 @@ jobs:
             echo "::error::Could not read the groupId from android/slimbridge/build.gradle.kts" >&2
             exit 1
           fi
-          dir="android/slimbridge/build/staging-repo/$group_path/slimbridge/$version"
-          base="slimbridge-$version"
-          for archive in "$base.aar" "$base-sources.jar" "$base-javadoc.jar"; do
-            if ! unzip -p "$dir/$archive" META-INF/LICENSE | cmp -s - LICENSE; then
-              echo "::error::$archive has no META-INF/LICENSE matching the root LICENSE" >&2
-              exit 1
-            fi
+          for package in slimbridge:aar slimbridge-processor:jar; do
+            name="${package%%:*}"
+            dir="android/build/staging-repo/$group_path/$name/$version"
+            base="$name-$version"
+            for archive in "$base.${package##*:}" "$base-sources.jar" "$base-javadoc.jar"; do
+              if ! unzip -p "$dir/$archive" META-INF/LICENSE | cmp -s - LICENSE; then
+                echo "::error::$archive has no META-INF/LICENSE matching the root LICENSE" >&2
+                exit 1
+              fi
+            done
           done
           echo "Every staged archive carries the LICENSE"
 
@@ -116,7 +120,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: maven-staging-repo
-          path: android/slimbridge/build/staging-repo
+          path: android/build/staging-repo
 
   publish:
     name: Publish to Maven Central
@@ -226,5 +230,5 @@ jobs:
             *) args+=(--latest) ;;
           esac
 
-          notes="Maven Central: https://central.sonatype.com/artifact/net.project-flora/slimbridge/$version"
+          notes="Maven Central: slimbridge $version: https://central.sonatype.com/artifact/net.project-flora/slimbridge/$version and slimbridge-processor $version: https://central.sonatype.com/artifact/net.project-flora/slimbridge-processor/$version"
           gh release create "$TAG" "${args[@]}" --notes "$notes"
