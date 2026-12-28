@@ -150,10 +150,22 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The notes script lives in the repository and this job starts on a
+      # fresh runner, so it checks the tagged commit out. The job runs no
+      # package code; persist-credentials keeps the token out of the git
+      # config.
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       # Notes are generated from the pull requests merged since the previous
       # js-v* tag, not since the previous release of any package in this
-      # repository. A version with a pre-release part (such as 0.2.0-beta.1)
-      # becomes a pre-release, and never the latest release.
+      # repository; scripts/find-previous-tag.sh picks that tag in SemVer
+      # order, and a final release skips pre-release tags, so its notes cover
+      # everything since the last final version. A version with a pre-release
+      # part (such as 0.2.0-beta.1) becomes a pre-release, and never the
+      # latest release.
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -169,7 +181,7 @@ jobs:
           fi
 
           previous="$(gh api "repos/$GH_REPO/git/matching-refs/tags/js-v" --jq '.[].ref | sub("^refs/tags/"; "")' \
-            | sort -V | awk -v tag="$TAG" '$0 == tag { print last; exit } { last = $0 }')"
+            | scripts/find-previous-tag.sh js-v "$TAG")"
 
           args=(--verify-tag --title "slimbridge $version (JS)" --generate-notes)
           if [ -n "$previous" ]; then
