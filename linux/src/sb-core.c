@@ -27,6 +27,10 @@ typedef struct
   SlimBridgeMethodHandler func;
   gpointer                user_data;
   GDestroyNotify          destroy;
+  /* One reference for the handlers table, one more while a dispatch runs,
+   * so a handler that unregisters itself or detaches keeps its user_data
+   * until the call returns (#297). */
+  gatomicrefcount         ref_count;
 } Handler;
 
 typedef struct _PendingCall PendingCall;
@@ -81,7 +85,7 @@ struct _SbCore
   SbCoreSendFunc       send;
   SbCoreDiagnosticFunc diagnostic;
   gpointer             user_data;
-  GHashTable          *handlers; /* method -> Handler *, owned */
+  GHashTable          *handlers; /* method -> Handler *, one reference each */
   /* The per-module origin allowlists (spec section 9.2): module ->
    * SbOriginRule *, owned. A module without one is callable from no
    * origin. */
@@ -400,11 +404,17 @@ settle_page_gone (SbCore     *core,
 
 /* Core lifecycle */
 
+/* Drops one reference to a handler; the last one runs the app's destroy
+ * notify and frees the handler. A dispatch holds a reference while the
+ * handler runs, so destroying it from within the handler (by unregistering
+ * the method or detaching) frees nothing until the call returns. */
 static void
-handler_free (gpointer data)
+handler_unref (gpointer data)
 {
   Handler *handler = data;
 
+  if (!g_atomic_ref_count_dec (&handler->ref_count))
+    return;
   if (handler->destroy != NULL)
     handler->destroy (handler->user_data);
   g_free (handler);
@@ -430,7 +440,7 @@ sb_core_new (guint                max_message_size,
   core->send = send;
   core->diagnostic = diagnostic;
   core->user_data = user_data;
-  core->handlers = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, handler_free);
+  core->handlers = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, handler_unref);
   core->allowed_origins = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
                                                  (GDestroyNotify) sb_origin_rule_free);
   core->page = page_state_new ();
@@ -1012,8 +1022,12 @@ dispatch (SbCore           *core,
                                     params->end - params->start, origin);
   else
     invocation = sb_invocation_new (core, core->generation, id, method, "{}", 2, origin);
-  /* The handler owns the invocation, and answers it now or later. */
+  /* The handler owns the invocation, and answers it now or later. The
+   * reference keeps the handler, and its user_data, alive while it runs,
+   * even if it unregisters its method or detaches the bridge (#297). */
+  g_atomic_ref_count_inc (&handler->ref_count);
   handler->func (core->owner, invocation, handler->user_data);
+  handler_unref (handler);
 }
 
 static void
@@ -1304,6 +1318,8 @@ sb_core_register (SbCore                 *core,
   handler->func = func;
   handler->user_data = user_data;
   handler->destroy = destroy;
+  /* The table's reference; a dispatch adds one while the handler runs. */
+  g_atomic_ref_count_init (&handler->ref_count);
   g_hash_table_insert (core->handlers, g_strdup (method), handler);
   return TRUE;
 }
