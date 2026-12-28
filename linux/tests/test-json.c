@@ -125,6 +125,12 @@ test_duplicates (void)
   g_assert_cmpint (problem ("{\"\\ud800\":1,\"\\uD800\":2}"), ==, SB_JSON_ERROR_DUPLICATE_MEMBER);
   /* At any depth. */
   g_assert_cmpint (problem ("[{\"x\":[{\"b\":1,\"b\":1}]}]"), ==, SB_JSON_ERROR_DUPLICATE_MEMBER);
+  /* Not next to each other, and a name that is a prefix of another. */
+  g_assert_cmpint (problem ("{\"b\":1,\"a\":2,\"ab\":3,\"c\":4,\"b\":5}"), ==, SB_JSON_ERROR_DUPLICATE_MEMBER);
+  g_assert_cmpint (problem ("{\"\":1,\"a\":2,\"\":3}"), ==, SB_JSON_ERROR_DUPLICATE_MEMBER);
+  g_assert_cmpint (problem ("{\"b\":1,\"ab\":2,\"a\":3,\"\":4,\"a\\u0000\":5}"), ==, SB_JSON_ERROR_NONE);
+  /* The same name in different objects is not a duplicate. */
+  g_assert_cmpint (problem ("{\"a\":{\"a\":[{\"a\":1},{\"a\":2}]}}"), ==, SB_JSON_ERROR_NONE);
   /* Different names. */
   g_assert_cmpint (problem ("{\"a\":1,\"A\":2,\"a \":3,\"\\ud800\":4,\"\\udc00\":5}"), ==, SB_JSON_ERROR_NONE);
   /* Invalid JSON wins over a duplicate (spec section 11 order). */
@@ -141,6 +147,69 @@ test_many_members (void)
   g_string_append (text, ",\"m19999\":0}");
   g_assert_cmpint (problem_of (text->str, text->len), ==, SB_JSON_ERROR_DUPLICATE_MEMBER);
   g_string_free (text, TRUE);
+}
+
+#define COLLIDING_BITS 15
+#define COLLIDING_NAMES (1 << COLLIDING_BITS)
+
+/* A name of 2 * COLLIDING_BITS characters for each number below
+ * COLLIDING_NAMES. g_bytes_hash (h * 33 + c) gives all of them one hash,
+ * because it gives "aZ" and "b9" the same one. */
+static void
+append_colliding_name (GString *text,
+                       guint    number)
+{
+  for (guint bit = 0; bit < COLLIDING_BITS; bit++)
+    g_string_append (text, (number >> bit) & 1 ? "b9" : "aZ");
+}
+
+static double
+seconds_to_parse (const GString *text,
+                  SbJsonError    expected)
+{
+  gint64      start = g_get_monotonic_time ();
+  SbJsonError error = problem_of (text->str, text->len);
+  gint64      end = g_get_monotonic_time ();
+
+  g_assert_cmpint (error, ==, expected);
+  return (double) (end - start) / G_USEC_PER_SEC;
+}
+
+static void
+test_colliding_names (void)
+{
+  GString *ordinary = g_string_new ("{");
+  GString *colliding = g_string_new ("{");
+  double   ordinary_time, colliding_time;
+
+  for (guint i = 0; i < COLLIDING_NAMES; i++)
+    {
+      const char *separator = i == 0 ? "" : ",";
+
+      g_string_append_printf (ordinary, "%s\"%0*u\":0", separator, 2 * COLLIDING_BITS, i);
+      g_string_append_printf (colliding, "%s\"", separator);
+      append_colliding_name (colliding, i);
+      g_string_append (colliding, "\":0");
+    }
+  g_string_append_c (ordinary, '}');
+  g_string_append_c (colliding, '}');
+
+  /* A hash set of the names takes several seconds for the colliding ones.
+   * The limit is generous, so that a slow machine does not fail the test. */
+  ordinary_time = seconds_to_parse (ordinary, SB_JSON_ERROR_NONE);
+  colliding_time = seconds_to_parse (colliding, SB_JSON_ERROR_NONE);
+  g_test_message ("ordinary names: %.3f s, colliding names: %.3f s", ordinary_time, colliding_time);
+  g_assert_cmpfloat (colliding_time, <, 10 * ordinary_time + 1);
+
+  /* A duplicate among them is still found. */
+  g_string_truncate (colliding, colliding->len - 1);
+  g_string_append (colliding, ",\"");
+  append_colliding_name (colliding, 0);
+  g_string_append (colliding, "\":0}");
+  seconds_to_parse (colliding, SB_JSON_ERROR_DUPLICATE_MEMBER);
+
+  g_string_free (ordinary, TRUE);
+  g_string_free (colliding, TRUE);
 }
 
 static char *
@@ -292,6 +361,7 @@ main (int    argc,
   g_test_add_func ("/json/utf8", test_utf8);
   g_test_add_func ("/json/duplicates", test_duplicates);
   g_test_add_func ("/json/many-members", test_many_members);
+  g_test_add_func ("/json/colliding-names", test_colliding_names);
   g_test_add_func ("/json/depth", test_depth);
   g_test_add_func ("/json/nodes", test_nodes);
   g_test_add_func ("/json/int32", test_int32);

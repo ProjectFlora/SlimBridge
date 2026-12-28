@@ -4,8 +4,9 @@
  * - The text is checked to be UTF-8 first; a NUL byte anywhere is invalid
  * - Member names are compared by their decoded code units, lone surrogates
  *   included, as JavaScript compares them: escaped and unescaped spellings
- *   of one name ("a" and "a") are the same name. Each object keeps a
- *   hash set of its names, so a message with many members costs linear time
+ *   of one name ("a" and "a") are the same name. The names of
+ *   an object are sorted to find duplicates. They are not hashed: the page
+ *   chooses them, and names that all collide would cost quadratic time
  * - It recurses once per level, and stops at the depth limit, so the stack
  *   it needs is bounded
  *
@@ -369,13 +370,34 @@ parse_array (Parser     *parser,
     }
 }
 
+static gint
+compare_names (gconstpointer a,
+               gconstpointer b)
+{
+  return g_bytes_compare (*(GBytes *const *) a, *(GBytes *const *) b);
+}
+
+/* Whether two of @names (GBytes *) are equal. Sorts @names: GLib's sort is a
+ * merge sort, so no choice of names makes this quadratic. */
+static gboolean
+has_duplicate (GPtrArray *names)
+{
+  g_ptr_array_sort (names, compare_names);
+  for (guint i = 1; i < names->len; i++)
+    {
+      if (g_bytes_equal (g_ptr_array_index (names, i - 1), g_ptr_array_index (names, i)))
+        return TRUE;
+    }
+  return FALSE;
+}
+
 static gboolean
 parse_object (Parser     *parser,
               guint       level,
               SbJsonNode *node)
 {
-  GHashTable *names = NULL;
-  gboolean    ok = FALSE;
+  GPtrArray *names = NULL;
+  gboolean   ok = FALSE;
 
   if (!enter (parser))
     return FALSE;
@@ -389,13 +411,11 @@ parse_object (Parser     *parser,
       parser->depth--;
       return TRUE;
     }
-  names = g_hash_table_new_full (g_bytes_hash, g_bytes_equal, (GDestroyNotify) g_bytes_unref, NULL);
+  names = g_ptr_array_new_with_free_func ((GDestroyNotify) g_bytes_unref);
   while (TRUE)
     {
       GString    *name;
-      GBytes     *key;
       SbJsonNode *value = NULL;
-      gboolean    keep;
 
       if (peek (parser) != '"')
         {
@@ -418,20 +438,9 @@ parse_object (Parser     *parser,
       parser->index++;
       skip_whitespace (parser);
 
-      key = g_bytes_new (name->str, name->len);
-      /* The first value stays only so the parse can continue; the message is
-       * dropped once the duplicate is reported (spec section 2). Note that
-       * JSON.parse keeps the last value. */
-      keep = !g_hash_table_contains (names, key);
-      if (keep)
-        g_hash_table_add (names, key);
-      else
-        {
-          parser->duplicate = TRUE;
-          g_bytes_unref (key);
-        }
+      g_ptr_array_add (names, g_bytes_new (name->str, name->len));
 
-      if (!parse_value (parser, level + 1, keep && node != NULL && node->children != NULL ? &value : NULL))
+      if (!parse_value (parser, level + 1, node != NULL && node->children != NULL ? &value : NULL))
         {
           g_string_free (name, TRUE);
           goto out;
@@ -460,6 +469,11 @@ parse_object (Parser     *parser,
         case '}':
           parser->index++;
           parser->depth--;
+          /* The parse continues after a duplicate, but its nodes are never
+           * used: the message is dropped once the duplicate is reported (spec
+           * section 2). */
+          if (!parser->duplicate)
+            parser->duplicate = has_duplicate (names);
           ok = TRUE;
           goto out;
         default:
@@ -469,7 +483,7 @@ parse_object (Parser     *parser,
     }
 
 out:
-  g_clear_pointer (&names, g_hash_table_unref);
+  g_clear_pointer (&names, g_ptr_array_unref);
   return ok;
 }
 

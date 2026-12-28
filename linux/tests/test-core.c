@@ -302,6 +302,8 @@ test_hello_invalid (Fixture      *f,
     ",\"params\":{\"versions\":[]}",
     ",\"params\":{\"versions\":[0]}",
     ",\"params\":{\"versions\":[1,1]}",
+    ",\"params\":{\"versions\":[3,1,2,3]}",
+    ",\"params\":{\"versions\":[2147483647,1,2147483647.0]}",
     ",\"params\":{\"versions\":\"1\"}",
     ",\"params\":{\"versions\":[1.5]}",
     ",\"params\":{\"versions\":[2147483648]}",
@@ -321,6 +323,9 @@ test_hello_invalid (Fixture      *f,
   /* 1.0 is the integer 1. */
   receive (f, "{\"id\":\"h2\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1.0, 7]}}");
   assert_sent (f, "{\"id\":\"h2\",\"result\":{\"version\":1}}");
+  /* The versions may be in any order. */
+  receive (f, "{\"id\":\"h3\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[2147483647, 3, 1, 2]}}");
+  assert_sent (f, "{\"id\":\"h3\",\"result\":{\"version\":1}}");
 }
 
 /* Tests: requests from the page */
