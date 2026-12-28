@@ -81,7 +81,10 @@ The page uses the injected shim (`SlimBridge.bridge`, see
   with `slim_bridge_invocation_return_result()` (`NULL` is `null`) or
   `slim_bridge_invocation_return_error()`. An invocation released without an
   answer is answered with -32603 and reported. `get_params` is `{}` when the
-  request has no params; `get_origin` is the origin of the sending document
+  request has no params; `get_origin` is the origin of the sending document.
+  A handler that unregisters its own method, or detaches the bridge, while it
+  runs keeps its `user_data` for the rest of that call, and the `destroy`
+  notify runs after the call returns
 - **Origin allowlists** (see [Origins and frames](#origins-and-frames)):
   `slim_bridge_bridge_set_allowed_origins()` (a `NULL`-terminated array of
   origins; `NULL` or empty allows none), `_allow_any_origin()`, and
