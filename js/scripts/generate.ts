@@ -12,7 +12,7 @@
  * "slimbridge", the published package name.)
  */
 
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -113,15 +113,23 @@ export async function runGenerate(options: GenerateOptions): Promise<number> {
       if (current !== text) stale.push(name);
     }
     // A file in the output directory that no definition file produces is stale too.
+    // The scan stats the bare output path first: dirUrl's trailing separator
+    // makes Windows Node report ENOENT for a path that is an existing file,
+    // which would pass the check as "no directory yet". A file at the path,
+    // or any failure but ENOENT, hides orphaned wrappers and fails the check.
     let existing: string[] = [];
+    const bareOut = new URL(outDir.href.replace(/\/+$/, ''));
     try {
+      const outputStats = await stat(bareOut);
+      if (!outputStats.isDirectory()) {
+        console.error(`The output path ${fileURLToPath(bareOut)} is a file, not a directory`);
+        return 1;
+      }
       existing = (await readdir(outDir)).filter((name) => name.endsWith('.ts')).sort();
     } catch (error) {
-      // ENOENT: no output directory yet, nothing can be orphaned. Any other
-      // failure (the path is a file, no read permission) hides orphaned
-      // wrappers: report it instead of passing the check.
+      // ENOENT: no output directory yet, nothing can be orphaned.
       if ((error as { code?: unknown }).code !== 'ENOENT') {
-        console.error(`Cannot read the output directory ${fileURLToPath(outDir)}: ${message(error)}`);
+        console.error(`Cannot read the output directory ${fileURLToPath(bareOut)}: ${message(error)}`);
         return 1;
       }
     }

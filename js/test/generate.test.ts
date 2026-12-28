@@ -836,12 +836,12 @@ describe('runGenerate', () => {
       await writeFile(new URL('alpha.json', defs), JSON.stringify(ALPHA));
       await writeFile(new URL('alpha-copy.json', defs), JSON.stringify(ALPHA));
       assert.equal(await quiet(() => runGenerate({ ...options, check: false })), 1);
-      assert.equal(await readdir(out).then(() => null, () => null), null, 'nothing written');
+      await assert.rejects(readdir(out), { code: 'ENOENT' }, 'nothing written');
 
       await rm(new URL('alpha-copy.json', defs));
       await writeFile(new URL('bad.json', defs), JSON.stringify({ format: 2, module: 'bad', methods: {}, events: {} }));
       assert.equal(await quiet(() => runGenerate({ ...options, check: false })), 1);
-      assert.equal(await readdir(out).then(() => null, () => null), null, 'nothing written');
+      await assert.rejects(readdir(out), { code: 'ENOENT' }, 'nothing written');
       await rm(new URL('bad.json', defs));
 
       assert.equal(
