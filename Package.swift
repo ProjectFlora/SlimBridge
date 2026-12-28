@@ -39,7 +39,12 @@ let package = Package(
         ),
     ],
     dependencies: [
-        .package(url: "https://github.com/swiftlang/swift-syntax.git", from: "600.0.0"),
+        // A range of majors, not a single major: swift-syntax raises its major
+        // with each Swift release, and an app that uses SlimBridgeMacros with
+        // another package on a newer major can then resolve both. The range
+        // covers the majors the macro code builds and passes the macro tests
+        // with; ci-swift-syntax.yml runs those tests at both endpoints.
+        .package(url: "https://github.com/swiftlang/swift-syntax.git", "600.0.0"..<"602.0.0"),
     ],
     targets: [
         .target(
