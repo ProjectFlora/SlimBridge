@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Prints the tag that the GitHub Release of a given tag should start its
+# generated notes from, so that the notes of consecutive releases do not
+# overlap. The release workflows in .github/workflows/ pipe the repository's
+# tags into it and use the result as --notes-start-tag; when it prints nothing
+# (the first release of a series) the workflow omits the flag and GitHub
+# generates notes from the whole history.
+#
+# Ordering follows semantic-versioning precedence, not plain text or
+# `sort -V` order: a pre-release such as 0.7.0-rc.1 sorts BEFORE its final
+# version 0.7.0 (SemVer section 11), which `sort -V` gets wrong. The sort key
+# turns each "-" into "~", and GNU sort -V sorts a tilde before anything, even
+# an empty string, so 0.7.0~rc.1 lands before 0.7.0.
+#
+# A final release skips pre-release tags when looking backwards, so its notes
+# cover everything since the last final release even when pre-releases sit in
+# between. A pre-release release takes the tag immediately before it.
+#
+# Usage: find-previous-tag.sh PREFIX TAG
+#   PREFIX  the tag prefix this package uses, e.g. maven-v, v, js-v, nuget-v
+#   TAG     the tag being released, e.g. maven-v0.7.1
+# Candidate tags are read from stdin, one per line, as the matching-refs
+# listing prints them. Only candidates that look like PREFIX followed by a
+# digit take part, so unrelated tags that share the prefix are ignored.
+set -euo pipefail
+
+if [ "$#" -ne 2 ]; then
+  echo "usage: $(basename "$0") PREFIX TAG" >&2
+  exit 2
+fi
+prefix="$1"
+tag="$2"
+
+# Keep the candidates that look like PREFIX{digit}..., build a sort key from
+# the version part with each "-" turned into "~", and carry the original tag
+# after a tab so it can be printed unchanged. sort -V then orders the keys in
+# SemVer order. The second pass walks backwards from the released tag: a final
+# release skips candidates still marked as a pre-release (a "~" left after
+# build metadata is stripped); a pre-release takes the tag right before it.
+awk -v prefix="$prefix" '
+  index($0, prefix) == 1 {
+    rest = substr($0, length(prefix) + 1)
+    if (rest ~ /^[0-9]/) {
+      key = rest
+      gsub(/-/, "~", key)
+      printf "%s\t%s\n", key, $0
+    }
+  }
+' | sort -V | awk -F'\t' -v tag="$tag" '
+  {
+    key = $1
+    sub(/\+.*/, "", key)
+    is_prerelease[NR] = (index(key, "~") > 0)
+    names[NR] = $2
+    if ($2 == tag) {
+      found = NR
+      tag_is_prerelease = is_prerelease[NR]
+    }
+  }
+  END {
+    if (!found) exit
+    for (i = found - 1; i >= 1; i--) {
+      if (!tag_is_prerelease && is_prerelease[i]) continue
+      print names[i]
+      exit
+    }
+  }'
