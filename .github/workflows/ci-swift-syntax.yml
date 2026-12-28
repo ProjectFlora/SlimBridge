@@ -1,0 +1,57 @@
+name: CI - swift-syntax range
+
+# The macro plugin builds against swift-syntax, and Package.swift declares a
+# range of majors (600.x and 601.x) so that apps using SlimBridgeMacros can
+# resolve it together with packages on a newer major. The apple lanes build
+# the package at the range's highest major only (whatever the resolver picks);
+# this workflow adds the other end: it pins the dependency to an exact version
+# in the workflow's checkout and runs the macro tests, at the lowest and the
+# highest major of the range (#298). When the range in Package.swift changes,
+# update the matrix below to the new endpoints.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'apple/**'
+      - 'Package.swift'
+      - '.github/workflows/ci-swift-syntax.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apple/**'
+      - 'Package.swift'
+      - '.github/workflows/ci-swift-syntax.yml'
+
+concurrency:
+  group: "ci-swift-syntax-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  macro-tests:
+    name: macro tests (swift-syntax ${{ matrix.swift-syntax }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The lowest and the highest major of the range in Package.swift, at
+        # an exact published version of each. macos-latest (Xcode 26) builds
+        # both: it builds the 600.x majors today, and the apple lane on the
+        # same runner builds the range's resolved 601.x.
+        swift-syntax: ['600.0.0', '601.0.1']
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Pin swift-syntax to ${{ matrix.swift-syntax }}
+        run: |
+          sed -i '' -E 's#\.package\(url: "https://github\.com/swiftlang/swift-syntax\.git",.*#\.package(url: "https://github.com/swiftlang/swift-syntax.git", exact: "${{ matrix.swift-syntax }}"),#' Package.swift
+          grep -q "exact: \"${{ matrix.swift-syntax }}\"" Package.swift
+
+      - name: Build the package and run the macro tests
+        run: |
+          swift build
+          swift test --filter Macro
