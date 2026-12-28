@@ -211,9 +211,12 @@ try Sensor.writeMethodDefinitions(to: URL(filePath: "slimbridge")) // writes sli
 
 `SlimBridgeMacros` is a compiler plugin built on
 [swift-syntax](https://github.com/swiftlang/swift-syntax): a build-time
-dependency only, never linked into the app or the `SlimBridge` library. Macros
-need a toolchain with macro support; the minimum Xcode this package builds
-with (26) has it.
+dependency only, never linked into the app or the `SlimBridge` library. The
+package accepts swift-syntax `"600.0.0" ..< "602.0.0"` (the 600.x and 601.x
+majors), so it resolves together with other packages that use any of those
+majors; the CI runs the macro tests at both ends of the range
+(`.github/workflows/ci-swift-syntax.yml`). Macros need a toolchain with macro
+support; the minimum Xcode this package builds with (26) has it.
 
 ### API
 
