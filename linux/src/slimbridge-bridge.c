@@ -682,6 +682,10 @@ slim_bridge_bridge_detach (SlimBridgeBridge *bridge)
 
   if (bridge->state == STATE_DETACHED)
     return;
+  /* Rejecting the waiting calls can run the app's callbacks right here, and
+   * the app may release the bridge from one: keep it, and with it the core,
+   * alive until the last access, as on_load_changed does for the commit. */
+  g_object_ref (bridge);
   bridge->state = STATE_DETACHED;
   g_cancellable_cancel (bridge->deliveries);
   remove_from_web_view (bridge);
@@ -689,6 +693,7 @@ slim_bridge_bridge_detach (SlimBridgeBridge *bridge)
   g_queue_clear_full (&bridge->suspended, suspended_page_free);
   g_hash_table_remove_all (bridge->unverified);
   sb_core_detach (bridge->core);
+  g_object_unref (bridge);
 }
 
 void
