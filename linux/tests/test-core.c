@@ -902,7 +902,7 @@ test_unregister_during_dispatch (Fixture      *f,
                                  gconstpointer unused)
 {
   LifetimeData *lifetime;
-  GError        *error = NULL;
+  GError       *error = NULL;
 
   user_data_destroyed = FALSE;
   connect_page (f);
@@ -935,7 +935,7 @@ test_detach_during_dispatch (Fixture      *f,
                              gconstpointer unused)
 {
   LifetimeData *lifetime;
-  GError        *error = NULL;
+  GError       *error = NULL;
 
   user_data_destroyed = FALSE;
   connect_page (f);

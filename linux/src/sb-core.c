@@ -30,7 +30,7 @@ typedef struct
   /* One reference for the handlers table, one more while a dispatch runs,
    * so a handler that unregisters itself or detaches keeps its user_data
    * until the call returns (#297). */
-  gatomicrefcount         ref_count;
+  gatomicrefcount ref_count;
 } Handler;
 
 typedef struct _PendingCall PendingCall;
