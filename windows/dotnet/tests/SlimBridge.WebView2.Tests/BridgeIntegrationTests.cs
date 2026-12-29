@@ -714,6 +714,10 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
             // answered with Method not found.
             BridgeException error = await Assert.ThrowsAsync<BridgeException>(() => test.Bridge.CallAsync("page.greet"));
             Assert.Equal(ErrorCode.NotConnected, error.Code);
+            // Other failures share that code: the refusal names the origin the
+            // redirect ended at.
+            Assert.Contains(test.Diagnostics, diagnostic =>
+                diagnostic.Kind == DiagnosticKind.DeliveryOriginNotAllowed && diagnostic.Message.Contains($"({other.Origin})"));
         });
         Assert.Equal(0, calls);
     }
@@ -726,10 +730,14 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         using var allowed = new LocalServer(SandboxPages);
         using var other = RedirectServer($"{allowed.Origin}/plain.html");
         test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(allowed.Origin));
+        test.Bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins(allowed.Origin));
         await _fixture.RunAsync(test.Bridge, async webView =>
         {
             await _fixture.NavigateToUrlAsync(webView, $"{other.Origin}/redirect");
             Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+            // Delivery reaches the document too.
+            await _fixture.EvaluateAsync(webView, "SlimBridge.bridge.handle('page.greet', () => 'hello'); 'ok';");
+            Assert.Equal("\"hello\"", (await test.Bridge.CallAsync("page.greet")).ToJsonText());
         });
     }
 
