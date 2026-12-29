@@ -1,0 +1,8 @@
+{
+  "entryPoints": ["src/index.ts"],
+  "out": "docs",
+  "name": "slimbridge",
+  "readme": "none",
+  "excludeInternal": true,
+  "sort": ["source-order"]
+}
