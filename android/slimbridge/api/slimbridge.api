@@ -32,7 +32,9 @@ public final class net/projectflora/slimbridge/Bridge {
 	public final fun pageStarted ()V
 	public final fun register (Ljava/lang/String;Lkotlin/jvm/functions/Function2;)V
 	public final fun removeAllowedOrigins (Ljava/lang/String;)Z
+	public final fun removeDeliveryAllowedOrigins ()Z
 	public final fun setAllowedOrigins (Ljava/lang/String;Lnet/projectflora/slimbridge/AllowedOrigins;)V
+	public final fun setDeliveryAllowedOrigins (Lnet/projectflora/slimbridge/AllowedOrigins;)V
 	public final fun unregister (Ljava/lang/String;)Z
 }
 
@@ -42,12 +44,18 @@ public final class net/projectflora/slimbridge/Bridge$Companion {
 }
 
 public final class net/projectflora/slimbridge/Bridge$Options {
-	public fun <init> ()V
-	public fun <init> (IZLkotlin/jvm/functions/Function1;)V
-	public synthetic fun <init> (IZLkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (IZLkotlin/jvm/functions/Function1;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getInjectsShim ()Z
 	public final fun getMaxMessageSize ()I
 	public final fun getOnDiagnostic ()Lkotlin/jvm/functions/Function1;
+}
+
+public final class net/projectflora/slimbridge/Bridge$Options$Builder {
+	public fun <init> ()V
+	public final fun build ()Lnet/projectflora/slimbridge/Bridge$Options;
+	public final fun setInjectsShim (Z)Lnet/projectflora/slimbridge/Bridge$Options$Builder;
+	public final fun setMaxMessageSize (I)Lnet/projectflora/slimbridge/Bridge$Options$Builder;
+	public final fun setOnDiagnostic (Lkotlin/jvm/functions/Function1;)Lnet/projectflora/slimbridge/Bridge$Options$Builder;
 }
 
 public final class net/projectflora/slimbridge/BridgeError : java/lang/Exception {
@@ -85,6 +93,7 @@ public final class net/projectflora/slimbridge/Diagnostic {
 
 public final class net/projectflora/slimbridge/Diagnostic$Kind : java/lang/Enum {
 	public static final field DELIVERY_ERROR Lnet/projectflora/slimbridge/Diagnostic$Kind;
+	public static final field DELIVERY_ORIGIN_NOT_ALLOWED Lnet/projectflora/slimbridge/Diagnostic$Kind;
 	public static final field DUPLICATE_MEMBER Lnet/projectflora/slimbridge/Diagnostic$Kind;
 	public static final field EVENT_DROPPED Lnet/projectflora/slimbridge/Diagnostic$Kind;
 	public static final field EVENT_TOO_LARGE Lnet/projectflora/slimbridge/Diagnostic$Kind;
