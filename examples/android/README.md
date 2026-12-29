@@ -2,7 +2,7 @@
 
 A small Android app that shows the [Android adapter](../../android/) at work:
 
-- **Setup**: create a `Bridge`, register methods, set the allowlist, and
+- **Setup**: create a `Bridge`, register methods, set the allowlists, and
   attach it to the web view
 - **Calls, both ways**: the page calls `demo.add` in Kotlin; the app calls
   `page.getState`, a method the page registered
@@ -76,11 +76,11 @@ webView.loadUrl("$PAGE_ORIGIN/assets/web/index.html")
 
 ### Why `WebViewAssetLoader`
 
-The allowlist matches the **origin** of the page's main frame. A page loaded
+The allowlists match the **origin** of the page's main frame. A page loaded
 from `file://` has an opaque origin, which matches no allowlist entry.
 `WebViewAssetLoader` (from `androidx.webkit`) serves the bundled `web/`
 folder at `https://appassets.androidplatform.net`, so the page's origin is a
-real origin the `demo` allowlist names, and the app needs no network: the
+real origin the allowlists name, and the app needs no network: the
 page never leaves the device, so the manifest declares no `INTERNET`
 permission. A page on a web server works the same way, with its `https://`
 origin. See [Origins and frames](../../android/README.md#origins-and-frames).
@@ -97,6 +97,13 @@ Errors from the app arrive as `SlimBridge.BridgeError`, with the protocol's
 `code` and `message`.
 
 ### The app's side
+
+```kotlin
+bridge.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf(PAGE_ORIGIN)))
+```
+
+Events and calls reach the page only while its origin is on the delivery
+allowlist, which is closed by default.
 
 ```kotlin
 bridge.emit("demo.tick", JsonObject("count" to JsonNumber.of(tickCount)))
@@ -122,8 +129,8 @@ handshake completes wait in a queue and go out once it connects (spec
   API yet, so events the page sends are dropped (see
   [Status](../../android/README.md#status)).
 - The origin allowlist as something to toggle: the `apple/` example shows a
-  module the page may not call until you allow it. Here the allowlist is set
-  once, for the `demo` module.
+  module the page may not call until you allow it. Here the allowlists are
+  set once, for the `demo` module and for delivery.
 - Bundling the `slimbridge` npm package in the page instead of using the
   injected shim (`injectsShim: false`; see the
   [JS package](../../js/README.md)).
