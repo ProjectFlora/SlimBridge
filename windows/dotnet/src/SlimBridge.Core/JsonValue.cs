@@ -394,8 +394,14 @@ public sealed class JsonObject : JsonValue, IReadOnlyDictionary<string, JsonValu
     public int Count => _members.Count;
 
     /// <summary>The member names, in insertion order.</summary>
-    // A read-only view: the list itself could be cast back and changed.
-    public IEnumerable<string> Keys => _order.AsReadOnly();
+    // An iterator, not a view: List.AsReadOnly still hands out the list, as its SyncRoot.
+    public IEnumerable<string> Keys
+    {
+        get
+        {
+            foreach (string name in _order) yield return name;
+        }
+    }
 
     /// <summary>The member values, in insertion order.</summary>
     public IEnumerable<JsonValue> Values => _order.Select(name => _members[name]);

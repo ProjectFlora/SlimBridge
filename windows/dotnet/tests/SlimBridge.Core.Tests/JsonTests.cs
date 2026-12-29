@@ -190,8 +190,9 @@ public class JsonTests
             Assert.True(view is not ICollection<JsonValue> { IsReadOnly: false }, view.GetType().ToString());
             Assert.True(view is not System.Collections.IList { IsReadOnly: false }, view.GetType().ToString());
             Assert.True(view is not System.Collections.IDictionary { IsReadOnly: false }, view.GetType().ToString());
+            // Even a read-only wrapper hands out the collection behind it, as its SyncRoot.
+            Assert.True(view is not System.Collections.ICollection, view.GetType().ToString());
         }
-        Assert.Throws<NotSupportedException>(() => ((IList<string>)JsonObject.Empty.Keys).Add("b"));
         Assert.Empty(JsonObject.Empty.Keys);
         Assert.Equal("{}", JsonObject.Empty.ToJsonText());
     }
