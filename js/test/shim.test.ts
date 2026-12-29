@@ -382,6 +382,29 @@ describe('the page bridge (SlimBridge.bridge)', () => {
     assert.equal(await call, 'ok');
   });
 
+  test('ignores a small ambient test hook: a message over the hook is still queued', async () => {
+    const posted: string[] = [];
+    // The page defines the internal test hook with a small bound before the
+    // shim runs. The bridge the shim initializes must not read it: only
+    // SlimBridge.__createBridgeForTesting lowers the bound, so the fixed
+    // spec bound applies and an otherwise valid queued message is retained.
+    const context = vm.createContext({
+      __slimbridgeTestHooks: { queueLimitBytes: 100 },
+      ...webkitGlobals(posted),
+    });
+    const { api } = inject(context);
+    const bridge = api.bridge;
+    assert.ok(bridge, 'Expected the shim to create the page bridge');
+    bridge.emit('qb.ambient', 'a'.repeat(200)); // 232 bytes: over the ambient 100, within the fixed bound
+    const hello = JSON.parse(posted[0] ?? '') as { id: string };
+    vm.runInContext(`__slimbridgeReceive(${JSON.stringify(JSON.stringify(helloResult(hello.id)))})`, context);
+    await bridge.whenConnected();
+    // The event was queued under the fixed bound and flushed, not dropped by
+    // the ambient hook.
+    const flushed = JSON.parse(posted[1] ?? '') as { event?: string };
+    assert.equal(flushed.event, 'qb.ambient');
+  });
+
   test('is unavailable at once, without waiting, when no platform transport exists', async () => {
     const { api } = inject();
     assert.ok(Object.isFrozen(api));

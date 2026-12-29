@@ -139,6 +139,28 @@ describe('pre-handshake queue bound (spec §13.6)', () => {
     bridge.close();
   });
 
+  test('the public createBridge does not read the ambient test hook: a message over a small ambient bound is still queued', async () => {
+    // The internal hook once lowered the bound of every bridge made while it
+    // was set. The shipped entry point must not read it again: only the
+    // test-only createBridgeForTesting lowers the bound (setup() above and the
+    // conformance runner use it). With the hook set, the fixed spec bound
+    // still applies, and an otherwise valid queued message is retained.
+    const hooks = globalThis as unknown as { __slimbridgeTestHooks?: { queueLimitBytes: number } };
+    hooks.__slimbridgeTestHooks = { queueLimitBytes: 100 };
+    try {
+      const { bridge, transport, diagnostics } = setup(); // no limit: the public createBridge
+      bridge.emit('qb.ambient', padTo('qb.ambient', 150)); // over the ambient 100, within the fixed bound
+      assert.equal(queuedBytes(bridge), 150, 'the event was queued: the ambient hook was not read');
+      assert.deepEqual(diagnostics, [], 'nothing was dropped or reported');
+      transport.answerHello();
+      await flush();
+      assert.deepEqual(eventNames(transport), ['qb.ambient'], 'the queued event was sent after the handshake');
+      bridge.close();
+    } finally {
+      delete hooks.__slimbridgeTestHooks;
+    }
+  });
+
   test('the bound is the larger of 16 MiB and maxMessageSize, so a message over 16 MiB fits when maxMessageSize allows', async () => {
     const maxMessageSize = 17 * 1024 * 1024;
     const { bridge, transport, diagnostics } = setup(undefined, { maxMessageSize });
