@@ -1,6 +1,7 @@
 package net.projectflora.slimbridge
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -60,11 +61,13 @@ class BridgeCoreTest {
      * reach a handler allow it first, as the Apple adapter's tests do. The
      * channel origin rules admit the test page's origin too, as
      * `Bridge.attach` gives them: the hook tests hook pages inside and
-     * outside them.
+     * outside them. Delivery is closed by default too, so the tests that send
+     * events and calls need the page's origin on the delivery allowlist.
      */
     @Before
     fun allowTestModules() {
         allowTestOrigin(core, "app", "camera", "device", "math")
+        core.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf(TEST_ORIGIN)))
         core.setChannelOriginRules(setOf(TEST_ORIGIN))
     }
 
@@ -1135,6 +1138,184 @@ class BridgeCoreTest {
         assertTrue(startCall("slimbridge.hello").result!!.exceptionOrNull() is IllegalArgumentException)
         assertTrue(startCall("page.echo", JsonArray()).result!!.exceptionOrNull() is IllegalArgumentException)
         assertTrue(startCall("page.echo", null, Duration.ofSeconds(-1)).result!!.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    // --- the delivery allowlist (spec section 12.1) ---
+
+    private val otherOrigins = AllowedOrigins.Origins(setOf("https://other.example"))
+
+    private fun assertRefused(call: CallOutcome) {
+        val error = call.result!!.exceptionOrNull() as BridgeError
+        assertEquals(ErrorCode.NOT_CONNECTED, error.code)
+        assertEquals("Not connected: the page's origin is not allowed for delivery", error.message)
+    }
+
+    /** Sends the hello of [page] from [origin] (`null` is opaque) and returns what was sent after its result. */
+    private fun connectFrom(origin: String?, page: Page = this.page): List<String> {
+        core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, origin, page, page.reply)
+        runMain()
+        assertEquals("""{"id":"js-1","result":{"version":1}}""", page.sent.first())
+        return page.sent.drop(1)
+    }
+
+    @Test
+    fun deliveryIsClosedByDefault() {
+        val closed = BridgeCore(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE, { diagnostics.add(it) }, { it.run() }, noTimer)
+        allowTestOrigin(closed, "math")
+        closed.register("math.one") { JsonNumber.of(1) }
+        closed.emit("app.queued")
+        closed.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, page, page.reply)
+        closed.emit("app.tick")
+        // The handshake, the ready signal, and responses are not restricted.
+        closed.receive("""{"id":"js-2","method":"math.one"}""", true, TEST_ORIGIN, page, page.reply)
+        assertEquals(
+            listOf("""{"id":"js-1","result":{"version":1}}""", READY, """{"id":"js-2","result":1}"""),
+            page.sent,
+        )
+        assertEquals(List(2) { Diagnostic.Kind.DELIVERY_ORIGIN_NOT_ALLOWED }, kinds())
+        assertFalse(closed.removeDeliveryAllowedOrigins())
+    }
+
+    @Test
+    fun refusesDeliveryToAnOriginThatIsNotAllowed() {
+        core.setDeliveryAllowedOrigins(otherOrigins)
+        val sent = connect()
+        core.emit("app.tick")
+        val call = startCall("page.echo")
+        assertRefused(call)
+        assertEquals(emptyList<String>(), sent)
+        assertTrue("a refused call starts no timeout", timer.tasks.isEmpty())
+        assertEquals(
+            listOf(
+                "Did not deliver the event app.tick to the page: its origin ($TEST_ORIGIN) is not allowed for delivery",
+                "Did not deliver the request native-1 (page.echo) to the page: its origin ($TEST_ORIGIN) is not allowed for delivery",
+            ),
+            diagnostics.map { it.message },
+        )
+        assertEquals(List(2) { Diagnostic.Kind.DELIVERY_ORIGIN_NOT_ALLOWED }, kinds())
+    }
+
+    @Test
+    fun aDeliveryAllowlistChangeAppliesToTheNextMessage() {
+        val sent = connect()
+        core.emit("app.a")
+        core.setDeliveryAllowedOrigins(otherOrigins)
+        core.emit("app.b")
+        core.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf(TEST_ORIGIN)))
+        core.emit("app.c")
+        assertEquals(listOf("""{"event":"app.a"}""", """{"event":"app.c"}"""), sent)
+    }
+
+    @Test
+    fun removingTheDeliveryAllowlistClosesDelivery() {
+        val sent = connect()
+        // A call that is already with the page is still answered.
+        val outstanding = startCall("page.echo")
+        assertTrue(core.removeDeliveryAllowedOrigins())
+        assertFalse(core.removeDeliveryAllowedOrigins())
+        core.emit("app.tick")
+        assertRefused(startCall("page.echo"))
+        assertEquals(1, sent.size)
+        receive("""{"id":"native-1","result":"ok"}""")
+        assertEquals(JsonString("ok"), outstanding.result!!.getOrThrow())
+    }
+
+    @Test
+    fun onlyAnyOriginDeliversToAnOpaqueOrigin() {
+        connectFrom(null)
+        page.sent.clear()
+        core.emit("app.a")
+        assertRefused(startCall("page.echo"))
+        assertTrue(diagnostics.all { "(null)" in it.message })
+        core.setDeliveryAllowedOrigins(AllowedOrigins.AnyOrigin)
+        core.emit("app.b")
+        assertEquals(listOf("""{"event":"app.b"}"""), page.sent)
+    }
+
+    @Test
+    fun queuedMessagesAreCheckedWhenTheQueueIsFlushed() {
+        // Queued while delivery is allowed, refused by the allowlist in force
+        // when the handshake completes.
+        core.emit("app.tick")
+        val call = startCall("page.echo")
+        core.setDeliveryAllowedOrigins(otherOrigins)
+        assertNull(call.result)
+        assertEquals(listOf(READY), connectFrom(TEST_ORIGIN))
+        assertRefused(call)
+        assertTrue(timer.cleared())
+        assertEquals(List(2) { Diagnostic.Kind.DELIVERY_ORIGIN_NOT_ALLOWED }, kinds())
+    }
+
+    @Test
+    fun anAllowlistSetAfterQueuingCoversTheQueuedMessages() {
+        core.removeDeliveryAllowedOrigins()
+        core.emit("app.tick")
+        startCall("page.echo")
+        core.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf(TEST_ORIGIN)))
+        assertEquals(
+            listOf("""{"event":"app.tick"}""", """{"id":"native-1","method":"page.echo"}""", READY),
+            connectFrom(TEST_ORIGIN),
+        )
+        assertEquals(emptyList<Diagnostic.Kind>(), kinds())
+    }
+
+    @Test
+    fun deliveryFollowsTheOriginOfTheCurrentPage() {
+        connect()
+        val other = Page()
+        connectFrom("https://other.example", other)
+        other.sent.clear()
+        core.emit("app.a")
+        assertEquals(emptyList<String>(), other.sent)
+        val back = Page()
+        val sent = connect(back)
+        core.emit("app.b")
+        assertEquals(listOf("""{"event":"app.b"}"""), sent)
+    }
+
+    @Test
+    fun anInvalidDeliveryOriginChangesNothing() {
+        val sent = connect()
+        val error = assertThrows(BridgeRegistrationException::class.java) {
+            core.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf("https://other.example", "https://*.example")))
+        }
+        assertEquals(BridgeRegistrationException.Reason.INVALID_ORIGIN, error.reason)
+        core.emit("app.tick")
+        assertEquals(listOf("""{"event":"app.tick"}"""), sent)
+    }
+
+    @Test
+    fun aDiagnosticsHookThatSendsMessagesIsNotCalledAgainForThem() {
+        var reports = 0
+        lateinit var chatty: BridgeCore
+        chatty = BridgeCore(
+            ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE,
+            { reports++; chatty.emit("app.diagnostic", JsonString(it.message)) },
+            { it.run() },
+            noTimer,
+        )
+        chatty.emit("app.queued")
+        // Refused during the flush: the hook's own event joins the queue and
+        // is refused without another report, so the flush ends.
+        chatty.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, page, page.reply)
+        assertEquals(1, reports)
+        // Refused when it is sent.
+        chatty.emit("app.tick")
+        assertEquals(2, reports)
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), page.sent)
+    }
+
+    @Test
+    fun aRefusedQueuedCallSettlesWhenTheDiagnosticsHookDetaches() {
+        lateinit var detaching: BridgeCore
+        detaching = BridgeCore(ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE, { detaching.detach() }, { it.run() }, noTimer)
+        val results = mutableListOf<Result<JsonValue>>()
+        repeat(2) {
+            suspend { detaching.call("page.echo", null, null) }.startCoroutine(Continuation(EmptyCoroutineContext) { results.add(it) })
+        }
+        detaching.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, page, page.reply)
+        assertEquals(List(2) { ErrorCode.NOT_CONNECTED }, results.map { (it.exceptionOrNull() as BridgeError).code })
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}"""), page.sent)
     }
 
     private companion object {

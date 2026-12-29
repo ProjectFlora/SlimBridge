@@ -62,6 +62,8 @@ class WebViewBridgeTest {
      * origin, so its requests get -32000. [deniedModules] names modules whose
      * allowlist is set to an origin the page does not have: their requests also
      * get -32000, although the page is admitted by the platform rules.
+     * [allowsDelivery] puts the page's origin on the delivery allowlist;
+     * `false` leaves delivery closed, as it is by default.
      * [injectsShim] mirrors `Bridge.Options.injectsShim`: `false` leaves the
      * page without the shim, so it can talk the protocol itself.
      * [notifyPageStart] mirrors the host integration the README documents: the
@@ -76,6 +78,7 @@ class WebViewBridgeTest {
         domain: String = ALLOWED_DOMAIN,
         allowedModules: Set<String> = setOf("math", "app"),
         deniedModules: Set<String> = emptySet(),
+        allowsDelivery: Boolean = true,
         injectsShim: Boolean = true,
         notifyPageStart: Boolean = false,
         announcedPage: ((String?) -> Unit)? = null,
@@ -133,6 +136,7 @@ class WebViewBridgeTest {
             for (module in deniedModules) {
                 bridge.setAllowedOrigins(module, denied)
             }
+            if (allowsDelivery) bridge.setDeliveryAllowedOrigins(allowed)
             bridge.attach(webView, setOf("https://$ALLOWED_DOMAIN"))
             webView.loadUrl("https://$domain/assets/web/$path")
         }
@@ -221,6 +225,31 @@ class WebViewBridgeTest {
         val outcome = settled.poll(30, TimeUnit.SECONDS)
         assertNotNull("The call did not settle", outcome)
         assertEquals(JsonObject("echoed" to JsonString(text)), outcome!!.getOrThrow())
+    }
+
+    @Test
+    fun deliveryIsClosedUntilThePagesOriginIsAllowed() {
+        // The page matches the attach rules and connects, but nothing the app
+        // sends reaches it until its origin is on the delivery allowlist.
+        load("native.html", allowsDelivery = false)
+        assertEquals(JsonBool.TRUE, nextResult()["connected"])
+        val text = JsonObject("text" to JsonString("refused"))
+        instrumentation.runOnMainSync { bridge.emit("app.tick", text) }
+        val error = assertThrows(BridgeError::class.java) { callPageMethod("page.echo", text) }
+        assertEquals(ErrorCode.NOT_CONNECTED, error.code)
+        assertEquals(
+            List(2) { Diagnostic.Kind.DELIVERY_ORIGIN_NOT_ALLOWED },
+            diagnostics.map { it.kind },
+        )
+        // The origin the platform reports for the page matches the entry. The
+        // first event the page reports is the one sent after this change.
+        instrumentation.runOnMainSync {
+            bridge.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf("https://$ALLOWED_DOMAIN")))
+            bridge.emit("app.tick", JsonObject("text" to JsonString("allowed")))
+        }
+        assertEquals(JsonString("allowed"), (nextResult()["tick"] as JsonObject)["text"])
+        val echoed = callPageMethod("page.echo", JsonObject("text" to JsonString("allowed")))
+        assertEquals(JsonObject("echoed" to JsonString("allowed")), echoed)
     }
 
     @Test

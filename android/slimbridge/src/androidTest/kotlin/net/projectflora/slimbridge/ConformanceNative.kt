@@ -13,7 +13,7 @@ import kotlin.coroutines.suspendCoroutine
 
 /**
  * Registers the `conformance` module on the [Bridge] under test, and allows the
- * runner page's origin for it.
+ * runner page's origin for it and for delivery.
  *
  * Every method checks its params as conformance/README.md's table says; params
  * that do not follow it are answered with -32602 (Invalid params).
@@ -29,11 +29,13 @@ object ConformanceNative {
 
     /**
      * Registers the native test API on [bridge], allowing [allowedOrigin] (the
-     * runner page's origin) for the `conformance` module. Must run on the main
-     * thread, like every [Bridge] method.
+     * runner page's origin) for the `conformance` module, and for the events
+     * and calls it sends to the page. Must run on the main thread, like every
+     * [Bridge] method.
      */
     fun register(bridge: Bridge, allowedOrigin: String) {
         bridge.setAllowedOrigins(MODULE, AllowedOrigins.Origins(setOf(allowedOrigin)))
+        bridge.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf(allowedOrigin)))
 
         // An absent `params` already arrives as `{}` (spec section 4).
         bridge.register("$MODULE.echo") { params -> params }
