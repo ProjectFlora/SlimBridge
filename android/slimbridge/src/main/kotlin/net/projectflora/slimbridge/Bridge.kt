@@ -52,9 +52,15 @@ import java.time.Duration
  *
  * Every method must be called on the main thread.
  */
-public class Bridge(options: Options = Options()) {
+public class Bridge(options: Options = Options.Builder().build()) {
     /**
-     * Options for a [Bridge].
+     * Options for a [Bridge], made with a [Builder]:
+     *
+     * ```kotlin
+     * val options = Bridge.Options.Builder()
+     *     .setOnDiagnostic { Log.w("SlimBridge", it.toString()) }
+     *     .build()
+     * ```
      *
      * @property maxMessageSize the size limit in UTF-8 bytes, at least 1 MiB
      *   (the default, spec section 10). Use the same limit on the page's bridge.
@@ -65,15 +71,50 @@ public class Bridge(options: Options = Options()) {
      *   Nothing reported there reaches the page. A `RuntimeException` it
      *   throws is ignored, so that message handling always continues.
      */
-    public class Options(
-        public val maxMessageSize: Int = DEFAULT_MAX_MESSAGE_SIZE,
-        public val injectsShim: Boolean = true,
-        public val onDiagnostic: ((Diagnostic) -> Unit)? = null,
+    public class Options private constructor(
+        public val maxMessageSize: Int,
+        public val injectsShim: Boolean,
+        public val onDiagnostic: ((Diagnostic) -> Unit)?,
     ) {
-        init {
-            require(maxMessageSize >= DEFAULT_MAX_MESSAGE_SIZE) {
-                "maxMessageSize must be at least $DEFAULT_MAX_MESSAGE_SIZE bytes (spec section 10)"
+        /**
+         * Builds [Options]. An option that is not set keeps its default.
+         *
+         * `Options` has no public constructor, because a new constructor
+         * parameter would break apps compiled against an earlier version. A
+         * new option adds a method here instead (#323).
+         */
+        public class Builder {
+            private var maxMessageSize = DEFAULT_MAX_MESSAGE_SIZE
+            private var injectsShim = true
+            private var onDiagnostic: ((Diagnostic) -> Unit)? = null
+
+            /**
+             * Sets [Options.maxMessageSize].
+             *
+             * @throws IllegalArgumentException for a size under 1 MiB.
+             */
+            public fun setMaxMessageSize(maxMessageSize: Int): Builder {
+                require(maxMessageSize >= DEFAULT_MAX_MESSAGE_SIZE) {
+                    "maxMessageSize must be at least $DEFAULT_MAX_MESSAGE_SIZE bytes (spec section 10)"
+                }
+                this.maxMessageSize = maxMessageSize
+                return this
             }
+
+            /** Sets [Options.injectsShim]. */
+            public fun setInjectsShim(injectsShim: Boolean): Builder {
+                this.injectsShim = injectsShim
+                return this
+            }
+
+            /** Sets [Options.onDiagnostic]. `null` (the default) reports nothing. */
+            public fun setOnDiagnostic(onDiagnostic: ((Diagnostic) -> Unit)?): Builder {
+                this.onDiagnostic = onDiagnostic
+                return this
+            }
+
+            /** Returns the options set so far. Later changes to this builder do not affect them. */
+            public fun build(): Options = Options(maxMessageSize, injectsShim, onDiagnostic)
         }
     }
 

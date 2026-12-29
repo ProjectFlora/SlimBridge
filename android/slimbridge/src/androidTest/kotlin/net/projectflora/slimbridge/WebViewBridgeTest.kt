@@ -111,7 +111,12 @@ class WebViewBridgeTest {
             WebViewCompat.addWebMessageListener(webView, "testResults", setOf("*")) { _, message, _, _, _ ->
                 results.add(message.data ?: "")
             }
-            bridge = Bridge(Bridge.Options(injectsShim = injectsShim, onDiagnostic = { diagnostics.add(it) }))
+            bridge = Bridge(
+                Bridge.Options.Builder()
+                    .setInjectsShim(injectsShim)
+                    .setOnDiagnostic { diagnostics.add(it) }
+                    .build(),
+            )
             bridge.register("math.add") { params ->
                 val a = (params["a"] as JsonNumber).toIntOrNull()!!
                 val b = (params["b"] as JsonNumber).toIntOrNull()!!
