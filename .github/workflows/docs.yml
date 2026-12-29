@@ -4,10 +4,10 @@ name: Docs
 # (docs/api-references.md) and publishes them on the GitHub Pages site
 # (projectflora.github.io/SlimBridge/).
 #
-# Pull requests build the same references without deploying, so a change
-# that breaks a generator fails the PR. Pushes to main additionally run the
-# deploy job, which assembles the site with scripts/build-docs-site.mjs and
-# publishes it. Publishing from main keeps the site current; a release tags
+# Pull requests build the same references and assemble the site without
+# deploying, so a change that breaks a generator or the assembly fails the
+# PR. Pushes to main additionally run the deploy job, which publishes the
+# assembled site. Publishing from main keeps the site current; a release tags
 # a main commit, so the references at release time are built from it.
 #
 # The workflow is not watched by ci-runner-retry.yml: the docs jobs are not
@@ -123,11 +123,20 @@ jobs:
           </html>
           EOF
 
+      # upload-artifact rejects paths containing characters such as ':', and
+      # DocC names topic directories and data files after Swift symbols that
+      # contain it (operators, labelled initializers). The tree is packaged
+      # as a tar archive, which preserves every generated path; the
+      # "Assemble the site" job extracts it.
+      - name: Package the reference
+        run: tar -czf apple-reference.tar.gz -C docs-output apple
+
       - name: Upload the reference
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-apple
-          path: docs-output/apple
+          path: apple-reference.tar.gz
+          if-no-files-found: error
 
   android:
     name: Android reference (Dokka)
@@ -158,6 +167,7 @@ jobs:
         with:
           name: docs-android
           path: android/slimbridge/build/dokka/html
+          if-no-files-found: error
 
   js:
     name: Web reference (TypeDoc)
@@ -187,6 +197,7 @@ jobs:
         with:
           name: docs-js
           path: js/docs
+          if-no-files-found: error
 
   windows:
     name: Windows reference (DocFX)
@@ -224,6 +235,7 @@ jobs:
         with:
           name: docs-windows
           path: docs-output/windows
+          if-no-files-found: error
 
   linux:
     name: Linux reference (gi-docgen)
@@ -245,21 +257,16 @@ jobs:
         with:
           name: docs-linux
           path: docs-output/linux
+          if-no-files-found: error
 
-  deploy:
-    name: Deploy the site
-    if: github.event_name == 'push'
+  assemble:
+    name: Assemble the site
     needs: [apple, android, js, windows, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
       actions: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -275,6 +282,15 @@ jobs:
           pattern: docs-*
           path: docs-output
 
+      # The Apple reference is a tar archive: its tree contains paths that
+      # artifact uploads reject (DocC names them after Swift symbols with
+      # colons), and the archive preserves the generated paths. Extract it
+      # into docs-output/ so the layout matches the other references.
+      - name: Extract the Apple reference
+        run: |
+          tar -xzf docs-output/docs-apple/apple-reference.tar.gz -C docs-output
+          rm -rf docs-output/docs-apple
+
       # download-artifact writes docs-output/<artifact name>/; the site
       # assembler expects docs-output/<platform>/.
       - name: Flatten the artifact directories
@@ -283,10 +299,61 @@ jobs:
             mv "$dir" "docs-output/${dir#docs-output/docs-}"
           done
 
-      # Validates that all five references are present and generates the
-      # landing page (docs/api-references.md).
+      # Validates that all five references are present with a usable entry
+      # point and generates the landing page (docs/api-references.md). Runs
+      # on pull requests too: a generator whose output moved or disappeared
+      # fails the PR instead of surfacing at deploy time.
       - name: Assemble the site
         run: node scripts/build-docs-site.mjs
+
+      # The DocC client renders every topic from its JSON under data/, and
+      # topic paths of Swift operators and labelled initializers contain
+      # colons. Verify the assembled site serves such a topic: its page and
+      # the data file the client fetches for it.
+      - name: Verify the colon-named DocC topics
+        run: |
+          set -euo pipefail
+          topic="$(find docs-site/apple/documentation -type d -name '*:*' -print -quit)"
+          if [ -z "$topic" ]; then
+            echo "::error::no colon-named topic page under docs-site/apple/documentation"
+            exit 1
+          fi
+          for file in "$topic/index.html" "docs-site/apple/data/${topic#docs-site/apple/}.json"; do
+            if [ ! -s "$file" ]; then
+              echo "::error::missing or empty: $file"
+              exit 1
+            fi
+          done
+          echo "Served with data: $topic"
+
+      - name: Upload the assembled site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site
+          path: docs-site
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy the site
+    # Only main publishes; pull requests stop at the assemble job.
+    if: github.event_name == 'push'
+    needs: [assemble]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download the assembled site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-site
+          path: docs-site
 
       - name: Publish the site artifact
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
