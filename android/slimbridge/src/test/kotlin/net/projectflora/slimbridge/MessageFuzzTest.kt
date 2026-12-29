@@ -107,7 +107,8 @@ class MessageFuzzTest {
     fun theCoreSurvivesMalformedMessagesAndAnswersOnlyRequests() {
         val inputs = messages(seed + 1)
         val sent = mutableListOf<String>()
-        var handled = 0
+        var echoed = 0
+        var failed = 0
         val core = BridgeCore(
             maxMessageSize = ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE,
             onDiagnostic = null,
@@ -116,10 +117,13 @@ class MessageFuzzTest {
         )
         core.setAllowedOrigins("device", AllowedOrigins.Origins(setOf(ALLOWED)))
         core.register("device.echo") { params ->
-            handled++
+            echoed++
             params
         }
-        core.register("device.fail") { error("secret detail") }
+        core.register("device.fail") {
+            failed++
+            error("secret detail")
+        }
         val page = Any()
         val frame = Any()
         fun receive(text: String, origin: String, isMainFrame: Boolean = true) {
@@ -134,17 +138,19 @@ class MessageFuzzTest {
             val where = where(index, text)
 
             // Neither an origin that is not allowed nor a subframe reaches a handler.
-            val before = handled
+            val before = echoed + failed
             receive(text, "https://other.example")
             checkAnswers(text, sent, where)
             receive(text, ALLOWED, isMainFrame = false)
             checkAnswers(text, sent, where)
-            assertEquals(where, before, handled)
+            assertEquals(where, before, echoed + failed)
 
             receive(text, ALLOWED)
             checkAnswers(text, sent, where)
         }
-        assertTrue(handled > 0)
+        // The inputs reach both handlers, so the check above means something.
+        assertTrue(echoed > 0)
+        assertTrue(failed > 0)
 
         receive("""{"id":"probe","method":"device.echo","params":{"alive":true}}""", ALLOWED)
         assertEquals(listOf("""{"id":"probe","result":{"alive":true}}"""), sent)

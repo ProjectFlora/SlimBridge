@@ -147,6 +147,12 @@ final class MessageFuzzTests: XCTestCase {
         for count in [accepted, syntax, duplicate, tooDeep] { XCTAssertGreaterThan(count, 0) }
     }
 
+    /// How often the app's handlers ran.
+    @MainActor
+    private final class HandlerCalls {
+        var total = 0
+    }
+
     @MainActor
     func testTheCoreSurvivesMalformedMessagesAndAnswersOnlyRequests() async throws {
         struct SecretError: Error {
@@ -157,20 +163,27 @@ final class MessageFuzzTests: XCTestCase {
         let other = WebOrigin(parsing: "https://other.example")
         let core = BridgeCore(maxMessageSize: 1_048_576, onDiagnostic: nil)
         try core.setAllowedOrigins(.origins(["https://app.example"]), forModule: "device")
-        try core.register("device.echo") { params in (params ?? .object([:])).jsonText }
-        try core.register("device.fail") { _ in throw SecretError() }
+        let calls = HandlerCalls()
+        try core.register("device.echo") { params in
+            await MainActor.run { calls.total += 1 }
+            return (params ?? .object([:])).jsonText
+        }
+        try core.register("device.fail") { _ in
+            await MainActor.run { calls.total += 1 }
+            throw SecretError()
+        }
         let hello = await core.receive(
             #"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: allowed)
         XCTAssertNotNil(hello)
 
         var inputs = try messages(seed: seed + 1)
-        var results = 0
         for index in 0..<iterations {
             let text = inputs.next()
             let name = "input \(index): \(text.debugDescription)"
 
-            // Neither an origin that is not allowed nor a subframe gets the
-            // result of a handler.
+            // Neither an origin that is not allowed nor a subframe reaches a
+            // handler.
+            let before = calls.total
             for (origin, isMainFrame) in [(other, true), (allowed, false)] {
                 let answer = try checkedAnswer(
                     await core.receive(text, isMainFrame: isMainFrame, origin: origin), to: text, name)
@@ -178,10 +191,12 @@ final class MessageFuzzTests: XCTestCase {
                     XCTAssertTrue(isMainFrame && text.contains("slimbridge.hello"), name)
                 }
             }
-            let answer = try checkedAnswer(await core.receive(text, isMainFrame: true, origin: allowed), to: text, name)
-            if answer?["result"] != nil { results += 1 }
+            XCTAssertEqual(calls.total, before, name)
+
+            _ = try checkedAnswer(await core.receive(text, isMainFrame: true, origin: allowed), to: text, name)
         }
-        XCTAssertGreaterThan(results, 0)
+        // The inputs reach a handler, so the check above means something.
+        XCTAssertGreaterThan(calls.total, 0)
 
         let probe = await core.receive(
             #"{"id":"probe","method":"device.echo","params":{"alive":true}}"#, isMainFrame: true, origin: allowed)

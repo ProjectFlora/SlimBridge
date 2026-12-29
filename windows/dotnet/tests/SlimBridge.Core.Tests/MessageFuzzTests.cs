@@ -120,18 +120,56 @@ public class MessageFuzzTests
         _ => 0,
     };
 
-    /// <summary>Whether <c>System.Text.Json</c> reads the text as JSON, at any depth.</summary>
-    private static bool IsJson(string text)
+    /// <summary>What <c>System.Text.Json</c> says about a text.</summary>
+    private enum Expected
+    {
+        Accepted,
+        Syntax,
+        DuplicateMember,
+
+        /// <summary>Valid JSON with a member name it cannot decode: an escaped lone surrogate.</summary>
+        UnreadableName,
+    }
+
+    private static Expected Classify(string text)
     {
         try
         {
             using JsonDocument document = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = 100_000 });
-            return true;
+            return HasDuplicateMember(document.RootElement) ? Expected.DuplicateMember : Expected.Accepted;
         }
         catch (JsonException)
         {
-            return false;
+            return Expected.Syntax;
         }
+        catch (InvalidOperationException)
+        {
+            return Expected.UnreadableName;
+        }
+    }
+
+    /// <summary>
+    /// Whether an object in <paramref name="element"/>, at any depth, has two
+    /// members with the same decoded name. Reads every name, so it throws
+    /// <see cref="InvalidOperationException"/> if any of them has no text.
+    /// </summary>
+    private static bool HasDuplicateMember(JsonElement element)
+    {
+        bool found = false;
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            HashSet<string> names = new(StringComparer.Ordinal);
+            foreach (JsonProperty member in element.EnumerateObject())
+            {
+                found |= !names.Add(member.Name);
+                found |= HasDuplicateMember(member.Value);
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in element.EnumerateArray()) found |= HasDuplicateMember(item);
+        }
+        return found;
     }
 
     [Fact]
@@ -167,7 +205,13 @@ public class MessageFuzzTests
             // Too deep is found before the rest of the text is read, and a
             // raw lone surrogate has no UTF-8 form for System.Text.Json.
             if (problem == JsonParseException.Reason.TooDeep || HasLoneSurrogate(text)) continue;
-            Assert.True(IsJson(text) == (problem != JsonParseException.Reason.Syntax), where);
+            switch (Classify(text))
+            {
+                case Expected.Accepted: Assert.True(problem is null, where); break;
+                case Expected.Syntax: Assert.True(problem == JsonParseException.Reason.Syntax, where); break;
+                case Expected.DuplicateMember: Assert.True(problem == JsonParseException.Reason.DuplicateMember, where); break;
+                case Expected.UnreadableName: Assert.True(problem != JsonParseException.Reason.Syntax, where); break;
+            }
         }
         // The inputs reach every outcome, so the comparison above means something.
         Assert.All(new[] { accepted, syntax, duplicate, tooDeep }, count => Assert.True(count > 0));
@@ -189,15 +233,19 @@ public class MessageFuzzTests
     {
         Inputs inputs = Messages(Seed + 1);
         List<string> sent = new();
-        int handled = 0;
+        int echoed = 0, failed = 0;
         var core = new BridgeCore(ProtocolRules.MinimumMaxMessageSize, null, action => action());
         core.SetAllowedOrigins("device", AllowedOrigins.Origins("https://app.example"));
         core.Register("device.echo", parameters =>
         {
-            handled++;
+            echoed++;
             return Task.FromResult<object?>(parameters);
         });
-        core.Register("device.fail", _ => throw new InvalidOperationException("secret detail"));
+        core.Register("device.fail", _ =>
+        {
+            failed++;
+            throw new InvalidOperationException("secret detail");
+        });
         void Receive(string text, string origin) => core.Receive(text, origin + "/index.html", sent.Add);
         Receive("{\"id\":\"js-0\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}", "https://app.example");
         Assert.Single(sent);
@@ -208,17 +256,19 @@ public class MessageFuzzTests
             string where = Where(i, text);
 
             // An origin that is not allowed never reaches a handler.
-            int before = handled;
+            int before = echoed + failed;
             sent.Clear();
             Receive(text, "https://other.example");
-            Assert.True(handled == before, where);
+            Assert.True(echoed + failed == before, where);
             CheckAnswers(text, sent, where);
 
             sent.Clear();
             Receive(text, "https://app.example");
             CheckAnswers(text, sent, where);
         }
-        Assert.True(handled > 0);
+        // The inputs reach both handlers, so the check above means something.
+        Assert.True(echoed > 0);
+        Assert.True(failed > 0);
 
         sent.Clear();
         Receive("{\"id\":\"probe\",\"method\":\"device.echo\",\"params\":{\"alive\":true}}", "https://app.example");
