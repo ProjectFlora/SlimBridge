@@ -754,6 +754,31 @@ test_queue_bound_rejects_call (Fixture      *f,
   outcome_clear (&outcome);
 }
 
+/* A call the caller already cancelled fails with -32002 (Cancelled) even when
+ * the queue is full: the bound must not turn the caller's own cancellation
+ * into a connection failure (spec section 9.3). */
+static void
+test_queue_bound_already_cancelled_call (Fixture      *f,
+                                         gconstpointer data)
+{
+  CallOutcome   outcome = { 0 };
+  GError       *error = NULL;
+  GCancellable *cancellable = g_cancellable_new ();
+
+  g_cancellable_cancel (cancellable);
+  sb_core_set_queue_size_limit_for_tests (f->core, 50);
+  g_assert_true (sb_core_emit (f->core, "page.a", NULL, &error)); /* 36 bytes queued */
+  g_assert_true (sb_core_emit (f->core, "page.b", NULL, &error));
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 36);
+  sb_core_call (f->core, "page.x", NULL, -1, cancellable, on_call_done, &outcome);
+  wait_for (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_CANCELLED);
+  /* The call was never queued: the queue is untouched. */
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 36);
+  outcome_clear (&outcome);
+  g_object_unref (cancellable);
+}
+
 static void
 test_queue_bound_total_goes_down_on_flush (Fixture      *f,
                                            gconstpointer data)
@@ -1524,6 +1549,7 @@ main (int    argc,
   ADD ("/core/call-page-gone", test_call_page_gone);
   ADD ("/core/queue-bound-drops-event", test_queue_bound_drops_event);
   ADD ("/core/queue-bound-rejects-call", test_queue_bound_rejects_call);
+  ADD ("/core/queue-bound-already-cancelled-call", test_queue_bound_already_cancelled_call);
   ADD ("/core/queue-bound-goes-down-on-flush", test_queue_bound_total_goes_down_on_flush);
   ADD ("/core/queue-bound-goes-down-on-timeout", test_queue_bound_total_goes_down_on_timeout);
   ADD ("/core/queue-bound-goes-down-on-cancel", test_queue_bound_total_goes_down_on_cancel);

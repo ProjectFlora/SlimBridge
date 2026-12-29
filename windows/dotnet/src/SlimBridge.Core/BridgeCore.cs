@@ -845,11 +845,18 @@ internal sealed class BridgeCore
 
         // The queue bound (spec section 13.6): a call that would join the
         // queue but does not fit is rejected with -32004, before any timeout
-        // task or queue entry is created for it.
+        // task or queue entry is created for it. A caller that already
+        // cancelled gets -32002 instead, as the delivery gate above and the
+        // queued path below give it: the bound must not turn the caller's own
+        // cancellation into a connection failure (spec section 9.3).
         if (!SendsImmediately(_page))
         {
             long bytes = ProtocolRules.Utf8Size(text);
-            if (_page.QueuedBytes + bytes > QueueSizeLimit) throw NotConnected("the pre-handshake queue is full");
+            if (_page.QueuedBytes + bytes > QueueSizeLimit)
+            {
+                if (cancellationToken.IsCancellationRequested) throw CancelledError();
+                throw NotConnected("the pre-handshake queue is full");
+            }
         }
 
         // The page generation the call belongs to: request ids start over with

@@ -484,6 +484,25 @@ public class BridgeCoreSendTests
     }
 
     [Fact]
+    public async Task QueueBoundGivesAnAlreadyCancelledCallCancelledNotQueueFull()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 100;
+        harness.Emit("app.filler", Padded("app.filler", 100)); // the queue now holds exactly the bound
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        // A call the caller already cancelled fails with -32002 (Cancelled)
+        // even when the queue is full: the bound must not turn the caller's
+        // own cancellation into a connection failure (spec section 9.3).
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(
+            async () => await harness.Call("page.echo", null, null, cancellation.Token));
+        Assert.Equal(ErrorCode.Cancelled, error.Code);
+        // The call was never queued: the queue is untouched.
+        Assert.Equal(100, harness.Core.QueuedBytes);
+    }
+
+    [Fact]
     public void QueueBoundTotalGoesDownOnFlush()
     {
         var harness = new Harness();

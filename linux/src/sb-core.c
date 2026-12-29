@@ -1684,9 +1684,16 @@ sb_core_call (SbCore             *core,
   call->timeout_ms = effective;
   /* The queue bound (spec section 13.6): a call that would join the queue but
    * does not fit is rejected with -32004, before any timeout task or queue
-   * entry is created for it. */
+   * entry is created for it. A call the caller already cancelled fails with
+   * -32002 instead, as the check below gives it: the bound must not turn the
+   * caller's own cancellation into a connection failure (spec section 9.3). */
   if ((core->page->version == 0 || core->page->flushing) && core->page->queued_bytes + call->len > core->queue_size_limit)
     {
+      if (cancellable != NULL && g_cancellable_is_cancelled (cancellable))
+        {
+          settle_error (call, cancelled_error (), NULL);
+          return;
+        }
       settle_error (call, not_connected ("the pre-handshake queue is full"), NULL);
       return;
     }
