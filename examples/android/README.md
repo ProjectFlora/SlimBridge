@@ -57,7 +57,7 @@ The app shows the page and two buttons above a log.
 ### Setup (`ExampleActivity.onCreate`)
 
 ```kotlin
-bridge = Bridge(Bridge.Options(onDiagnostic = { diagnostic -> /* log it */ }))
+bridge = Bridge(Bridge.Options.Builder().setOnDiagnostic { diagnostic -> /* log it */ }.build())
 bridge.register("demo.add") { params -> /* a + b */ }
 bridge.setAllowedOrigins("demo", AllowedOrigins.Origins(setOf(PAGE_ORIGIN)))
 
