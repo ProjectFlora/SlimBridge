@@ -55,3 +55,7 @@ __pycache__/
 # Fuzzing
 # Crash artifacts of the Linux fuzz run (linux/ci/fuzz.sh, #226)
 fuzz-artifacts/
+
+# API reference site (#240): the docs workflow stages the five package
+# references here before publishing; each build writes its own subdirectory
+docs-output/
