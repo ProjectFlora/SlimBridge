@@ -16,6 +16,7 @@ export interface AbortSignalLike {
     removeEventListener(type: 'abort', listener: () => void): void;
 }
 
+// Uses: BridgeState, CallOptions, EventListener, MethodHandler
 export interface Bridge {
     call<T = unknown>(method: string, params?: object, options?: CallOptions): Promise<T>;
     on(event: string, listener: EventListener): () => void;
@@ -30,6 +31,7 @@ export interface Bridge {
     readonly nativeVersions: readonly number[] | undefined;
 }
 
+// Uses: BridgeErrorOptions
 export declare class BridgeError extends Error {
     readonly name = "BridgeError";
     readonly code: number;
@@ -42,6 +44,7 @@ export interface BridgeErrorOptions {
     data?: unknown;
 }
 
+// Uses: Diagnostic, Transport
 export interface BridgeOptions {
     transport: Transport;
     idPrefix?: string;
@@ -52,6 +55,7 @@ export interface BridgeOptions {
 
 export type BridgeState = 'connecting' | 'connected' | 'unavailable' | 'incompatible';
 
+// Uses: AbortSignalLike
 export interface CallOptions {
     timeout?: number;
     signal?: AbortSignalLike;
@@ -63,8 +67,10 @@ export declare const DEFAULT_MAX_MESSAGE_SIZE = 1048576;
 
 export declare const DEFAULT_TIMEOUT = 30000;
 
+// Uses: WebKitTransportOptions
 export type DetectTransportOptions = WebKitTransportOptions;
 
+// Uses: DiagnosticKind
 export interface Diagnostic {
     kind: DiagnosticKind;
     message: string;
@@ -109,14 +115,17 @@ export type EventListener = (data: unknown) => void;
 
 export type JsonObject = Record<string, unknown>;
 
+// Uses: JsonObject
 export type MethodHandler = (params: JsonObject) => unknown;
 
 export declare const PROTOCOL_VERSIONS: readonly number[];
 
+// Uses: Transport, TransportKind
 export interface PlatformTransport extends Transport {
     readonly kind: TransportKind;
 }
 
+// Uses: ErrorCode
 export type ReservedErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
 
 export interface Transport {
@@ -134,18 +143,24 @@ export interface TransportOptions {
     global?: object;
 }
 
+// Uses: TransportOptions
 export interface WebKitTransportOptions extends TransportOptions {
     receiveName?: string;
 }
 
+// Uses: PlatformTransport, TransportOptions
 export declare function createAndroidTransport(options?: TransportOptions): PlatformTransport;
 
+// Uses: Bridge, BridgeOptions
 export declare function createBridge(options: BridgeOptions): Bridge;
 
+// Uses: PlatformTransport, WebKitTransportOptions
 export declare function createWebKitTransport(options?: WebKitTransportOptions): PlatformTransport;
 
+// Uses: PlatformTransport, TransportOptions
 export declare function createWebView2Transport(options?: TransportOptions): PlatformTransport;
 
+// Uses: DetectTransportOptions, PlatformTransport
 export declare function detectTransport(options?: DetectTransportOptions): PlatformTransport | undefined;
 
 // ---- Package exports at run time ----
@@ -165,6 +180,7 @@ detectTransport: function
 // ---- The SlimBridge page global (the injected shim) ----
 
 // Without a native channel:
+globalThis.SlimBridge: object []
 SlimBridge.BridgeError: function [enumerable]
 SlimBridge.DEFAULT_HANDSHAKE_TIMEOUT: number [enumerable]
 SlimBridge.DEFAULT_MAX_MESSAGE_SIZE: number [enumerable]
@@ -190,6 +206,7 @@ SlimBridge.bridge.state: accessor [get, enumerable, configurable]
 SlimBridge.bridge.whenConnected: function [writable, enumerable, configurable]
 
 // With a native channel:
+globalThis.SlimBridge: object []
 SlimBridge.BridgeError: function [enumerable]
 SlimBridge.DEFAULT_HANDSHAKE_TIMEOUT: number [enumerable]
 SlimBridge.DEFAULT_MAX_MESSAGE_SIZE: number [enumerable]

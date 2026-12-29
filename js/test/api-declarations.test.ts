@@ -56,10 +56,48 @@ test('a type exported under two names is listed under both', async () => {
 
 test('the types an export uses are listed too, without comments', async () => {
   const listing = await listingOf("import { Bridge } from './types.js';\nexport declare function create(): Bridge;");
-  assert.match(listing, /^\nexport declare function create\(\): Bridge;/);
-  assert.match(listing, /\/\/ Not exported, but used above:\ninterface Bridge \{/);
-  assert.match(listing, /\/\/ Not exported, but used above:\ninterface Hidden \{\n    value: JsonObject;\n\}/);
+  assert.match(listing, /^\n\/\/ Uses: Bridge \(not exported\)\nexport declare function create\(\): Bridge;/);
+  assert.match(listing, /\/\/ Not exported, but used above:\n\/\/ Uses: Hidden \(not exported\)\ninterface Bridge \{/);
+  assert.match(listing, /\/\/ Not exported, but used above:\n\/\/ Uses: JsonObject \(not exported\)\ninterface Hidden \{\n    value: JsonObject;\n\}/);
   assert.doesNotMatch(listing, /Not part of the listing/);
+});
+
+test('an import that changes its target changes the listing', async () => {
+  const listingFor = (target: string): Promise<string> =>
+    listingOf(`import type { ${target} as Argument } from './types.ts';
+export type { Bridge, JsonObject } from './types.ts';
+export declare function accepts(value: Argument): void;`);
+  const accepts = 'export declare function accepts(value: Argument): void;';
+  assert.ok((await listingFor('JsonObject')).includes(`\n// Uses: JsonObject as Argument\n${accepts}`));
+  assert.ok((await listingFor('Bridge')).includes(`\n// Uses: Bridge as Argument\n${accepts}`));
+  assert.ok((await listingFor('Hidden')).includes(`\n// Uses: Hidden as Argument (not exported)\n${accepts}`));
+});
+
+test('a used type is named as the package exports it', async () => {
+  const listing = await listingOf(`import type { JsonObject } from './types.ts';
+export type { JsonObject as JsonObjects } from './types.ts';
+export declare function accepts(value: JsonObject): void;`);
+  assert.match(listing, /\/\/ Uses: JsonObjects as JsonObject\nexport declare function accepts/);
+});
+
+test('a name that no longer refers to an exported type changes the listing', async () => {
+  const accepts = 'export declare function accepts(value: JsonObject): void;';
+  const reexport = "export type { JsonObject } from './types.ts';\n";
+  const imported = await listingOf(`import type { JsonObject } from './types.ts';\n${reexport}${accepts}`);
+  assert.ok(imported.includes(`\n// Uses: JsonObject\n${accepts}`));
+  // Without the import, the name is a global: a re-export does not bind it in the module.
+  const unbound = await listingOf(`${reexport}${accepts}`);
+  assert.ok(unbound.includes(`\n\n${accepts}`));
+  assert.doesNotMatch(unbound, /Uses:/);
+});
+
+test('two types with one name that are not exported fail', async () => {
+  await assert.rejects(
+    listingOf(`import type { Hidden as Other } from './types.ts';
+interface Hidden { }
+export declare function accepts(a: Hidden, b: Other): void;`),
+    /are not exported and share a name/,
+  );
 });
 
 test('an export the script cannot read fails', async () => {

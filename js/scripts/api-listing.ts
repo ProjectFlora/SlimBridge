@@ -5,8 +5,8 @@
  * - the entry points and the command in package.json
  * - every declaration the package exports, and the types those declarations use
  * - the names the package exports at run time
- * - the members of the `SlimBridge` page global that the shim defines, and of
- *   its `bridge`, in a page with and without a native channel
+ * - the `SlimBridge` page global that the shim defines, its members, and those
+ *   of its `bridge`, in a page with and without a native channel
  * - the usage text of the slimbridge-generate command
  *
  * It reads the package as an app gets it, following package.json in an
@@ -41,22 +41,25 @@ function runtimeLines(project: string, name: string): string[] {
   return JSON.parse(stdout) as string[];
 }
 
-/** The own members of an object, with what a page may do to each. */
+/** A property, with what a page may do to it. */
+function propertyLine(name: string, property: PropertyDescriptor): string {
+  const flag = (label: string, on: boolean | undefined): string[] => (on ? [label] : []);
+  const kind = property.get || property.set ? 'accessor' : typeof property.value;
+  const flags = [
+    ...flag('get', property.get !== undefined),
+    ...flag('set', property.set !== undefined),
+    ...flag('writable', property.writable),
+    ...flag('enumerable', property.enumerable),
+    ...flag('configurable', property.configurable),
+  ];
+  return `${name}: ${kind} [${flags.join(', ')}]`;
+}
+
+/** The own members of an object. */
 function memberLines(prefix: string, object: object): string[] {
-  const flag = (name: string, on: boolean | undefined): string[] => (on ? [name] : []);
   return Object.entries(Object.getOwnPropertyDescriptors(object))
     .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([name, member]) => {
-      const kind = member.get || member.set ? 'accessor' : typeof member.value;
-      const flags = [
-        ...flag('get', member.get !== undefined),
-        ...flag('set', member.set !== undefined),
-        ...flag('writable', member.writable),
-        ...flag('enumerable', member.enumerable),
-        ...flag('configurable', member.configurable),
-      ];
-      return `${prefix}.${name}: ${kind} [${flags.join(', ')}]`;
-    });
+    .map(([name, member]) => propertyLine(`${prefix}.${name}`, member));
 }
 
 /** The page global, in a page without a native channel and in one with it: the shim makes a different bridge in each. */
@@ -73,13 +76,24 @@ async function globalLines(index: URL): Promise<string[]> {
   ] as const) {
     const context = vm.createContext({ ...globals });
     vm.runInContext(shim, context);
-    const api = vm.runInContext('SlimBridge', context) as { bridge?: object };
+    // Read inside the page: whether the page can replace or delete the global is part of the API.
+    const property = vm.runInContext("Object.getOwnPropertyDescriptor(globalThis, 'SlimBridge')", context) as
+      | PropertyDescriptor
+      | undefined;
+    if (!property) throw new Error(`${title}, the shim defined no SlimBridge`);
+    const api = property.value as { bridge?: object };
     if (!api.bridge) throw new Error(`${title}, the shim made no bridge`);
     const actual = Object.getOwnPropertyNames(api.bridge).sort();
     if (actual.join() !== declared.join()) {
       throw new Error(`${title}, SlimBridge.bridge has ${actual.join(', ')}, but Bridge declares ${declared.join(', ')}`);
     }
-    lines.push('', `// ${title}:`, ...memberLines('SlimBridge', api), ...memberLines('SlimBridge.bridge', api.bridge));
+    lines.push(
+      '',
+      `// ${title}:`,
+      propertyLine('globalThis.SlimBridge', property),
+      ...memberLines('SlimBridge', api),
+      ...memberLines('SlimBridge.bridge', api.bridge),
+    );
   }
   return lines;
 }

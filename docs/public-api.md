@@ -56,11 +56,12 @@ Review these by hand:
 - **Kotlin**: the listing is the JVM ABI. It does not show nullability,
   parameter names, or the values of constants
 - **.NET**: the listing does not show whether a class is `sealed`
-- **npm**: the listing reads an installed copy of the package. The members of
-  the `SlimBridge` page global and of `SlimBridge.bridge` are listed with their
-  kind; the signatures are those of the package exports with the same name, and
-  of the `Bridge` type. The
-  command line of `slimbridge-generate` is listed as its usage text
+- **npm**: the listing reads an installed copy of the package. A `// Uses:`
+  line above a declaration says which types its names refer to. The `SlimBridge`
+  page global, its members, and those of `SlimBridge.bridge` are listed with
+  their kind and what a page may do to them; the signatures are those of the
+  package exports with the same name, and of the `Bridge` type. The command line
+  of `slimbridge-generate` is listed as its usage text
 - **Linux**: function-like macros of the public header, such as the type casts,
   are not part of the GIR
 - **Generated code** (the Swift macros, the annotation processor, and

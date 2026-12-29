@@ -1,7 +1,7 @@
 /**
  * Reads the declaration files of the package for its public API listing
  * (api-listing.ts): every declaration a module exports, under the name it
- * exports, and the types those declarations use.
+ * exports, the types those declarations use, and which type each name means.
  */
 
 import { readFile } from 'node:fs/promises';
@@ -21,8 +21,10 @@ interface Module {
   readonly declarations: Map<string, string[]>;
   readonly references: Map<string, Set<string>>;
   readonly exports: Set<string>;
-  /** The local name of an import or re-export, to its module and its name there. */
-  readonly links: Map<string, { url: URL; name: string }>;
+  /** The local name of an import, to its module and its name there. */
+  readonly imports: Map<string, { url: URL; name: string }>;
+  /** The exported name of a re-export, to its module and its name there. It is not a name inside this module. */
+  readonly reexports: Map<string, { url: URL; name: string }>;
 }
 
 function isNode(value: unknown): value is Node {
@@ -51,7 +53,13 @@ async function loadModule(url: URL): Promise<Module> {
     program: { body: Node[] };
     comments: Node[];
   };
-  const module: Module = { declarations: new Map(), references: new Map(), exports: new Set(), links: new Map() };
+  const module: Module = {
+    declarations: new Map(),
+    references: new Map(),
+    exports: new Set(),
+    imports: new Map(),
+    reexports: new Map(),
+  };
   modules.set(url.href, module);
 
   /** The source text of `node` without its comments and blank lines. */
@@ -91,14 +99,14 @@ async function loadModule(url: URL): Promise<Module> {
       for (const specifier of node['specifiers'] as Node[]) {
         if (specifier.type !== 'ImportSpecifier') throw new Error(`${url.href}: unsupported ${specifier.type}`);
         const link = { url: resolve(node['source'] as Node), name: nameOf(specifier['imported'] as Node) };
-        module.links.set(nameOf(specifier['local'] as Node), link);
+        module.imports.set(nameOf(specifier['local'] as Node), link);
       }
     } else if (node.type === 'ExportNamedDeclaration') {
       if (isNode(node['declaration'])) declare(node['declaration'], true);
       for (const specifier of (node['specifiers'] as Node[] | undefined) ?? []) {
         const local = nameOf(specifier['local'] as Node);
         const exported = nameOf(specifier['exported'] as Node);
-        if (isNode(node['source'])) module.links.set(exported, { url: resolve(node['source']), name: local });
+        if (isNode(node['source'])) module.reexports.set(exported, { url: resolve(node['source']), name: local });
         else if (local !== exported) throw new Error(`${url.href}: unsupported renamed export ${exported}`);
         module.exports.add(exported);
       }
@@ -114,47 +122,75 @@ async function loadModule(url: URL): Promise<Module> {
   return module;
 }
 
-/** The module and the name that finally declare `name`, following imports and re-exports. */
+/** The module and the name that finally declare what `name` means inside the module `url`. */
 async function findDeclaration(url: URL, name: string): Promise<{ url: URL; name: string } | undefined> {
   const module = await loadModule(url);
   if (module.declarations.has(name)) return { url, name };
-  const link = module.links.get(name);
-  return link && findDeclaration(link.url, link.name);
+  const link = module.imports.get(name);
+  return link && findExport(link.url, link.name);
 }
 
-/** The declarations of everything the module `index` exports, and of the types those declarations use. */
+/** The module and the name that finally declare what the module `url` exports as `name`. */
+async function findExport(url: URL, name: string): Promise<{ url: URL; name: string } | undefined> {
+  const link = (await loadModule(url)).reexports.get(name);
+  return link ? findExport(link.url, link.name) : findDeclaration(url, name);
+}
+
+/**
+ * The declarations of everything the module `index` exports, and of the types
+ * those declarations use. A `// Uses:` line above a declaration says which
+ * types its names refer to: the text alone does not, because an import can
+ * give a type another name.
+ */
 export async function declarationLines(index: URL): Promise<string[]> {
-  const exported = [...(await loadModule(index)).exports].sort();
+  const keyOf = (found: { url: URL; name: string }): string => `${found.url.href}#${found.name}`;
+  const exported: { name: string; found: { url: URL; name: string } }[] = [];
+  /** The name an app imports each exported declaration by: the first one, if there are more. */
+  const publicNames = new Map<string, string>();
+  for (const name of [...(await loadModule(index)).exports].sort()) {
+    const found = await findExport(index, name);
+    if (!found) throw new Error(`${index.href} exports ${name}, which has no declaration`);
+    exported.push({ name, found });
+    if (!publicNames.has(keyOf(found))) publicNames.set(keyOf(found), name);
+  }
+
   const lines: string[] = [];
-  const listed = new Set<string>();
-  const internal: { url: URL; name: string }[] = [];
-  const list = async (found: { url: URL; name: string }, prefix: string): Promise<void> => {
+  /** The types that are used but not exported, by name. */
+  const internal = new Map<string, { url: URL; name: string }>();
+  const list = async (found: { url: URL; name: string }, prefix: string, modifier: string): Promise<void> => {
     const module = await loadModule(found.url);
-    lines.push('', prefix + (module.declarations.get(found.name) as string[]).join('\n'));
+    const uses: string[] = [];
     for (const reference of [...(module.references.get(found.name) as Set<string>)].sort()) {
       const used = await findDeclaration(found.url, reference);
-      if (used) internal.push(used);
+      if (!used || keyOf(used) === keyOf(found)) continue;
+      const publicName = publicNames.get(keyOf(used));
+      if (publicName === undefined) {
+        const other = internal.get(used.name);
+        // The listing names a type without its module, so the name must be enough.
+        if (other && keyOf(other) !== keyOf(used)) {
+          throw new Error(`Unsupported: ${keyOf(other)} and ${keyOf(used)} are not exported and share a name`);
+        }
+        internal.set(used.name, used);
+      }
+      const target = publicName ?? used.name;
+      const binding = target === reference ? target : `${target} as ${reference}`;
+      uses.push(publicName === undefined ? `${binding} (not exported)` : binding);
     }
+    const usesLine = uses.length > 0 ? `// Uses: ${uses.join(', ')}\n` : '';
+    lines.push('', prefix + usesLine + modifier + (module.declarations.get(found.name) as string[]).join('\n'));
   };
-  for (const name of exported) {
-    const found = await findDeclaration(index, name);
-    if (!found) throw new Error(`${index.href} exports ${name}, which has no declaration`);
-    listed.add(`${found.url.href}#${found.name}`);
+  for (const { name, found } of exported) {
     // An alias is the name an app imports, and the declaration does not show it.
-    await list(found, found.name === name ? 'export ' : `// Exported as ${name}:\nexport `);
+    await list(found, found.name === name ? '' : `// Exported as ${name}:\n`, 'export ');
   }
-  for (let next = internal.shift(); next !== undefined; next = internal.shift()) {
-    const key = `${next.url.href}#${next.name}`;
-    if (listed.has(key)) continue;
-    listed.add(key);
-    await list(next, '// Not exported, but used above:\n');
-  }
+  // Listing a type can add more to the map, and the loop reaches those too.
+  for (const found of internal.values()) await list(found, '// Not exported, but used above:\n', '');
   return lines;
 }
 
 /** The members the exported `Bridge` interface declares. */
 export async function bridgeMembers(index: URL): Promise<string[]> {
-  const found = await findDeclaration(index, 'Bridge');
+  const found = await findExport(index, 'Bridge');
   const text = found && (await loadModule(found.url)).declarations.get(found.name)?.join('\n');
   if (text === undefined) throw new Error('The package exports no Bridge type');
   const { program } = parse(text, { sourceType: 'module', plugins: ['typescript'] }) as unknown as {
