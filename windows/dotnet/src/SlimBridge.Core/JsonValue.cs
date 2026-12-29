@@ -23,6 +23,9 @@ namespace ProjectFlora.SlimBridge;
 /// </summary>
 public abstract class JsonValue
 {
+    // Only this assembly derives from it: the JSON types are a closed set.
+    private protected JsonValue() { }
+
     /// <summary>
     /// The JSON text of this value, without insignificant whitespace.
     ///
@@ -244,7 +247,7 @@ public sealed class JsonNumber : JsonValue
     private const double MaxSafeInteger = 9007199254740991.0;
 
     /// <summary>Whether <paramref name="text"/> is a JSON number: <c>-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?</c>.</summary>
-    public static bool IsValidNumberText(string text)
+    internal static bool IsValidNumberText(string text)
     {
         int index = 0;
         int length = text.Length;
@@ -358,7 +361,10 @@ public sealed class JsonObject : JsonValue, IReadOnlyDictionary<string, JsonValu
     /// <summary>An empty object.</summary>
     public JsonObject() { }
 
-    /// <summary>An object with <paramref name="members"/>.</summary>
+    /// <summary>
+    /// An object with <paramref name="members"/>. A name given twice keeps its
+    /// first place and its last value.
+    /// </summary>
     public JsonObject(IEnumerable<KeyValuePair<string, JsonValue>> members)
     {
         foreach (KeyValuePair<string, JsonValue> member in members) Set(member.Key, member.Value);
@@ -369,14 +375,11 @@ public sealed class JsonObject : JsonValue, IReadOnlyDictionary<string, JsonValu
     /// spelling of the name. The parser calls it only for a name that is not
     /// there yet, so a duplicate is never added silently.
     /// </summary>
-    public void Set(string name, JsonValue value)
+    internal void Set(string name, JsonValue value)
     {
         if (!_members.ContainsKey(name)) _order.Add(name);
         _members[name] = value;
     }
-
-    /// <summary>Whether the object has a member with this name.</summary>
-    public bool Contains(string name) => _members.ContainsKey(name);
 
     /// <summary>The value of the member with this name; it throws when the object has none.</summary>
     public JsonValue this[string name] => _members[name];
@@ -409,10 +412,10 @@ public sealed class JsonObject : JsonValue, IReadOnlyDictionary<string, JsonValu
     }
 
     /// <summary>The name of the member at <paramref name="index"/>, in insertion order.</summary>
-    public string NameAt(int index) => _order[index];
+    internal string NameAt(int index) => _order[index];
 
     /// <summary>The value of the member at <paramref name="index"/>, in insertion order.</summary>
-    public JsonValue ValueAt(int index) => _members[_order[index]];
+    internal JsonValue ValueAt(int index) => _members[_order[index]];
 
     /// <summary>Iterates the members, in insertion order.</summary>
     public IEnumerator<KeyValuePair<string, JsonValue>> GetEnumerator()

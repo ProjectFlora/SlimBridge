@@ -1,0 +1,119 @@
+#nullable enable
+ProjectFlora.SlimBridge.AllowedOrigins
+ProjectFlora.SlimBridge.BridgeException
+ProjectFlora.SlimBridge.BridgeException.BridgeException(int code, string! message) -> void
+ProjectFlora.SlimBridge.BridgeException.BridgeException(int code, string! message, object? errorData) -> void
+ProjectFlora.SlimBridge.BridgeException.Code.get -> int
+ProjectFlora.SlimBridge.BridgeException.ErrorData.get -> object?
+ProjectFlora.SlimBridge.BridgeRegistrationException
+ProjectFlora.SlimBridge.BridgeRegistrationException.Kind.get -> ProjectFlora.SlimBridge.BridgeRegistrationException.Reason
+ProjectFlora.SlimBridge.BridgeRegistrationException.Name.get -> string!
+ProjectFlora.SlimBridge.BridgeRegistrationException.Reason
+ProjectFlora.SlimBridge.BridgeRegistrationException.Reason.AlreadyRegistered = 2 -> ProjectFlora.SlimBridge.BridgeRegistrationException.Reason
+ProjectFlora.SlimBridge.BridgeRegistrationException.Reason.InvalidModule = 3 -> ProjectFlora.SlimBridge.BridgeRegistrationException.Reason
+ProjectFlora.SlimBridge.BridgeRegistrationException.Reason.InvalidName = 0 -> ProjectFlora.SlimBridge.BridgeRegistrationException.Reason
+ProjectFlora.SlimBridge.BridgeRegistrationException.Reason.InvalidOrigin = 4 -> ProjectFlora.SlimBridge.BridgeRegistrationException.Reason
+ProjectFlora.SlimBridge.BridgeRegistrationException.Reason.ReservedName = 1 -> ProjectFlora.SlimBridge.BridgeRegistrationException.Reason
+ProjectFlora.SlimBridge.Diagnostic
+ProjectFlora.SlimBridge.Diagnostic.Cause.get -> System.Exception?
+ProjectFlora.SlimBridge.Diagnostic.Diagnostic(ProjectFlora.SlimBridge.DiagnosticKind kind, string! message, System.Exception? cause = null) -> void
+ProjectFlora.SlimBridge.Diagnostic.Kind.get -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.Diagnostic.Message.get -> string!
+ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.DeliveryError = 11 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.DeliveryOriginNotAllowed = 15 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.DuplicateMember = 2 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.EventDropped = 14 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.EventTooLarge = 13 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.HandlerError = 9 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.InvalidMessage = 4 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.MessageTooLarge = 6 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.MissingId = 5 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.NotAnObject = 3 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.OriginNotAllowed = 12 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.ParseError = 0 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.ReceivedBeforeHandshake = 7 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.ResponseTooLarge = 10 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.TooDeep = 1 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.UnknownResponse = 8 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.ErrorCode
+ProjectFlora.SlimBridge.JsonArray
+ProjectFlora.SlimBridge.JsonArray.Count.get -> int
+ProjectFlora.SlimBridge.JsonArray.GetEnumerator() -> System.Collections.Generic.IEnumerator<ProjectFlora.SlimBridge.JsonValue!>!
+ProjectFlora.SlimBridge.JsonArray.JsonArray(System.Collections.Generic.IEnumerable<ProjectFlora.SlimBridge.JsonValue!>! elements) -> void
+ProjectFlora.SlimBridge.JsonArray.JsonArray(params ProjectFlora.SlimBridge.JsonValue![]! elements) -> void
+ProjectFlora.SlimBridge.JsonArray.this[int index].get -> ProjectFlora.SlimBridge.JsonValue!
+ProjectFlora.SlimBridge.JsonBool
+ProjectFlora.SlimBridge.JsonBool.Value.get -> bool
+ProjectFlora.SlimBridge.JsonNull
+ProjectFlora.SlimBridge.JsonNumber
+ProjectFlora.SlimBridge.JsonNumber.JsonNumber(string! text) -> void
+ProjectFlora.SlimBridge.JsonNumber.Text.get -> string!
+ProjectFlora.SlimBridge.JsonNumber.ToDouble() -> double
+ProjectFlora.SlimBridge.JsonNumber.ToInt32OrNull() -> int?
+ProjectFlora.SlimBridge.JsonNumber.ToInt64OrNull() -> long?
+ProjectFlora.SlimBridge.JsonObject
+ProjectFlora.SlimBridge.JsonObject.ContainsKey(string! key) -> bool
+ProjectFlora.SlimBridge.JsonObject.Count.get -> int
+ProjectFlora.SlimBridge.JsonObject.Get(string! name) -> ProjectFlora.SlimBridge.JsonValue?
+ProjectFlora.SlimBridge.JsonObject.GetEnumerator() -> System.Collections.Generic.IEnumerator<System.Collections.Generic.KeyValuePair<string!, ProjectFlora.SlimBridge.JsonValue!>>!
+ProjectFlora.SlimBridge.JsonObject.JsonObject() -> void
+ProjectFlora.SlimBridge.JsonObject.JsonObject(System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string!, ProjectFlora.SlimBridge.JsonValue!>>! members) -> void
+ProjectFlora.SlimBridge.JsonObject.Keys.get -> System.Collections.Generic.IEnumerable<string!>!
+ProjectFlora.SlimBridge.JsonObject.TryGetValue(string! key, out ProjectFlora.SlimBridge.JsonValue! value) -> bool
+ProjectFlora.SlimBridge.JsonObject.Values.get -> System.Collections.Generic.IEnumerable<ProjectFlora.SlimBridge.JsonValue!>!
+ProjectFlora.SlimBridge.JsonObject.this[string! name].get -> ProjectFlora.SlimBridge.JsonValue!
+ProjectFlora.SlimBridge.JsonParseException
+ProjectFlora.SlimBridge.JsonParseException.Kind.get -> ProjectFlora.SlimBridge.JsonParseException.Reason
+ProjectFlora.SlimBridge.JsonParseException.Reason
+ProjectFlora.SlimBridge.JsonParseException.Reason.DuplicateMember = 1 -> ProjectFlora.SlimBridge.JsonParseException.Reason
+ProjectFlora.SlimBridge.JsonParseException.Reason.Syntax = 0 -> ProjectFlora.SlimBridge.JsonParseException.Reason
+ProjectFlora.SlimBridge.JsonParseException.Reason.TooDeep = 2 -> ProjectFlora.SlimBridge.JsonParseException.Reason
+ProjectFlora.SlimBridge.JsonString
+ProjectFlora.SlimBridge.JsonString.JsonString(string! value) -> void
+ProjectFlora.SlimBridge.JsonString.Value.get -> string!
+ProjectFlora.SlimBridge.JsonValue
+ProjectFlora.SlimBridge.MethodHandler
+const ProjectFlora.SlimBridge.ErrorCode.Cancelled = -32002 -> int
+const ProjectFlora.SlimBridge.ErrorCode.InternalError = -32603 -> int
+const ProjectFlora.SlimBridge.ErrorCode.InvalidMessage = -32600 -> int
+const ProjectFlora.SlimBridge.ErrorCode.InvalidParams = -32602 -> int
+const ProjectFlora.SlimBridge.ErrorCode.MessageTooLarge = -32003 -> int
+const ProjectFlora.SlimBridge.ErrorCode.MethodNotFound = -32601 -> int
+const ProjectFlora.SlimBridge.ErrorCode.NotConnected = -32004 -> int
+const ProjectFlora.SlimBridge.ErrorCode.OriginNotAllowed = -32000 -> int
+const ProjectFlora.SlimBridge.ErrorCode.ParseError = -32700 -> int
+const ProjectFlora.SlimBridge.ErrorCode.Timeout = -32001 -> int
+const ProjectFlora.SlimBridge.ErrorCode.UnsupportedProtocolVersion = -32005 -> int
+override ProjectFlora.SlimBridge.Diagnostic.ToString() -> string!
+override ProjectFlora.SlimBridge.JsonArray.Equals(object? obj) -> bool
+override ProjectFlora.SlimBridge.JsonArray.GetHashCode() -> int
+override ProjectFlora.SlimBridge.JsonBool.Equals(object? obj) -> bool
+override ProjectFlora.SlimBridge.JsonBool.GetHashCode() -> int
+override ProjectFlora.SlimBridge.JsonBool.ToJsonText() -> string!
+override ProjectFlora.SlimBridge.JsonNull.Equals(object? obj) -> bool
+override ProjectFlora.SlimBridge.JsonNull.GetHashCode() -> int
+override ProjectFlora.SlimBridge.JsonNull.ToJsonText() -> string!
+override ProjectFlora.SlimBridge.JsonNumber.Equals(object? obj) -> bool
+override ProjectFlora.SlimBridge.JsonNumber.GetHashCode() -> int
+override ProjectFlora.SlimBridge.JsonNumber.ToJsonText() -> string!
+override ProjectFlora.SlimBridge.JsonObject.Equals(object? obj) -> bool
+override ProjectFlora.SlimBridge.JsonObject.GetHashCode() -> int
+override ProjectFlora.SlimBridge.JsonString.Equals(object? obj) -> bool
+override ProjectFlora.SlimBridge.JsonString.GetHashCode() -> int
+override ProjectFlora.SlimBridge.JsonString.ToJsonText() -> string!
+override ProjectFlora.SlimBridge.JsonValue.ToString() -> string!
+static ProjectFlora.SlimBridge.AllowedOrigins.AnyOrigin.get -> ProjectFlora.SlimBridge.AllowedOrigins!
+static ProjectFlora.SlimBridge.AllowedOrigins.Origins(System.Collections.Generic.IEnumerable<string!>! origins) -> ProjectFlora.SlimBridge.AllowedOrigins!
+static ProjectFlora.SlimBridge.AllowedOrigins.Origins(params string![]! origins) -> ProjectFlora.SlimBridge.AllowedOrigins!
+static ProjectFlora.SlimBridge.JsonBool.Of(bool value) -> ProjectFlora.SlimBridge.JsonBool!
+static ProjectFlora.SlimBridge.JsonNumber.Of(double value) -> ProjectFlora.SlimBridge.JsonNumber!
+static ProjectFlora.SlimBridge.JsonNumber.Of(int value) -> ProjectFlora.SlimBridge.JsonNumber!
+static ProjectFlora.SlimBridge.JsonNumber.Of(long value) -> ProjectFlora.SlimBridge.JsonNumber!
+static ProjectFlora.SlimBridge.JsonValue.Parse(string! text) -> ProjectFlora.SlimBridge.JsonValue!
+static readonly ProjectFlora.SlimBridge.JsonBool.False -> ProjectFlora.SlimBridge.JsonBool!
+static readonly ProjectFlora.SlimBridge.JsonBool.True -> ProjectFlora.SlimBridge.JsonBool!
+static readonly ProjectFlora.SlimBridge.JsonNull.Instance -> ProjectFlora.SlimBridge.JsonNull!
+static readonly ProjectFlora.SlimBridge.JsonObject.Empty -> ProjectFlora.SlimBridge.JsonObject!
+virtual ProjectFlora.SlimBridge.JsonValue.ToJsonText() -> string!
+virtual ProjectFlora.SlimBridge.MethodHandler.Invoke(System.Text.Json.JsonElement parameters) -> System.Threading.Tasks.Task<object?>!

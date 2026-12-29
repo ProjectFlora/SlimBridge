@@ -211,10 +211,9 @@ internal sealed class ExampleForm : Form
     private void OnEmitClick(object? sender, EventArgs e)
     {
         _tickCount += 1;
-        // JsonObject members keep their insertion order; JsonNumber is one of
+        // A JsonObject is read-only, built from its members; JsonNumber is one of
         // the core's payload types (windows/README.md, "Native-to-JS delivery").
-        JsonObject data = new();
-        data.Set("count", JsonNumber.Of(_tickCount));
+        JsonObject data = new([new("count", JsonNumber.Of(_tickCount))]);
         Emit(data);
     }
 

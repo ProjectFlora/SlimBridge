@@ -27,7 +27,7 @@ public abstract class AllowedOrigins
     /// it only for modules that are safe to expose to any web content, and for
     /// delivery only when any page may receive the application's messages.
     /// </summary>
-    public static AllowedOrigins Any { get; } = new AnyOrigin();
+    public static AllowedOrigins AnyOrigin { get; } = new AnyOriginRule();
 
     /// <summary>
     /// Only these exact origins, each written <c>scheme://host</c> or
@@ -45,9 +45,9 @@ public abstract class AllowedOrigins
     /// <summary>Only these exact origins; see <see cref="Origins(IEnumerable{string})"/>.</summary>
     public static AllowedOrigins Origins(params string[] origins) => Origins((IEnumerable<string>)origins);
 
-    internal sealed class AnyOrigin : AllowedOrigins
+    internal sealed class AnyOriginRule : AllowedOrigins
     {
-        public override string ToString() => "AllowedOrigins.Any";
+        public override string ToString() => "AllowedOrigins.AnyOrigin";
     }
 
     internal sealed class OriginList : AllowedOrigins
@@ -175,7 +175,7 @@ internal sealed record WebOrigin(string Scheme, string Host, int? Port)
     /// a <c>file:</c> URL with or without a host (<c>file:///C:/app/</c>,
     /// <c>file://server/share/</c>), or a URL that the entry rules reject in
     /// any other way (<c>blob:</c> URLs among them) has no tuple origin here:
-    /// it fails closed, and only <see cref="AllowedOrigins.Any"/> allows it.
+    /// it fails closed, and only <see cref="AllowedOrigins.AnyOrigin"/> allows it.
     /// </summary>
     public static WebOrigin? FromDocumentUrl(string? url)
     {
@@ -512,7 +512,7 @@ internal sealed class OriginRule
 
     /// <summary>
     /// Whether the rule allows any exact origin: it has a non-empty set of
-    /// them. <see cref="AllowedOrigins.Any"/> (no set) and an empty list (an
+    /// them. <see cref="AllowedOrigins.AnyOrigin"/> (no set) and an empty list (an
     /// empty set) do not — an opaque origin matches no entry, and no origin
     /// matches an empty one — so under either, knowing a document's origin
     /// cannot make delivery eligible (BridgeCore, issue #196).

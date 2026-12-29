@@ -82,7 +82,7 @@ public class BridgeCoreSendTests
 
         public void Emit(string eventName, JsonValue? data = null) => Core.Emit(eventName, data, Send);
 
-        public Task<JsonValue> Call(string method, JsonValue? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        public Task<JsonValue> Call(string method, JsonObject? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
             Core.CallAsync(method, parameters, timeout, cancellationToken, Send);
 
         /// <summary>The page answers the native request with this id and this result text.</summary>
@@ -327,16 +327,6 @@ public class BridgeCoreSendTests
     }
 
     [Fact]
-    public async Task CallParametersMustBeAnObject()
-    {
-        var harness = new Harness();
-        harness.Connect();
-        await Assert.ThrowsAsync<ArgumentException>(() => harness.Call("page.a", new JsonArray(JsonNumber.Of(1))));
-        await Assert.ThrowsAsync<ArgumentException>(() => harness.Call("page.a", new JsonString("no")));
-        Assert.Single(harness.Sent); // only the hello result
-    }
-
-    [Fact]
     public async Task AnInvalidMethodNameIsRefused()
     {
         var harness = new Harness();
@@ -351,7 +341,7 @@ public class BridgeCoreSendTests
     {
         var harness = new Harness();
         harness.Connect();
-        JsonValue parameters = Params(("text", new JsonString(Awkward)), ("count", JsonNumber.Of(3)));
+        JsonObject parameters = Params(("text", new JsonString(Awkward)), ("count", JsonNumber.Of(3)));
         Task<JsonValue> call = harness.Call("page.echo", parameters);
         string request = Assert.Single(harness.Sent.Skip(1));
         // The request text escapes as JSON.stringify writes it, and reads back
@@ -745,7 +735,7 @@ public class BridgeCoreSendTests
         foreach (string? source in new[] { null, "about:blank" })
         {
             var harness = new Harness(delivery: false);
-            harness.SetDelivery(AllowedOrigins.Any);
+            harness.SetDelivery(AllowedOrigins.AnyOrigin);
             harness.ConnectFrom(source);
             harness.Emit("page.changed");
             Assert.Equal("{\"event\":\"page.changed\"}", harness.Sent[1]);
@@ -947,13 +937,13 @@ public class BridgeCoreSendTests
     {
         // The document commits before its response is seen, and the response
         // never arrives — a document served from a cache or synthesized by a
-        // service worker has no response event. AllowedOrigins.Any allows the
+        // service worker has no response event. AllowedOrigins.AnyOrigin allows the
         // withheld origin either way, so delivery does not wait for the
         // classification: the document is opaque for delivery for good, like
         // a classified sandboxed one's, and the absent callback strands
         // nothing.
         var harness = new Harness();
-        harness.SetDelivery(AllowedOrigins.Any);
+        harness.SetDelivery(AllowedOrigins.AnyOrigin);
         harness.Core.PageStarted();
         harness.Classify(null);
         harness.Emit("page.before");
@@ -986,7 +976,7 @@ public class BridgeCoreSendTests
     {
         // The delivery allowlist is exact while the document is unclassified,
         // so its messages wait in the queue. Switching the allowlist to
-        // AllowedOrigins.Any mid-wait drains the held queue on the spot: the
+        // AllowedOrigins.AnyOrigin mid-wait drains the held queue on the spot: the
         // messages already waiting go first, in the order the queue kept, and
         // a message made after the switch follows them instead of overtaking
         // them. A classification that arrives later finds the queue drained
@@ -1000,7 +990,7 @@ public class BridgeCoreSendTests
         Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
         // The switch releases the hold and drains the queue: the waiting
         // event goes out, and the message made after it follows.
-        harness.SetDelivery(AllowedOrigins.Any);
+        harness.SetDelivery(AllowedOrigins.AnyOrigin);
         Assert.Equal("{\"event\":\"page.waiting\"}", harness.Sent[1]);
         harness.Emit("page.after");
         Assert.Equal("{\"event\":\"page.after\"}", harness.Sent[2]);
@@ -1016,7 +1006,7 @@ public class BridgeCoreSendTests
     public async Task AnAllowlistChangedToAnyDrainsTheHeldQueueWithoutAClassification()
     {
         // The same switch as the overtake test, with no classification
-        // callback: AllowedOrigins.Any decides delivery without the withheld
+        // callback: AllowedOrigins.AnyOrigin decides delivery without the withheld
         // origin, so the switch itself drains the held queue instead of
         // stranding it until a classification that may never arrive. The
         // queued event and the queued call reach the page in the order the
@@ -1034,7 +1024,7 @@ public class BridgeCoreSendTests
         // The switch drains the held queue, in the order it kept: the waiting
         // event first, the waiting call after it. No classification callback
         // ran, and none is needed.
-        harness.SetDelivery(AllowedOrigins.Any);
+        harness.SetDelivery(AllowedOrigins.AnyOrigin);
         Assert.Equal("{\"event\":\"page.waiting\"}", harness.Sent[1]);
         Assert.Equal("{\"id\":\"native-1\",\"method\":\"conformance.echo\"}", harness.Sent[2]);
         // The drained call reached the page while it waited in the queue, and
@@ -1058,7 +1048,7 @@ public class BridgeCoreSendTests
     {
         // The hold is active: the document's classification is unknown, and the
         // delivery allowlist is exact origins, which does not allow the withheld
-        // origin. Switching to AllowedOrigins.Any releases the hold and drains
+        // origin. Switching to AllowedOrigins.AnyOrigin releases the hold and drains
         // the queue — and a failed delivery's diagnostic callback restores the
         // exact-origin rule mid-drain. The drain does not refuse the unsent
         // messages against the origin withheld from the document: the hold is
@@ -1083,7 +1073,7 @@ public class BridgeCoreSendTests
             harness.SetDelivery(AllowedOrigins.Origins("https://app.example"));
             harness.Emit("page.duringCallback");
         };
-        harness.SetDelivery(AllowedOrigins.Any);
+        harness.SetDelivery(AllowedOrigins.AnyOrigin);
         // The failed event is reported as a delivery error and dropped. The rest
         // of the queue is not refused: the hold is back, and the messages wait
         // for the classification — the call is not settled.
@@ -1132,7 +1122,7 @@ public class BridgeCoreSendTests
             cancellation.Cancel();
             Thread.Sleep(400);
         };
-        harness.SetDelivery(AllowedOrigins.Any);
+        harness.SetDelivery(AllowedOrigins.AnyOrigin);
         // Both are settled before any classification or later drain.
         Assert.True(cancelledCall.IsCompleted);
         Assert.True(expiredCall.IsCompleted);
@@ -1259,7 +1249,7 @@ public class BridgeCoreSendTests
         Assert.StartsWith("{\"id\":\"js-hello\",\"result\":", Assert.Single(harness.Sent));
         harness.OnReported = _ =>
         {
-            harness.SetDelivery(AllowedOrigins.Any);
+            harness.SetDelivery(AllowedOrigins.AnyOrigin);
             harness.Emit("page.duringCallback");
         };
         Assert.True(harness.RemoveDelivery());

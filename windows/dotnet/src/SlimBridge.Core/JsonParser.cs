@@ -32,7 +32,7 @@ public sealed class JsonParseException : Exception
     public Reason Kind { get; }
 
     /// <summary>An exception with <paramref name="kind"/> and <paramref name="message"/>.</summary>
-    public JsonParseException(Reason kind, string message) : base(message) => Kind = kind;
+    internal JsonParseException(Reason kind, string message) : base(message) => Kind = kind;
 }
 
 /// <summary>
@@ -126,7 +126,7 @@ internal sealed class JsonParser
             _index++;
             SkipWhitespace();
             JsonValue value = ParseValue();
-            if (members.Contains(name))
+            if (members.ContainsKey(name))
             {
                 // The first value stays only so the parse can continue; the
                 // message is dropped once the duplicate is reported (spec
