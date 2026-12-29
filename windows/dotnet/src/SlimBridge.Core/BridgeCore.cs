@@ -994,8 +994,8 @@ internal sealed class BridgeCore
             // the drain runs — by a diagnostic callback of a failed delivery —
             // joins the queue and the drain picks it up, keeping the FIFO order.
             // The batch's bytes stay in the total while its entries are in it,
-            // and each entry takes its bytes out as it leaves — sent, refused,
-            // or settled — so the bound of spec section 13.6 stays exact: a
+            // and each entry takes its bytes out as it leaves the queue for
+            // processing, so the bound of spec section 13.6 stays exact: a
             // message a callback makes cannot consume the capacity the unsent
             // entries still hold, which the re-hold below puts back in the
             // queue.
@@ -1040,6 +1040,14 @@ internal sealed class BridgeCore
                     page.Queue.InsertRange(0, batch);
                     return;
                 }
+                // The entry has passed the last point where it can go back to
+                // the queue — the hold check above — so its bytes leave the
+                // total now, before the switch runs code that can call back:
+                // the diagnostic callback of a failed delivery, a refusal
+                // report. The message a callback makes is then measured
+                // against the capacity the unsent tail still holds, and the
+                // entry just processed holds none of it (spec section 13.6).
+                page.QueuedBytes -= batch[i].Bytes;
                 switch (batch[i])
                 {
                     case QueuedCall call:
@@ -1074,9 +1082,6 @@ internal sealed class BridgeCore
                         TrySend(send, queuedEvent.Text);
                         break;
                 }
-                // The message has left the queue — sent, refused, or settled —
-                // and its bytes leave the total with it (spec section 13.6).
-                page.QueuedBytes -= batch[i].Bytes;
             }
         }
     }

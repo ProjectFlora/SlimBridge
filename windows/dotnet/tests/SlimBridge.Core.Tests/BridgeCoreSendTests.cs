@@ -604,6 +604,45 @@ public class BridgeCoreSendTests
         Assert.Equal(100, harness.Core.QueuedBytes);
     }
 
+    [Fact]
+    public void AFailedDeliveryFreesItsCapacityForTheCallbackEventThatExactlyFits()
+    {
+        // The bound of spec section 13.6 counts the queue as it is when the
+        // diagnostic callback of a failed delivery runs: the entry whose
+        // delivery failed has left the queue, so its capacity is free for the
+        // message the callback makes. An event that exactly fits the remaining
+        // queue joins it and is delivered — it is not dropped as full against
+        // the entry that is already gone.
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 200;
+        // The queue holds exactly the bound: two 100-byte events.
+        harness.Emit("page.first", Padded("page.first", 100));
+        harness.Emit("page.second", Padded("page.second", 100));
+        Assert.Equal(200, harness.Core.QueuedBytes);
+        // The first delivery of the drain fails, and the app — reacting to the
+        // failed delivery from the diagnostic callback — makes an event of its
+        // own: 100 bytes, which fit the queue exactly once the failed entry's
+        // bytes are out of the total.
+        harness.FailSendContaining = "page.first";
+        harness.OnReported = diagnostic =>
+        {
+            if (diagnostic.Kind != DiagnosticKind.DeliveryError) return;
+            harness.Emit("page.duringCallback", Padded("page.duringCallback", 100));
+        };
+        harness.Connect();
+        // The failed event is reported as a delivery error, and nothing else:
+        // the callback's event joined the queue instead of being dropped.
+        Assert.Equal(new[] { DiagnosticKind.DeliveryError }, harness.Kinds);
+        // The drain delivers the queue as it kept it — the failed event's text
+        // is recorded before its delivery fails — the second event, then the
+        // event the callback made.
+        Assert.StartsWith("{\"event\":\"page.first\"", harness.Sent[1]);
+        Assert.StartsWith("{\"event\":\"page.second\"", harness.Sent[2]);
+        Assert.StartsWith("{\"event\":\"page.duringCallback\"", harness.Sent[3]);
+        Assert.Equal(4, harness.Sent.Count);
+        Assert.Equal(0, harness.Core.QueuedBytes);
+    }
+
     // Calls: timeouts and cancellation
 
     [Fact]
