@@ -97,6 +97,43 @@ describe('pre-handshake queue bound (spec §13.6)', () => {
     bridge.close();
   });
 
+  test('the queue-overflow report does not reenter when the diagnostics hook forwards events', () => {
+    const root = globalThis as Record<string, unknown>;
+    root[HOOK] = { queueLimitBytes: 100 };
+    const transport = new MockTransport();
+    const diagnostics: Diagnostic[] = [];
+    let reports = 0;
+    let bridge!: Bridge;
+    bridge = createBridge({
+      transport,
+      onDiagnostic: (d) => {
+        diagnostics.push(d);
+        // Forward the diagnostic to the page as an event, as a diagnostics panel
+        // does: the forwarded event meets the same full queue. Without the guard
+        // its drop is reported too and the hook reenters without end. The counter
+        // bounds the reentry so a regression fails the test, not the stack.
+        reports += 1;
+        if (reports <= 10) bridge.emit('diagnostics.reported', 'a');
+      },
+    });
+    delete root[HOOK];
+    bridge.emit('qb.first', padTo('qb.first', 100)); // the queue now holds exactly the bound
+    assert.equal(queuedBytes(bridge), 100);
+    bridge.emit('qb.over', 'a'); // 130 bytes: does not fit, dropped and reported once
+    assert.equal(reports, 1, 'the hook ran once; the forwarded event was not reported again');
+    assert.deepEqual(
+      diagnostics.filter((d) => d.kind === 'eventDropped').map((d) => d.message),
+      ['Dropped the event qb.over: the pre-handshake queue is full'],
+    );
+    assert.equal(queuedBytes(bridge), 100, 'the dropped event and the hook event never joined the queue');
+    // The guard ends with the report: a later overflow is reported again.
+    bridge.emit('qb.over2', 'a');
+    assert.equal(reports, 2);
+    assert.equal(diagnostics.filter((d) => d.kind === 'eventDropped').length, 2);
+    assert.equal(queuedBytes(bridge), 100);
+    bridge.close();
+  });
+
   test('a call that does not fit in the full queue rejects with -32004 and is never sent', async () => {
     const { bridge, transport } = setup(100);
     bridge.emit('qb.filler', padTo('qb.filler', 100)); // the queue now holds exactly the bound

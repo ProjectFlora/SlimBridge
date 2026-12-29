@@ -566,6 +566,35 @@ public class BridgeCoreSendTests
         Assert.Empty(diagnostics);
     }
 
+    [Fact]
+    public void AQueueOverflowReportDoesNotReenter()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 100;
+        harness.Emit("app.first", Padded("app.first", 100)); // the queue now holds exactly the bound
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        // A diagnostics hook that forwards every diagnostic to the page as an
+        // event, as a diagnostics panel does: the forwarded event meets the same
+        // full queue. Without the guard its drop is reported too and the hook
+        // reenters without end — a StackOverflowException no handler catches. The
+        // counter bounds the reentry so a regression fails the test, not the process.
+        int reports = 0;
+        harness.OnReported = _ =>
+        {
+            reports++;
+            if (reports <= 10) harness.Emit("diagnostics.reported", new JsonString("a"));
+        };
+        harness.Emit("app.over", new JsonString("a")); // does not fit: dropped and reported once
+        Assert.Equal(1, reports);
+        Assert.Equal(new[] { DiagnosticKind.EventDropped }, harness.Kinds);
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        // The guard ends with the report: a later overflow is reported again.
+        harness.OnReported = null;
+        harness.Emit("app.over2", new JsonString("a"));
+        Assert.Equal(2, harness.Kinds.Count);
+        Assert.Equal(100, harness.Core.QueuedBytes);
+    }
+
     // Calls: timeouts and cancellation
 
     [Fact]

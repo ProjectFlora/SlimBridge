@@ -184,6 +184,17 @@ internal class BridgeCore(
     var queueSizeLimit: Long = maxMessageSize.toLong().coerceAtLeast(ProtocolRules.QUEUE_SIZE_LIMIT)
 
     /**
+     * Whether a queue-overflow drop is being reported (spec section 13.6). A
+     * diagnostics hook that forwards every diagnostic to the page as an event
+     * would otherwise reenter without end: the forwarded event meets the same
+     * full queue and is dropped with another report, and the recursion ends in
+     * a StackOverflowError the process cannot survive. As with the delivery
+     * refusal on the other adapters, the drop made while an overflow report runs
+     * is not reported again.
+     */
+    private var reportingQueueOverflow = false
+
+    /**
      * The total UTF-8 size of the current page's queued messages, in bytes
      * (spec section 13.6). Tests read this to check the queue bound's
      * accounting: that the total goes up as messages join and down as they leave.
@@ -784,6 +795,26 @@ internal class BridgeCore(
         }
     }
 
+    /**
+     * Reports the drop of [event] because the pre-handshake queue is full (spec
+     * section 13.6). The drop of a message the diagnostics hook made while an
+     * overflow report runs is not reported: the hook's event meets the same full
+     * queue, and reporting its drop too would reenter without end, as with the
+     * delivery refusal on the other adapters.
+     */
+    private fun reportQueueOverflow(event: String) {
+        if (reportingQueueOverflow) return
+        reportingQueueOverflow = true
+        try {
+            report(
+                Diagnostic.Kind.EVENT_DROPPED,
+                "Dropped the event $event: the pre-handshake queue is full",
+            )
+        } finally {
+            reportingQueueOverflow = false
+        }
+    }
+
     // Sending (native → JS), spec sections 6, 9.3, and 12
 
     /**
@@ -820,10 +851,7 @@ internal class BridgeCore(
         } else {
             val size = ProtocolRules.utf8Size(text)
             if (page.queuedBytes + size > queueSizeLimit) {
-                report(
-                    Diagnostic.Kind.EVENT_DROPPED,
-                    "Dropped the event $event: the pre-handshake queue is full",
-                )
+                reportQueueOverflow(event)
                 return
             }
             page.queuedBytes += size

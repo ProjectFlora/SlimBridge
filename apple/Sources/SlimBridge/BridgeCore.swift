@@ -208,6 +208,13 @@ final class BridgeCore {
     /// page.
     private var deliveryOrigins: OriginRule?
     private var page = PageState()
+    /// Whether a queue-overflow drop is being reported (spec §13.6). A diagnostics
+    /// hook that forwards every diagnostic to the page as an event would otherwise
+    /// reenter without end: the forwarded event meets the same full queue and is
+    /// dropped with another report, and the recursion ends in a stack overflow the
+    /// process cannot survive. As with the delivery refusal on the other adapters,
+    /// the drop made while an overflow report runs is not reported again.
+    private var reportingQueueOverflow = false
     /// The generation of the current page: zero at start, and one more after
     /// every page change, `startPage(token:)` or `restorePage(token:)` (spec §13.4).
     ///
@@ -623,7 +630,7 @@ final class BridgeCore {
         } else {
             let size = text.utf8.count
             guard page.queuedBytes + size <= queueSizeLimit else {
-                report(.eventDropped, "Dropped the event \(event): the pre-handshake queue is full")
+                reportQueueOverflow(event)
                 return
             }
             page.queuedBytes += size
@@ -1146,5 +1153,17 @@ final class BridgeCore {
 
     func report(_ kind: Diagnostic.Kind, _ message: String, _ error: (any Error)? = nil) {
         onDiagnostic?(Diagnostic(kind: kind, message: message, error: error))
+    }
+
+    /// Reports the drop of `event` because the pre-handshake queue is full
+    /// (spec §13.6). The drop of a message the diagnostics hook made while an
+    /// overflow report runs is not reported: the hook's event meets the same full
+    /// queue, and reporting its drop too would reenter without end, as with the
+    /// delivery refusal on the other adapters.
+    private func reportQueueOverflow(_ event: String) {
+        guard !reportingQueueOverflow else { return }
+        reportingQueueOverflow = true
+        defer { reportingQueueOverflow = false }
+        report(.eventDropped, "Dropped the event \(event): the pre-handshake queue is full")
     }
 }

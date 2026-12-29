@@ -115,6 +115,13 @@ struct _SbCore
    * must stay unique across pages (spec section 7). */
   guint64  next_request;
   gboolean detached;
+  /* Set while a queue-overflow drop report runs (spec section 13.6). A
+   * diagnostics hook that forwards every diagnostic to the page as an event
+   * would otherwise reenter without end: the forwarded event meets the same
+   * full queue and is dropped with another report. As with the delivery
+   * refusal on the other adapters, the drop made while an overflow report runs
+   * is not reported again. */
+  gboolean reporting_queue_overflow;
 };
 
 static const gint supported_versions[] = { 1 };
@@ -1590,8 +1597,13 @@ sb_core_emit (SbCore     *core,
     {
       if (core->page->queued_bytes + out->len > core->queue_size_limit)
         {
-          report (core, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED,
-                  "Dropped the event %s: the pre-handshake queue is full", event);
+          if (!core->reporting_queue_overflow)
+            {
+              core->reporting_queue_overflow = TRUE;
+              report (core, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED,
+                      "Dropped the event %s: the pre-handshake queue is full", event);
+              core->reporting_queue_overflow = FALSE;
+            }
           g_string_free (out, TRUE);
           return TRUE;
         }

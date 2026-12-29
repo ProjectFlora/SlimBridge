@@ -827,6 +827,83 @@ test_queue_bound_is_the_larger_of_16mib_and_max_message_size (Fixture      *f,
   sb_core_unref (big);
 }
 
+/* A diagnostics hook that forwards every diagnostic to the page as an event, as
+ * a diagnostics panel does. The forwarded event meets the same full queue; without
+ * the guard its drop is reported too and the hook reenters without end. The counter
+ * bounds the reentry so a regression fails the test, not the stack. */
+typedef struct
+{
+  SbCore  *core;
+  guint    reports;
+  gboolean enabled;
+} OverflowHook;
+
+static void
+on_overflow_diagnostic (SlimBridgeDiagnosticKind kind,
+                        const char              *message,
+                        gpointer                 user_data)
+{
+  OverflowHook *hook = user_data;
+  GError       *error = NULL;
+
+  (void) kind;
+  (void) message;
+  hook->reports++;
+  if (hook->enabled && hook->reports <= 10)
+    {
+      sb_core_emit (hook->core, "diagnostics.reported", NULL, &error);
+      g_clear_error (&error);
+    }
+}
+
+static void
+on_ignore_send (const char *text,
+                gsize       len,
+                const char *call_id,
+                guint       generation,
+                gpointer    user_data)
+{
+  (void) text;
+  (void) len;
+  (void) call_id;
+  (void) generation;
+  (void) user_data;
+}
+
+static void
+test_queue_bound_overflow_report_does_not_reenter (Fixture      *f,
+                                                   gconstpointer data)
+{
+  OverflowHook hook = { NULL, 0, TRUE };
+  GError      *error = NULL;
+  SbCore      *core;
+
+  (void) f;
+  (void) data;
+  core = sb_core_new (SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE, NULL, NULL, on_ignore_send,
+                      on_overflow_diagnostic, &hook);
+  hook.core = core;
+  sb_core_set_queue_size_limit_for_tests (core, 36);
+  g_assert_true (sb_core_emit (core, "page.a", NULL, &error)); /* 18 bytes, queued */
+  g_assert_no_error (error);
+  g_assert_true (sb_core_emit (core, "page.b", NULL, &error)); /* 36: exactly the bound */
+  g_assert_no_error (error);
+  g_assert_true (sb_core_get_queued_bytes_for_tests (core) == 36);
+  /* The next event does not fit: it is dropped and reported once; the hook's
+   * forwarded event meets the same full queue and is dropped without another
+   * report. */
+  g_assert_true (sb_core_emit (core, "page.c", NULL, &error));
+  g_assert_no_error (error);
+  g_assert_cmpuint (hook.reports, ==, 1);
+  g_assert_true (sb_core_get_queued_bytes_for_tests (core) == 36);
+  /* The guard ends with the report: a later overflow is reported again. */
+  hook.enabled = FALSE;
+  g_assert_true (sb_core_emit (core, "page.d", NULL, &error));
+  g_assert_no_error (error);
+  g_assert_cmpuint (hook.reports, ==, 2);
+  sb_core_unref (core);
+}
+
 static void
 test_call_not_delivered (Fixture      *f,
                          gconstpointer data)
@@ -1452,6 +1529,7 @@ main (int    argc,
   ADD ("/core/queue-bound-goes-down-on-cancel", test_queue_bound_total_goes_down_on_cancel);
   ADD ("/core/queue-bound-goes-down-when-page-gone", test_queue_bound_total_goes_down_when_page_gone);
   ADD ("/core/queue-bound-is-larger-of-16mib-and-max-message-size", test_queue_bound_is_the_larger_of_16mib_and_max_message_size);
+  ADD ("/core/queue-bound-overflow-report-does-not-reenter", test_queue_bound_overflow_report_does_not_reenter);
   ADD ("/core/call-not-delivered", test_call_not_delivered);
   ADD ("/core/call-invalid", test_call_invalid);
   ADD ("/core/answer-after-page-gone", test_answer_after_page_gone);

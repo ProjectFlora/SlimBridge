@@ -665,6 +665,35 @@ final class BridgeCoreSendTests: XCTestCase {
         XCTAssertEqual(harness.kinds, [], "nothing was dropped or reported")
     }
 
+    @MainActor
+    func testTheQueueOverflowReportDoesNotReenter() throws {
+        let harness = Harness()
+        harness.core.queueSizeLimit = 100
+        try harness.core.emit("e.first", data: paddedData("e.first", 100)) // the queue now holds exactly the bound
+        XCTAssertEqual(harness.core.queuedByteCount, 100)
+        // A diagnostics hook that forwards every diagnostic to the page as an
+        // event, as a diagnostics panel does: the forwarded event meets the same
+        // full queue. Without the guard its drop is reported too and the hook
+        // reenters without end, ending in a stack overflow the process cannot
+        // survive. The counter bounds the reentry so a regression fails the test.
+        var reports = 0
+        harness.onDiagnosticItem = { [weak harness] _ in
+            reports += 1
+            if reports <= 10 {
+                try? harness?.core.emit("diagnostics.reported", data: .string("a"))
+            }
+        }
+        try harness.core.emit("e.over", data: .string("a")) // does not fit: dropped and reported once
+        XCTAssertEqual(reports, 1, "the hook ran once; the forwarded event was not reported again")
+        XCTAssertEqual(harness.kinds, [.eventDropped])
+        XCTAssertEqual(harness.core.queuedByteCount, 100, "the dropped event and the hook event never joined the queue")
+        // The guard ends with the report: a later overflow is reported again.
+        harness.onDiagnosticItem = nil
+        try harness.core.emit("e.over2", data: .string("a"))
+        XCTAssertEqual(harness.kinds.count, 2)
+        XCTAssertEqual(harness.core.queuedByteCount, 100)
+    }
+
     // MARK: - Timeout
 
     @MainActor

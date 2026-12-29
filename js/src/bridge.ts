@@ -403,6 +403,15 @@ export function createBridge(options: BridgeOptions): Bridge {
   let queue: QueuedMessage[] = [];
   /** The total UTF-8 size of the messages in `queue`, in bytes (§13.6). */
   let queuedBytes = 0;
+  /**
+   * Whether a queue-overflow drop is being reported (§13.6). A diagnostics
+   * hook that forwards every diagnostic to the page as an event would
+   * otherwise reenter without end: the forwarded event meets the same full
+   * queue and is dropped with another report. As with the delivery refusal
+   * on the other adapters, the drop made while an overflow report runs is not
+   * reported again.
+   */
+  let reportingQueueOverflow = false;
   /** The queued calls that have not timed out, been aborted, or been sent. */
   const queuedCalls = new Map<string, PendingCall>();
   /** Whether the queue is being sent: later messages join the queue so they keep their place. */
@@ -429,6 +438,26 @@ export function createBridge(options: BridgeOptions): Bridge {
       onDiagnostic(diagnostic);
     } catch {
       // A failing diagnostics hook must not affect message handling.
+    }
+  }
+
+  /**
+   * Reports the drop of `event` because the pre-handshake queue is full (§13.6).
+   * The drop of a message the diagnostics hook made while an overflow report
+   * runs is not reported: the hook's event meets the same full queue, and
+   * reporting its drop too would reenter without end, as with the delivery
+   * refusal on the other adapters.
+   */
+  function reportQueueOverflow(event: string): void {
+    if (reportingQueueOverflow) return;
+    reportingQueueOverflow = true;
+    try {
+      report({
+        kind: 'eventDropped',
+        message: `Dropped the event ${event}: the pre-handshake queue is full`,
+      });
+    } finally {
+      reportingQueueOverflow = false;
     }
   }
 
@@ -1269,10 +1298,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         const bytes = utf8ByteLength(text);
         if (queuedBytes + bytes > queueSizeLimit) {
           // The queue is full: the event is dropped and reported, and never sent (§13.6).
-          report({
-            kind: 'eventDropped',
-            message: `Dropped the event ${event}: the pre-handshake queue is full`,
-          });
+          reportQueueOverflow(event);
           return;
         }
         queuedBytes += bytes;

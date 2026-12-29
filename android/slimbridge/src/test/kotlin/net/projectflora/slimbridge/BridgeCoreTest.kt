@@ -980,6 +980,41 @@ class BridgeCoreTest {
     }
 
     @Test
+    fun queueOverflowReportDoesNotReenter() {
+        val localDiagnostics = mutableListOf<Diagnostic>()
+        var reports = 0
+        var hookEnabled = true
+        lateinit var localCore: BridgeCore
+        localCore = BridgeCore(
+            maxMessageSize = ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE,
+            onDiagnostic = {
+                localDiagnostics.add(it)
+                // Forward the diagnostic to the page as an event, as a diagnostics
+                // panel does: the forwarded event meets the same full queue. Without
+                // the guard its drop is reported too and the hook reenters without
+                // end. The counter bounds the reentry so a regression fails the test.
+                reports += 1
+                if (hookEnabled && reports <= 10) localCore.emit("diagnostics.reported", JsonString("a"))
+            },
+            mainExecutor = { },
+            callTimer = noTimer,
+        )
+        localCore.queueSizeLimit = 100
+        localCore.emit("app.first", paddedData("app.first", 100)) // the queue now holds exactly the bound
+        assertEquals(100L, localCore.queuedByteCount)
+        localCore.emit("app.over", JsonString("a")) // does not fit: dropped and reported once
+        assertEquals(1, reports)
+        assertEquals(listOf(Diagnostic.Kind.EVENT_DROPPED), localDiagnostics.map { it.kind })
+        assertEquals(100L, localCore.queuedByteCount)
+        // The guard ends with the report: a later overflow is reported again.
+        hookEnabled = false
+        localCore.emit("app.over2", JsonString("a"))
+        assertEquals(2, reports)
+        assertEquals(2, localDiagnostics.size)
+        assertEquals(100L, localCore.queuedByteCount)
+    }
+
+    @Test
     fun numbersCallRequestIdsPerPage() {
         val sentA = connect()
         startCall("page.a1")

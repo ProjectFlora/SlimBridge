@@ -231,6 +231,17 @@ internal sealed class BridgeCore
     private bool _reportingDeliveryRefusal;
 
     /// <summary>
+    /// Whether a queue-overflow drop is being reported. A diagnostics hook that
+    /// forwards every diagnostic to the page as an event would otherwise reenter
+    /// itself without end: the forwarded event meets the same full queue and is
+    /// dropped with another report, and on .NET the recursion ends in a
+    /// StackOverflowException that no handler can catch. As with the delivery
+    /// refusal, the drop made while an overflow report runs is not reported
+    /// again.
+    /// </summary>
+    private bool _reportingQueueOverflow;
+
+    /// <summary>
     /// The page native-to-JS messages go to. A navigation or a reload replaces
     /// it with a fresh state (<see cref="PageStarted"/>): the handshake state
     /// lasts for the lifetime of the page (spec section 13.4).
@@ -500,6 +511,27 @@ internal sealed class BridgeCore
         }
     }
 
+    /// <summary>
+    /// Reports the drop of <paramref name="eventName"/> because the
+    /// pre-handshake queue is full (spec section 13.6). The drop of a message
+    /// the diagnostics hook made while an overflow report runs is not reported:
+    /// the hook's event meets the same full queue, and reporting its drop too
+    /// would reenter without end, as with the delivery refusal.
+    /// </summary>
+    private void ReportQueueOverflow(string eventName)
+    {
+        if (_reportingQueueOverflow) return;
+        _reportingQueueOverflow = true;
+        try
+        {
+            Report(DiagnosticKind.EventDropped, $"Dropped the event {eventName}: the pre-handshake queue is full");
+        }
+        finally
+        {
+            _reportingQueueOverflow = false;
+        }
+    }
+
     /// <summary>The -32004 error of a call refused by the delivery allowlist (spec section 12.1).</summary>
     private static BridgeException DeliveryRefused() =>
         NotConnected("the page's origin is not allowed for delivery");
@@ -679,7 +711,7 @@ internal sealed class BridgeCore
             // dropped and reported, and never queued.
             if (_page.QueuedBytes + queued.Bytes > QueueSizeLimit)
             {
-                Report(DiagnosticKind.EventDropped, $"Dropped the event {eventName}: the pre-handshake queue is full");
+                ReportQueueOverflow(eventName);
                 return;
             }
             _page.QueuedBytes += queued.Bytes;
