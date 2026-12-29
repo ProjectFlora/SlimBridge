@@ -59,3 +59,6 @@ fuzz-artifacts/
 # API reference site (#240): the docs workflow stages the five package
 # references here before publishing; each build writes its own subdirectory
 docs-output/
+# and the site assembler writes the assembled site here by default
+# (scripts/build-docs-site.mjs)
+/docs-site/

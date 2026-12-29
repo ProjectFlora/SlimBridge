@@ -3,8 +3,9 @@
 //   node --test scripts/test_build_docs_site.mjs
 //
 // The contract: the site assembles only when all five references are staged
-// with an entry point, and the landing page links all five with the shared
-// version.
+// with a usable entry point (a nonempty index.html file); the output path
+// must not overlap the input directory, and a failed run keeps the previous
+// site. The landing page links all five with the shared version.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -72,6 +73,65 @@ test("buildSite fails when a reference has no index.html", async () => {
   try {
     await rm(join(inputDir, "js", "index.html"));
     await assert.rejects(buildSite(inputDir, outputDir, "1.0.0"), /missing reference.*js.*index\.html/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("buildSite fails when index.html is an empty file", async () => {
+  const { root, inputDir, outputDir } = await makeFixture();
+  try {
+    await writeFile(join(inputDir, "js", "index.html"), "");
+    await assert.rejects(buildSite(inputDir, outputDir, "1.0.0"), /js.*index\.html is empty/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("buildSite fails when index.html is a directory", async () => {
+  const { root, inputDir, outputDir } = await makeFixture();
+  try {
+    await rm(join(inputDir, "js", "index.html"));
+    await mkdir(join(inputDir, "js", "index.html"));
+    await assert.rejects(buildSite(inputDir, outputDir, "1.0.0"), /js.*index\.html is not a file/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("buildSite refuses an output directory inside the input directory", async () => {
+  const { root, inputDir } = await makeFixture();
+  try {
+    const outputDir = join(inputDir, "docs-site");
+    await assert.rejects(buildSite(inputDir, outputDir, "1.0.0"), /overlaps/);
+    // The staged references survive the rejected run.
+    for (const platform of PLATFORMS) {
+      await readFile(join(inputDir, platform.id, "index.html"));
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("buildSite refuses an output directory that is the input directory", async () => {
+  const { root, inputDir } = await makeFixture();
+  try {
+    await assert.rejects(buildSite(inputDir, inputDir, "1.0.0"), /overlaps/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("buildSite keeps the previous site when a later run fails", async () => {
+  const { root, inputDir, outputDir } = await makeFixture();
+  try {
+    await buildSite(inputDir, outputDir, "1.0.0");
+    await rm(join(inputDir, "linux"), { recursive: true, force: true });
+    await assert.rejects(buildSite(inputDir, outputDir, "1.0.0"), /missing reference.*linux/);
+    // The failed run did not remove the previous assembly.
+    const page = await readFile(join(outputDir, "index.html"), "utf8");
+    assert.match(page, /Version 1\.0\.0/);
+    await readFile(join(outputDir, "apple", "index.html"));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

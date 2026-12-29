@@ -18,8 +18,8 @@
 // from js/package.json: from 0.3.0 on, every package is released together
 // with one version number (CONTRIBUTING.md, "Versioning and releases").
 
-import { cp, mkdir, readdir, readFile, writeFile, rm, stat } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { cp, mkdir, readFile, writeFile, rm, stat } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // The five references, in site order. The id is the output subdirectory; the
@@ -59,17 +59,38 @@ export const PLATFORMS = [
 
 const REPOSITORY_URL = "https://github.com/ProjectFlora/SlimBridge";
 
+/** True when one of the two paths is the other or contains it. */
+function overlaps(a, b) {
+  if (a === b) {
+    return true;
+  }
+  const aToB = relative(a, b);
+  if (!aToB.startsWith("..") && !isAbsolute(aToB)) {
+    return true; // b is inside a
+  }
+  const bToA = relative(b, a);
+  return !bToA.startsWith("..") && !isAbsolute(bToA); // a is inside b
+}
+
 /**
  * Builds the site: validates the references under inputDir, copies them into
  * outputDir, and writes the landing page. Throws when a reference is missing
- * or has no index.html.
+ * or has no usable index.html. The output directory is removed only after
+ * every reference passed validation, so a failed run keeps the previous site;
+ * an output path that overlaps the input directory is rejected up front,
+ * because removing it would delete the staged references.
  */
 export async function buildSite(inputDir, outputDir, version) {
-  await rm(outputDir, { recursive: true, force: true });
-  await mkdir(outputDir, { recursive: true });
+  const sourceRoot = resolve(inputDir);
+  const targetRoot = resolve(outputDir);
+  if (overlaps(sourceRoot, targetRoot)) {
+    throw new Error(
+      `invalid output: ${targetRoot} overlaps the input directory ${sourceRoot}`,
+    );
+  }
 
   for (const platform of PLATFORMS) {
-    const source = resolve(inputDir, platform.id);
+    const source = resolve(sourceRoot, platform.id);
     let sourceStat;
     try {
       sourceStat = await stat(source);
@@ -79,14 +100,35 @@ export async function buildSite(inputDir, outputDir, version) {
     if (!sourceStat.isDirectory()) {
       throw new Error(`missing reference: ${source} is not a directory`);
     }
-    const entries = await readdir(source);
-    if (!entries.includes("index.html")) {
+    // The entry point must be a usable landing page: a regular file with
+    // content, not an empty file or a directory of that name.
+    const index = resolve(source, "index.html");
+    let indexStat;
+    try {
+      indexStat = await stat(index);
+    } catch {
       throw new Error(`missing reference: ${source} has no index.html`);
     }
-    await cp(source, resolve(outputDir, platform.id), { recursive: true });
+    if (!indexStat.isFile()) {
+      throw new Error(`missing reference: ${source} index.html is not a file`);
+    }
+    if (indexStat.size === 0) {
+      throw new Error(`missing reference: ${source} index.html is empty`);
+    }
   }
 
-  await writeFile(resolve(outputDir, "index.html"), landingPage(version));
+  await rm(targetRoot, { recursive: true, force: true });
+  await mkdir(targetRoot, { recursive: true });
+
+  for (const platform of PLATFORMS) {
+    await cp(
+      resolve(sourceRoot, platform.id),
+      resolve(targetRoot, platform.id),
+      { recursive: true },
+    );
+  }
+
+  await writeFile(resolve(targetRoot, "index.html"), landingPage(version));
 }
 
 /** The landing page: the five references with the shared version. */
