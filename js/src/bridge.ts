@@ -6,7 +6,7 @@
 import { channelOf, nextRequestNumber } from './channels.ts';
 import { BridgeError, ErrorCode, toErrorObject, type ErrorObject } from './errors.ts';
 import { HELLO_METHOD, helloRequestText, isVersionList, parseHelloResult, READY_EVENT } from './handshake.ts';
-import { countNestingDepth, exceedsUtf8Limit, MAX_DEPTH, parseMessageText } from './json.ts';
+import { countNestingDepth, exceedsUtf8Limit, MAX_DEPTH, parseMessageText, utf8ByteLength } from './json.ts';
 import { classifyMessage, isJsonObject, type JsonObject } from './protocol.ts';
 import { abortedError, checkName, isValidTimeout, MAX_TIMEOUT, readCallOptions, toJsonText, toParamsText } from './validate.ts';
 import { PROTOCOL_VERSIONS } from './version.ts';
@@ -78,7 +78,12 @@ export type DiagnosticKind =
    * `error.data.versions`. `code` is the error's code, if there is one.
    */
   | 'handshakeError'
-  /** An event was not sent because the bridge is `unavailable` (-32004) or `incompatible` (-32005); see `code`. */
+  /**
+   * An event was not sent because the bridge is `unavailable` (-32004) or
+   * `incompatible` (-32005); see `code`. Also reported when the pre-handshake
+   * queue is full and the event does not fit (spec §13.6); that drop carries no
+   * code.
+   */
   | 'eventDropped'
   /** An application event arrived before the handshake completed, and was dropped (-32004). */
   | 'receivedBeforeHandshake';
@@ -303,6 +308,9 @@ export const DEFAULT_HANDSHAKE_TIMEOUT = 10_000;
 const MAX_ID_PREFIX_LENGTH = 48;
 const ID_PREFIX_PATTERN = /^[!-~]*$/;
 
+/** The default pre-handshake queue size bound: 16 MiB (spec §13.6). */
+const QUEUE_SIZE_LIMIT = 16 * 1024 * 1024;
+
 interface PendingCall {
   resolve: (result: unknown) => void;
   reject: (error: unknown) => void;
@@ -315,10 +323,33 @@ interface PendingCall {
 /**
  * A call or event waiting for `connected`. A call is `settingUp` while `call()`
  * still watches its signal: it and everything behind it wait until that ends.
+ * `bytes` is the message's UTF-8 size, counted against the queue bound (§13.6).
  */
 type QueuedMessage =
-  | { kind: 'call'; id: string; text: string; entry: PendingCall; settingUp: boolean }
-  | { kind: 'event'; event: string; text: string };
+  | { kind: 'call'; id: string; text: string; bytes: number; entry: PendingCall; settingUp: boolean }
+  | { kind: 'event'; event: string; text: string; bytes: number };
+
+/**
+ * @internal Test-only seam: maps each bridge to a function that reads its
+ * current pre-handshake queue byte total (spec §13.6). `createBridge` populates
+ * it; the package index does not re-export it, so it is not part of the public
+ * API. The package's own tests use it to check that the total goes down when
+ * queued messages leave the queue (flush, timeout, cancellation, page gone).
+ */
+export const testQueuedBytes = new WeakMap<Bridge, () => number>();
+
+/**
+ * Reads the pre-handshake queue size bound from the internal test hook
+ * `globalThis.__slimbridgeTestHooks.queueLimitBytes`, or `undefined` when the
+ * hook is absent or its value is not a positive safe integer. The hook is not a
+ * public package option: the conformance runner and the package's tests use it
+ * to fill a small queue (spec §13.6).
+ */
+function readTestQueueLimit(): number | undefined {
+  const hooks = (globalThis as unknown as { __slimbridgeTestHooks?: { queueLimitBytes?: unknown } }).__slimbridgeTestHooks;
+  const limit = hooks?.queueLimitBytes;
+  return typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
+}
 
 /** Creates a bridge that sends and receives messages through `options.transport`. */
 export function createBridge(options: BridgeOptions): Bridge {
@@ -338,6 +369,10 @@ export function createBridge(options: BridgeOptions): Bridge {
       `handshakeTimeout must be a finite number of milliseconds greater than 0 and at most ${MAX_TIMEOUT}, got ${String(handshakeTimeout)}`,
     );
   }
+  // The pre-handshake queue size bound (spec §13.6): the larger of 16 MiB and
+  // the message size limit, so a message within the size limit always fits in an
+  // empty queue. The internal test hook can lower it for a small queue.
+  const queueSizeLimit = readTestQueueLimit() ?? Math.max(QUEUE_SIZE_LIMIT, maxMessageSize);
 
   let closed = false;
   /** Sent requests waiting for their response. */
@@ -366,6 +401,8 @@ export function createBridge(options: BridgeOptions): Bridge {
   const deferred: (() => void)[] = [];
   /** Calls and events made before `connected`, in order (§13.6). */
   let queue: QueuedMessage[] = [];
+  /** The total UTF-8 size of the messages in `queue`, in bytes (§13.6). */
+  let queuedBytes = 0;
   /** The queued calls that have not timed out, been aborted, or been sent. */
   const queuedCalls = new Map<string, PendingCall>();
   /** Whether the queue is being sent: later messages join the queue so they keep their place. */
@@ -421,7 +458,10 @@ export function createBridge(options: BridgeOptions): Bridge {
       queuedCalls.delete(id);
       // Drop its queue record too, so a forgotten call holds no memory while it waits.
       const index = queue.findIndex((item) => item.kind === 'call' && item.entry === entry);
-      if (index >= 0) queue.splice(index, 1);
+      if (index >= 0) {
+        const [removed] = queue.splice(index, 1);
+        if (removed !== undefined) queuedBytes -= removed.bytes;
+      }
     }
     release(entry);
   }
@@ -823,6 +863,7 @@ export function createBridge(options: BridgeOptions): Bridge {
     stopWait();
     const dropped = queue;
     queue = [];
+    queuedBytes = 0;
     settleTransition(() => {
       if (diagnostic !== undefined) report(diagnostic);
       for (const item of dropped) {
@@ -855,6 +896,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         // A call still setting up its signal is sent once that ends; nothing passes it.
         if (item.kind === 'call' && item.settingUp) break;
         queue.shift();
+        queuedBytes -= item.bytes;
         if (item.kind === 'event') {
           try {
             transmit(item.text);
@@ -1032,6 +1074,15 @@ export function createBridge(options: BridgeOptions): Bridge {
         if (state === 'unavailable' || state === 'incompatible') throw refusedError();
 
         return new Promise<T>((resolve, reject) => {
+          // The queue bound (spec §13.6): a call that does not fit rejects
+          // locally with -32004 and is never sent, so nothing is registered and
+          // no timer or abort listener is armed for it.
+          const queueing = mustQueue();
+          const bytes = queueing ? utf8ByteLength(text) : 0;
+          if (queueing && queuedBytes + bytes > queueSizeLimit) {
+            reject(new BridgeError(ErrorCode.NotConnected, 'Not connected: the pre-handshake queue is full'));
+            return;
+          }
           const entry: PendingCall = {
             resolve: resolve as (result: unknown) => void,
             reject,
@@ -1041,11 +1092,12 @@ export function createBridge(options: BridgeOptions): Bridge {
           // Queued until `connected`, and behind any queue still being sent.
           // While its signal is set up below, the queue does not send it: setup
           // may deliver the hello result, and an aborted call must never be sent.
-          const record: QueuedMessage | undefined = mustQueue()
-            ? { kind: 'call', id, text, entry, settingUp: signal !== undefined }
+          const record: QueuedMessage | undefined = queueing
+            ? { kind: 'call', id, text, bytes, entry, settingUp: signal !== undefined }
             : undefined;
           if (record !== undefined) {
             queuedCalls.set(id, entry);
+            queuedBytes += bytes;
             queue.push(record);
           } else {
             pending.set(id, entry);
@@ -1214,7 +1266,17 @@ export function createBridge(options: BridgeOptions): Bridge {
       }
       // Queued until `connected`, and behind any queue still being sent (§13.6).
       if (mustQueue()) {
-        queue.push({ kind: 'event', event, text });
+        const bytes = utf8ByteLength(text);
+        if (queuedBytes + bytes > queueSizeLimit) {
+          // The queue is full: the event is dropped and reported, and never sent (§13.6).
+          report({
+            kind: 'eventDropped',
+            message: `Dropped the event ${event}: the pre-handshake queue is full`,
+          });
+          return;
+        }
+        queuedBytes += bytes;
+        queue.push({ kind: 'event', event, text, bytes });
         return;
       }
       transmit(text);
@@ -1236,6 +1298,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       pending.clear();
       queuedCalls.clear();
       queue = [];
+      queuedBytes = 0;
       listeners.clear();
       handlers.clear();
       stateListeners.clear();
@@ -1296,5 +1359,8 @@ export function createBridge(options: BridgeOptions): Bridge {
   const received = early;
   while (received.length > 0) route(received.shift());
   early = undefined;
+  // @internal Test-only seam (spec §13.6): lets the package's tests read the
+  // queue byte total. Not re-exported from the package index.
+  testQueuedBytes.set(bridge, () => queuedBytes);
   return bridge;
 }
