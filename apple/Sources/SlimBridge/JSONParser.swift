@@ -89,9 +89,8 @@ struct JSONParser {
         guard parser.index == parser.bytes.count else {
             throw parser.syntaxError("unexpected text after the value")
         }
-        // Reported only once the whole text is known to be valid JSON, so
-        // that invalid JSON is always a syntax error (spec §11 checks "not
-        // valid JSON" first).
+        // Once the size and depth checks pass, report syntax errors before
+        // duplicate member names, as required by spec §11.
         if let name = parser.duplicate { throw JSONParseError.duplicateMember(name: name) }
         return value
     }
