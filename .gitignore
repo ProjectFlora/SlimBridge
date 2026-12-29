@@ -47,6 +47,9 @@ Thumbs.db
 .venv/
 __pycache__/
 
+# The current API listing that a failed CI check saves (scripts/api_listing.py)
+/api-listing-*.txt
+
 # Fuzzing
 # Crash artifacts of the Linux fuzz run (linux/ci/fuzz.sh, #226)
 fuzz-artifacts/

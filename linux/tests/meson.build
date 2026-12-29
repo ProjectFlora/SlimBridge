@@ -41,9 +41,11 @@ test('webview', test_webview, protocol: 'tap', args: ['--tap'], timeout: 180,
 # runs, it is too long for the regular test run, and the ci-conformance
 # workflow's linux job runs it (linux/ci/run-conformance.sh). It needs the
 # repository's conformance/runner/ and conformance/cases/ at run time
-# (SLIMBRIDGE_CONFORMANCE_REPO).
+# (SLIMBRIDGE_CONFORMANCE_REPO). It uses internal functions, which the shared
+# library does not export, so it links the library's code statically.
 test_conformance = executable('test-conformance',
-  ['test-conformance.c', 'conformance-native.c'],
+  ['test-conformance.c', 'conformance-native.c', resources],
   include_directories: [public_inc, src_inc],
-  dependencies: [slimbridge_dep, jsc_dep, gtk_dep],
+  link_with: [bridge_lib, core_lib],
+  dependencies: glib_deps + [webkit_dep, jsc_dep, gtk_dep],
   c_args: ['-DSLIM_BRIDGE_WEBKIT_6=@0@'.format(webkit_6 ? 1 : 0)])

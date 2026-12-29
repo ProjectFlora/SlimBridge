@@ -6,6 +6,8 @@ on:
     paths:
       - 'linux/**'
       - 'examples/linux/**'
+      # Checks the public API listing (#58)
+      - 'scripts/api_listing.py'
       - 'spec/**'
       - 'js/**'
       - '.github/workflows/ci-platform.yml'
@@ -15,6 +17,8 @@ on:
     paths:
       - 'linux/**'
       - 'examples/linux/**'
+      # Checks the public API listing (#58)
+      - 'scripts/api_listing.py'
       - 'spec/**'
       - 'js/**'
       - '.github/workflows/ci-platform.yml'

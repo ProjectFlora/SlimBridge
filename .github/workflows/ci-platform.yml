@@ -26,6 +26,11 @@ on:
         required: false
         type: boolean
         default: false
+      api-listing:
+        description: Check the Swift package's public API listing (docs/public-api.md)
+        required: false
+        type: boolean
+        default: false
     secrets:
       # Codecov upload token, passed by name from the callers that need it:
       # the android caller for the Test Analytics upload (#166) and the
@@ -68,6 +73,17 @@ jobs:
         env:
           SLIMBRIDGE_COVERAGE: ${{ inputs.coverage && '1' || '' }}
         run: docker run --rm -e SLIMBRIDGE_COVERAGE -v "$GITHUB_WORKSPACE:/src" -w /src debian:trixie bash linux/ci/build-and-test.sh
+
+      # The current API listing when it differs from the committed one (#58):
+      # a contributor without Linux takes the file from here
+      # (docs/public-api.md).
+      - name: Upload the current linux API listing
+        if: failure() && inputs.platform == 'linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: api-listing-linux
+          path: api-listing-linux.txt
+          if-no-files-found: ignore
 
       # The Codecov upload (#190), copying the windows upload below: the two
       # LCOV reports and nothing else from the workspace, the linux flag
@@ -192,6 +208,30 @@ jobs:
           swift package describe
           swift build
           swift test --skip ConformanceTests $COVERAGE_FLAG
+
+      # The public API against the committed listing (#58,
+      # docs/public-api.md). The symbol graph depends on the compiler, so only
+      # the caller that sets api-listing runs it: the lane on the latest
+      # Xcode. dump-symbol-graph leaves out @_spi declarations.
+      - name: Check the Swift package's public API listing
+        if: inputs.platform == 'apple' && inputs.api-listing
+        run: |
+          set -euo pipefail
+          swift package dump-symbol-graph --minimum-access-level public --skip-synthesized-members
+          graph="$(find .build -path '*/symbolgraph/*' -name SlimBridge.symbols.json | head -n 1)"
+          test -n "$graph" || { echo "No symbol graph of SlimBridge under .build" >&2; exit 1; }
+          python3 scripts/api_listing.py swift apple/api/slimbridge.api.txt \
+            --symbol-graphs "$(dirname "$graph")" --module SlimBridge --module SlimBridgeMacros \
+            --save api-listing-apple.txt
+
+      # As for linux above: a contributor without a Mac takes the file from here.
+      - name: Upload the current apple API listing
+        if: failure() && inputs.platform == 'apple' && inputs.api-listing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: api-listing-apple
+          path: api-listing-apple.txt
+          if-no-files-found: ignore
 
       # The LCOV report for the upload below (#187), exported with the same
       # toolchain (xcrun llvm-cov) and the test binary from the instrumented

@@ -126,7 +126,7 @@ internal sealed class JsonParser
             _index++;
             SkipWhitespace();
             JsonValue value = ParseValue();
-            if (members.ContainsKey(name))
+            if (members.Contains(name))
             {
                 // The first value stays only so the parse can continue; the
                 // message is dropped once the duplicate is reported (spec

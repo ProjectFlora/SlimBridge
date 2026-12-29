@@ -1033,9 +1033,9 @@ internal sealed class BridgeCore
             return;
         }
 
-        bool hasEvent = message.ContainsKey("event");
-        bool hasResponse = message.ContainsKey("result") || message.ContainsKey("error");
-        if (message.ContainsKey("method"))
+        bool hasEvent = message.Contains("event");
+        bool hasResponse = message.Contains("result") || message.Contains("error");
+        if (message.Contains("method"))
         {
             ProcessRequest(message, hasOtherKinds: hasEvent || hasResponse, sourceUrl, send);
         }
@@ -1272,7 +1272,7 @@ internal sealed class BridgeCore
     private void ProcessEvent(JsonObject message, bool hasOtherKinds)
     {
         string? name = message.Get("event") is JsonString nameValue ? nameValue.Value : null;
-        if (hasOtherKinds || message.ContainsKey("id") || name == null || !ProtocolRules.IsValidName(name))
+        if (hasOtherKinds || message.Contains("id") || name == null || !ProtocolRules.IsValidName(name))
         {
             Report(DiagnosticKind.InvalidMessage, "Dropped an invalid event");
             return;
@@ -1297,7 +1297,7 @@ internal sealed class BridgeCore
             Report(DiagnosticKind.InvalidMessage, "Dropped a response without a valid id");
             return;
         }
-        if (message.ContainsKey("result") == message.ContainsKey("error"))
+        if (message.Contains("result") == message.Contains("error"))
         {
             Report(DiagnosticKind.InvalidMessage, "Dropped a response with both result and error");
             return;
@@ -1335,7 +1335,7 @@ internal sealed class BridgeCore
                 Settle(pending, TimeoutError(pending.EffectiveTimeout));
                 return;
             }
-            if (message.ContainsKey("result"))
+            if (message.Contains("result"))
             {
                 Settle(pending, message.Get("result") ?? JsonNull.Instance);
             }

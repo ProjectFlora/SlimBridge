@@ -14,6 +14,8 @@ on:
       - 'spec/examples/**'
       - 'Package.swift'
       - 'examples/apple/**'
+      # Checks the public API listing (#58)
+      - 'scripts/api_listing.py'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-apple.yml'
       # Codecov applies codecov.yml to the uploads of the same commit, so a
@@ -26,6 +28,8 @@ on:
       - 'spec/examples/**'
       - 'Package.swift'
       - 'examples/apple/**'
+      # Checks the public API listing (#58)
+      - 'scripts/api_listing.py'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-apple.yml'
       # Codecov applies codecov.yml to the uploads of the same commit, so a
@@ -49,6 +53,8 @@ jobs:
     with:
       platform: apple
       runner: xcode-27
+      # The API listing depends on the compiler, so one lane checks it (#58).
+      api-listing: true
       # This lane measures and uploads the Swift coverage (#187): its test
       # step runs with --enable-code-coverage, and the job exports the LCOV
       # report and uploads it to Codecov with the apple flag (docs/coverage.md).

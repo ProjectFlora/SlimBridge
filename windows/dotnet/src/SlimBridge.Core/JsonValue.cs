@@ -381,6 +381,9 @@ public sealed class JsonObject : JsonValue, IReadOnlyDictionary<string, JsonValu
         _members[name] = value;
     }
 
+    /// <summary>Whether the object has a member with this name.</summary>
+    internal bool Contains(string name) => _members.ContainsKey(name);
+
     /// <summary>The value of the member with this name; it throws when the object has none.</summary>
     public JsonValue this[string name] => _members[name];
 
