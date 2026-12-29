@@ -13,7 +13,7 @@ name: CI runner retry
 # reach the script only through environment variables.
 on:
   workflow_run:
-    workflows: ["CI - apple", "CI - apple conformance", CodeQL]
+    workflows: ["CI - apple", "CI - apple conformance", "CI - swift-syntax range", CodeQL]
     types: [completed]
 
 permissions:
