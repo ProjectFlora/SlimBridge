@@ -414,6 +414,31 @@ recommended); `ErrorCode` lists the reserved ones.
 - The protocol logic (`BridgeCore`) has no Android types, so the JVM unit
   tests cover it without a device.
 
+### Why the host reports page changes
+
+`pageStarted()` stays the way the bridge learns that a page began. The
+adapter does not use `NavigationListener`
+(`WebViewCompat.addNavigationListener`). This was decided in
+[#257](https://github.com/ProjectFlora/SlimBridge/issues/257), for these
+reasons:
+
+- It would not replace an undocumented order with a documented one. Its
+  reference does not say how its callbacks are ordered relative to web
+  messages, and a `JavaScriptReplyProxy` does not tell which `Page` it
+  belongs to
+- It was no better in tests. On WebView 149, the first message of a new page
+  always came after both `onPageStarted` and `onNavigationCompleted`. With a
+  direct executor, messages from the previous page also came after
+  `onNavigationCompleted`
+- It needs WebView 146 or later, so `pageStarted()` would have to stay as the
+  fallback, and there would be two mechanisms to maintain
+
+The order seen in those tests is the behavior of one WebView version, not a
+promise, so `pageStarted()` keeps its rules for a page that posts first.
+
+Reopen the decision if `androidx.webkit` ties a web message to its `Page` or
+documents the order, or if a page is seen to post before `onPageStarted`.
+
 ## Declaring modules with annotations
 
 Instead of registering handlers by hand, an app can declare a module with
