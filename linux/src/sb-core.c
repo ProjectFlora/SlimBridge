@@ -78,7 +78,7 @@ typedef struct
   gboolean    flushing;
   /* The total UTF-8 size of the messages in queue, in bytes, counted against
    * the queue bound (spec section 13.6). */
-  gsize       queued_bytes;
+  gsize queued_bytes;
   /* The origin of the page's document, in normal form, for the delivery
    * allowlist; NULL while unknown or opaque. */
   char *origin;
@@ -86,8 +86,8 @@ typedef struct
 
 struct _SbCore
 {
-  gatomicrefcount      ref_count;
-  guint                max_message_size;
+  gatomicrefcount ref_count;
+  guint           max_message_size;
   /* The pre-handshake queue size bound (spec section 13.6): the larger of
    * SLIM_BRIDGE_QUEUE_SIZE_LIMIT and max_message_size. Fixed in v1; the
    * tests lower it to fill a small queue. */
@@ -1673,8 +1673,7 @@ sb_core_call (SbCore             *core,
   /* The queue bound (spec section 13.6): a call that would join the queue but
    * does not fit is rejected with -32004, before any timeout task or queue
    * entry is created for it. */
-  if ((core->page->version == 0 || core->page->flushing)
-      && core->page->queued_bytes + call->len > core->queue_size_limit)
+  if ((core->page->version == 0 || core->page->flushing) && core->page->queued_bytes + call->len > core->queue_size_limit)
     {
       settle_error (call, not_connected ("the pre-handshake queue is full"), NULL);
       return;

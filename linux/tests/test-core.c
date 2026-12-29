@@ -739,7 +739,7 @@ test_queue_bound_rejects_call (Fixture      *f,
                                gconstpointer data)
 {
   CallOutcome outcome = { 0 };
-  GError      *error  = NULL;
+  GError     *error = NULL;
 
   sb_core_set_queue_size_limit_for_tests (f->core, 50);
   g_assert_true (sb_core_emit (f->core, "page.a", NULL, &error)); /* 36 bytes queued */
@@ -787,7 +787,7 @@ static void
 test_queue_bound_total_goes_down_on_cancel (Fixture      *f,
                                             gconstpointer data)
 {
-  CallOutcome   outcome      = { 0 };
+  CallOutcome   outcome = { 0 };
   GCancellable *cancellable = g_cancellable_new ();
 
   sb_core_set_queue_size_limit_for_tests (f->core, 200);
