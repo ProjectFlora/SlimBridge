@@ -19,7 +19,7 @@ GIR = """<?xml version="1.0"?>
       <doc>Not part of the listing.</doc>
       <member name="invalid" value="1" c:identifier="SLIM_BRIDGE_ERROR_INVALID"/>
     </enumeration>
-    <class name="Bridge" c:type="SlimBridgeBridge" glib:get-type="slim_bridge_bridge_get_type">
+    <class name="Bridge" c:type="SlimBridgeBridge" parent="GObject.Object" glib:get-type="slim_bridge_bridge_get_type">
       <method name="attach" c:identifier="slim_bridge_bridge_attach" throws="1">
         <return-value transfer-ownership="none"><type name="gboolean" c:type="gboolean"/></return-value>
         <parameters>
@@ -66,18 +66,24 @@ class LinuxListingTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.gir = Path(directory.name, "SlimBridge.gir")
-        self.gir.write_text(GIR, encoding="utf-8")
+        self.write_gir(GIR)
+
+    def write_gir(self, text):
+        self.gir.write_text(text, encoding="utf-8")
+        return self.gir
 
     def test_lists_every_declaration(self):
         lines = api_listing.linux_listing(self.gir, EXPORTED).splitlines()
         for line in (
-            "slim_bridge_bridge_attach (bridge: SlimBridgeBridge*, data: char* [transfer full, nullable], error: GError**) -> gboolean",
-            "constant SLIM_BRIDGE_LIMIT = 1048576",
-            "SLIM_BRIDGE_ERROR_INVALID = 1",
-            "SlimBridgeBridge::diagnostic () -> void",
+            "slim_bridge_bridge_attach [method Bridge.attach] (bridge: SlimBridgeBridge*, data: char* [transfer full, nullable], error: GError**) -> gboolean",
+            "constant SLIM_BRIDGE_LIMIT [LIMIT] = 1048576",
+            "enumeration SlimBridgeError [Error]",
+            "SLIM_BRIDGE_ERROR_INVALID [Error.invalid] = 1",
+            "class SlimBridgeBridge [Bridge] : GObject.Object",
+            "SlimBridgeBridge::diagnostic [signal Bridge.diagnostic] () -> void",
             "SlimBridgeBridge:limit: guint [readable, writable, construct-only]",
-            "slim_bridge_get_versions (n_versions: gsize* [out, transfer full], n_other: gsize* [out, transfer full]) -> const gint* [array of gint, length n_versions]",
-            "slim_bridge_register (bridge: SlimBridgeBridge*, origins: const char* const* [array of utf8, zero-terminated], handler: Handler [scope notified, closure user_data, destroy destroy], user_data: gpointer [nullable], destroy: GDestroyNotify [scope async]) -> void",
+            "slim_bridge_get_versions [function get_versions] (n_versions: gsize* [out, transfer full], n_other: gsize* [out, transfer full]) -> const gint* [array of gint, length n_versions]",
+            "slim_bridge_register [function register] (bridge: SlimBridgeBridge*, origins: const char* const* [array of utf8, zero-terminated], handler: Handler [scope notified, closure user_data, destroy destroy], user_data: gpointer [nullable], destroy: GDestroyNotify [scope async]) -> void",
             "novelty Thing",
         ):
             self.assertIn(line, lines)
@@ -97,6 +103,34 @@ class LinuxListingTest(unittest.TestCase):
                 self.assertEqual(GIR.count(before), 1)
                 self.gir.write_text(GIR.replace(before, after), encoding="utf-8")
                 self.assertNotEqual(api_listing.linux_listing(self.gir, EXPORTED), listing)
+
+    def test_shows_a_change_of_only_what_bindings_see(self):
+        attach = '<method name="attach" c:identifier="slim_bridge_bridge_attach" throws="1">'
+        limit = '<property name="limit" writable="1" construct-only="1">'
+        for before, after, line in (
+            (attach, attach.replace('"attach"', '"join"'), "slim_bridge_bridge_attach [method Bridge.join] ("),
+            (attach, attach.replace(">", ' introspectable="0">'),
+             "slim_bridge_bridge_attach [method Bridge.attach, not introspectable] ("),
+            (attach, attach.replace(">", ' shadows="attach_full">'),
+             "slim_bridge_bridge_attach [method Bridge.attach, shadows attach_full] ("),
+            ('<function name="register"', '<function name="register" moved-to="Bridge.register"',
+             "slim_bridge_register [function register, moved to Bridge.register] ("),
+            ('<class name="Bridge"', '<class name="Link"', "slim_bridge_bridge_attach [method Link.attach] ("),
+            ('<member name="invalid"', '<member name="wrong"', "SLIM_BRIDGE_ERROR_INVALID [Error.wrong] = 1"),
+            (limit, limit.replace(">", ' introspectable="0">'),
+             "SlimBridgeBridge:limit: guint [readable, writable, construct-only, not introspectable]"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(GIR.count(before), 1)
+                self.assertNotIn(line, api_listing.linux_listing(self.write_gir(GIR), EXPORTED))
+                changed = api_listing.linux_listing(self.write_gir(GIR.replace(before, after)), EXPORTED)
+                self.assertIn("\n" + line, changed)
+
+    def test_shows_the_kind_of_a_callable(self):
+        method = GIR[GIR.index("      <method"):GIR.index("</method>") + len("</method>")]
+        changed = GIR.replace(method, method.replace("method", "constructor"))
+        self.assertIn("slim_bridge_bridge_attach [constructor Bridge.attach] (",
+                      api_listing.linux_listing(self.write_gir(changed), EXPORTED))
 
     def test_refuses_an_association_with_no_parameter(self):
         self.gir.write_text(GIR.replace('destroy="3"', 'destroy="9"'), encoding="utf-8")

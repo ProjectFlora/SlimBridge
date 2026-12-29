@@ -154,41 +154,60 @@ def signature(element):
     return f"({', '.join(parameters)}) -> {returns}"
 
 
+def gir_identity(element, kind="", owner=""):
+    """How language bindings see a declaration: the name they give it, which
+    the C identifier does not show, and whether they see it at all."""
+    name = f"{owner}.{element.get('name')}" if owner else element.get("name")
+    notes = [f"{kind} {name}" if kind else name]
+    # An annotation can give a callable the name of another one, or another owner.
+    for attribute, text in (("shadows", "shadows"), ("shadowed-by", "shadowed by"), ("moved-to", "moved to")):
+        if element.get(attribute) is not None:
+            notes.append(f"{text} {element.get(attribute)}")
+    if element.get("introspectable") == "0":
+        notes.append("not introspectable")
+    return f"[{', '.join(notes)}]"
+
+
 def gir_lines(namespace):
     """The declarations of a GIR namespace, and the C functions among them."""
     lines, functions = [], set()
 
-    def visit(element, owner):
+    def visit(element, owner, gir_owner=""):
+        # `owner` is the C name of the type that has this member, `gir_owner` its GIR name.
         tag = element.tag.split("}")[-1]
         name = element.get(C + "identifier") or element.get(C + "type") or element.get("name")
         if element.get(GLIB + "get-type"):
             functions.add(element.get(GLIB + "get-type"))
         if tag in ("function", "method", "constructor"):
             functions.add(name)
-            lines.append(f"{name} {signature(element)}")
+            lines.append(f"{name} {gir_identity(element, tag, gir_owner)} {signature(element)}")
         elif tag == "signal":
-            lines.append(f"{owner}::{element.get('name')} {signature(element)}")
+            lines.append(f"{owner}::{element.get('name')} {gir_identity(element, tag, gir_owner)} {signature(element)}")
         elif tag == "property":
             access = [key for key in ("writable", "construct", "construct-only") if element.get(key) == "1"]
             if element.get("readable") != "0":
                 access.insert(0, "readable")
+            if element.get("introspectable") == "0":
+                access.append("not introspectable")
             lines.append(f"{owner}:{element.get('name')}: {type_name(element)} [{', '.join(access)}]")
         elif tag == "callback":
-            lines.append(f"callback {name} {signature(element)}")
+            lines.append(f"callback {name} {gir_identity(element)} {signature(element)}")
         elif tag == "constant":
-            lines.append(f"constant {name} = {element.get('value')}")
+            lines.append(f"constant {name} {gir_identity(element)} = {element.get('value')}")
         elif tag in ("enumeration", "bitfield"):
-            lines.append(f"{tag} {name}")
+            lines.append(f"{tag} {name} {gir_identity(element)}")
             for member in element.findall(CORE + "member"):
-                lines.append(f"{member.get(C + 'identifier')} = {member.get('value')}")
+                identity = gir_identity(member, owner=element.get("name"))
+                lines.append(f"{member.get(C + 'identifier')} {identity} = {member.get('value')}")
             for child in element.findall(CORE + "function"):
-                visit(child, name)
+                visit(child, name, element.get("name"))
         elif tag in ("class", "interface", "record", "union"):
-            lines.append(f"{tag} {name}")
+            parent = f" : {element.get('parent')}" if element.get("parent") else ""
+            lines.append(f"{tag} {name} {gir_identity(element)}{parent}")
             for child in element:
                 child_tag = child.tag.split("}")[-1]
                 if child_tag in ("function", "method", "constructor", "signal", "property"):
-                    visit(child, name)
+                    visit(child, name, element.get("name"))
         elif tag not in ("doc", "docsection", "source-position", "annotation"):
             # Not skipped silently: a declaration of a new kind is still API.
             lines.append(f"{tag} {name}")
