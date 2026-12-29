@@ -1,0 +1,91 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "handshake/queue-bound",
+  "title": "The pre-handshake queue bound rejects a call that does not fit and drops an event that does not",
+  "description": "The runner sets the JS side's pre-handshake queue bound to 400 bytes through the package's internal test hook (spec §13.6: the bound is the total UTF-8 size of the queued messages; this case uses a small bound so it can fill the queue). While connecting, the page emits queue.first (199 bytes: 166 'a' padding) and queue.second (201 bytes: 167 'a' padding); together they are exactly 400 bytes, so both fit at the boundary and are queued. queue.over (33 bytes) does not fit (the queue holds 400), so it is dropped and never sent. A call made then also does not fit, so it rejects locally with -32004 and is never sent. After the native side attaches and the handshake completes, the two queued events are sent in order (§13.6), and a final event emitted after connecting is sent immediately (positive control). The dropped event and the rejected call produce no wire traffic.",
+  "spec": [
+    "§13.6"
+  ],
+  "setup": {
+    "page": "fresh",
+    "native": {
+      "attach": "afterLoad",
+      "attachDelayMs": 500
+    },
+    "bridge": {
+      "queueLimitBytes": 400
+    }
+  },
+  "steps": [
+    {
+      "op": "emit",
+      "event": "queue.first",
+      "data": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "note": "Emitted while connecting: queued (199 bytes)."
+    },
+    {
+      "op": "emit",
+      "event": "queue.second",
+      "data": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "note": "Emitted while connecting: queued, the queue now holds exactly 400 bytes."
+    },
+    {
+      "op": "emit",
+      "event": "queue.over",
+      "data": "a",
+      "note": "Does not fit (the queue holds the bound): dropped, not sent."
+    },
+    {
+      "op": "call",
+      "method": "conformance.echo",
+      "params": {
+        "n": 1
+      },
+      "timeoutMs": 5000,
+      "expect": {
+        "error": {
+          "code": -32004,
+          "message": {
+            "$type": "string"
+          }
+        }
+      },
+      "note": "Does not fit in the full queue: rejects locally with -32004, never sent."
+    },
+    {
+      "op": "expectState",
+      "state": "connected",
+      "withinMs": 5000
+    },
+    {
+      "op": "expectWire",
+      "direction": "toNative",
+      "message": {
+        "event": "queue.first",
+        "data": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "note": "Sent at the flush, in order (§13.6)."
+    },
+    {
+      "op": "expectWire",
+      "direction": "toNative",
+      "message": {
+        "event": "queue.second",
+        "data": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "note": "Sent at the flush, in order (§13.6)."
+    },
+    {
+      "op": "emit",
+      "event": "queue.after",
+      "note": "Positive control: emitted after connecting, sent immediately."
+    },
+    {
+      "op": "expectWire",
+      "direction": "toNative",
+      "message": {
+        "event": "queue.after"
+      }
+    }
+  ]
+}

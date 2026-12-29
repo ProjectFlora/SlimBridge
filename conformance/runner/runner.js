@@ -686,10 +686,19 @@
     }
 
     var failure;
+    // The package reads its pre-handshake queue size bound (spec §13.6) from
+    // this internal test hook once, when the bridge is created. It is not a
+    // public package option; set it only around the call, and clear it so a
+    // later case without the option gets the package default again.
+    if (setup.bridge && setup.bridge.queueLimitBytes !== undefined) {
+      root.__slimbridgeTestHooks = { queueLimitBytes: setup.bridge.queueLimitBytes };
+    }
     try {
       bridge = root.SlimBridge.createBridge(bridgeOptions);
     } catch (error) {
       failure = { step: null, message: 'Could not create the bridge: ' + describe(error) };
+    } finally {
+      delete root.__slimbridgeTestHooks;
     }
 
     var outcome = failure
