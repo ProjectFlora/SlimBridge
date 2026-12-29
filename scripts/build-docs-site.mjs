@@ -19,7 +19,7 @@
 // with one version number (CONTRIBUTING.md, "Versioning and releases").
 
 import { cp, mkdir, readFile, writeFile, rm, stat } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // The five references, in site order. The id is the output subdirectory; the
@@ -59,17 +59,27 @@ export const PLATFORMS = [
 
 const REPOSITORY_URL = "https://github.com/ProjectFlora/SlimBridge";
 
+/**
+ * True when a path returned by relative() climbs to or past its base
+ * directory. Only a complete `..` component counts: a name that merely
+ * starts with two dots, like `..references`, is an ordinary child
+ * directory, not an ancestor traversal.
+ */
+function climbsAboveBase(rel) {
+  return rel === ".." || rel.startsWith(`..${sep}`);
+}
+
 /** True when one of the two paths is the other or contains it. */
 function overlaps(a, b) {
   if (a === b) {
     return true;
   }
   const aToB = relative(a, b);
-  if (!aToB.startsWith("..") && !isAbsolute(aToB)) {
+  if (!climbsAboveBase(aToB) && !isAbsolute(aToB)) {
     return true; // b is inside a
   }
   const bToA = relative(b, a);
-  return !bToA.startsWith("..") && !isAbsolute(bToA); // a is inside b
+  return !climbsAboveBase(bToA) && !isAbsolute(bToA); // a is inside b
 }
 
 /**

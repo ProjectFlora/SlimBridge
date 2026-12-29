@@ -113,6 +113,29 @@ test("buildSite refuses an output directory inside the input directory", async (
   }
 });
 
+test("buildSite refuses an output directory that contains a dot-dot-prefixed input directory", async () => {
+  const { root } = await makeFixture();
+  try {
+    // A directory whose name starts with two dots is an ordinary child of
+    // the output directory, not an ancestor traversal: the input nested
+    // inside the output must still be refused, and the staged references
+    // must survive the rejected run.
+    const inputDir = join(root, "docs-output", "..references");
+    for (const platform of PLATFORMS) {
+      const dir = join(inputDir, platform.id);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "index.html"), `<title>${platform.id} reference</title>`);
+    }
+    const outputDir = join(root, "docs-output");
+    await assert.rejects(buildSite(inputDir, outputDir, "1.0.0"), /overlaps/);
+    for (const platform of PLATFORMS) {
+      await readFile(join(inputDir, platform.id, "index.html"));
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("buildSite refuses an output directory that is the input directory", async () => {
   const { root, inputDir } = await makeFixture();
   try {
