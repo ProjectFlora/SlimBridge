@@ -25,8 +25,9 @@ with them new options or a change in behavior:
   side handles a flood of messages
 
 [#257](https://github.com/ProjectFlora/SlimBridge/issues/257) (detecting page
-changes on Android) does not block 1.0: `Bridge.pageStarted()` stays in both of
-its options.
+changes on Android) does not change the API: it was decided to keep
+`Bridge.pageStarted()`
+([why](../android/README.md#why-the-host-reports-page-changes)).
 
 ## What the freeze covers
 
