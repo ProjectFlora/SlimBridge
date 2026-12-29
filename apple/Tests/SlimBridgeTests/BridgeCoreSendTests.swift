@@ -655,6 +655,62 @@ final class BridgeCoreSendTests: XCTestCase {
     }
 
     @MainActor
+    func testTheUnsentTailIsSettledWhenThePageEndsMidDrain() async throws {
+        // The ways a page can end while the flush drains its queue: the
+        // bridge is detached, or the page goes away. A diagnostic callback of
+        // a refusal runs the end synchronously, while the drain still holds
+        // the batch's unsent entries: they belong to the page that is gone,
+        // never to its replacement.
+        let ends: [(String, String, @MainActor (BridgeCore) -> Void)] = [
+            ("detach", "the bridge was detached", { $0.detach() }),
+            ("a new page", "the page went away", { $0.startPage(token: "next-page") }),
+        ]
+        for (_, reason, end) in ends {
+            let harness = Harness(delivery: .origins(["https://app.example"]))
+            // A page whose origin is not allowed: the flush refuses its queued
+            // messages one by one, and each refusal reports a diagnostic.
+            harness.core.startPage(token: "p", origin: Self.evilOrigin)
+            harness.core.queueSizeLimit = 1000
+            try harness.core.emit("e.first", data: paddedData("e.first", 100))
+            // A call and another event wait behind it: both are still unsent
+            // when the first refusal's diagnostic callback ends the page.
+            let call = Task { @MainActor in
+                try await harness.core.call("math.add", params: ["a": 1], timeout: .zero)
+            }
+            defer { call.cancel() }
+            await waitForQueued(harness, 2)
+            try harness.core.emit("e.second", data: paddedData("e.second", 100))
+            // One-shot diagnostic callback: on the first refusal, mid-drain,
+            // it ends the page.
+            var fired = false
+            harness.onDiagnosticItem = { [weak harness] diagnostic in
+                guard !fired, diagnostic.kind == .deliveryOriginNotAllowed, let harness else { return }
+                fired = true
+                end(harness.core)
+            }
+            _ = try await harness.connect()
+            // The first event was refused; the unsent tail got the gone page's
+            // treatment: the call settled, the event dropped and reported.
+            XCTAssertEqual(harness.kinds, [.deliveryOriginNotAllowed, .eventDropped])
+            XCTAssertEqual(harness.diagnostics.last?.message, "Dropped the event e.second: \(reason)")
+            // The replacement page's total is zero: the drain charged nothing
+            // to it, and the gone page's bytes left with it (spec §13.6).
+            XCTAssertEqual(harness.core.queuedByteCount, 0, "the drain left the new page's total alone")
+            // The queued call was settled with Not connected: its response can
+            // no longer arrive.
+            do {
+                _ = try await awaitSettled(call, "the queued call")
+                XCTFail("The call should have been settled")
+            } catch let error as BridgeError {
+                XCTAssertEqual(error.code, ErrorCode.notConnected)
+                XCTAssertEqual(error.message, "Not connected: \(reason)")
+            }
+            // Only the hello result went out: no queued message reached the page.
+            XCTAssertEqual(harness.transport.delivered.count, 1)
+        }
+    }
+
+    @MainActor
     func testTheQueueBoundTotalGoesDownOnTimeout() async throws {
         let harness = Harness()
         harness.core.queueSizeLimit = 200

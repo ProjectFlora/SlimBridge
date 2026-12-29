@@ -711,6 +711,12 @@ final class BridgeCore {
     /// the number of messages: each batch leaves the queue in one step, instead
     /// of one `removeFirst()` (which shifts the rest) per message.
     ///
+    /// The drain belongs to the page generation that supplied the queue. A
+    /// diagnostic callback can end that page mid-drain — `detach()`, or the
+    /// page goes away — and the batch still holds its unsent entries: they are
+    /// settled or dropped like a gone page's queue (spec §13.6), and never
+    /// charge the replacement page's total, outstanding calls, or queue.
+    ///
     /// A queued call is rechecked before it is sent (spec §9.3): the hello
     /// that triggers the flush can be processed after the caller cancelled
     /// the call, or after its deadline elapsed, while the settlement job that
@@ -723,7 +729,8 @@ final class BridgeCore {
     /// leaves the queue (spec §12.1): a refused call is settled with Not
     /// connected (-32004), a refused event is dropped, and both are reported.
     private func flushQueue() {
-        while !page.queue.isEmpty {
+        let generation = pageGeneration
+        while generation == pageGeneration, !page.queue.isEmpty {
             let batch = page.queue
             page.queue.removeAll(keepingCapacity: true)
             // The batch's bytes stay in the total while its entries are in it,
@@ -732,7 +739,18 @@ final class BridgeCore {
             // diagnostic callback makes while the drain runs joins the queue
             // against the total the unsent entries still hold, and cannot
             // consume the capacity they have not released yet.
-            for message in batch {
+            var index = 0
+            while index < batch.count {
+                // The page that supplied the batch ended mid-drain: its unsent
+                // tail is settled or dropped here, and the replacement page's
+                // state — its total, its outstanding calls, its queue — is left
+                // alone.
+                guard generation == pageGeneration else {
+                    settleUnsentTail(batch[index...])
+                    return
+                }
+                let message = batch[index]
+                index += 1
                 switch message {
                 case .call(let id, let pending):
                     page.queuedBytes -= pending.text.utf8.count
@@ -763,6 +781,25 @@ final class BridgeCore {
                     }
                     send(text, callId: nil, failOnMissingReceiver: true)
                 }
+            }
+        }
+    }
+
+    /// Settles or drops the unsent tail of a flush batch whose page ended
+    /// mid-drain: its queued calls are rejected with Not connected (-32004),
+    /// since their responses can no longer arrive, and its queued events are
+    /// dropped and reported — the treatment a gone page's queue gets (spec
+    /// §13.6). The tail's bytes left the total with the page that held them:
+    /// the replacement page's state is not touched.
+    private func settleUnsentTail(_ tail: ArraySlice<QueuedMessage>) {
+        let reason = isDetached ? "the bridge was detached" : "the page went away"
+        let gone = BridgeError(code: ErrorCode.notConnected, message: "Not connected: \(reason)")
+        for message in tail {
+            switch message {
+            case .call(_, let pending):
+                settle(pending, with: .failure(gone))
+            case .event(let name, _):
+                report(.eventDropped, "Dropped the event \(name): \(reason)")
             }
         }
     }
