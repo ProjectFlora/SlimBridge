@@ -52,7 +52,11 @@ The Apple reference is uploaded as a tar archive: DocC names topic directories
 and data files after Swift symbols that contain characters GitHub artifact
 uploads reject (such as ':'), and a tar archive preserves the generated paths.
 The assemble job extracts the archive and verifies that the site serves a
-colon-named topic together with the data file its client fetches for it.
+colon-named topic together with the data file its client fetches for it. The
+assembled site carries those same colon-named paths, so the assemble job
+archives it as a tar for its upload too; the deploy job extracts the archive
+before publishing. `upload-pages-artifact` packs the site directory into its
+own artifact, so the published site keeps every generated path.
 
 The DocFX landing page (`windows/dotnet/index.md`) links to the generated
 `api/toc.html`, which DocFX reports as an `InvalidFileLink` warning: the link

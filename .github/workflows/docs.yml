@@ -326,11 +326,19 @@ jobs:
           done
           echo "Served with data: $topic"
 
+      # The assembled site contains the colon-named DocC paths verified
+      # above, and an artifact upload rejects a file path containing them.
+      # Package the site as a tar archive, the way the Apple reference
+      # arrives here: the upload carries one archive, and the deploy job
+      # extracts it before publishing.
+      - name: Package the assembled site
+        run: tar -czf docs-site.tar.gz docs-site
+
       - name: Upload the assembled site
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-site
-          path: docs-site
+          path: docs-site.tar.gz
           if-no-files-found: error
 
   deploy:
@@ -353,7 +361,15 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: docs-site
-          path: docs-site
+          path: site-archive
+
+      # The artifact carries the site as a tar archive: the colon-named
+      # DocC paths inside it cannot travel through an artifact upload as
+      # plain files. Extract it into docs-site/ before publishing;
+      # upload-pages-artifact archives the directory itself, so the
+      # published site keeps every generated path.
+      - name: Extract the assembled site
+        run: tar -xzf site-archive/docs-site.tar.gz
 
       - name: Publish the site artifact
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
