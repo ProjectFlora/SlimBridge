@@ -26,12 +26,18 @@ normal over January and February (a plan, not a commitment).
 
 ## Runner acquisition retry
 
-`.github/workflows/ci-runner-retry.yml` watches the three workflows whose
-jobs need macOS runners — `CI - apple`, `CI - apple conformance`, and
-`CodeQL` — and re-runs the failed jobs of a completed run through
-`scripts/ci_runner_retry.py` when the run failed only this way. The
-mechanism is ported from ProjectFlora/NativeOIDC (its issue #477 makes
-the same rules there); keep the two aligned.
+`.github/workflows/ci-runner-retry.yml` watches the four workflows whose
+jobs need macOS runners — `CI - apple`, `CI - apple conformance`,
+`CI - swift-syntax range`, and `CodeQL` — and re-runs the failed jobs of a
+completed run through `scripts/ci_runner_retry.py` when the run failed only
+this way. The mechanism is ported from ProjectFlora/NativeOIDC (its issue
+#477 makes the same rules there); keep the two aligned.
+
+The other workflows with macOS jobs are not watched, on purpose: `Docs`
+(its jobs are not merge requirements, a decision recorded in `docs.yml`
+itself), `Profile the Swift CodeQL build` (a manual `workflow_dispatch`
+profiling run, which the script's push/pull_request event filter rejects
+anyway), and the release workflows (never re-run automatically, as below).
 
 The script retries a run only when all of these hold:
 

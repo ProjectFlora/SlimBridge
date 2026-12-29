@@ -26,8 +26,9 @@ from urllib.parse import quote
 NOT_ACQUIRED = "was not acquired by Runner"
 # Jobs that only collect other jobs' results: they fail whenever a job they
 # need was cancelled, so their failure says nothing on its own. The watched
-# SlimBridge workflows (CI - apple, CI - apple conformance, CodeQL) have no
-# such job, so the set is empty; add a name here if one is ever introduced.
+# SlimBridge workflows (CI - apple, CI - apple conformance, CI - swift-syntax
+# range, CodeQL) have no such job, so the set is empty; add a name here if one
+# is ever introduced.
 AGGREGATE_JOBS = frozenset()
 # At most this many automatic retries per run: attempt 1 failing leads to
 # attempt 2, attempt 2 failing leads to attempt 3, and the completion of
