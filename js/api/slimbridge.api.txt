@@ -148,20 +148,71 @@ export declare function createWebView2Transport(options?: TransportOptions): Pla
 
 export declare function detectTransport(options?: DetectTransportOptions): PlatformTransport | undefined;
 
+// ---- Package exports at run time ----
+
+BridgeError: function
+DEFAULT_HANDSHAKE_TIMEOUT: number
+DEFAULT_MAX_MESSAGE_SIZE: number
+DEFAULT_TIMEOUT: number
+ErrorCode: object
+PROTOCOL_VERSIONS: object
+createAndroidTransport: function
+createBridge: function
+createWebKitTransport: function
+createWebView2Transport: function
+detectTransport: function
+
 // ---- The SlimBridge page global (the injected shim) ----
 
-SlimBridge.BridgeError: function
-SlimBridge.DEFAULT_HANDSHAKE_TIMEOUT: number
-SlimBridge.DEFAULT_MAX_MESSAGE_SIZE: number
-SlimBridge.DEFAULT_TIMEOUT: number
-SlimBridge.ErrorCode: object
-SlimBridge.bridge: object
-SlimBridge.createAndroidTransport: function
-SlimBridge.createBridge: function
-SlimBridge.createWebKitTransport: function
-SlimBridge.createWebView2Transport: function
-SlimBridge.detectTransport: function
-SlimBridge.protocolVersions: object
+// Without a native channel:
+SlimBridge.BridgeError: function [enumerable]
+SlimBridge.DEFAULT_HANDSHAKE_TIMEOUT: number [enumerable]
+SlimBridge.DEFAULT_MAX_MESSAGE_SIZE: number [enumerable]
+SlimBridge.DEFAULT_TIMEOUT: number [enumerable]
+SlimBridge.ErrorCode: object [enumerable]
+SlimBridge.bridge: object [enumerable]
+SlimBridge.createAndroidTransport: function [enumerable]
+SlimBridge.createBridge: function [enumerable]
+SlimBridge.createWebKitTransport: function [enumerable]
+SlimBridge.createWebView2Transport: function [enumerable]
+SlimBridge.detectTransport: function [enumerable]
+SlimBridge.protocolVersions: object [enumerable]
+SlimBridge.bridge.call: function [writable, enumerable, configurable]
+SlimBridge.bridge.close: function [writable, enumerable, configurable]
+SlimBridge.bridge.closed: accessor [get, enumerable, configurable]
+SlimBridge.bridge.emit: function [writable, enumerable, configurable]
+SlimBridge.bridge.handle: function [writable, enumerable, configurable]
+SlimBridge.bridge.nativeVersions: accessor [get, enumerable, configurable]
+SlimBridge.bridge.on: function [writable, enumerable, configurable]
+SlimBridge.bridge.onStateChange: function [writable, enumerable, configurable]
+SlimBridge.bridge.protocolVersion: accessor [get, enumerable, configurable]
+SlimBridge.bridge.state: accessor [get, enumerable, configurable]
+SlimBridge.bridge.whenConnected: function [writable, enumerable, configurable]
+
+// With a native channel:
+SlimBridge.BridgeError: function [enumerable]
+SlimBridge.DEFAULT_HANDSHAKE_TIMEOUT: number [enumerable]
+SlimBridge.DEFAULT_MAX_MESSAGE_SIZE: number [enumerable]
+SlimBridge.DEFAULT_TIMEOUT: number [enumerable]
+SlimBridge.ErrorCode: object [enumerable]
+SlimBridge.bridge: object [enumerable]
+SlimBridge.createAndroidTransport: function [enumerable]
+SlimBridge.createBridge: function [enumerable]
+SlimBridge.createWebKitTransport: function [enumerable]
+SlimBridge.createWebView2Transport: function [enumerable]
+SlimBridge.detectTransport: function [enumerable]
+SlimBridge.protocolVersions: object [enumerable]
+SlimBridge.bridge.call: function [writable, enumerable, configurable]
+SlimBridge.bridge.close: function [writable, enumerable, configurable]
+SlimBridge.bridge.closed: accessor [get, enumerable, configurable]
+SlimBridge.bridge.emit: function [writable, enumerable, configurable]
+SlimBridge.bridge.handle: function [writable, enumerable, configurable]
+SlimBridge.bridge.nativeVersions: accessor [get, enumerable, configurable]
+SlimBridge.bridge.on: function [writable, enumerable, configurable]
+SlimBridge.bridge.onStateChange: function [writable, enumerable, configurable]
+SlimBridge.bridge.protocolVersion: accessor [get, enumerable, configurable]
+SlimBridge.bridge.state: accessor [get, enumerable, configurable]
+SlimBridge.bridge.whenConnected: function [writable, enumerable, configurable]
 
 // ---- The slimbridge-generate command ----
 
