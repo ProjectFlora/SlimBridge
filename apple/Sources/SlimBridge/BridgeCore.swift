@@ -726,12 +726,16 @@ final class BridgeCore {
         while !page.queue.isEmpty {
             let batch = page.queue
             page.queue.removeAll(keepingCapacity: true)
-            // The whole batch has left the queue; messages a diagnostic callback
-            // makes while it is processed join a fresh total (spec §13.6).
-            page.queuedBytes = 0
+            // The batch's bytes stay in the total while its entries are in it,
+            // and each entry takes its bytes out as it leaves — sent, settled,
+            // or refused — so the bound of spec §13.6 stays exact: a message a
+            // diagnostic callback makes while the drain runs joins the queue
+            // against the total the unsent entries still hold, and cannot
+            // consume the capacity they have not released yet.
             for message in batch {
                 switch message {
                 case .call(let id, let pending):
+                    page.queuedBytes -= pending.text.utf8.count
                     if pending.signal.isCancelled {
                         settle(pending, with: .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
                         continue
@@ -752,6 +756,7 @@ final class BridgeCore {
                     page.outstanding[id] = pending
                     send(pending.text, callId: id, failOnMissingReceiver: true)
                 case .event(let name, let text):
+                    page.queuedBytes -= text.utf8.count
                     guard deliveryAllows(page.origin) else {
                         report(.deliveryOriginNotAllowed, "Did not deliver the event \(name) to the page: its origin (\(pageOriginText)) is not allowed for delivery")
                         continue

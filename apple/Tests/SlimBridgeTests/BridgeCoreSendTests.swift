@@ -622,6 +622,39 @@ final class BridgeCoreSendTests: XCTestCase {
     }
 
     @MainActor
+    func testTheQueueBoundCountsTheUnsentBatchDuringAFlush() async throws {
+        let harness = Harness(delivery: .origins(["https://app.example"]))
+        // A page whose origin is not allowed: the flush refuses its queued
+        // events one by one, and each refusal reports a diagnostic.
+        harness.core.startPage(token: "p", origin: Self.evilOrigin)
+        harness.core.queueSizeLimit = 200
+        // Two events fill the bound exactly: 100 bytes each.
+        try harness.core.emit("e.first", data: paddedData("e.first", 100))
+        try harness.core.emit("e.second", data: paddedData("e.second", 100))
+        XCTAssertEqual(harness.core.queuedByteCount, 200)
+        // A one-shot diagnostic callback, like a diagnostics panel that
+        // forwards what it sees: on the first refusal, while the flush still
+        // holds the unsent second entry, it makes an event larger than the
+        // capacity the first entry's departure frees. The second entry still
+        // holds its 100 bytes of the bound, so the event does not fit and is
+        // dropped (spec §13.6).
+        let big = paddedData("e.big", 200)
+        var fired = false
+        harness.onDiagnosticItem = { [weak harness] diagnostic in
+            guard !fired, diagnostic.kind == .deliveryOriginNotAllowed else { return }
+            fired = true
+            try? harness?.core.emit("e.big", data: big)
+        }
+        _ = try await harness.connect()
+        // The refusal of the first event, the drop of the event that did not
+        // fit, then the refusal of the second.
+        XCTAssertEqual(harness.kinds, [.deliveryOriginNotAllowed, .eventDropped, .deliveryOriginNotAllowed])
+        XCTAssertEqual(harness.core.queuedByteCount, 0, "the flush drained the queue and the total")
+        // Only the hello result went out: neither queued event nor the big one.
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+    }
+
+    @MainActor
     func testTheQueueBoundTotalGoesDownOnTimeout() async throws {
         let harness = Harness()
         harness.core.queueSizeLimit = 200
