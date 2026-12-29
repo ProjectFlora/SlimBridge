@@ -112,7 +112,7 @@ function createNoTransportBridge(): Bridge {
     whenConnected() {
       return Promise.reject(closed ? closedError() : notConnected());
     },
-    get version() {
+    get protocolVersion() {
       return undefined;
     },
     get nativeVersions() {

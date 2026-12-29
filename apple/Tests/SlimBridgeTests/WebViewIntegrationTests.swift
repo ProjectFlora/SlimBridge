@@ -172,7 +172,7 @@ final class WebViewIntegrationTests: XCTestCase {
         let invalid = try await callFromPage("math.add", "{ a: 1 }", in: webView)
         XCTAssertEqual(invalid, ["error": ["code": -32602, "message": "Invalid params", "data": ["path": "b"]]])
 
-        let version = try await evaluate("return JSON.stringify(SlimBridge.bridge.version)", in: webView)
+        let version = try await evaluate("return JSON.stringify(SlimBridge.bridge.protocolVersion)", in: webView)
         XCTAssertEqual(version, "1")
     }
 

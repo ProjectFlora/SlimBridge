@@ -57,7 +57,7 @@ interface ShimBridge {
   readonly state: string;
   onStateChange(listener: (state: string) => void): () => void;
   whenConnected(): Promise<void>;
-  readonly version: number | undefined;
+  readonly protocolVersion: number | undefined;
   readonly nativeVersions: readonly number[] | undefined;
 }
 
@@ -324,7 +324,7 @@ describe('the page bridge (SlimBridge.bridge)', () => {
     vm.runInContext(`__slimbridgeReceive(${JSON.stringify(JSON.stringify(helloResult(hello.id)))})`, context);
     await connecting;
     assert.equal(bridge.state, 'connected');
-    assert.equal(bridge.version, 1);
+    assert.equal(bridge.protocolVersion, 1);
 
     const call = bridge.call('demo.echo', { text: 'hi' });
     const request = JSON.parse(posted[1] ?? '') as { id: string; method: string; params: unknown };
@@ -351,7 +351,7 @@ describe('the page bridge (SlimBridge.bridge)', () => {
     channel.deliver(helloResult(hello.id));
     await connecting;
     assert.equal(bridge.state, 'connected');
-    assert.equal(bridge.version, 1);
+    assert.equal(bridge.protocolVersion, 1);
 
     const call = bridge.call('demo.echo', { text: 'hi' });
     const request = JSON.parse(channel.sent[1] ?? '') as { id: string; method: string; params: unknown };
@@ -389,7 +389,7 @@ describe('the page bridge (SlimBridge.bridge)', () => {
     assert.ok(bridge, 'Expected the shim to expose a bridge even without a transport');
     assert.equal(bridge.state, 'unavailable');
     assert.equal(bridge.closed, false);
-    assert.equal(bridge.version, undefined);
+    assert.equal(bridge.protocolVersion, undefined);
     assert.equal(bridge.nativeVersions, undefined);
 
     // It ends the handshake wait immediately (spec §13.5), not after 10 seconds.

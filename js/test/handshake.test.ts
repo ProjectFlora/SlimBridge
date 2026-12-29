@@ -82,7 +82,7 @@ describe('starting the handshake (§13.4)', () => {
     const { bridge, transport } = setup();
     assert.deepEqual(transport.sent, [HELLO_JS_1]);
     assert.equal(bridge.state, 'connecting');
-    assert.equal(bridge.version, undefined);
+    assert.equal(bridge.protocolVersion, undefined);
     assert.equal(bridge.nativeVersions, undefined);
     bridge.close();
   });
@@ -99,7 +99,7 @@ describe('starting the handshake (§13.4)', () => {
     const diagnostics: Diagnostic[] = [];
     const bridge = createBridge({ transport, onDiagnostic: (d) => diagnostics.push(d) });
     assert.equal(bridge.state, 'connecting');
-    assert.deepEqual(kinds(diagnostics), ['sendError']);
+    assert.deepEqual(kinds(diagnostics), ['deliveryError']);
     assert.deepEqual(transport.sent, []);
     transport.deliverJson({ event: 'slimbridge.ready' });
     assert.deepEqual(transport.helloIds(), ['js-2']);
@@ -124,7 +124,7 @@ describe('starting the handshake (§13.4)', () => {
     transport.failNextSend = new Error('not yet');
     const diagnostics: Diagnostic[] = [];
     const bridge = createBridge({ transport, onDiagnostic: (d) => diagnostics.push(d) });
-    assert.deepEqual(kinds(diagnostics), ['sendError']);
+    assert.deepEqual(kinds(diagnostics), ['deliveryError']);
     assert.deepEqual(transport.helloIds(), ['js-2']);
     transport.answerHello();
     assert.equal(bridge.state, 'connected');
@@ -189,7 +189,7 @@ describe('JS side states (§13.5)', () => {
     const { bridge, transport, states } = setup();
     transport.answerHello();
     assert.equal(bridge.state, 'connected');
-    assert.equal(bridge.version, 1);
+    assert.equal(bridge.protocolVersion, 1);
     assert.deepEqual(states, ['connected']);
     bridge.close();
   });
@@ -276,7 +276,7 @@ describe('JS side states (§13.5)', () => {
       const call = bridge.call('a.b');
       transport.answerHello({ result });
       assert.equal(bridge.state, 'incompatible');
-      assert.equal(bridge.version, undefined);
+      assert.equal(bridge.protocolVersion, undefined);
       assert.deepEqual(kinds(diagnostics), ['handshakeError']);
       assert.equal(await rejectionCode(call), ErrorCode.UnsupportedProtocolVersion);
       bridge.close();
@@ -312,7 +312,7 @@ describe('JS side states (§13.5)', () => {
       transport.deliverJson({ id: 'js-1', ...response });
       assert.deepEqual(seen, ['incompatible']);
       assert.equal(bridge.state, 'incompatible');
-      assert.equal(bridge.version, undefined);
+      assert.equal(bridge.protocolVersion, undefined);
       assert.deepEqual(states, ['incompatible']);
       assert.deepEqual(transport.helloIds(), ['js-1', 'js-2']);
       assert.equal(transport.sent.length, 2);
@@ -402,7 +402,7 @@ describe('JS side states (§13.5)', () => {
       assert.equal(delivered, true);
       assert.deepEqual(states, ['unavailable', 'connected']);
       assert.equal(bridge.state, 'connected');
-      assert.equal(bridge.version, 1);
+      assert.equal(bridge.protocolVersion, 1);
       assert.equal(await rejectionCode(waiter), ErrorCode.NotConnected);
       await bridge.whenConnected();
       bridge.close();
@@ -842,7 +842,7 @@ describe('the queue (§13.6)', () => {
     };
     transport.answerHello();
     assert.equal(await rejection(failing), failure);
-    assert.deepEqual(kinds(diagnostics), ['sendError']);
+    assert.deepEqual(kinds(diagnostics), ['deliveryError']);
     assert.equal(transport.lastSent()['id'], 'js-3');
     transport.deliverJson({ id: 'js-3', result: 'ok' });
     assert.equal(await passing, 'ok');
@@ -1213,7 +1213,7 @@ describe('observing the state', () => {
     transport.answerHello();
     bridge.close();
     assert.equal(bridge.state, 'connected');
-    assert.equal(bridge.version, 1);
+    assert.equal(bridge.protocolVersion, 1);
     assert.deepEqual(states, ['connected']);
     assert.doesNotThrow(() => bridge.onStateChange(() => {})());
   });
@@ -1278,7 +1278,7 @@ describe('spec/examples/handshake', () => {
       switch (outcome.kind) {
         case 'connected':
           assert.equal(bridge.state, 'connected');
-          assert.equal(bridge.version, 1);
+          assert.equal(bridge.protocolVersion, 1);
           assert.deepEqual(diagnostics, []);
           break;
         case 'incompatible':

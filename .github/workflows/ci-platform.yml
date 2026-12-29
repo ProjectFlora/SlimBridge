@@ -168,6 +168,13 @@ jobs:
         working-directory: js
         run: npm run check:bin
 
+      # The public API of the build above against the committed listing (#58,
+      # docs/public-api.md).
+      - name: Check the npm package's public API listing
+        if: inputs.platform == 'js'
+        working-directory: js
+        run: npm run check:api
+
       # The SwiftPM manifest at the root defines the Apple target under apple/.
       # `swift test` runs the unit tests and the WKWebView integration test on
       # macOS; the xcodebuild step checks that the package also builds for iOS.

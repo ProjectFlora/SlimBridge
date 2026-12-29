@@ -17,6 +17,12 @@ linux/src/resources/slimbridge.js text eol=lf
 # build on every OS (conformance/reference/build-cases.ts --check)
 conformance/runner/cases.js text eol=lf
 
+# The public API listings (docs/public-api.md): always LF
+js/api/*.txt text eol=lf
+android/*/api/*.api text eol=lf
+apple/api/*.txt text eol=lf
+linux/api/*.txt text eol=lf
+
 # The generated TypeScript wrappers: always LF, so that they match a fresh
 # generation on every OS (js/scripts/generate.ts --check and the fixture test)
 js/test/fixtures/generated/apple/*.ts text eol=lf
