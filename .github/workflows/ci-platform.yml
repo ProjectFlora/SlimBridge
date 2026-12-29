@@ -82,7 +82,7 @@ jobs:
         if: inputs.platform == 'linux' && inputs.coverage
         id: codecov_linux
         continue-on-error: true
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: linux/coverage/lcov-webkitgtk-6.0.info,linux/coverage/lcov-webkit2gtk-4.1.info
           disable_search: true
@@ -241,7 +241,7 @@ jobs:
         if: inputs.platform == 'apple' && inputs.coverage
         id: codecov
         continue-on-error: true
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: apple/coverage/lcov.info
           disable_search: true
@@ -372,7 +372,7 @@ jobs:
         if: inputs.platform == 'windows' && inputs.coverage
         id: codecov_windows
         continue-on-error: true
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: windows/coverage/lcov-core.info,windows/coverage/lcov-webview2.info
           disable_search: true
@@ -441,7 +441,7 @@ jobs:
         if: inputs.platform == 'android' && inputs.coverage
         id: codecov_android
         continue-on-error: true
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: android/slimbridge/build/reports/kover/xml/report-debug.xml
           disable_search: true
@@ -477,7 +477,7 @@ jobs:
       - name: Upload the Android test results to Codecov
         if: inputs.platform == 'android' && !cancelled()
         continue-on-error: true
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           report_type: test_results
           files: android/slimbridge/build/test-results/testDebugUnitTest/TEST-*.xml
