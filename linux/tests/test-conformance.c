@@ -8,7 +8,7 @@
  * WebKitGTK shares Android's constraint: the platform channel and the page's
  * scripts only exist for a page that loads after the native side attached, so
  * an afterLoad page attaches before the load with the ready hold armed
- * (slim_bridge_bridge_hold_ready_for_conformance), and releases the hold once
+ * (sb_bridge_hold_ready_for_conformance), and releases the hold once
  * the case transport has found the channel. A never page injects the adapter's
  * own shim and attaches nothing.
  *
@@ -23,6 +23,7 @@
 #include "sb-webkit-compat.h"
 
 #include "conformance-native.h"
+#include "sb-conformance.h"
 #include "sb-json.h"
 
 #include <gtk/gtk.h>
@@ -672,7 +673,7 @@ run_page (Harness    *h,
           goto out;
         }
       if (after_load)
-        slim_bridge_bridge_hold_ready_for_conformance (run.bridge);
+        sb_bridge_hold_ready_for_conformance (run.bridge);
       if (!slim_bridge_bridge_attach (run.bridge, run.web_view, &error))
         {
           outcome->message = g_strdup_printf ("The page could not be set up: %s", error->message);
@@ -738,7 +739,7 @@ run_page (Harness    *h,
             }
           wait_ms (POLL_MS);
         }
-      slim_bridge_bridge_send_ready_for_conformance (run.bridge);
+      sb_bridge_send_ready_for_conformance (run.bridge);
     }
   /* Read the report: the page sets done when it has run its cases. */
   {

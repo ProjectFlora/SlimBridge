@@ -18,6 +18,7 @@ Design rules that are easy to break:
 - The bridge exposes native functionality to web content. Treat origin checks, message validation, and size limits as security features: do not loosen them to make something work
 - Platform minimums (iOS/iPadOS 18, macOS 15) are decided. Do not change them without an issue
 - Pre-1.0: protocol and API changes are allowed, but call them out in the PR description
+- A public API change updates the committed API listing in the same PR: [docs/public-api.md](docs/public-api.md)
 
 Conventions (branches, commits, PRs, license): [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -29,7 +30,7 @@ Run what matches the files you changed. CI runs the full set per platform.
 
 ```sh
 cd js && npm ci && npm run typecheck && npm test   # js/ changes
-cd js && npm ci && npm run check:shim && npm run build && npm run check:pack && npm run check:bin  # shim or packaging changes
+cd js && npm ci && npm run check:shim && npm run build && npm run check:pack && npm run check:bin && npm run check:api  # shim, packaging, or public API changes
 cd js && npm ci && npm run check:cases && npm run conformance   # spec/ or conformance/ changes
 .venv/bin/python spec/tools/validate_examples.py     # spec/ example changes (setup: spec/README.md)
 .venv/bin/python conformance/tools/validate_cases.py   # conformance case changes (setup: conformance/README.md)

@@ -51,7 +51,7 @@ public static class ErrorCode
 /// error. <see cref="M:System.Exception.Message"/> and <see cref="ErrorData"/>
 /// reach the web content, so they must not contain secrets.
 /// </summary>
-public class BridgeException : Exception
+public sealed class BridgeException : Exception
 {
     /// <summary>
     /// What went wrong. Use a code outside -32768..-32000 (positive codes are
@@ -83,7 +83,7 @@ public class BridgeException : Exception
 }
 
 /// <summary>Why <c>Bridge.Register</c> refused a method.</summary>
-public class BridgeRegistrationException : ArgumentException
+public sealed class BridgeRegistrationException : ArgumentException
 {
     /// <summary>The reasons.</summary>
     public enum Reason

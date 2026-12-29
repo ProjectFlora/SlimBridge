@@ -744,7 +744,7 @@ class BridgeCoreTest {
      * moving the page on. The call runs with an empty coroutine context, so a
      * settlement resumes it synchronously.
      */
-    private fun startCall(method: String, params: JsonValue? = null, timeout: Duration? = null): CallOutcome {
+    private fun startCall(method: String, params: JsonObject? = null, timeout: Duration? = null): CallOutcome {
         val outcome = CallOutcome()
         suspend { core.call(method, params, timeout) }.startCoroutine(object : Continuation<JsonValue> {
             override val context = EmptyCoroutineContext
@@ -1133,7 +1133,6 @@ class BridgeCoreTest {
     fun rejectsInvalidCallArguments() {
         assertTrue(startCall("invalid").result!!.exceptionOrNull() is IllegalArgumentException)
         assertTrue(startCall("slimbridge.hello").result!!.exceptionOrNull() is IllegalArgumentException)
-        assertTrue(startCall("page.echo", JsonArray()).result!!.exceptionOrNull() is IllegalArgumentException)
         assertTrue(startCall("page.echo", null, Duration.ofSeconds(-1)).result!!.exceptionOrNull() is IllegalArgumentException)
     }
 

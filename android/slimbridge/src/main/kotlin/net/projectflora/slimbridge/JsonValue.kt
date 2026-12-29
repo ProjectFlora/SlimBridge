@@ -5,6 +5,7 @@
 package net.projectflora.slimbridge
 
 import java.math.BigDecimal
+import java.util.Collections
 
 /**
  * A JSON value ([RFC 8259](https://www.rfc-editor.org/rfc/rfc8259)): the
@@ -246,7 +247,10 @@ public class JsonString(public val value: String) : JsonValue() {
  * An array. It is a read-only [List] of its elements, and equal to any
  * [List] with equal elements in the same order, as the [List] contract says.
  */
-public class JsonArray(elements: List<JsonValue>) : JsonValue(), List<JsonValue> by elements.toList() {
+public class JsonArray(elements: List<JsonValue>) :
+    JsonValue(),
+    // Unmodifiable: Java code could change a plain copy through its iterators and sublists.
+    List<JsonValue> by Collections.unmodifiableList(elements.toList()) {
     public constructor(vararg elements: JsonValue) : this(elements.asList())
 
     override fun equals(other: Any?): Boolean =
@@ -264,7 +268,8 @@ public class JsonArray(elements: List<JsonValue>) : JsonValue(), List<JsonValue>
  */
 public class JsonObject(members: Map<String, JsonValue>) :
     JsonValue(),
-    Map<String, JsonValue> by LinkedHashMap(members) {
+    // Unmodifiable: Java code could change a plain copy through its entries, keys, and values.
+    Map<String, JsonValue> by Collections.unmodifiableMap(LinkedHashMap(members)) {
     public constructor(vararg members: Pair<String, JsonValue>) : this(linkedMapOf(*members))
 
     override fun equals(other: Any?): Boolean =

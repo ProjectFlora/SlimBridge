@@ -161,8 +161,7 @@ public class Bridge(options: Options = Options()) {
      *   second default; [java.time.Duration.ZERO] disables the timeout.
      * @return the page's `result`, which may be [JsonNull].
      * @throws IllegalArgumentException when [method] is not a valid name, is in
-     *   the reserved `slimbridge` module, [params] is not an object, or
-     *   [timeout] is negative.
+     *   the reserved `slimbridge` module, or [timeout] is negative.
      * @throws BridgeError with -32003 (Message too large) when the request is
      *   over the size limit or nests too deep, with -32001 (Timeout) when the
      *   timeout ends, with the page's error object when it answers with one,
@@ -175,7 +174,7 @@ public class Bridge(options: Options = Options()) {
      * instead. Bound the wait with [timeout] rather than with coroutine
      * cancellation.
      */
-    public suspend fun call(method: String, params: JsonValue? = null, timeout: Duration? = null): JsonValue {
+    public suspend fun call(method: String, params: JsonObject? = null, timeout: Duration? = null): JsonValue {
         checkMainThread()
         return core.call(method, params, timeout)
     }

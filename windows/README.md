@@ -58,7 +58,7 @@ of the following hold:
     `Content-Security-Policy: sandbox` header (without `allow-same-origin`)
     has an opaque security origin in the browser. The bridge treats it as
     opaque, like the Apple and Android adapters: its messages are reported
-    without an origin, so only `AllowedOrigins.Any` allows them
+    without an origin, so only `AllowedOrigins.AnyOrigin` allows them
     ([#196](https://github.com/ProjectFlora/SlimBridge/issues/196)). A
     `sandbox` directive with `allow-same-origin` keeps the document's
     origin, and only an enforcing response header can sandbox a document:
@@ -67,13 +67,13 @@ of the following hold:
     the bridge is not told about — one synthesized by a service worker, or
     served from a cache without a response event. Such a document is never
     classified, and is treated as opaque for its whole life: its messages are
-    reported without an origin, so only `AllowedOrigins.Any` allows its
+    reported without an origin, so only `AllowedOrigins.AnyOrigin` allows its
     calls. Under a nonempty exact-origin delivery allowlist, delivery is held
     rather than refused: events and calls stay in the page's queue and are
     not sent, so a call fails with -32001 (Timeout) at its deadline, not with
     an immediate -32004, and neither is reported as
     `DeliveryOriginNotAllowed` while it waits (see
-    [Delivery allowlist](#delivery-allowlist)). `AllowedOrigins.Any` delivers
+    [Delivery allowlist](#delivery-allowlist)). `AllowedOrigins.AnyOrigin` delivers
     to it as to any opaque document, without waiting for a classification
     that may never arrive. The response event also has no ordering guarantee
     against document loading: when it is dispatched after the new document
@@ -84,7 +84,7 @@ of the following hold:
     otherwise classify the committed document. The document stays unknown for
     its life, like an unclassifiable one's: its messages are reported without
     an origin, and the messages queued for its hello wait for a classification
-    under an exact-origin allowlist (`AllowedOrigins.Any` delivers to the
+    under an exact-origin allowlist (`AllowedOrigins.AnyOrigin` delivers to the
     document as an opaque origin's, as described under Delivery). A normal
     page load has its response seen before the commit — a repeated-load check
     on the CI windows job pins that ordering — so this gap stays theoretical.
@@ -124,7 +124,7 @@ of the following hold:
     the next observed navigation classifies its own document: its navigation
     and response happened before the bridge subscribed, and WebView2 offers
     no API to classify a document after the fact. Its messages are reported
-    without an origin (only `AllowedOrigins.Any` allows its calls, and
+    without an origin (only `AllowedOrigins.AnyOrigin` allows its calls, and
     delivery waits under an exact-origin allowlist), and a later navigation —
     a reload, or any other — recovers it: the new document's response is
     observed, and the page keeps working with exact-origin allowlists.
@@ -133,7 +133,7 @@ of the following hold:
     the adapter injects at `AddScriptToExecuteOnDocumentCreatedAsync`, which
     an already loaded document does not have. The conformance suite's
     late-attachment case (`attach: afterLoad`) runs against such a document
-    with `AllowedOrigins.Any` (see
+    with `AllowedOrigins.AnyOrigin` (see
     [Late attachment](../conformance/README.md#late-attachment)).
   - A module without an allowlist, or with an empty one, is not callable from
     any origin. `RemoveAllowedOrigins` closes a module again.
@@ -148,7 +148,7 @@ of the following hold:
   - Opaque origins (`about:blank`, `data:`, `file:` with or without a host, a
     page loaded with `NavigateToString`) match no entry. They are reported as
     `null`.
-  - `AllowedOrigins.Any` opts a module out of the check: any origin, opaque
+  - `AllowedOrigins.AnyOrigin` opts a module out of the check: any origin, opaque
     ones included, may call it. Use it only for modules that are safe to
     expose to any web content, never for modules that handle credentials or
     tokens.
@@ -198,7 +198,7 @@ the top-level document. No `CoreWebView2Frame` targeting is involved.
 Delivery is closed by default too (spec section 12.1): `Emit` and `CallAsync`
 deliver to the page only while the page's origin is on the **delivery
 allowlist**, set with `Bridge.SetDeliveryAllowedOrigins` (the same
-`AllowedOrigins.Origins(...)` / `AllowedOrigins.Any` values and entry rules as
+`AllowedOrigins.Origins(...)` / `AllowedOrigins.AnyOrigin` values and entry rules as
 a module's allowlist):
 
 ```csharp
@@ -240,7 +240,7 @@ origins: it allows no origin, so no classification could make delivery
 eligible under it either. The gate refuses the messages at once in both
 cases, like any closed delivery's, and a response that never arrives strands
 nothing.
-`AllowedOrigins.Any` allows the withheld origin, so delivery does not wait for
+`AllowedOrigins.AnyOrigin` allows the withheld origin, so delivery does not wait for
 a classification that may never arrive: the document is delivered to as an
 opaque origin's for its whole life, like a classified sandboxed one's — the
 hello flushes the queue, and later messages pass the gate as any message's —
@@ -254,7 +254,7 @@ queued call whose deadline elapsed or that was cancelled settled instead of
 sent — a classification that never arrives cannot strand the page's messages.
 A switch to a nonempty exact-origin rule keeps the hold until the
 classification settles it. A document with an opaque origin is allowed only by
-`AllowedOrigins.Any`. The check applies where a message is sent: a message
+`AllowedOrigins.AnyOrigin`. The check applies where a message is sent: a message
 queued before the page's handshake completes is checked when the queue
 flushes, so an allowlist set later still covers it, and changing the allowlist
 applies to the next message sent. `RemoveDeliveryAllowedOrigins` closes
@@ -309,7 +309,7 @@ with its `slimbridge.ready` held back (`Bridge.AttachForConformanceAsync` and
 for the case transport to find the channel, and then releases the ready
 signal. That is the WebView2 analogue of the Apple adapter's `sendReady()`
 hold. For an `afterLoad` case the native test API allows
-`AllowedOrigins.Any` for the conformance module and delivery: the document
+`AllowedOrigins.AnyOrigin` for the conformance module and delivery: the document
 committed before the attach is unknown until the next observed navigation
 (issue #196), so no exact origin can match it.
 
@@ -474,6 +474,9 @@ windows/
   [#46](https://github.com/ProjectFlora/SlimBridge/issues/46); see
   [Publishing](#publishing)). The WinUI 3 adapter (#182) will add
   `SlimBridge.WinUI` as a third package
+- Each package lists its public API in `PublicAPI.Shipped.txt`, and
+  `dotnet build` fails when the two differ
+  ([docs/public-api.md](../docs/public-api.md))
 
 ## JS shim
 

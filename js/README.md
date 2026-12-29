@@ -159,7 +159,8 @@ one throws an `Error`.
   not found)
 - A request that arrives before the bridge is `connected` is answered with
   -32004 (Not connected), whether or not it has a handler (spec §13.7)
-- A result over the size limit is replaced by a -32003 error response (spec §10.1)
+- A result over the size limit or the depth limit is replaced by a -32003
+  error response (spec §10.1), and reported as `responseTooLarge`
 
 ### `bridge.emit(event, data?): void`
 
@@ -172,7 +173,7 @@ calls, and is sent once the bridge is `connected`. While the bridge is
 `eventDropped`, without throwing.
 
 It throws a `BridgeError` -32003 if the event is over the size limit or the
-depth limit (and reports `messageTooLarge` or `tooDeep`), a `BridgeError`
+depth limit (and reports `eventTooLarge`), a `BridgeError`
 -32002 if the bridge is closed, a `TypeError` for an invalid or reserved name
 or `data` that cannot be serialized as JSON, and the transport's error if
 `transport.send` throws.
@@ -214,7 +215,7 @@ is answered with -32601 in every state.
 | `bridge.state` | The current state |
 | `bridge.onStateChange(listener)` | Calls `listener(state)` after each change, and returns a function that removes only this registration. A listener that throws is reported as `listenerError` |
 | `bridge.whenConnected()` | Resolves once `connected` (at once if it is). Rejects with -32004 when `unavailable`, -32005 when `incompatible`, and -32002 when the bridge is closed. After `unavailable`, call it again once a `slimbridge.ready` has started a new handshake |
-| `bridge.version` | The protocol version chosen by the handshake, once `connected`; otherwise `undefined` |
+| `bridge.protocolVersion` | The protocol version chosen by the handshake, once `connected`; otherwise `undefined` |
 | `bridge.nativeVersions` | The native side's versions from a well-formed -32005 answer (`error.data.versions`, frozen); otherwise `undefined`. A -32005 without a valid list is reported as `handshakeError` |
 
 ### `BridgeError`
@@ -324,14 +325,16 @@ are never sent to the other side (spec §1). Exceptions it throws are ignored.
 | `parseError` | A received message is not valid JSON, or not a string (`code` -32700) |
 | `duplicateMember` | A received message has duplicate member names in some object (spec §2) |
 | `notAnObject` | A received message's top-level value is not an object |
-| `messageTooLarge` | A received message is over the size limit (dropped without parsing), or an emitted event is (`code` -32003) |
-| `tooDeep` | A received message, or an emitted event, nests deeper than the depth limit (dropped without parsing; no code, mirroring the Apple adapter's `.tooDeep` diagnostic) |
-| `requestWithoutId` | A received request has a missing or invalid `id`, so it cannot be answered |
+| `messageTooLarge` | A received message is over the size limit (dropped without parsing; `code` -32003) |
+| `tooDeep` | A received message nests deeper than the depth limit (dropped without parsing; no code, mirroring the Apple adapter's `.tooDeep` diagnostic) |
+| `missingId` | A received request has a missing or invalid `id`, so it cannot be answered |
 | `invalidMessage` | A received message matches no message kind |
 | `unknownResponse` | A received response matches no outstanding request, such as a late response to a call that timed out or was aborted |
 | `listenerError` | An event listener threw (`error`) |
 | `handlerError` | A handler threw something other than a `BridgeError`, or returned a result that is not JSON (`error`) |
-| `sendError` | The transport threw while sending a response, a hello, or a queued event (`error`) |
+| `responseTooLarge` | A response was over the size limit or the depth limit, and was replaced with -32003 (`code` -32003) |
+| `eventTooLarge` | An emitted event was over the size limit or the depth limit, and was not sent (`code` -32003) |
+| `deliveryError` | The transport threw while sending a response, a hello, or a queued event (`error`) |
 | `replyError` | A transport reply failed, and no call was waiting for it (`error`) |
 | `handshakeError` | The native side answered the hello with an error other than -32005, with a result that is not an object with an offered version, or with -32005 without a valid `error.data.versions` (`code`) |
 | `eventDropped` | An event was not sent because the bridge is `unavailable` (`code` -32004) or `incompatible` (`code` -32005) |
@@ -606,6 +609,7 @@ npm run check:shim    # fails if a native copy of the shim is stale
 npm run check:generate # fails if the generated types under test/fixtures/generated are stale
 npm run build         # emits dist/ with type declarations, then builds and copies the shim
 npm run check:bin     # after a build: installs the package and runs slimbridge-generate
+npm run check:api     # after a build: fails if the public API differs from api/slimbridge.api.txt
 npm run conformance # runs the conformance suite against the Node reference native side
 ```
 

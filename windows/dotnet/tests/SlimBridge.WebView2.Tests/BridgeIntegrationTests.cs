@@ -41,9 +41,9 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
                 OnDiagnostic = diagnostic => Diagnostics.Enqueue(diagnostic),
             });
             if (!allowAnyOrigin) return;
-            Bridge.SetAllowedOrigins("device", AllowedOrigins.Any);
-            Bridge.SetAllowedOrigins("math", AllowedOrigins.Any);
-            Bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Any);
+            Bridge.SetAllowedOrigins("device", AllowedOrigins.AnyOrigin);
+            Bridge.SetAllowedOrigins("math", AllowedOrigins.AnyOrigin);
+            Bridge.SetDeliveryAllowedOrigins(AllowedOrigins.AnyOrigin);
         }
 
         public void Dispose() => Bridge.Dispose();
@@ -429,7 +429,7 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
             await CallAsync(webView, "math.add", "{ a: 1, b: 2 }");
             Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__result"));
 
-            test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Any);
+            test.Bridge.SetAllowedOrigins("math", AllowedOrigins.AnyOrigin);
             await CallAsync(webView, "math.add", "{ a: 1, b: 2 }");
             Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
         });
@@ -745,7 +745,7 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
     // document that committed before the attach is unknown — judged by no
     // origin — until the next observed navigation, and a response dispatched
     // after the commit never classifies the document. The conformance
-    // harness's afterLoad case runs with AllowedOrigins.Any for the same
+    // harness's afterLoad case runs with AllowedOrigins.AnyOrigin for the same
     // reason; these tests pin the exact-origin behavior the decisions chose.
 
     /// <summary>A page for the late-attachment test: it calls
@@ -1012,7 +1012,7 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
             await _fixture.EvaluateAsync(webView,
                 "SlimBridge.bridge.handle('page.greet', params => ({ greeting: 'hello, ' + params.name })); 'ok';");
 
-            JsonValue result = await test.Bridge.CallAsync("page.greet", JsonValue.Parse("{\"name\":\"native\"}"));
+            JsonValue result = await test.Bridge.CallAsync("page.greet", new JsonObject([new("name", new JsonString("native"))]));
             Assert.Equal("{\"greeting\":\"hello, native\"}", result.ToJsonText());
         });
     }

@@ -158,7 +158,7 @@ public sealed class Bridge : IDisposable
     /// origin is that of the top-level document that sent the request;
     /// documents with an opaque origin (<c>about:blank</c>, <c>data:</c>,
     /// <c>file:</c>, a page loaded with <c>NavigateToString</c>) are allowed
-    /// only by <see cref="AllowedOrigins.Any"/>. The <c>slimbridge</c> module
+    /// only by <see cref="AllowedOrigins.AnyOrigin"/>. The <c>slimbridge</c> module
     /// (the handshake) is not subject to allowlists.
     ///
     /// A top-level document that its server sandboxes with a
@@ -207,7 +207,7 @@ public sealed class Bridge : IDisposable
     /// classification also releases a connected document whose classification
     /// is unknown from the hold: the messages held for it are flushed here, in
     /// order, like the classification's own flush (issue #196). A rule that
-    /// allows an opaque origin (<see cref="AllowedOrigins.Any"/>) delivers the
+    /// allows an opaque origin (<see cref="AllowedOrigins.AnyOrigin"/>) delivers the
     /// held messages to the document as an opaque origin's; an explicitly
     /// empty list — which allows no origin, so no classification could make
     /// delivery eligible under it — refuses them, like a closed delivery's.
@@ -216,7 +216,7 @@ public sealed class Bridge : IDisposable
     /// is delivered and every call fails with -32004 (Not connected). The
     /// origin is that of the top-level document that completed the page's
     /// handshake; documents with an opaque origin are allowed only by
-    /// <see cref="AllowedOrigins.Any"/>. The handshake itself, and the
+    /// <see cref="AllowedOrigins.AnyOrigin"/>. The handshake itself, and the
     /// responses to the page's requests, are not subject to it.
     /// </summary>
     /// <exception cref="BridgeRegistrationException">With
@@ -286,7 +286,7 @@ public sealed class Bridge : IDisposable
     /// <param name="method">A valid, non-reserved method name (spec section
     /// 8), such as <c>page.getScrollPosition</c>.</param>
     /// <param name="parameters">The <c>params</c> object, or <c>null</c> for
-    /// none (spec section 4). It must be a <see cref="JsonObject"/>.</param>
+    /// none (spec section 4).</param>
     /// <param name="timeout">How long to wait for the response. <c>null</c> uses
     /// the 30 second default (spec section 9.3); <see cref="TimeSpan.Zero"/>
     /// disables the timeout. The maximum is 4,294,967,294 milliseconds (about
@@ -299,8 +299,7 @@ public sealed class Bridge : IDisposable
     /// <see cref="JsonNull.Instance"/> for <c>"result": null</c>, and faults
     /// with the errors the remarks list.</returns>
     /// <exception cref="ArgumentException">For an invalid or reserved name,
-    /// <paramref name="parameters"/> that is not a <see cref="JsonObject"/>, a
-    /// negative <paramref name="timeout"/>, or a <paramref name="timeout"/>
+    /// a negative <paramref name="timeout"/>, or a <paramref name="timeout"/>
     /// over the maximum of 4,294,967,294 milliseconds (about 49.7 days).</exception>
     /// <remarks>The task faults with a <see cref="BridgeException"/>: the page's
     /// error object when it answers with one (its <c>data</c> arrives as
@@ -312,7 +311,7 @@ public sealed class Bridge : IDisposable
     /// allowlist is never sent, and is reported to
     /// <see cref="Options.OnDiagnostic"/> as
     /// <see cref="DiagnosticKind.DeliveryOriginNotAllowed"/>.</remarks>
-    public Task<JsonValue> CallAsync(string method, JsonValue? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+    public Task<JsonValue> CallAsync(string method, JsonObject? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
         _core.CallAsync(method, parameters, timeout, cancellationToken, Send);
 
     /// <summary>
@@ -727,7 +726,7 @@ public sealed class WebView2NotSupportedException : NotSupportedException
     /// <c>NavigationCompleted</c>, <c>NavigationStarting</c>,
     /// <c>FrameNavigationStarting</c>, and <c>WebResourceResponseReceived</c>.
     /// </summary>
-    public WebView2NotSupportedException(Exception cause)
+    internal WebView2NotSupportedException(Exception cause)
         : base(
             "The installed WebView2 Runtime does not support the interfaces the bridge needs; update the WebView2 Runtime",
             cause) { }

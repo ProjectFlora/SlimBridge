@@ -613,7 +613,7 @@ public class BridgeCoreTests
     {
         var harness = new Harness();
         harness.Core.Register("device.getInfo", _ => Task.FromResult<object?>(null));
-        harness.Core.SetAllowedOrigins("device", AllowedOrigins.Any);
+        harness.Core.SetAllowedOrigins("device", AllowedOrigins.AnyOrigin);
         harness.Connect();
         harness.Receive(GetInfo, "https://evil.example/");
         harness.Receive("{\"id\":\"js-2\",\"method\":\"device.getInfo\"}", "about:blank");
@@ -671,7 +671,7 @@ public class BridgeCoreTests
     public void RefusesAnAllowlistForAnInvalidModule(string module, BridgeRegistrationException.Reason reason)
     {
         var error = Assert.Throws<BridgeRegistrationException>(() =>
-            new Harness().Core.SetAllowedOrigins(module, AllowedOrigins.Any));
+            new Harness().Core.SetAllowedOrigins(module, AllowedOrigins.AnyOrigin));
         Assert.Equal(reason, error.Kind);
         Assert.Equal(module, error.Name);
     }

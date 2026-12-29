@@ -203,7 +203,7 @@ export class ReferenceNative {
         return this.#answerMalformed(message.id, ErrorCode.InvalidMessage, 'Invalid message');
       case 'invalidParams':
         return this.#answerMalformed(message.id, ErrorCode.InvalidParams, 'Invalid params: params must be an object');
-      case 'requestWithoutId':
+      case 'missingId':
         return this.#diagnose('request without a valid id');
       case 'request':
         return this.#handleRequest(message.id, message.method, message.params ?? {});

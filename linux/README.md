@@ -350,6 +350,7 @@ and the selected WebKitGTK API with its JavaScriptCore.
 linux/
 ├── README.md
 ├── meson.build
+├── api/                       # the public API listing (docs/public-api.md)
 ├── meson_options.txt          # webkit_api: '6.0' (default) or '4.1'
 ├── .clang-format              # the C formatter configuration (#237)
 ├── ci/build-and-test.sh       # the CI build and test run
@@ -462,9 +463,10 @@ native test API in [`tests/conformance-native.c`](tests/conformance-native.c))
 is the Android harness's shape: WebKitGTK only gives a page the channel and
 its scripts when it loads after the attach, so an `afterLoad` case attaches
 the bridge before the load with its `slimbridge.ready` held back
-(`slim_bridge_bridge_hold_ready_for_conformance()`, released by
-`slim_bridge_bridge_send_ready_for_conformance()` once the case transport has
-found the channel), and a `never` case injects the shim and attaches nothing.
+(`sb_bridge_hold_ready_for_conformance()`, released by
+`sb_bridge_send_ready_for_conformance()` once the case transport has
+found the channel; both are internal, so the harness links the library's code
+statically), and a `never` case injects the shim and attaches nothing.
 The runner page is served through a `slimbridge-test://conformance` scheme
 handler over the repository's own `conformance/runner/`.
 
@@ -492,7 +494,10 @@ the report, as on the other platforms without them.
 
 C identifiers use the `SlimBridge` namespace: types `SlimBridge*`, functions
 `slim_bridge_*`, macros `SLIM_BRIDGE_*`. The public header is
-`<slimbridge/slimbridge.h>`.
+`<slimbridge/slimbridge.h>`. The shared library exports the `slim_bridge_*`
+functions of that header and nothing else (`src/slimbridge.map`), and
+`ci/build-and-test.sh` checks them against the committed listing,
+`api/slimbridge.api.txt` ([docs/public-api.md](../docs/public-api.md)).
 
 Each API installs under its own names, so both can be installed at once:
 

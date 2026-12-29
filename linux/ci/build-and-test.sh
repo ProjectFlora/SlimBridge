@@ -55,6 +55,15 @@ for api in 6.0 4.1; do
     "${werror[@]}" \
     ${coverage:+-Db_coverage=true}
   meson compile -C "$build"
+
+  # The public API against the committed listing (#58, docs/public-api.md).
+  # Both WebKitGTK APIs have the same one. On a difference, the current
+  # listing is kept at the repository root, where CI uploads it.
+  if [ "$api" = 6.0 ]; then library=webkitgtk-6.0; else library=webkit2gtk-4.1; fi
+  python3 "$root/scripts/api_listing.py" linux "$root/linux/api/slimbridge.api.txt" \
+    --gir "$build/SlimBridge-$api.gir" --library "$build/libslimbridge-$library.so" \
+    --save "$root/api-listing-linux.txt"
+
   dbus-run-session -- xvfb-run -a meson test -C "$build" --print-errorlogs
 
   if [ -n "$coverage" ]; then

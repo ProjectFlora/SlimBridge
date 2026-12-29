@@ -25,8 +25,13 @@ ksp = "2.3.16"
 # 2.2.10) and bundles KSP 2.3.2; it is KSP2-only since 0.10.0. Newer kctfork
 # releases bundle Kotlin metadata too new for the 2.2.10 compiler.
 kctfork = "0.11.1"
+# The tool that writes the public API listings (docs/public-api.md): the one
+# behind the Kotlin Gradle plugin's abiValidation block, which AGP's built-in
+# Kotlin does not register (#58). Kept on the build's Kotlin version.
+kotlin-abi-tools = "2.2.10"
 
 [libraries]
+kotlin-abi-tools = { module = "org.jetbrains.kotlin:abi-tools", version.ref = "kotlin-abi-tools" }
 androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "androidx-webkit" }
 junit = { module = "junit:junit", version.ref = "junit" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }

@@ -59,7 +59,7 @@ export type ClassifiedMessage =
   /** Otherwise a valid request, but `params` is present and not an object: answer -32602. */
   | { kind: 'invalidParams'; id: string }
   /** Has `method` but a missing or invalid `id`: drop. */
-  | { kind: 'requestWithoutId' }
+  | { kind: 'missingId' }
   /** A valid success response. */
   | { kind: 'result'; id: string; result: unknown }
   /** A valid error response. */
@@ -80,7 +80,7 @@ export type ClassifiedMessage =
 export function classifyMessage(message: JsonObject): ClassifiedMessage {
   if (has(message, 'method')) {
     const { id, method } = message;
-    if (!isValidId(id)) return { kind: 'requestWithoutId' };
+    if (!isValidId(id)) return { kind: 'missingId' };
     const severalKinds = has(message, 'result') || has(message, 'error') || has(message, 'event');
     if (!isValidName(method) || severalKinds) return { kind: 'invalidMessage', id };
     if (has(message, 'params') && !isJsonObject(message['params'])) return { kind: 'invalidParams', id };

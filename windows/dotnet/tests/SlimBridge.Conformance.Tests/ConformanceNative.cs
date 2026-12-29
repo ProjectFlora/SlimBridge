@@ -53,13 +53,13 @@ internal static class ConformanceNative
     /// WebView2 offers no API to classify it after the fact: its document
     /// stays unknown — reported without an origin — until the next observed
     /// navigation (issue #196). No exact origin can ever match it, so the
-    /// module and delivery allow <see cref="AllowedOrigins.Any"/> there — the
+    /// module and delivery allow <see cref="AllowedOrigins.AnyOrigin"/> there — the
     /// case tests the late-attachment handshake contract, not an allowlist —
     /// while every other page keeps its exact origin.
     /// </summary>
     public static void Register(Bridge bridge, string allowedOrigin, bool afterLoad)
     {
-        AllowedOrigins origins = afterLoad ? AllowedOrigins.Any : AllowedOrigins.Origins(allowedOrigin);
+        AllowedOrigins origins = afterLoad ? AllowedOrigins.AnyOrigin : AllowedOrigins.Origins(allowedOrigin);
         bridge.SetAllowedOrigins(Module, origins);
         bridge.SetDeliveryAllowedOrigins(origins);
 
@@ -121,12 +121,12 @@ internal static class ConformanceNative
             string method = methodElement.GetString()!;
             if (!ProtocolRules.IsValidName(method))
                 throw InvalidParams("method must be a valid name");
-            JsonValue? callParams = null;
+            JsonObject? callParams = null;
             if (members.TryGetValue("params", out JsonElement paramsElement))
             {
                 if (paramsElement.ValueKind != JsonValueKind.Object)
                     throw InvalidParams("params must be an object");
-                callParams = ParseValue(paramsElement);
+                callParams = (JsonObject)ParseValue(paramsElement);
             }
             int timeoutMs = DefaultCallTimeoutMs;
             if (members.TryGetValue("timeoutMs", out JsonElement timeoutElement))

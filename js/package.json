@@ -39,6 +39,8 @@
     "check:shim": "node scripts/shim.ts --check",
     "check:pack": "node scripts/check-pack.ts",
     "check:bin": "node scripts/check-bin.ts",
+    "build:api": "node scripts/api-listing.ts",
+    "check:api": "node scripts/api-listing.ts --check",
     "prepack": "node scripts/license.ts",
     "typecheck": "tsc --project tsconfig.json",
     "docs": "typedoc",

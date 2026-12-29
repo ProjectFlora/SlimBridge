@@ -1,0 +1,8 @@
+/* The symbols the shared library exports (#58): the public API, and nothing
+ * of the core (sb_*). scripts/api_listing.py checks the result. */
+{
+  global:
+    slim_bridge_*;
+  local:
+    *;
+};

@@ -670,8 +670,8 @@ allow and keeps its query string. On WebKitGTK the platform channel and the
 page's scripts only exist for a page that loads after the native side
 attached, so an `afterLoad` case attaches the adapter before the load with
 its `slimbridge.ready` held back (the bridge's test-only
-`slim_bridge_bridge_hold_ready_for_conformance()` and
-`slim_bridge_bridge_send_ready_for_conformance()`), waits for the case
+`sb_bridge_hold_ready_for_conformance()` and
+`sb_bridge_send_ready_for_conformance()`), waits for the case
 transport to find the channel, and then releases the ready signal — the
 WebKitGTK analogue of the Android adapter's hold. A `never` case injects the
 adapter's own shim and attaches nothing. The `ci-conformance` workflow runs
