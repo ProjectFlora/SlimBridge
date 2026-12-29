@@ -179,6 +179,31 @@ test("buildSite refuses an output under a symlinked ancestor that lands inside t
   }
 });
 
+test("buildSite replaces a symlinked output directory without touching its target", async () => {
+  const { root, inputDir, outputDir } = await makeFixture();
+  try {
+    // The output path is a symlink to a directory outside the input, holding
+    // unrelated files. The overlap check runs at the real locations, so the
+    // link target is checked for overlap like any other output; the removal
+    // itself must delete only the link. The site is then assembled as a
+    // fresh directory at the output path, and the linked directory with its
+    // unrelated file must survive.
+    const target = join(root, "elsewhere");
+    await mkdir(target);
+    await writeFile(join(target, "unrelated.txt"), "keep me");
+    await symlink(target, outputDir, process.platform === "win32" ? "junction" : "dir");
+    await buildSite(inputDir, outputDir, "1.0.0");
+    assert.equal(await readFile(join(target, "unrelated.txt"), "utf8"), "keep me");
+    const page = await readFile(join(outputDir, "index.html"), "utf8");
+    assert.match(page, /Version 1\.0\.0/);
+    for (const platform of PLATFORMS) {
+      await readFile(join(outputDir, platform.id, "index.html"));
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("buildSite refuses an output directory that is the input directory", async () => {
   const { root, inputDir } = await makeFixture();
   try {

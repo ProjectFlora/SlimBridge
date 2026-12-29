@@ -123,11 +123,18 @@ async function realPath(path) {
  * an output path that overlaps the input directory is rejected up front,
  * because removing it would delete the staged references. The overlap is
  * compared at the real locations of both paths, so a symlink or junction
- * alias cannot hide an overlap that resolve() alone would miss.
+ * alias cannot hide an overlap that resolve() alone would miss. Removal and
+ * writing use the original output path: fs.rm does not follow the final
+ * path component, so an output path that is itself a link loses the link,
+ * never the directory it points at.
  */
 export async function buildSite(inputDir, outputDir, version) {
   const sourceRoot = await realPath(resolve(inputDir));
-  const targetRoot = await realPath(resolve(outputDir));
+  // The overlap check runs at the real locations; the removal and the copy
+  // below stay at the original output path, so a symlinked output cannot
+  // turn the deletion into a recursive removal of the link target.
+  const outputRoot = resolve(outputDir);
+  const targetRoot = await realPath(outputRoot);
   if (overlaps(sourceRoot, targetRoot)) {
     throw new Error(
       `invalid output: ${targetRoot} overlaps the input directory ${sourceRoot}`,
@@ -162,18 +169,18 @@ export async function buildSite(inputDir, outputDir, version) {
     }
   }
 
-  await rm(targetRoot, { recursive: true, force: true });
-  await mkdir(targetRoot, { recursive: true });
+  await rm(outputRoot, { recursive: true, force: true });
+  await mkdir(outputRoot, { recursive: true });
 
   for (const platform of PLATFORMS) {
     await cp(
       resolve(sourceRoot, platform.id),
-      resolve(targetRoot, platform.id),
+      resolve(outputRoot, platform.id),
       { recursive: true },
     );
   }
 
-  await writeFile(resolve(targetRoot, "index.html"), landingPage(version));
+  await writeFile(resolve(outputRoot, "index.html"), landingPage(version));
 }
 
 /** The landing page: the five references with the shared version. */
