@@ -177,6 +177,26 @@ public class JsonTests
     }
 
     [Fact]
+    public void PublicCollectionsCannotBeChanged()
+    {
+        var members = new JsonObject([new("a", new JsonString("x"))]);
+        var elements = new JsonArray(new JsonString("x"));
+        foreach (object view in new object[]
+        {
+            members, members.Keys, members.Values, JsonObject.Empty, JsonObject.Empty.Keys, elements,
+        })
+        {
+            Assert.True(view is not ICollection<string> { IsReadOnly: false }, view.GetType().ToString());
+            Assert.True(view is not ICollection<JsonValue> { IsReadOnly: false }, view.GetType().ToString());
+            Assert.True(view is not System.Collections.IList { IsReadOnly: false }, view.GetType().ToString());
+            Assert.True(view is not System.Collections.IDictionary { IsReadOnly: false }, view.GetType().ToString());
+        }
+        Assert.Throws<NotSupportedException>(() => ((IList<string>)JsonObject.Empty.Keys).Add("b"));
+        Assert.Empty(JsonObject.Empty.Keys);
+        Assert.Equal("{}", JsonObject.Empty.ToJsonText());
+    }
+
+    [Fact]
     public void ValuesCompareByContent()
     {
         Assert.Equal(JsonValue.Parse("{\"a\":[1,null]}"), JsonValue.Parse("{\"a\":[1,null]}"));
