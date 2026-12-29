@@ -32,6 +32,7 @@ import java.time.Duration
  *     JsonNumber.of(a + b)
  * }
  * bridge.setAllowedOrigins("math", AllowedOrigins.Origins(setOf("https://app.example")))
+ * bridge.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf("https://app.example")))
  * bridge.attach(webView, setOf("https://app.example"))
  * webView.loadUrl("https://app.example/")
  * ```
@@ -48,7 +49,9 @@ import java.time.Duration
  * is callable only from the origins on its allowlist
  * ([setAllowedOrigins]), and only from the main frame. Requests from other
  * origins and from any subframe get -32000 (Origin not allowed) and never
- * reach a handler.
+ * reach a handler. Delivery is closed by default too: [emit] and [call] reach
+ * the page only while its origin is on the delivery allowlist
+ * ([setDeliveryAllowedOrigins], spec section 12.1).
  *
  * Every method must be called on the main thread.
  */
@@ -130,6 +133,11 @@ public class Bridge(options: Options = Options()) {
      * [detach] is dropped silently: an intentional detach is not a protocol
      * problem.
      *
+     * An event to a page whose origin is not on the delivery allowlist
+     * ([setDeliveryAllowedOrigins], closed by default) is dropped and reported
+     * to [Options.onDiagnostic] as
+     * [Diagnostic.Kind.DELIVERY_ORIGIN_NOT_ALLOWED].
+     *
      * @param event a valid, non-reserved event name (spec section 8), such as
      *   `network.statusChanged`.
      * @param data the payload. `null` omits the `data` member; [JsonNull] sends
@@ -166,7 +174,11 @@ public class Bridge(options: Options = Options()) {
      *   over the size limit or nests too deep, with -32001 (Timeout) when the
      *   timeout ends, with the page's error object when it answers with one,
      *   and with -32004 (Not connected) when the page goes away, the request
-     *   was not delivered, or the bridge is detached.
+     *   was not delivered, the page's origin is not on the delivery allowlist
+     *   ([setDeliveryAllowedOrigins], closed by default), or the bridge is
+     *   detached. A call the allowlist refuses is never sent, and is reported
+     *   to [Options.onDiagnostic] as
+     *   [Diagnostic.Kind.DELIVERY_ORIGIN_NOT_ALLOWED].
      *
      * Cancelling the calling coroutine does not settle the call: the platform
      * coroutine API available here offers no cancellable suspension, so the
@@ -209,6 +221,42 @@ public class Bridge(options: Options = Options()) {
     public fun removeAllowedOrigins(module: String): Boolean {
         checkMainThread()
         return core.removeAllowedOrigins(module)
+    }
+
+    /**
+     * Sets the origins of the pages that [emit] and [call] may deliver to
+     * (spec section 12.1). It replaces the previous delivery allowlist and
+     * applies to the next message sent, including messages already waiting
+     * for the page's handshake.
+     *
+     * Delivery is closed by default: without a delivery allowlist, every event
+     * is dropped and every call fails with -32004 (Not connected) once the
+     * page has connected. The origin is that of the page in the main frame.
+     * Pages with an opaque origin are allowed only by
+     * [AllowedOrigins.AnyOrigin]. The handshake, and the responses to the
+     * page's requests, are not subject to the allowlist.
+     *
+     * The origin rules of [attach] stay the outer limit: a page outside them
+     * has no channel, so nothing reaches it whatever this allowlist says.
+     *
+     * @throws BridgeRegistrationException with
+     *   [BridgeRegistrationException.Reason.INVALID_ORIGIN] when an entry of
+     *   [allowed] is not an origin of the form `scheme://host` or
+     *   `scheme://host:port`. The allowlist does not change then.
+     */
+    public fun setDeliveryAllowedOrigins(allowed: AllowedOrigins) {
+        checkMainThread()
+        core.setDeliveryAllowedOrigins(allowed)
+    }
+
+    /**
+     * Removes the delivery allowlist: no event or call reaches the page
+     * anymore, until [setDeliveryAllowedOrigins] sets one again. Returns
+     * whether the bridge had a delivery allowlist.
+     */
+    public fun removeDeliveryAllowedOrigins(): Boolean {
+        checkMainThread()
+        return core.removeDeliveryAllowedOrigins()
     }
 
     /**
