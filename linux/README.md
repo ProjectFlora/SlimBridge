@@ -5,6 +5,8 @@ The Linux adapter, built on [WebKitGTK](https://webkitgtk.org/), in C.
 The language, the WebKitGTK APIs, the minimum, and the project layout below
 were decided in [#48](https://github.com/ProjectFlora/SlimBridge/issues/48).
 
+API reference: [projectflora.github.io/SlimBridge/linux/](https://projectflora.github.io/SlimBridge/linux/).
+
 ## Status
 
 The adapter is implemented here
