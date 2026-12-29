@@ -9,7 +9,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -127,6 +127,49 @@ test("buildSite refuses an output directory that contains a dot-dot-prefixed inp
       await writeFile(join(dir, "index.html"), `<title>${platform.id} reference</title>`);
     }
     const outputDir = join(root, "docs-output");
+    await assert.rejects(buildSite(inputDir, outputDir, "1.0.0"), /overlaps/);
+    for (const platform of PLATFORMS) {
+      await readFile(join(inputDir, platform.id, "index.html"));
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("buildSite refuses an input that aliases into the output directory through a symlink", async () => {
+  const { root } = await makeFixture();
+  try {
+    // The staged references live inside the output directory, reached
+    // through a symlink: the lexical paths look disjoint, but removing the
+    // output would delete the references, so the run must be refused and
+    // the references must survive it.
+    const siteDir = join(root, "site");
+    const referencesDir = join(siteDir, "references");
+    for (const platform of PLATFORMS) {
+      const dir = join(referencesDir, platform.id);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "index.html"), `<title>${platform.id} reference</title>`);
+    }
+    const alias = join(root, "alias");
+    await symlink(referencesDir, alias, process.platform === "win32" ? "junction" : "dir");
+    await assert.rejects(buildSite(alias, siteDir, "1.0.0"), /overlaps/);
+    for (const platform of PLATFORMS) {
+      await readFile(join(referencesDir, platform.id, "index.html"));
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("buildSite refuses an output under a symlinked ancestor that lands inside the input directory", async () => {
+  const { root, inputDir } = await makeFixture();
+  try {
+    // The output directory does not exist yet, but its parent is a symlink
+    // into the input directory: the real output path is inside the input,
+    // so the run must be refused instead of writing into the references.
+    const link = join(root, "link");
+    await symlink(inputDir, link, process.platform === "win32" ? "junction" : "dir");
+    const outputDir = join(link, "docs-site");
     await assert.rejects(buildSite(inputDir, outputDir, "1.0.0"), /overlaps/);
     for (const platform of PLATFORMS) {
       await readFile(join(inputDir, platform.id, "index.html"));

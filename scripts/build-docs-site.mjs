@@ -18,8 +18,8 @@
 // from js/package.json: from 0.3.0 on, every package is released together
 // with one version number (CONTRIBUTING.md, "Versioning and releases").
 
-import { cp, mkdir, readFile, writeFile, rm, stat } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { cp, mkdir, readFile, realpath, writeFile, rm, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // The five references, in site order. The id is the output subdirectory; the
@@ -83,16 +83,51 @@ function overlaps(a, b) {
 }
 
 /**
+ * Resolves an absolute path to its real location, following directory
+ * symlinks and Windows junctions: resolve() is lexical only, so an alias
+ * can make two paths that look disjoint point at the same directory. For a
+ * path that does not exist yet, resolves the deepest existing ancestor and
+ * re-appends the missing components, so an output under a symlinked parent
+ * is checked at its real location too. When nothing along the path exists
+ * (an unavailable drive root, say), there is nothing to alias or delete:
+ * the lexical path is returned.
+ */
+async function realPath(path) {
+  const missing = [];
+  let current = path;
+  for (;;) {
+    try {
+      await stat(current);
+      break;
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
+        throw error;
+      }
+      const parent = dirname(current);
+      if (parent === current) {
+        return resolve(path);
+      }
+      missing.unshift(basename(current));
+      current = parent;
+    }
+  }
+  const real = await realpath(current);
+  return missing.length === 0 ? real : resolve(real, ...missing);
+}
+
+/**
  * Builds the site: validates the references under inputDir, copies them into
  * outputDir, and writes the landing page. Throws when a reference is missing
  * or has no usable index.html. The output directory is removed only after
  * every reference passed validation, so a failed run keeps the previous site;
  * an output path that overlaps the input directory is rejected up front,
- * because removing it would delete the staged references.
+ * because removing it would delete the staged references. The overlap is
+ * compared at the real locations of both paths, so a symlink or junction
+ * alias cannot hide an overlap that resolve() alone would miss.
  */
 export async function buildSite(inputDir, outputDir, version) {
-  const sourceRoot = resolve(inputDir);
-  const targetRoot = resolve(outputDir);
+  const sourceRoot = await realPath(resolve(inputDir));
+  const targetRoot = await realPath(resolve(outputDir));
   if (overlaps(sourceRoot, targetRoot)) {
     throw new Error(
       `invalid output: ${targetRoot} overlaps the input directory ${sourceRoot}`,
