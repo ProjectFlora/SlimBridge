@@ -700,9 +700,8 @@ internal sealed class BridgeCore
     /// <see cref="JsonNull.Instance"/>, and faults with the errors the remarks
     /// list.</returns>
     /// <exception cref="ArgumentException">For an invalid or reserved name,
-    /// a negative
-    /// <paramref name="timeout"/>, or a <paramref name="timeout"/> over the
-    /// maximum of 4,294,967,294 milliseconds (about 49.7 days).</exception>
+    /// a negative <paramref name="timeout"/>, or a <paramref name="timeout"/>
+    /// over the maximum of 4,294,967,294 milliseconds (about 49.7 days).</exception>
     /// <remarks>The task faults with a <see cref="BridgeException"/>: the page's
     /// error object when it answers with one (<see cref="BridgeException.ErrorData"/>
     /// carries its <c>data</c>), or -32003 (Message too large, spec section
