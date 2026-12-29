@@ -21,9 +21,11 @@ internal sealed class LocalServer : IDisposable
 
     /// <summary>A page the server serves: its body, and its optional
     /// <c>Content-Security-Policy</c> header value, how long the response
-    /// takes, its status, and whether it is a download.</summary>
+    /// takes, its status, whether it is a download, and the URL a redirect
+    /// status points to.</summary>
     internal sealed record Page(
-        string Body, string? ContentSecurityPolicy, int DelayMs = 0, int StatusCode = 200, bool Download = false);
+        string Body, string? ContentSecurityPolicy, int DelayMs = 0, int StatusCode = 200, bool Download = false,
+        string? Location = null);
 
     /// <summary>The server's origin, as the bridge reports it:
     /// <c>http://127.0.0.1:port</c>.</summary>
@@ -94,6 +96,7 @@ internal sealed class LocalServer : IDisposable
             context.Response.Close();
             return;
         }
+        if (page.Location is not null) context.Response.RedirectLocation = page.Location;
         if (page.Download) context.Response.Headers["Content-Disposition"] = "attachment; filename=\"test.html\"";
         context.Response.ContentType = "text/html";
         if (page.ContentSecurityPolicy is not null)
