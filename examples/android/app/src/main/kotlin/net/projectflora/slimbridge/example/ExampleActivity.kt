@@ -94,10 +94,14 @@ class ExampleActivity : Activity() {
             return
         }
 
-        bridge = Bridge(Bridge.Options(onDiagnostic = { diagnostic ->
-            // Nothing reported here reaches the page; show it in the log.
-            log("Diagnostic: ${diagnostic.kind} - ${diagnostic.message}")
-        }))
+        bridge = Bridge(
+            Bridge.Options.Builder()
+                .setOnDiagnostic { diagnostic ->
+                    // Nothing reported here reaches the page; show it in the log.
+                    log("Diagnostic: ${diagnostic.kind} - ${diagnostic.message}")
+                }
+                .build(),
+        )
 
         // Methods the page calls. "demo" allows this app's page origin below;
         // a module without an allowlist is closed to every origin.

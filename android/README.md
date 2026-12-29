@@ -47,7 +47,11 @@ import net.projectflora.slimbridge.JsonString
 
 class BrowserActivity : AppCompatActivity() {
     // Keep the bridge next to the web view, for as long as the web view uses it.
-    private val bridge = Bridge(Bridge.Options(onDiagnostic = { Log.w("SlimBridge", it.toString()) }))
+    private val bridge = Bridge(
+        Bridge.Options.Builder()
+            .setOnDiagnostic { Log.w("SlimBridge", it.toString()) }
+            .build(),
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -109,6 +113,9 @@ Every method must be called on the main thread; the others throw
 `IllegalStateException`.
 
 - `Bridge(options)`. One bridge serves one web view, and is attached once.
+  `Bridge()` uses the defaults. To change an option, build a `Bridge.Options`
+  with `Bridge.Options.Builder()`, one `set` method per option (such as
+  `setMaxMessageSize`), and `build()`:
   - `maxMessageSize`: the size limit in UTF-8 bytes, at least 1 MiB (the
     default, `Bridge.DEFAULT_MAX_MESSAGE_SIZE`). Use the same limit on the
     page's bridge.
@@ -119,6 +126,13 @@ Every method must be called on the main thread; the others throw
     a `message`, and the underlying `cause`), on the main thread. Nothing
     reported there reaches the page. A `RuntimeException` it throws is
     ignored, so that message handling always continues.
+
+  **Upgrading from 0.7.0 or earlier**: this is a breaking change.
+  `Bridge.Options` has no public constructor anymore, so that a later version
+  can add an option without breaking compiled apps. Replace
+  `Bridge.Options(injectsShim = false)` with
+  `Bridge.Options.Builder().setInjectsShim(false).build()`, and the other
+  options in the same way. The defaults did not change.
 - `register(method) { params -> result }`: registers the handler for a
   method name (`module.member`, lowerCamelCase segments, at most 128
   characters). It throws `BridgeRegistrationException` (with a `reason` of
