@@ -78,8 +78,39 @@ def swift_listing(directory, modules):
 # --- Linux: GObject Introspection data and exported symbols ------------------
 
 
-def annotations(element):
-    """The annotations of a parameter or a return value that callers rely on."""
+def parameter_name(container, index):
+    """The parameter an association points at. Its index leaves out the instance parameter."""
+    parameters = container.findall(CORE + "parameter") if container is not None else []
+    if not 0 <= int(index) < len(parameters):
+        raise ListingError(f"The GIR points at parameter {index}, which does not exist")
+    return parameters[int(index)].get("name")
+
+
+def array_notes(element, container):
+    """What a language binding needs to know to read an array."""
+    array = element.find(CORE + "array")
+    if array is None:
+        return []
+    item = array.find(CORE + "type")
+    if item is None:
+        raise ListingError(f"{element.get('name')} is an array of an unsupported type")
+    notes = [f"array of {item.get('name')}"]
+    length, size = array.get("length"), array.get("fixed-size")
+    if length is not None:
+        notes.append(f"length {parameter_name(container, length)}")
+    if size is not None:
+        notes.append(f"fixed size {size}")
+    # The GIR leaves the attribute out when the other two already imply it.
+    implied = "1" if length is None and size is None else "0"
+    if array.get("zero-terminated", implied) == "1":
+        notes.append("zero-terminated")
+    return notes
+
+
+def annotations(element, container=None):
+    """The annotations of a parameter or a return value that callers and
+    language bindings rely on. `container` holds the parameters that
+    associations, such as the closure of a callback, point at."""
     notes = []
     if element.get("direction", "in") != "in":
         notes.append(element.get("direction"))
@@ -88,6 +119,14 @@ def annotations(element):
     notes += [name for name in ("nullable", "optional") if element.get(name) == "1"]
     if element.get("scope"):
         notes.append(f"scope {element.get('scope')}")
+    for association in ("closure", "destroy"):
+        if element.get(association) is not None:
+            notes.append(f"{association} {parameter_name(container, element.get(association))}")
+    if element.get("caller-allocates") == "1":
+        notes.append("caller allocates")
+    if element.get("skip") == "1":
+        notes.append("skip")
+    notes += array_notes(element, container)
     return f" [{', '.join(notes)}]" if notes else ""
 
 
@@ -107,11 +146,11 @@ def signature(element):
     if container is not None:
         for parameter in container:
             if parameter.tag in (CORE + "parameter", CORE + "instance-parameter"):
-                parameters.append(f"{parameter.get('name')}: {type_name(parameter)}{annotations(parameter)}")
+                parameters.append(f"{parameter.get('name')}: {type_name(parameter)}{annotations(parameter, container)}")
     if element.get("throws") == "1":
         parameters.append("error: GError**")
     result = element.find(CORE + "return-value")
-    returns = f"{type_name(result)}{annotations(result)}" if result is not None else "void"
+    returns = f"{type_name(result)}{annotations(result, container)}" if result is not None else "void"
     return f"({', '.join(parameters)}) -> {returns}"
 
 

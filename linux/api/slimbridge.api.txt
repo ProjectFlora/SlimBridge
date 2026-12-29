@@ -43,7 +43,7 @@ SLIM_BRIDGE_PROTOCOL_ERROR_UNSUPPORTED_PROTOCOL_VERSION = -32005
 SlimBridgeBridge::diagnostic (kind: DiagnosticKind, message: gchar*) -> void
 SlimBridgeBridge:injects-shim: gboolean [readable, writable, construct-only]
 SlimBridgeBridge:max-message-size: guint [readable, writable, construct-only]
-callback SlimBridgeMethodHandler (bridge: SlimBridgeBridge*, invocation: SlimBridgeInvocation* [transfer full], user_data: gpointer [nullable]) -> void
+callback SlimBridgeMethodHandler (bridge: SlimBridgeBridge*, invocation: SlimBridgeInvocation* [transfer full], user_data: gpointer [nullable, closure user_data]) -> void
 class SlimBridgeBridge
 class SlimBridgeInvocation
 constant SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE = 1048576
@@ -55,21 +55,21 @@ record SlimBridgeInvocationClass
 slim_bridge_bridge_allow_any_origin (bridge: SlimBridgeBridge*, module: const char*, error: GError**) -> gboolean
 slim_bridge_bridge_allow_delivery_to_any_origin (bridge: SlimBridgeBridge*) -> void
 slim_bridge_bridge_attach (bridge: SlimBridgeBridge*, web_view: WebKitWebView*, error: GError**) -> gboolean
-slim_bridge_bridge_call (bridge: SlimBridgeBridge*, method: const char*, params_json: const char* [nullable], timeout_ms: gint, cancellable: GCancellable* [nullable], callback: GAsyncReadyCallback [nullable, scope async], user_data: gpointer [nullable]) -> void
+slim_bridge_bridge_call (bridge: SlimBridgeBridge*, method: const char*, params_json: const char* [nullable], timeout_ms: gint, cancellable: GCancellable* [nullable], callback: GAsyncReadyCallback [nullable, scope async, closure user_data], user_data: gpointer [nullable]) -> void
 slim_bridge_bridge_call_finish (bridge: SlimBridgeBridge*, result: GAsyncResult*, error_data: char** [out, transfer full, nullable, optional], error: GError**) -> char* [transfer full]
 slim_bridge_bridge_detach (bridge: SlimBridgeBridge*) -> void
 slim_bridge_bridge_emit (bridge: SlimBridgeBridge*, event: const char*, data_json: const char* [nullable], error: GError**) -> gboolean
 slim_bridge_bridge_get_injects_shim (bridge: SlimBridgeBridge*) -> gboolean
 slim_bridge_bridge_get_max_message_size (bridge: SlimBridgeBridge*) -> guint
 slim_bridge_bridge_new () -> SlimBridgeBridge* [transfer full]
-slim_bridge_bridge_register_method (bridge: SlimBridgeBridge*, method: const char*, handler: SlimBridgeMethodHandler [scope notified], user_data: gpointer [nullable], destroy: GDestroyNotify [nullable, scope async], error: GError**) -> gboolean
+slim_bridge_bridge_register_method (bridge: SlimBridgeBridge*, method: const char*, handler: SlimBridgeMethodHandler [scope notified, closure user_data, destroy destroy], user_data: gpointer [nullable], destroy: GDestroyNotify [nullable, scope async], error: GError**) -> gboolean
 slim_bridge_bridge_remove_allowed_origins (bridge: SlimBridgeBridge*, module: const char*) -> gboolean
 slim_bridge_bridge_remove_delivery_allowed_origins (bridge: SlimBridgeBridge*) -> void
-slim_bridge_bridge_set_allowed_origins (bridge: SlimBridgeBridge*, module: const char*, origins: const char* const* [nullable], error: GError**) -> gboolean
-slim_bridge_bridge_set_delivery_allowed_origins (bridge: SlimBridgeBridge*, origins: const char* const* [nullable], error: GError**) -> gboolean
+slim_bridge_bridge_set_allowed_origins (bridge: SlimBridgeBridge*, module: const char*, origins: const char* const* [nullable, array of utf8, zero-terminated], error: GError**) -> gboolean
+slim_bridge_bridge_set_delivery_allowed_origins (bridge: SlimBridgeBridge*, origins: const char* const* [nullable, array of utf8, zero-terminated], error: GError**) -> gboolean
 slim_bridge_bridge_unregister_method (bridge: SlimBridgeBridge*, method: const char*) -> gboolean
 slim_bridge_error_quark () -> GQuark
-slim_bridge_get_protocol_versions (n_versions: gsize* [out, transfer full]) -> const gint*
+slim_bridge_get_protocol_versions (n_versions: gsize* [out, transfer full]) -> const gint* [array of gint, length n_versions]
 slim_bridge_invocation_get_method (invocation: SlimBridgeInvocation*) -> const char*
 slim_bridge_invocation_get_origin (invocation: SlimBridgeInvocation*) -> const char*
 slim_bridge_invocation_get_params (invocation: SlimBridgeInvocation*) -> const char*

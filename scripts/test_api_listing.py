@@ -30,11 +30,31 @@ GIR = """<?xml version="1.0"?>
       <property name="limit" writable="1" construct-only="1"><type name="guint"/></property>
       <glib:signal name="diagnostic"><return-value transfer-ownership="none"><type name="none" c:type="void"/></return-value></glib:signal>
     </class>
+    <function name="get_versions" c:identifier="slim_bridge_get_versions">
+      <return-value transfer-ownership="none"><array length="0" zero-terminated="0" c:type="const gint*"><type name="gint" c:type="gint"/></array></return-value>
+      <parameters>
+        <parameter name="n_versions" direction="out" caller-allocates="0" transfer-ownership="full"><type name="gsize" c:type="gsize*"/></parameter>
+        <parameter name="n_other" direction="out" caller-allocates="0" transfer-ownership="full"><type name="gsize" c:type="gsize*"/></parameter>
+      </parameters>
+    </function>
+    <function name="register" c:identifier="slim_bridge_register">
+      <return-value transfer-ownership="none"><type name="none" c:type="void"/></return-value>
+      <parameters>
+        <instance-parameter name="bridge" transfer-ownership="none"><type name="Bridge" c:type="SlimBridgeBridge*"/></instance-parameter>
+        <parameter name="origins" transfer-ownership="none"><array c:type="const char* const*"><type name="utf8"/></array></parameter>
+        <parameter name="handler" transfer-ownership="none" scope="notified" closure="2" destroy="3"><type name="Handler" c:type="Handler"/></parameter>
+        <parameter name="user_data" transfer-ownership="none" nullable="1"><type name="gpointer" c:type="gpointer"/></parameter>
+        <parameter name="destroy" transfer-ownership="none" scope="async"><type name="GLib.DestroyNotify" c:type="GDestroyNotify"/></parameter>
+      </parameters>
+    </function>
     <novelty name="Thing"/>
   </namespace>
 </repository>
 """
-EXPORTED = {"slim_bridge_error_get_type", "slim_bridge_bridge_get_type", "slim_bridge_bridge_attach"}
+EXPORTED = {
+    "slim_bridge_error_get_type", "slim_bridge_bridge_get_type", "slim_bridge_bridge_attach",
+    "slim_bridge_get_versions", "slim_bridge_register",
+}
 
 
 def symbol(precise, path, text):
@@ -56,10 +76,32 @@ class LinuxListingTest(unittest.TestCase):
             "SLIM_BRIDGE_ERROR_INVALID = 1",
             "SlimBridgeBridge::diagnostic () -> void",
             "SlimBridgeBridge:limit: guint [readable, writable, construct-only]",
+            "slim_bridge_get_versions (n_versions: gsize* [out, transfer full], n_other: gsize* [out, transfer full]) -> const gint* [array of gint, length n_versions]",
+            "slim_bridge_register (bridge: SlimBridgeBridge*, origins: const char* const* [array of utf8, zero-terminated], handler: Handler [scope notified, closure user_data, destroy destroy], user_data: gpointer [nullable], destroy: GDestroyNotify [scope async]) -> void",
             "novelty Thing",
         ):
             self.assertIn(line, lines)
         self.assertNotIn("Not part of the listing.", "\n".join(lines))
+
+    def test_shows_a_change_of_only_an_association(self):
+        listing = api_listing.linux_listing(self.gir, EXPORTED)
+        for before, after in (
+            ('closure="2"', 'closure="3"'),
+            (' closure="2"', ""),
+            (' destroy="3"', ""),
+            ('length="0" zero-terminated="0"', 'length="1" zero-terminated="0"'),
+            ('length="0" zero-terminated="0"', 'zero-terminated="0"'),
+            ('<array c:type="const char* const*">', '<array zero-terminated="0" c:type="const char* const*">'),
+        ):
+            with self.subTest(before=before, after=after):
+                self.assertEqual(GIR.count(before), 1)
+                self.gir.write_text(GIR.replace(before, after), encoding="utf-8")
+                self.assertNotEqual(api_listing.linux_listing(self.gir, EXPORTED), listing)
+
+    def test_refuses_an_association_with_no_parameter(self):
+        self.gir.write_text(GIR.replace('destroy="3"', 'destroy="9"'), encoding="utf-8")
+        with self.assertRaisesRegex(api_listing.ListingError, "parameter 9"):
+            api_listing.linux_listing(self.gir, EXPORTED)
 
     def test_refuses_an_internal_export(self):
         with self.assertRaisesRegex(api_listing.ListingError, "not in the public header: sb_json_parse"):
