@@ -818,8 +818,7 @@ internal class BridgeCore(
      *   second default; [Duration.ZERO] disables the timeout.
      * @return the page's `result`, which may be [JsonNull].
      * @throws IllegalArgumentException when [method] is not a valid name, is in
-     *   the reserved `slimbridge` module, [params] is not an object, or
-     *   [timeout] is negative.
+     *   the reserved `slimbridge` module, or [timeout] is negative.
      * @throws BridgeError with -32003 (Message too large) when the request is
      *   over the size limit or nests too deep, with -32001 (Timeout) when the
      *   timeout ends, with the page's error object when it answers with one,
@@ -831,9 +830,8 @@ internal class BridgeCore(
      * call is settled by its timeout, the page going away, or a detach instead.
      * Bound the wait with [timeout] rather than with coroutine cancellation.
      */
-    suspend fun call(method: String, params: JsonValue?, timeout: Duration?): JsonValue {
+    suspend fun call(method: String, params: JsonObject?, timeout: Duration?): JsonValue {
         requireName(method, "method")
-        require(params == null || params is JsonObject) { "Invalid params: params must be an object or null" }
         val timeoutMillis = resolveTimeoutMillis(timeout)
         // A detached bridge sends nothing, so a request could never be
         // answered: fail it now instead of queuing it for a handshake that
