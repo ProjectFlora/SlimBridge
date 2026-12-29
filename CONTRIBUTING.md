@@ -125,6 +125,8 @@ number above both.
   (0.3.0 → 0.3.1) does not. This applies to every package. The protocol
   version is a separate number (see
   [Protocol versions and package versions](spec/protocol.md#132-protocol-versions-and-package-versions)).
+- **From 1.0**, the rules in [Compatibility from 1.0](#compatibility-from-10)
+  apply.
 - **Tags keep their per-package prefixes.** Each package's release workflow
   triggers on its own tag, and SwiftPM resolves only `v{version}` (or a bare
   version). Linux is the exception: it has no workflow of its own and ships
@@ -164,6 +166,27 @@ To release a version:
 3. Each tag starts its package's release workflow, which checks, publishes,
    and creates that package's GitHub Release. The package READMEs linked in
    the table above describe what each workflow does and needs.
+
+### Compatibility from 1.0
+
+From 1.0 on, removing or renaming public API, or changing its behavior
+incompatibly, needs a major version. A minor version may add API.
+
+| Package | Promise within a major version |
+| --- | --- |
+| Maven, NuGet | Source and binary: an app compiled against an earlier version also runs with a later one |
+| Swift, npm, Linux | Source only: recompile (or rebundle) the app with the new version |
+
+- **New diagnostic kinds and new error reasons may arrive in a minor
+  version.** Apps that switch over them need a default branch (`default` in
+  Swift, C#, C, and TypeScript, `else` in Kotlin).
+- **Not covered:** `@_spi`, internal, and test-only API.
+- Public API is what the committed listings contain. CI fails when a listing
+  and the code differ, so a pull request that changes public API updates the
+  listing too: see [docs/public-api.md](docs/public-api.md).
+
+What the freeze covers, and why the API looks the way it does, is recorded in
+[docs/api-review-1.0.md](docs/api-review-1.0.md).
 
 ## License
 

@@ -203,4 +203,31 @@ class JsonTest {
         assertEquals(map.hashCode(), obj.hashCode())
         assertEquals(1, setOf<Any>(array, list).size)
     }
+
+    // Java sees the collections as mutable ones. The casts below do what Java code can do without any.
+    @Test
+    fun refusesChangesThroughJavaViews() {
+        val value = JsonObject("a" to JsonNumber("1"), "b" to JsonArray(JsonNumber("2"), JsonNumber("3")))
+        val array = value["b"] as JsonArray
+        fun refused(change: () -> Unit) {
+            assertThrows(UnsupportedOperationException::class.java) { change() }
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        fun removeFirst(iterator: Iterator<*>) = (iterator as MutableIterator<Any?>).run {
+            next()
+            remove()
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        val entry = value.entries.first() as MutableMap.MutableEntry<String, JsonValue>
+        refused { entry.setValue(JsonNull) }
+        refused { removeFirst(value.entries.iterator()) }
+        refused { removeFirst(value.keys.iterator()) }
+        refused { removeFirst(value.values.iterator()) }
+        refused { removeFirst(array.iterator()) }
+        refused { removeFirst(array.listIterator()) }
+        refused { removeFirst(array.subList(0, 1).iterator()) }
+        assertEquals("""{"a":1,"b":[2,3]}""", value.toJsonText())
+    }
 }

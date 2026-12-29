@@ -32,7 +32,7 @@ public sealed class JsonParseException : Exception
     public Reason Kind { get; }
 
     /// <summary>An exception with <paramref name="kind"/> and <paramref name="message"/>.</summary>
-    public JsonParseException(Reason kind, string message) : base(message) => Kind = kind;
+    internal JsonParseException(Reason kind, string message) : base(message) => Kind = kind;
 }
 
 /// <summary>

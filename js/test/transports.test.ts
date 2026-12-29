@@ -6,9 +6,9 @@ import {
   createBridge,
   createWebKitTransport,
   createWebView2Transport,
-  DEFAULT_RECEIVE_NAME,
   detectTransport,
 } from '../src/index.ts';
+import { DEFAULT_RECEIVE_NAME } from '../src/transports.ts';
 import { flush } from './mock-transport.ts';
 
 /** A stub of an object with `postMessage` and `message` events (Android, WebView2). */

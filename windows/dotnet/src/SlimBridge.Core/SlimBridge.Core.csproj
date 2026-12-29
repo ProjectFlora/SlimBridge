@@ -36,6 +36,8 @@
   <ItemGroup>
     <!-- Build-time only, not a runtime dependency (windows/README.md#publishing). -->
     <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.405" PrivateAssets="all" />
+    <!-- Fails the build when the public API differs from PublicAPI.Shipped.txt (docs/public-api.md). -->
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.0.0" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>

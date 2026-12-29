@@ -461,7 +461,7 @@ internal sealed class BridgeCore
     /// delivery origin is withheld, and the delivery allowlist can still make
     /// delivery eligible once the document's origin is known — only a rule
     /// with a nonempty set of exact origins can. A rule that allows an opaque
-    /// origin (<see cref="AllowedOrigins.Any"/>) decides delivery without it:
+    /// origin (<see cref="AllowedOrigins.AnyOrigin"/>) decides delivery without it:
     /// the document is then opaque for delivery for good, like a classified
     /// sandboxed one's — the gate allows its messages exactly as it allows an
     /// opaque document's — and a classification that never arrives cannot
@@ -689,7 +689,7 @@ internal sealed class BridgeCore
         // under an exact-origin allowlist the event then joins the messages
         // queued before it, instead of going out ahead of them or being
         // refused against the origin withheld from the page, and under
-        // AllowedOrigins.Any it goes out at once, as an opaque document's
+        // AllowedOrigins.AnyOrigin it goes out at once, as an opaque document's
         // messages do, without waiting for a classification that may never
         // arrive.
         if (SendsImmediately(_page))
@@ -763,8 +763,7 @@ internal sealed class BridgeCore
     /// made, even while the request is still queued (spec section 9.3).
     /// </summary>
     /// <param name="method">A valid, non-reserved method name (spec section 8).</param>
-    /// <param name="parameters">The <c>params</c> object, or <c>null</c> for none (spec section 4).
-    /// It must be a <see cref="JsonObject"/>.</param>
+    /// <param name="parameters">The <c>params</c> object, or <c>null</c> for none (spec section 4).</param>
     /// <param name="timeout">How long to wait for the response. <c>null</c> uses
     /// the 30 second default; <see cref="TimeSpan.Zero"/> disables the timeout.
     /// The maximum is 4,294,967,294 milliseconds (about 49.7 days, the limit of
@@ -777,9 +776,8 @@ internal sealed class BridgeCore
     /// <see cref="JsonNull.Instance"/>, and faults with the errors the remarks
     /// list.</returns>
     /// <exception cref="ArgumentException">For an invalid or reserved name,
-    /// <paramref name="parameters"/> that is not a JSON object, a negative
-    /// <paramref name="timeout"/>, or a <paramref name="timeout"/> over the
-    /// maximum of 4,294,967,294 milliseconds (about 49.7 days).</exception>
+    /// a negative <paramref name="timeout"/>, or a <paramref name="timeout"/>
+    /// over the maximum of 4,294,967,294 milliseconds (about 49.7 days).</exception>
     /// <remarks>The task faults with a <see cref="BridgeException"/>: the page's
     /// error object when it answers with one (<see cref="BridgeException.ErrorData"/>
     /// carries its <c>data</c>), or -32003 (Message too large, spec section
@@ -787,7 +785,7 @@ internal sealed class BridgeCore
     /// the page went away, the request was not delivered, the page's origin is
     /// not on the delivery allowlist, or the bridge was detached; spec sections
     /// 9.3, 12.1, 13.6).</remarks>
-    public Task<JsonValue> CallAsync(string method, JsonValue? parameters, TimeSpan? timeout, CancellationToken cancellationToken, Action<string> send)
+    public Task<JsonValue> CallAsync(string method, JsonObject? parameters, TimeSpan? timeout, CancellationToken cancellationToken, Action<string> send)
     {
         // Everything runs synchronously on the calling thread: the returned
         // task completes when the response, the timeout, the cancellation, or
@@ -803,14 +801,12 @@ internal sealed class BridgeCore
         }
     }
 
-    private Task<JsonValue> StartCall(string method, JsonValue? parameters, TimeSpan? timeout, CancellationToken cancellationToken, Action<string> send)
+    private Task<JsonValue> StartCall(string method, JsonObject? parameters, TimeSpan? timeout, CancellationToken cancellationToken, Action<string> send)
     {
         if (!ProtocolRules.IsValidName(method))
             throw new ArgumentException($"Not a valid method name: {method}", nameof(method));
         if (method.StartsWith(ProtocolRules.ReservedPrefix, StringComparison.Ordinal))
             throw new ArgumentException($"The slimbridge module is reserved: {method}", nameof(method));
-        if (parameters != null && parameters is not JsonObject)
-            throw new ArgumentException("Invalid params: params must be a JSON object (spec section 4)", nameof(parameters));
         TimeSpan effective = timeout ?? ProtocolRules.DefaultCallTimeout;
         if (effective < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "The timeout must not be negative");
@@ -830,7 +826,7 @@ internal sealed class BridgeCore
         // before the request is queued (spec sections 7, 10.1).
         _page.NextRequestNumber++;
         string id = ProtocolRules.RequestIdPrefix + _page.NextRequestNumber;
-        string text = BuildRequest(id, method, (JsonObject?)parameters);
+        string text = BuildRequest(id, method, parameters);
 
         // The delivery gate of spec section 12.1, on the immediate-send path:
         // a refused call is settled locally with -32004 before it is
@@ -879,7 +875,7 @@ internal sealed class BridgeCore
         // The same one delivery policy as above (SendsImmediately): under an
         // exact-origin allowlist the request waits in the queue with the
         // messages queued before the hello (issue #196), instead of going out
-        // ahead of them; under AllowedOrigins.Any it is sent at once, as an
+        // ahead of them; under AllowedOrigins.AnyOrigin it is sent at once, as an
         // opaque document's calls are.
         if (SendsImmediately(_page))
         {

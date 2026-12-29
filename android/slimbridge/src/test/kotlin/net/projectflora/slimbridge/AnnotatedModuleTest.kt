@@ -47,6 +47,7 @@ class AnnotatedModuleTest {
     @Before
     fun connect() {
         core.setAllowedOrigins(MODULE, AllowedOrigins.Origins(setOf(TEST_ORIGIN)))
+        core.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf(TEST_ORIGIN)))
         core.setChannelOriginRules(setOf(TEST_ORIGIN))
         receive(core, page, HELLO)
         assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), page.sent)

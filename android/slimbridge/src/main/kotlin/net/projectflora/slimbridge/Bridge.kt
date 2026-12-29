@@ -32,6 +32,7 @@ import java.time.Duration
  *     JsonNumber.of(a + b)
  * }
  * bridge.setAllowedOrigins("math", AllowedOrigins.Origins(setOf("https://app.example")))
+ * bridge.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf("https://app.example")))
  * bridge.attach(webView, setOf("https://app.example"))
  * webView.loadUrl("https://app.example/")
  * ```
@@ -48,13 +49,21 @@ import java.time.Duration
  * is callable only from the origins on its allowlist
  * ([setAllowedOrigins]), and only from the main frame. Requests from other
  * origins and from any subframe get -32000 (Origin not allowed) and never
- * reach a handler.
+ * reach a handler. Delivery is closed by default too: [emit] and [call] reach
+ * the page only while its origin is on the delivery allowlist
+ * ([setDeliveryAllowedOrigins], spec section 12.1).
  *
  * Every method must be called on the main thread.
  */
-public class Bridge(options: Options = Options()) {
+public class Bridge(options: Options = Options.Builder().build()) {
     /**
-     * Options for a [Bridge].
+     * Options for a [Bridge], made with a [Builder]:
+     *
+     * ```kotlin
+     * val options = Bridge.Options.Builder()
+     *     .setOnDiagnostic { Log.w("SlimBridge", it.toString()) }
+     *     .build()
+     * ```
      *
      * @property maxMessageSize the size limit in UTF-8 bytes, at least 1 MiB
      *   (the default, spec section 10). Use the same limit on the page's bridge.
@@ -65,15 +74,50 @@ public class Bridge(options: Options = Options()) {
      *   Nothing reported there reaches the page. A `RuntimeException` it
      *   throws is ignored, so that message handling always continues.
      */
-    public class Options(
-        public val maxMessageSize: Int = DEFAULT_MAX_MESSAGE_SIZE,
-        public val injectsShim: Boolean = true,
-        public val onDiagnostic: ((Diagnostic) -> Unit)? = null,
+    public class Options private constructor(
+        public val maxMessageSize: Int,
+        public val injectsShim: Boolean,
+        public val onDiagnostic: ((Diagnostic) -> Unit)?,
     ) {
-        init {
-            require(maxMessageSize >= DEFAULT_MAX_MESSAGE_SIZE) {
-                "maxMessageSize must be at least $DEFAULT_MAX_MESSAGE_SIZE bytes (spec section 10)"
+        /**
+         * Builds [Options]. An option that is not set keeps its default.
+         *
+         * `Options` has no public constructor, because a new constructor
+         * parameter would break apps compiled against an earlier version. A
+         * new option adds a method here instead (#323).
+         */
+        public class Builder {
+            private var maxMessageSize = DEFAULT_MAX_MESSAGE_SIZE
+            private var injectsShim = true
+            private var onDiagnostic: ((Diagnostic) -> Unit)? = null
+
+            /**
+             * Sets [Options.maxMessageSize].
+             *
+             * @throws IllegalArgumentException for a size under 1 MiB.
+             */
+            public fun setMaxMessageSize(maxMessageSize: Int): Builder {
+                require(maxMessageSize >= DEFAULT_MAX_MESSAGE_SIZE) {
+                    "maxMessageSize must be at least $DEFAULT_MAX_MESSAGE_SIZE bytes (spec section 10)"
+                }
+                this.maxMessageSize = maxMessageSize
+                return this
             }
+
+            /** Sets [Options.injectsShim]. */
+            public fun setInjectsShim(injectsShim: Boolean): Builder {
+                this.injectsShim = injectsShim
+                return this
+            }
+
+            /** Sets [Options.onDiagnostic]. `null` (the default) reports nothing. */
+            public fun setOnDiagnostic(onDiagnostic: ((Diagnostic) -> Unit)?): Builder {
+                this.onDiagnostic = onDiagnostic
+                return this
+            }
+
+            /** Returns the options set so far. Later changes to this builder do not affect them. */
+            public fun build(): Options = Options(maxMessageSize, injectsShim, onDiagnostic)
         }
     }
 
@@ -130,6 +174,11 @@ public class Bridge(options: Options = Options()) {
      * [detach] is dropped silently: an intentional detach is not a protocol
      * problem.
      *
+     * An event to a page whose origin is not on the delivery allowlist
+     * ([setDeliveryAllowedOrigins], closed by default) is dropped and reported
+     * to [Options.onDiagnostic] as
+     * [Diagnostic.Kind.DELIVERY_ORIGIN_NOT_ALLOWED].
+     *
      * @param event a valid, non-reserved event name (spec section 8), such as
      *   `network.statusChanged`.
      * @param data the payload. `null` omits the `data` member; [JsonNull] sends
@@ -161,13 +210,16 @@ public class Bridge(options: Options = Options()) {
      *   second default; [java.time.Duration.ZERO] disables the timeout.
      * @return the page's `result`, which may be [JsonNull].
      * @throws IllegalArgumentException when [method] is not a valid name, is in
-     *   the reserved `slimbridge` module, [params] is not an object, or
-     *   [timeout] is negative.
+     *   the reserved `slimbridge` module, or [timeout] is negative.
      * @throws BridgeError with -32003 (Message too large) when the request is
      *   over the size limit or nests too deep, with -32001 (Timeout) when the
      *   timeout ends, with the page's error object when it answers with one,
      *   and with -32004 (Not connected) when the page goes away, the request
-     *   was not delivered, or the bridge is detached.
+     *   was not delivered, the page's origin is not on the delivery allowlist
+     *   ([setDeliveryAllowedOrigins], closed by default), or the bridge is
+     *   detached. A call the allowlist refuses is never sent, and is reported
+     *   to [Options.onDiagnostic] as
+     *   [Diagnostic.Kind.DELIVERY_ORIGIN_NOT_ALLOWED].
      *
      * Cancelling the calling coroutine does not settle the call: the platform
      * coroutine API available here offers no cancellable suspension, so the
@@ -175,7 +227,7 @@ public class Bridge(options: Options = Options()) {
      * instead. Bound the wait with [timeout] rather than with coroutine
      * cancellation.
      */
-    public suspend fun call(method: String, params: JsonValue? = null, timeout: Duration? = null): JsonValue {
+    public suspend fun call(method: String, params: JsonObject? = null, timeout: Duration? = null): JsonValue {
         checkMainThread()
         return core.call(method, params, timeout)
     }
@@ -210,6 +262,42 @@ public class Bridge(options: Options = Options()) {
     public fun removeAllowedOrigins(module: String): Boolean {
         checkMainThread()
         return core.removeAllowedOrigins(module)
+    }
+
+    /**
+     * Sets the origins of the pages that [emit] and [call] may deliver to
+     * (spec section 12.1). It replaces the previous delivery allowlist and
+     * applies to the next message sent, including messages already waiting
+     * for the page's handshake.
+     *
+     * Delivery is closed by default: without a delivery allowlist, every event
+     * is dropped and every call fails with -32004 (Not connected) once the
+     * page has connected. The origin is that of the page in the main frame.
+     * Pages with an opaque origin are allowed only by
+     * [AllowedOrigins.AnyOrigin]. The handshake, and the responses to the
+     * page's requests, are not subject to the allowlist.
+     *
+     * The origin rules of [attach] stay the outer limit: a page outside them
+     * has no channel, so nothing reaches it whatever this allowlist says.
+     *
+     * @throws BridgeRegistrationException with
+     *   [BridgeRegistrationException.Reason.INVALID_ORIGIN] when an entry of
+     *   [allowed] is not an origin of the form `scheme://host` or
+     *   `scheme://host:port`. The allowlist does not change then.
+     */
+    public fun setDeliveryAllowedOrigins(allowed: AllowedOrigins) {
+        checkMainThread()
+        core.setDeliveryAllowedOrigins(allowed)
+    }
+
+    /**
+     * Removes the delivery allowlist: no event or call reaches the page
+     * anymore, until [setDeliveryAllowedOrigins] sets one again. Returns
+     * whether the bridge had a delivery allowlist.
+     */
+    public fun removeDeliveryAllowedOrigins(): Boolean {
+        checkMainThread()
+        return core.removeDeliveryAllowedOrigins()
     }
 
     /**

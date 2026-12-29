@@ -250,7 +250,7 @@ public class OriginTests
         var empty = OriginRule.Parse(AllowedOrigins.Origins(Array.Empty<string>()));
         Assert.False(empty.Allows(Origin("https", "app.example")));
 
-        var any = OriginRule.Parse(AllowedOrigins.Any);
+        var any = OriginRule.Parse(AllowedOrigins.AnyOrigin);
         Assert.True(any.Allows(Origin("https", "evil.example")));
         Assert.True(any.Allows(null));
     }
@@ -259,10 +259,10 @@ public class OriginTests
     public void ExactFileEntriesNeverMatchFileDocuments()
     {
         // `file://server` parses as an entry (as on Android and Apple), but a
-        // file document has an opaque origin, so only AllowedOrigins.Any allows it.
+        // file document has an opaque origin, so only AllowedOrigins.AnyOrigin allows it.
         var rule = OriginRule.Parse(AllowedOrigins.Origins("file://server"));
         Assert.False(rule.Allows(WebOrigin.FromDocumentUrl("file://server/share/index.html")));
-        Assert.True(OriginRule.Parse(AllowedOrigins.Any).Allows(WebOrigin.FromDocumentUrl("file://server/share/index.html")));
+        Assert.True(OriginRule.Parse(AllowedOrigins.AnyOrigin).Allows(WebOrigin.FromDocumentUrl("file://server/share/index.html")));
     }
 
     [Fact]

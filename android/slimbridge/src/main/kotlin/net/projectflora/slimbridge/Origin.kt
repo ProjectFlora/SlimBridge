@@ -6,10 +6,11 @@
 package net.projectflora.slimbridge
 
 /**
- * The origins that may call the methods of one module. Set it with
- * [Bridge.setAllowedOrigins].
+ * An origin allowlist: the origins that may call the methods of one module
+ * ([Bridge.setAllowedOrigins]), or the origins of the pages that the app's
+ * events and calls may reach ([Bridge.setDeliveryAllowedOrigins]).
  *
- * A module without an allowlist is not callable from any origin.
+ * Both are closed by default: without an allowlist, no origin is allowed.
  */
 public sealed class AllowedOrigins {
     /**
@@ -29,8 +30,9 @@ public sealed class AllowedOrigins {
 
     /**
      * Any origin, opaque origins (`about:blank`, `data:`, `file:`, a page
-     * loaded without a base URL) included. Use it only for modules that are
-     * safe to expose to any web content.
+     * loaded without a base URL) included. For a module, use it only when the
+     * module is safe to expose to any web content. For delivery, the origin
+     * rules of [Bridge.attach] still limit which pages are reached.
      */
     public object AnyOrigin : AllowedOrigins() {
         override fun toString(): String = "AllowedOrigins.AnyOrigin"
@@ -409,7 +411,7 @@ internal fun WebOrigin.describe(): String {
 }
 
 /**
- * The allowlist of one module, with its origins parsed.
+ * The allowlist of one module, or of delivery, with its origins parsed.
  */
 internal class OriginRule private constructor(
     private val origins: Set<WebOrigin>?,
@@ -433,8 +435,8 @@ internal class OriginRule private constructor(
     }
 
     /**
-     * Whether web content from [origin] (`null` for an opaque origin) may call
-     * the module.
+     * Whether the allowlist allows web content from [origin] (`null` for an
+     * opaque origin).
      */
     fun allows(origin: WebOrigin?): Boolean = when {
         origins == null -> true
@@ -445,8 +447,9 @@ internal class OriginRule private constructor(
 
 /**
  * An entry of an origin allowlist is not an origin of the form
- * `scheme://host` or `scheme://host:port`. [Bridge.setAllowedOrigins] wraps
- * it in a [BridgeRegistrationException] with
+ * `scheme://host` or `scheme://host:port`. [Bridge.setAllowedOrigins] and
+ * [Bridge.setDeliveryAllowedOrigins] wrap it in a
+ * [BridgeRegistrationException] with
  * [BridgeRegistrationException.Reason.INVALID_ORIGIN] before it reaches the
  * app.
  *

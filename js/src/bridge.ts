@@ -54,12 +54,12 @@ export type DiagnosticKind =
   | 'duplicateMember'
   /** A received message's top-level value is not an object. */
   | 'notAnObject'
-  /** A received message, or an event the page tried to emit, is over the size limit. */
+  /** A received message is over the size limit. */
   | 'messageTooLarge'
-  /** A received message, or an event the page tried to emit, nests deeper than the depth limit (spec §10). */
+  /** A received message nests deeper than the depth limit (spec §10). */
   | 'tooDeep'
   /** A received request has a missing or invalid `id`, so it cannot be answered. */
-  | 'requestWithoutId'
+  | 'missingId'
   /** A received message matches no message kind. */
   | 'invalidMessage'
   /** A received response matches no outstanding request (unknown, already answered, or cancelled). */
@@ -68,8 +68,12 @@ export type DiagnosticKind =
   | 'listenerError'
   /** A JS method handler threw something other than a `BridgeError`, or returned a result that is not JSON. */
   | 'handlerError'
+  /** A response was over the size limit or the depth limit, and was replaced with -32003 (spec §10.1). */
+  | 'responseTooLarge'
+  /** An event the page emitted is over the size limit or the depth limit, and was not sent (-32003). */
+  | 'eventTooLarge'
   /** The transport threw while sending a response, a hello, or a queued event. */
-  | 'sendError'
+  | 'deliveryError'
   /** A transport's reply to a sent message failed, and no call was waiting for it. */
   | 'replyError'
   /**
@@ -95,7 +99,7 @@ export interface Diagnostic {
   message: string;
   /** The reserved error code that matches the problem, if there is one (such as -32700). */
   code?: number;
-  /** The thrown value, for `listenerError`, `handlerError`, `sendError`, and `replyError`. */
+  /** The thrown value, for `listenerError`, `handlerError`, `deliveryError`, and `replyError`. */
   error?: unknown;
 }
 
@@ -287,7 +291,7 @@ export interface Bridge {
   whenConnected(): Promise<void>;
 
   /** The protocol version chosen by the handshake, once `connected`. */
-  readonly version: number | undefined;
+  readonly protocolVersion: number | undefined;
 
   /**
    * The versions the native side supports, from a well-formed -32005 answer
@@ -521,21 +525,22 @@ function createBridgeWithQueueLimit(options: BridgeOptions, queueLimit: number |
     return errorResponseText(id, { code: ErrorCode.InternalError, message: 'Internal error' });
   }
 
+  /** The -32003 answer that replaces a response over a limit, after reporting it (spec §10.1). */
+  function tooLargeText(id: string, problem: string): string {
+    // A closed bridge sends no response, so there is nothing to report.
+    if (!closed) report({ kind: 'responseTooLarge', code: ErrorCode.MessageTooLarge, message: `Replaced a response: ${problem}` });
+    return errorResponseText(id, { code: ErrorCode.MessageTooLarge, message: `Message too large: ${problem}` });
+  }
+
   /** Builds the response to send, applying the size and depth rules of spec §10.1. */
   function responseText(id: string, outcome: { result: unknown } | { error: ErrorObject }): string {
     if ('error' in outcome) {
       const text = errorResponseText(id, outcome.error);
       if (countNestingDepth(text) > MAX_DEPTH) {
-        return errorResponseText(id, {
-          code: ErrorCode.MessageTooLarge,
-          message: `Message too large: the error response nests deeper than the limit of ${MAX_DEPTH} levels`,
-        });
+        return tooLargeText(id, `the error response nests deeper than the limit of ${MAX_DEPTH} levels`);
       }
       if (!exceedsUtf8Limit(text, maxMessageSize)) return text;
-      return errorResponseText(id, {
-        code: ErrorCode.MessageTooLarge,
-        message: `Message too large: the error response exceeds ${maxMessageSize} bytes`,
-      });
+      return tooLargeText(id, `the error response exceeds ${maxMessageSize} bytes`);
     }
     const resultText = toJsonText(outcome.result === undefined ? null : outcome.result);
     if (resultText === undefined) {
@@ -544,16 +549,10 @@ function createBridgeWithQueueLimit(options: BridgeOptions, queueLimit: number |
     }
     const text = `{"id":${JSON.stringify(id)},"result":${resultText}}`;
     if (countNestingDepth(text) > MAX_DEPTH) {
-      return errorResponseText(id, {
-        code: ErrorCode.MessageTooLarge,
-        message: `Message too large: the result nests deeper than the limit of ${MAX_DEPTH} levels`,
-      });
+      return tooLargeText(id, `the result nests deeper than the limit of ${MAX_DEPTH} levels`);
     }
     if (!exceedsUtf8Limit(text, maxMessageSize)) return text;
-    return errorResponseText(id, {
-      code: ErrorCode.MessageTooLarge,
-      message: `Message too large: the result exceeds ${maxMessageSize} bytes`,
-    });
+    return tooLargeText(id, `the result exceeds ${maxMessageSize} bytes`);
   }
 
   function sendResponse(text: string): void {
@@ -561,7 +560,7 @@ function createBridgeWithQueueLimit(options: BridgeOptions, queueLimit: number |
     try {
       transmit(text);
     } catch (error) {
-      report({ kind: 'sendError', message: 'The transport failed to send a response', error });
+      report({ kind: 'deliveryError', message: 'The transport failed to send a response', error });
     }
   }
 
@@ -659,8 +658,8 @@ function createBridgeWithQueueLimit(options: BridgeOptions, queueLimit: number |
       case 'invalidParams':
         respondWithError(message.id, ErrorCode.InvalidParams, 'Invalid params: params must be an object');
         return;
-      case 'requestWithoutId':
-        report({ kind: 'requestWithoutId', message: 'Dropped a request with a missing or invalid id' });
+      case 'missingId':
+        report({ kind: 'missingId', message: 'Dropped a request with a missing or invalid id' });
         return;
       case 'request': {
         // Only the JS side sends hellos (§13.3), in every state.
@@ -774,7 +773,7 @@ function createBridgeWithQueueLimit(options: BridgeOptions, queueLimit: number |
     } catch (error) {
       // Not sent: a later slimbridge.ready sends a new hello.
       hellos.delete(id);
-      report({ kind: 'sendError', message: 'The transport failed to send the handshake hello', error });
+      report({ kind: 'deliveryError', message: 'The transport failed to send the handshake hello', error });
     }
   }
 
@@ -937,7 +936,7 @@ function createBridgeWithQueueLimit(options: BridgeOptions, queueLimit: number |
           try {
             transmit(item.text);
           } catch (error) {
-            report({ kind: 'sendError', message: `The transport failed to send the queued event ${item.event}`, error });
+            report({ kind: 'deliveryError', message: `The transport failed to send the queued event ${item.event}`, error });
           }
           continue;
         }
@@ -1283,7 +1282,7 @@ function createBridgeWithQueueLimit(options: BridgeOptions, queueLimit: number |
       }
       if (exceedsUtf8Limit(text, maxMessageSize)) {
         report({
-          kind: 'messageTooLarge',
+          kind: 'eventTooLarge',
           code: ErrorCode.MessageTooLarge,
           message: `Did not send the event ${event}: it exceeds ${maxMessageSize} bytes`,
         });
@@ -1291,7 +1290,8 @@ function createBridgeWithQueueLimit(options: BridgeOptions, queueLimit: number |
       }
       if (countNestingDepth(text) > MAX_DEPTH) {
         report({
-          kind: 'tooDeep',
+          kind: 'eventTooLarge',
+          code: ErrorCode.MessageTooLarge,
           message: `Did not send the event ${event}: it nests deeper than the limit of ${MAX_DEPTH} levels`,
         });
         throw new BridgeError(ErrorCode.MessageTooLarge, `Message too large: the event nests deeper than the limit of ${MAX_DEPTH} levels`);
@@ -1372,7 +1372,7 @@ function createBridgeWithQueueLimit(options: BridgeOptions, queueLimit: number |
       });
     },
 
-    get version(): number | undefined {
+    get protocolVersion(): number | undefined {
       return version;
     },
 

@@ -33,7 +33,7 @@ import kotlin.coroutines.startCoroutine
  *
  * The demo page is served from the app's assets through WebViewAssetLoader,
  * at https://appassets.androidplatform.net, so the page has a real origin for
- * the allowlist and the app needs no network (no INTERNET permission).
+ * the allowlists and the app needs no network (no INTERNET permission).
  */
 class ExampleActivity : Activity() {
 
@@ -94,10 +94,14 @@ class ExampleActivity : Activity() {
             return
         }
 
-        bridge = Bridge(Bridge.Options(onDiagnostic = { diagnostic ->
-            // Nothing reported here reaches the page; show it in the log.
-            log("Diagnostic: ${diagnostic.kind} - ${diagnostic.message}")
-        }))
+        bridge = Bridge(
+            Bridge.Options.Builder()
+                .setOnDiagnostic { diagnostic ->
+                    // Nothing reported here reaches the page; show it in the log.
+                    log("Diagnostic: ${diagnostic.kind} - ${diagnostic.message}")
+                }
+                .build(),
+        )
 
         // Methods the page calls. "demo" allows this app's page origin below;
         // a module without an allowlist is closed to every origin.
@@ -115,6 +119,9 @@ class ExampleActivity : Activity() {
             JsonObject("model" to JsonString(Build.MODEL))
         }
         bridge.setAllowedOrigins("demo", AllowedOrigins.Origins(setOf(PAGE_ORIGIN)))
+        // Delivery is closed by default too: without this, demo.tick events and
+        // the page.getState call would not reach the page.
+        bridge.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf(PAGE_ORIGIN)))
 
         // Serve the bundled demo page. The default domain of WebViewAssetLoader
         // gives the page the origin https://appassets.androidplatform.net.

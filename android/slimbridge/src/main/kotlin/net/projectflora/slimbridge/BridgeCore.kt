@@ -70,6 +70,13 @@ internal class BridgeCore(
          */
         var reply: Reply? = null
 
+        /**
+         * The origin of the main-frame message that set [reply], or `null` for
+         * an opaque origin. Native-to-JS delivery is checked against it (spec
+         * section 12.1).
+         */
+        var origin: WebOrigin? = null
+
         /** The events and calls waiting for the handshake (spec section 13.6). */
         val queue = ArrayDeque<QueuedMessage>()
 
@@ -86,10 +93,16 @@ internal class BridgeCore(
         var flushing = false
     }
 
-    /** One message waiting in a page's queue (spec section 13.6). [bytes] is its UTF-8 size, counted against the queue bound. */
-    private sealed class QueuedMessage(val bytes: Long) {
-        class Event(val name: String, val text: String, bytes: Long) : QueuedMessage(bytes)
-        class Call(val pending: PendingCall, bytes: Long) : QueuedMessage(bytes)
+    /**
+     * One message waiting in a page's queue (spec section 13.6).
+     *
+     * @property bytes its UTF-8 size, counted against the queue bound.
+     * @property quietRefusal whether a refusal by the delivery allowlist is not
+     *   reported: see [reportDeliveryRefusal].
+     */
+    private sealed class QueuedMessage(val bytes: Long, val quietRefusal: Boolean) {
+        class Event(val name: String, val text: String, bytes: Long, quietRefusal: Boolean) : QueuedMessage(bytes, quietRefusal)
+        class Call(val pending: PendingCall, bytes: Long, quietRefusal: Boolean) : QueuedMessage(bytes, quietRefusal)
     }
 
     /**
@@ -100,6 +113,7 @@ internal class BridgeCore(
      */
     private class PendingCall(
         val id: String,
+        val method: String,
         val text: String,
         val continuation: Continuation<JsonValue>,
     ) {
@@ -115,6 +129,15 @@ internal class BridgeCore(
      * from any origin.
      */
     private val allowedOrigins = HashMap<String, OriginRule>()
+
+    /**
+     * The origin allowlist for native-to-JS delivery (spec section 12.1).
+     * `null` (the default) is closed: no event or call reaches a page.
+     */
+    private var deliveryOrigins: OriginRule? = null
+
+    /** Whether the diagnostics hook is handling a [reportDeliveryRefusal]. */
+    private var reportingDeliveryRefusal = false
 
     /**
      * The pages seen, by their identity (on Android, the main frame's
@@ -254,19 +277,43 @@ internal class BridgeCore(
                 "The slimbridge module is reserved: $module",
             )
         }
-        try {
-            allowedOrigins[module] = OriginRule.parse(allowed)
-        } catch (error: BridgeOriginException) {
-            throw BridgeRegistrationException(
-                BridgeRegistrationException.Reason.INVALID_ORIGIN,
-                error.entry,
-                error.message ?: "Not a valid origin: ${error.entry}",
-            )
-        }
+        allowedOrigins[module] = parseRule(allowed)
+    }
+
+    /** Parses [allowed], or throws the [BridgeRegistrationException] of its first invalid entry. */
+    private fun parseRule(allowed: AllowedOrigins): OriginRule = try {
+        OriginRule.parse(allowed)
+    } catch (error: BridgeOriginException) {
+        throw BridgeRegistrationException(
+            BridgeRegistrationException.Reason.INVALID_ORIGIN,
+            error.entry,
+            error.message ?: "Not a valid origin: ${error.entry}",
+        )
     }
 
     /** Removes the origin allowlist of [module]: no origin may call it. Returns whether it had one. */
     fun removeAllowedOrigins(module: String): Boolean = allowedOrigins.remove(module) != null
+
+    /**
+     * Replaces the origin allowlist for native-to-JS delivery (spec section
+     * 12.1). The check applies where a message is sent: a message queued
+     * before the page's handshake completes is checked when the queue is
+     * flushed, so an allowlist set later still covers it.
+     *
+     * @throws BridgeRegistrationException with
+     *   [BridgeRegistrationException.Reason.INVALID_ORIGIN] when an entry of
+     *   [allowed] is not an origin. Nothing changes then.
+     */
+    fun setDeliveryAllowedOrigins(allowed: AllowedOrigins) {
+        deliveryOrigins = parseRule(allowed)
+    }
+
+    /** Removes the delivery allowlist: no event or call reaches a page. Returns whether there was one. */
+    fun removeDeliveryAllowedOrigins(): Boolean {
+        val had = deliveryOrigins != null
+        deliveryOrigins = null
+        return had
+    }
 
     /**
      * Stops answering: later messages are ignored, and handlers still running
@@ -399,6 +446,7 @@ internal class BridgeCore(
             }
             currentPage = state
         }
+        val senderOrigin = parseOrigin(origin)
         // The conformance hold (test only, see [holdReady]): while it is held,
         // record the page and its delivery channel, but answer nothing and send
         // no reactive ready, so the page's first hello goes unanswered. If the
@@ -406,12 +454,15 @@ internal class BridgeCore(
         // channel: release the hold and send ready now.
         if (holdsReady && state != null) {
             state.reply = reply
+            state.origin = senderOrigin
             deliverReadyIfPossible()
             return
         }
-        // The latest reply proxy is the page's delivery channel from now on.
+        // The latest reply proxy is the page's delivery channel from now on,
+        // and the origin it came with is the one delivery is checked against.
         state?.reply = reply
-        process(text, state, parseOrigin(origin), reply)
+        state?.origin = senderOrigin
+        process(text, state, senderOrigin, reply)
         // The native side can reach a page only once it has posted to the
         // native side, so the ready signal (spec section 13.4) goes out right
         // after the page's first message. A page whose first message was its
@@ -823,7 +874,9 @@ internal class BridgeCore(
      * not when the page received it. An event made before the page's handshake
      * completes waits in the queue and is sent, in order, right after the
      * hello result (spec section 13.6). After a detach, the event is dropped
-     * silently: an intentional detach is not a protocol problem.
+     * silently: an intentional detach is not a protocol problem. An event to
+     * a page whose origin the delivery allowlist does not allow is dropped and
+     * reported (spec section 12.1).
      *
      * @param event a valid, non-reserved event name (spec section 8).
      * @param data the payload; `null` omits the `data` member, and [JsonNull]
@@ -847,7 +900,11 @@ internal class BridgeCore(
         }
         val page = currentPage
         if (page.version != null && !page.flushing) {
-            page.reply?.let { send(it, text) }
+            if (deliveryAllowed(page)) {
+                page.reply?.let { send(it, text) }
+            } else {
+                reportDeliveryRefusal("the event $event", page)
+            }
         } else {
             val size = ProtocolRules.utf8Size(text)
             if (page.queuedBytes + size > queueSizeLimit) {
@@ -855,7 +912,7 @@ internal class BridgeCore(
                 return
             }
             page.queuedBytes += size
-            page.queue.addLast(QueuedMessage.Event(event, text, size))
+            page.queue.addLast(QueuedMessage.Event(event, text, size, isQuietRefusal(page)))
         }
     }
 
@@ -873,22 +930,21 @@ internal class BridgeCore(
      *   second default; [Duration.ZERO] disables the timeout.
      * @return the page's `result`, which may be [JsonNull].
      * @throws IllegalArgumentException when [method] is not a valid name, is in
-     *   the reserved `slimbridge` module, [params] is not an object, or
-     *   [timeout] is negative.
+     *   the reserved `slimbridge` module, or [timeout] is negative.
      * @throws BridgeError with -32003 (Message too large) when the request is
      *   over the size limit or nests too deep, with -32001 (Timeout) when the
      *   timeout ends, with the page's error object when it answers with one,
-     *   and with -32004 (Not connected) when the page goes away or the request
-     *   was not delivered.
+     *   and with -32004 (Not connected) when the page goes away, the request
+     *   was not delivered, or the delivery allowlist does not allow the page's
+     *   origin (spec section 12.1).
      *
      * Cancelling the calling coroutine does not settle the call: the platform
      * coroutine API available here offers no cancellable suspension, so the
      * call is settled by its timeout, the page going away, or a detach instead.
      * Bound the wait with [timeout] rather than with coroutine cancellation.
      */
-    suspend fun call(method: String, params: JsonValue?, timeout: Duration?): JsonValue {
+    suspend fun call(method: String, params: JsonObject?, timeout: Duration?): JsonValue {
         requireName(method, "method")
-        require(params == null || params is JsonObject) { "Invalid params: params must be an object or null" }
         val timeoutMillis = resolveTimeoutMillis(timeout)
         // A detached bridge sends nothing, so a request could never be
         // answered: fail it now instead of queuing it for a handshake that
@@ -922,7 +978,15 @@ internal class BridgeCore(
                     return@suspendCoroutine
                 }
             }
-            val pending = PendingCall(id, text, continuation)
+            // Refused before the call is registered: no timeout starts for a
+            // request that is never sent. A queued call is checked when the
+            // queue is flushed instead.
+            if (!willQueue && !deliveryAllowed(page)) {
+                reportDeliveryRefusal("the request $id ($method)", page)
+                continuation.resumeWith(Result.failure(deliveryRefused()))
+                return@suspendCoroutine
+            }
+            val pending = PendingCall(id, method, text, continuation)
             pending.page = page
             if (timeoutMillis > 0) {
                 pending.timer = callTimer.schedule(timeoutMillis) {
@@ -934,10 +998,46 @@ internal class BridgeCore(
                 sendCall(page, pending)
             } else {
                 page.queuedBytes += queuedSize
-                page.queue.addLast(QueuedMessage.Call(pending, queuedSize))
+                page.queue.addLast(QueuedMessage.Call(pending, queuedSize, isQuietRefusal(page)))
             }
         }
     }
+
+    /** Whether the delivery allowlist allows an event or a call to reach [page] (spec section 12.1). */
+    private fun deliveryAllowed(page: PageState): Boolean = deliveryOrigins?.allows(page.origin) == true
+
+    /** The error of a call that the delivery allowlist refuses. */
+    private fun deliveryRefused() =
+        BridgeError(ErrorCode.NOT_CONNECTED, "Not connected: the page's origin is not allowed for delivery")
+
+    /**
+     * Reports that the delivery allowlist refused [what] for [page].
+     *
+     * A message the diagnostics hook makes while it handles this report is
+     * refused too, but not reported again: a hook that sends each diagnostic
+     * to the page would otherwise call itself without end, or, while the queue
+     * is flushed, add a new message for each one refused (see
+     * [isQuietRefusal]).
+     */
+    private fun reportDeliveryRefusal(what: String, page: PageState) {
+        if (reportingDeliveryRefusal) return
+        reportingDeliveryRefusal = true
+        try {
+            report(
+                Diagnostic.Kind.DELIVERY_ORIGIN_NOT_ALLOWED,
+                "Did not deliver $what to the page: its origin (${page.origin?.describe() ?: "null"}) is not allowed for delivery",
+            )
+        } finally {
+            reportingDeliveryRefusal = false
+        }
+    }
+
+    /**
+     * Whether a message queued on [page] now must not be reported if it is
+     * refused: the diagnostics hook made it while it handles a refusal of the
+     * running flush, which reaches the message after the hook has returned.
+     */
+    private fun isQuietRefusal(page: PageState): Boolean = reportingDeliveryRefusal && page.flushing
 
     /** Settles [pending] with the page's [value] (a successful response). */
     private fun settle(pending: PendingCall, value: JsonValue) {
@@ -971,20 +1071,36 @@ internal class BridgeCore(
         if (index >= 0) page.queuedBytes -= page.queue.removeAt(index).bytes
     }
 
-    /** Sends the whole queue of [page], in order, once its handshake is complete (spec section 13.6). */
+    /**
+     * Sends the whole queue of [page], in order, once its handshake is complete
+     * (spec section 13.6). Each message is checked against the delivery
+     * allowlist when it leaves the queue (spec section 12.1): a refused event
+     * is dropped, a refused call is settled with -32004, and both are reported.
+     */
     private fun flushQueue(page: PageState) {
         page.flushing = true
         try {
             while (page.queue.isNotEmpty()) {
-                when (val message = page.queue.removeFirst()) {
-                    is QueuedMessage.Event -> {
-                        page.queuedBytes -= message.bytes
+                val message = page.queue.removeFirst()
+                page.queuedBytes -= message.bytes
+                val allowed = deliveryAllowed(page)
+                when (message) {
+                    is QueuedMessage.Event -> if (allowed) {
                         page.reply?.let { send(it, message.text) }
+                    } else if (!message.quietRefusal) {
+                        reportDeliveryRefusal("the event ${message.name}", page)
                     }
                     is QueuedMessage.Call -> {
-                        page.queuedBytes -= message.bytes
-                        page.outstanding[message.pending.id] = message.pending
-                        sendCall(page, message.pending)
+                        val pending = message.pending
+                        if (allowed) {
+                            page.outstanding[pending.id] = pending
+                            sendCall(page, pending)
+                        } else {
+                            if (!message.quietRefusal) {
+                                reportDeliveryRefusal("the request ${pending.id} (${pending.method})", page)
+                            }
+                            settle(pending, deliveryRefused())
+                        }
                     }
                 }
             }

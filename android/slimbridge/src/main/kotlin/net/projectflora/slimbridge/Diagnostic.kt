@@ -83,6 +83,17 @@ public class Diagnostic(
 
         /** A message to the page could not be delivered. */
         DELIVERY_ERROR,
+
+        /**
+         * An event or a call from the app was not delivered, because the
+         * page's origin is not on the delivery allowlist
+         * ([Bridge.setDeliveryAllowedOrigins], spec section 12.1). The event
+         * is dropped; the call fails with -32004 and its request is never
+         * sent. A message that [Bridge.Options.onDiagnostic] itself sends
+         * while it handles this report is refused the same way, but not
+         * reported again.
+         */
+        DELIVERY_ORIGIN_NOT_ALLOWED,
     }
 
     override fun toString(): String = "Diagnostic($kind: $message)"

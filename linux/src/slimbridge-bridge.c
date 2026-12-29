@@ -11,6 +11,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "sb-conformance.h"
 #include "sb-core.h"
 #include "sb-webkit-compat.h"
 
@@ -71,7 +72,7 @@ struct _SlimBridgeBridge
   GHashTable   *unverified;
   GCancellable *deliveries;
   /* The conformance ready hold (test only, see
-   * slim_bridge_bridge_hold_ready_for_conformance): while it is held,
+   * sb_bridge_hold_ready_for_conformance): while it is held,
    * page messages are dropped unprocessed and no slimbridge.ready goes
    * out; ready_requested remembers a release that arrived before the
    * page's token was adopted. */
@@ -697,7 +698,7 @@ slim_bridge_bridge_detach (SlimBridgeBridge *bridge)
 }
 
 void
-slim_bridge_bridge_hold_ready_for_conformance (SlimBridgeBridge *bridge)
+sb_bridge_hold_ready_for_conformance (SlimBridgeBridge *bridge)
 {
   g_return_if_fail (SLIM_BRIDGE_IS_BRIDGE (bridge));
 
@@ -706,7 +707,7 @@ slim_bridge_bridge_hold_ready_for_conformance (SlimBridgeBridge *bridge)
 }
 
 void
-slim_bridge_bridge_send_ready_for_conformance (SlimBridgeBridge *bridge)
+sb_bridge_send_ready_for_conformance (SlimBridgeBridge *bridge)
 {
   g_return_if_fail (SLIM_BRIDGE_IS_BRIDGE (bridge));
 

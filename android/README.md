@@ -40,6 +40,7 @@ This package supports SlimBridge protocol version **1**
 ## Usage
 
 ```kotlin
+import net.projectflora.slimbridge.AllowedOrigins
 import net.projectflora.slimbridge.Bridge
 import net.projectflora.slimbridge.BridgeError
 import net.projectflora.slimbridge.ErrorCode
@@ -49,7 +50,11 @@ import net.projectflora.slimbridge.JsonString
 
 class BrowserActivity : AppCompatActivity() {
     // Keep the bridge next to the web view, for as long as the web view uses it.
-    private val bridge = Bridge(Bridge.Options(onDiagnostic = { Log.w("SlimBridge", it.toString()) }))
+    private val bridge = Bridge(
+        Bridge.Options.Builder()
+            .setOnDiagnostic { Log.w("SlimBridge", it.toString()) }
+            .build(),
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,6 +75,7 @@ class BrowserActivity : AppCompatActivity() {
         bridge.register("device.getInfo") { JsonObject("model" to JsonString(Build.MODEL)) }
         bridge.setAllowedOrigins("math", AllowedOrigins.Origins(setOf("https://app.example")))
         bridge.setAllowedOrigins("device", AllowedOrigins.Origins(setOf("https://app.example")))
+        bridge.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf("https://app.example")))
         bridge.attach(webView, setOf("https://app.example"))   // before loading the page
         webView.loadUrl("https://app.example/")
     }
@@ -88,8 +94,9 @@ const sum = await SlimBridge.bridge.call('math.add', { a: 1, b: 2 }); // 3
 ```
 
 The app can also send events to the page and run methods the page registers,
-once the page has connected. `emit` is fire and forget; `call` is `suspend`
-and main-thread only, so it runs in a coroutine:
+once the page has connected and while its origin is on the [delivery
+allowlist](#delivery-to-the-page). `emit` is fire and forget; `call` is
+`suspend` and main-thread only, so it runs in a coroutine:
 
 ```kotlin
 bridge.emit("network.statusChanged", JsonObject("online" to JsonBool.TRUE))
@@ -111,6 +118,9 @@ Every method must be called on the main thread; the others throw
 `IllegalStateException`.
 
 - `Bridge(options)`. One bridge serves one web view, and is attached once.
+  `Bridge()` uses the defaults. To change an option, build a `Bridge.Options`
+  with `Bridge.Options.Builder()`, one `set` method per option (such as
+  `setMaxMessageSize`), and `build()`:
   - `maxMessageSize`: the size limit in UTF-8 bytes, at least 1 MiB (the
     default, `Bridge.DEFAULT_MAX_MESSAGE_SIZE`). Use the same limit on the
     page's bridge.
@@ -121,6 +131,13 @@ Every method must be called on the main thread; the others throw
     a `message`, and the underlying `cause`), on the main thread. Nothing
     reported there reaches the page. A `RuntimeException` it throws is
     ignored, so that message handling always continues.
+
+  **Upgrading from 0.7.0 or earlier**: this is a breaking change.
+  `Bridge.Options` has no public constructor anymore, so that a later version
+  can add an option without breaking compiled apps. Replace
+  `Bridge.Options(injectsShim = false)` with
+  `Bridge.Options.Builder().setInjectsShim(false).build()`, and the other
+  options in the same way. The defaults did not change.
 - `register(method) { params -> result }`: registers the handler for a
   method name (`module.member`, lowerCamelCase segments, at most 128
   characters). It throws `BridgeRegistrationException` (with a `reason` of
@@ -144,7 +161,10 @@ Every method must be called on the main thread; the others throw
   `data` for no `data` member, or pass `JsonNull` for an explicit `null`. It
   throws `IllegalArgumentException` for an invalid or reserved event name, and
   `BridgeError` -32003 when the event is over the size or depth limit (it is
-  then not sent, and reported to `onDiagnostic` as `EVENT_TOO_LARGE`).
+  then not sent, and reported to `onDiagnostic` as `EVENT_TOO_LARGE`). An event
+  to a page whose origin is not on the
+  [delivery allowlist](#delivery-to-the-page) is dropped and reported
+  (`DELIVERY_ORIGIN_NOT_ALLOWED`).
 - `call(method, params, timeout)`: runs a method the page registered (with
   `SlimBridge.bridge.handle`) and returns its result (spec §9.3). It is
   `suspend`. The request is sent when the page's handshake is complete; a call
@@ -152,7 +172,8 @@ Every method must be called on the main thread; the others throw
   hello result. The timeout runs from when the call was made, even while it is
   queued: `null` is the 30 second default, `Duration.ZERO` disables it. It is
   settled by the page's response, by the timeout (-32001), or with -32004 when
-  the page goes away or the bridge detaches. It throws `IllegalArgumentException`
+  the page goes away, the bridge detaches, or the page's origin is not on the
+  [delivery allowlist](#delivery-to-the-page). It throws `IllegalArgumentException`
   for an invalid or reserved method name, a `params` that is not an object, or a
   negative `timeout`, and `BridgeError` for -32003, the page's error object,
   -32001, or -32004. Cancelling the calling coroutine does not settle the call;
@@ -167,6 +188,16 @@ Every method must be called on the main thread; the others throw
   (`INVALID_ORIGIN`); the allowlist does not change then.
 - `removeAllowedOrigins(module)`: removes a module's allowlist, so that no
   origin may call it. Returns whether the module had one.
+- `setDeliveryAllowedOrigins(allowed)`: sets the origins of the pages that
+  `emit` and `call` deliver to (see
+  [Delivery to the page](#delivery-to-the-page)). It is closed by default:
+  until an allowlist is set, no event or call reaches the page. It takes the
+  same `AllowedOrigins` values as `setAllowedOrigins` and replaces the previous
+  delivery allowlist. It throws `BridgeRegistrationException` for an entry that
+  is not an origin (`INVALID_ORIGIN`); the allowlist does not change then.
+- `removeDeliveryAllowedOrigins()`: removes the delivery allowlist, so that no
+  event or call reaches the page until one is set again. Returns whether there
+  was one.
 - `attach(webView, allowedOriginRules)`: adds the `slimbridge` web message
   listener (`window.slimbridge` in the page) and the shim, as a
   document-start script, for the pages whose origin matches the rules (see
@@ -282,6 +313,40 @@ The handshake (`slimbridge.hello`) is not subject to allowlists: the main
 frame of any origin connects, and then gets -32000 for each module that does
 not allow it. A request before the handshake completes gets -32004, whatever
 its origin.
+
+### Delivery to the page
+
+The other direction is closed by default too (spec §12.1). `emit` and `call`
+reach the page only while the origin of the page in the main frame is on the
+**delivery allowlist**, set with `setDeliveryAllowedOrigins`. The `attach`
+rules say which pages may use the bridge; the delivery allowlist says which of
+them may receive the app's data. The two are separate because the `attach`
+rules may have wildcards: with `https://*.example.com`, a page on any subdomain
+connects, and can listen for events and register handlers.
+
+- The entries follow the same rules as a module's allowlist
+  ([Origins and frames](#origins-and-frames)): exact origins without
+  wildcards, or `AllowedOrigins.AnyOrigin`. An opaque origin matches only
+  `AnyOrigin`.
+- A refused event is dropped. A refused call fails with -32004
+  (`Not connected`), and its request is never sent. Both are reported to
+  `onDiagnostic` (`DELIVERY_ORIGIN_NOT_ALLOWED`). A message that `onDiagnostic`
+  sends while it handles that report is refused without another report.
+- The check runs when a message is sent. A message queued before the handshake
+  is checked when the queue is sent, so a change of the allowlist applies to
+  it too.
+- The handshake and the responses to the page's requests are not restricted.
+- The `attach` rules stay the outer limit: a page outside them has no channel,
+  so nothing reaches it, even with `AnyOrigin`.
+
+**Upgrading from 0.7.0 or earlier**: this is a breaking change. Those versions
+delivered events and calls to every page that matches the `attach` rules. An
+app that uses `emit` or `call` must now set the allowlist. Name the origins
+that need the app's data, or keep the earlier behavior with:
+
+```kotlin
+bridge.setDeliveryAllowedOrigins(AllowedOrigins.AnyOrigin)
+```
 
 ### Errors
 
@@ -615,6 +680,11 @@ cd android
 ./gradlew build                      # compile, lint, JVM unit tests, AAR
 ./gradlew connectedDebugAndroidTest  # instrumented WebView test (emulator or device)
 ```
+
+`./gradlew build` also compares the public API of both modules with the
+committed listings in `*/api/`. After an intended change, run
+`./gradlew updateApiListing` and commit the result
+([docs/public-api.md](../docs/public-api.md)).
 
 The instrumented test (`src/androidTest/`) loads pages from the test APK's
 assets through `WebViewAssetLoader`, at `https://appassets.androidplatform.net`,

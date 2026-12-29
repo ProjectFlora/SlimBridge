@@ -836,7 +836,8 @@ describe('emit (events to the native side)', () => {
       (error: unknown) => error instanceof BridgeError && error.code === ErrorCode.MessageTooLarge,
     );
     assert.deepEqual(transport.sent, []);
-    assert.deepEqual(kinds(diagnostics), ['messageTooLarge']);
+    assert.deepEqual(kinds(diagnostics), ['eventTooLarge']);
+    assert.equal(diagnostics[0]?.code, ErrorCode.MessageTooLarge);
   });
 
   test('throws a BridgeError for a too-deep event and reports it', () => {
@@ -849,7 +850,8 @@ describe('emit (events to the native side)', () => {
       (error: unknown) => error instanceof BridgeError && error.code === ErrorCode.MessageTooLarge,
     );
     assert.deepEqual(transport.sent, []);
-    assert.deepEqual(kinds(diagnostics), ['tooDeep']);
+    assert.deepEqual(kinds(diagnostics), ['eventTooLarge']);
+    assert.equal(diagnostics[0]?.code, ErrorCode.MessageTooLarge);
   });
 
   test('throws a TypeError for invalid names and data that is not JSON', () => {
@@ -970,7 +972,7 @@ describe('handle (calls from the native side)', () => {
   });
 
   test('replaces an oversized result with -32003', async () => {
-    const { bridge, transport } = setup();
+    const { bridge, transport, diagnostics } = setup();
     bridge.handle('a.big', () => 'x'.repeat(DEFAULT_MAX_MESSAGE_SIZE));
     transport.deliverJson({ id: 'native-1', method: 'a.big' });
     await flush();
@@ -978,10 +980,12 @@ describe('handle (calls from the native side)', () => {
     assert.equal(response['id'], 'native-1');
     assert.equal((response['error'] as { code: number }).code, ErrorCode.MessageTooLarge);
     assert.ok(!('result' in response));
+    assert.deepEqual(kinds(diagnostics), ['responseTooLarge']);
+    assert.equal(diagnostics[0]?.code, ErrorCode.MessageTooLarge);
   });
 
   test('replaces an oversized error response with -32003 and no data', async () => {
-    const { bridge, transport } = setup();
+    const { bridge, transport, diagnostics } = setup();
     bridge.handle('a.big', () => {
       throw new BridgeError(9, 'Big', { data: 'x'.repeat(DEFAULT_MAX_MESSAGE_SIZE) });
     });
@@ -990,10 +994,12 @@ describe('handle (calls from the native side)', () => {
     const error = transport.lastSent()['error'] as Record<string, unknown>;
     assert.equal(error['code'], ErrorCode.MessageTooLarge);
     assert.ok(!('data' in error));
+    assert.deepEqual(kinds(diagnostics), ['responseTooLarge']);
+    assert.equal(diagnostics[0]?.code, ErrorCode.MessageTooLarge);
   });
 
   test('replaces a too-deep result with -32003', async () => {
-    const { bridge, transport } = setup();
+    const { bridge, transport, diagnostics } = setup();
     // 600 levels of arrays, over the 512-level limit.
     let result: unknown = 1;
     for (let i = 0; i < 600; i++) result = [result];
@@ -1004,10 +1010,12 @@ describe('handle (calls from the native side)', () => {
     assert.equal(response['id'], 'native-1');
     assert.equal((response['error'] as { code: number }).code, ErrorCode.MessageTooLarge);
     assert.ok(!('result' in response));
+    assert.deepEqual(kinds(diagnostics), ['responseTooLarge']);
+    assert.equal(diagnostics[0]?.code, ErrorCode.MessageTooLarge);
   });
 
   test('replaces a too-deep error response with -32003 and no data', async () => {
-    const { bridge, transport } = setup();
+    const { bridge, transport, diagnostics } = setup();
     // 511 levels of arrays in the error's data: with the two response objects,
     // the message reaches 513 levels, over the 512-level limit.
     let data: unknown = 1;
@@ -1020,6 +1028,21 @@ describe('handle (calls from the native side)', () => {
     const error = transport.lastSent()['error'] as Record<string, unknown>;
     assert.equal(error['code'], ErrorCode.MessageTooLarge);
     assert.ok(!('data' in error));
+    assert.deepEqual(kinds(diagnostics), ['responseTooLarge']);
+    assert.equal(diagnostics[0]?.code, ErrorCode.MessageTooLarge);
+  });
+
+  test('reports no replaced response once the bridge is closed', async () => {
+    const { bridge, transport, diagnostics } = setup();
+    const sent = transport.sent.length;
+    bridge.handle('a.big', () => {
+      bridge.close();
+      return 'x'.repeat(DEFAULT_MAX_MESSAGE_SIZE);
+    });
+    transport.deliverJson({ id: 'native-1', method: 'a.big' });
+    await flush();
+    assert.equal(transport.sent.length, sent);
+    assert.deepEqual(diagnostics, []);
   });
 
   test('sends an error response at the depth limit unchanged', async () => {
@@ -1100,7 +1123,7 @@ describe('handle (calls from the native side)', () => {
     transport.deliverJson({ id: 'native-2', method: 'a.b' });
     await flush();
     assert.deepEqual(transport.sentMessages(), [{ id: 'native-2', result: 1 }]);
-    assert.deepEqual(kinds(diagnostics), ['sendError']);
+    assert.deepEqual(kinds(diagnostics), ['deliveryError']);
   });
 
   test('copies the request id unchanged into the response', async () => {
@@ -1137,8 +1160,8 @@ describe('malformed and unexpected messages (spec §11)', () => {
       'notAnObject',
       'notAnObject',
       'parseError',
-      'requestWithoutId',
-      'requestWithoutId',
+      'missingId',
+      'missingId',
       'invalidMessage',
       'invalidMessage',
       'invalidMessage',

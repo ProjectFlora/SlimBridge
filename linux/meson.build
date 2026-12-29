@@ -66,13 +66,24 @@ resources = gnome.compile_resources('slimbridge-resources',
   source_dir: 'src',
   c_name: 'slimbridge')
 
-lib = library('slimbridge-' + api_name,
+# The WebKitGTK side, apart from the shared library: the conformance harness
+# links it statically, for the internal functions the library does not export.
+bridge_lib = static_library('sbbridge',
   'src/slimbridge-bridge.c',
-  resources,
-  link_whole: core_lib,
   include_directories: [public_inc, src_inc],
   dependencies: glib_deps + [webkit_dep, jsc_dep],
   c_args: ['-DSLIM_BRIDGE_WEBKIT_6=@0@'.format(webkit_6 ? 1 : 0)],
+  pic: true)
+
+# Exports the public slim_bridge_* functions only (#58).
+symbol_map = meson.current_source_dir() / 'src' / 'slimbridge.map'
+
+lib = library('slimbridge-' + api_name,
+  resources,
+  link_whole: [core_lib, bridge_lib],
+  link_args: '-Wl,--version-script=' + symbol_map,
+  link_depends: files('src/slimbridge.map'),
+  dependencies: glib_deps + [webkit_dep, jsc_dep],
   version: meson.project_version(),
   install: true)
 

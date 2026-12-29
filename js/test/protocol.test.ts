@@ -43,16 +43,16 @@ describe('spec examples', () => {
       'event-with-id.json': 'invalid',
       'not-an-object.json': 'notAnObject',
       'request-and-event.json': 'invalidMessage',
-      'request-empty-id.json': 'requestWithoutId',
-      'request-id-too-long.json': 'requestWithoutId',
-      'request-id-trailing-newline.json': 'requestWithoutId',
-      'request-id-with-space.json': 'requestWithoutId',
+      'request-empty-id.json': 'missingId',
+      'request-id-too-long.json': 'missingId',
+      'request-id-trailing-newline.json': 'missingId',
+      'request-id-with-space.json': 'missingId',
       'request-method-snake-case.json': 'invalidMessage',
       'request-method-trailing-newline.json': 'invalidMessage',
       'request-method-uppercase-module.json': 'invalidMessage',
       'request-method-without-module.json': 'invalidMessage',
-      'request-missing-id.json': 'requestWithoutId',
-      'request-numeric-id.json': 'requestWithoutId',
+      'request-missing-id.json': 'missingId',
+      'request-numeric-id.json': 'missingId',
       'request-params-array.json': 'invalidParams',
       'request-params-array-and-event.json': 'invalidMessage',
       'request-params-null.json': 'invalidParams',
@@ -134,7 +134,7 @@ describe('classifyMessage', () => {
   });
 
   test('drops a request with an invalid id even when its method is invalid', () => {
-    assert.equal(classifyMessage({ id: 1, method: 'getInfo' }).kind, 'requestWithoutId');
+    assert.equal(classifyMessage({ id: 1, method: 'getInfo' }).kind, 'missingId');
   });
 
   test('treats a non-string method as an invalid name', () => {
