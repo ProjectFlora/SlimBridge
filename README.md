@@ -136,6 +136,12 @@ SlimBridge is **not an app framework**:
 | [`scripts/`](scripts/) | Repository scripts (such as the agent precheck) |
 | [`Package.swift`](Package.swift) | The SwiftPM manifest (at the repository root; the Apple sources live under `apple/`) |
 
+## Security
+
+Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
+The [threat model](docs/threat-model.md) says what the bridge protects and
+what an app that uses it must do itself.
+
 ## License
 
 SlimBridge is licensed under the Apache License 2.0 — see
