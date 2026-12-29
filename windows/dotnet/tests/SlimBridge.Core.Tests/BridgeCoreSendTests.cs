@@ -456,6 +456,116 @@ public class BridgeCoreSendTests
         Assert.Equal("1", (await second).ToJsonText());
     }
 
+    // Queue bound (spec section 13.6)
+
+    /// <summary>The data string that makes an event's JSON text exactly
+    /// <c>bytes</c> long: <c>{"event":"name","data":"n a's"}</c> is 22 +
+    /// name.Length + n bytes.</summary>
+    private static JsonString Padded(string name, int bytes) => new(new string('a', bytes - 22 - name.Length));
+
+    [Fact]
+    public void QueueBoundDropsAnEventThatDoesNotFit()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 100;
+        harness.Emit("app.first", Padded("app.first", 100)); // exactly 100 bytes: fits an empty queue
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        harness.Emit("app.over", new JsonString("a")); // 22 + 8 + 1 = 31: 100 + 31 > 100, dropped
+        // The dropped event does not change the total.
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        Assert.Contains(DiagnosticKind.EventDropped, harness.Kinds);
+        harness.Connect();
+        // The event that fit is sent at the flush; the dropped one never is.
+        Assert.Equal(2, harness.Sent.Count);
+        Assert.StartsWith("{\"event\":\"app.first\"", harness.Sent[1]);
+    }
+
+    [Fact]
+    public async Task QueueBoundRejectsACallThatDoesNotFit()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 100;
+        harness.Emit("app.filler", Padded("app.filler", 100)); // the queue now holds exactly the bound
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await harness.Call("page.echo"));
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        // The rejected call was never queued.
+        Assert.Equal(100, harness.Core.QueuedBytes);
+    }
+
+    [Fact]
+    public void QueueBoundTotalGoesDownOnFlush()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 200;
+        harness.Emit("app.a", Padded("app.a", 100));
+        harness.Emit("app.b", Padded("app.b", 100));
+        Assert.Equal(200, harness.Core.QueuedBytes);
+        harness.Connect();
+        // The flush emptied the queue and the total.
+        Assert.Equal(0, harness.Core.QueuedBytes);
+    }
+
+    [Fact]
+    public async Task QueueBoundTotalGoesDownOnTimeout()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 200;
+        Task<JsonValue> call = harness.Call("page.echo", null, TimeSpan.FromMilliseconds(50));
+        Assert.True(harness.Core.QueuedBytes > 0, "the call is queued while it waits");
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.Timeout, error.Code);
+        // The timed-out call left the queue and the total.
+        Assert.Equal(0, harness.Core.QueuedBytes);
+    }
+
+    [Fact]
+    public async Task QueueBoundTotalGoesDownOnCancellation()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 200;
+        using var cancellation = new CancellationTokenSource();
+        Task<JsonValue> call = harness.Call("page.echo", null, null, cancellation.Token);
+        Assert.True(harness.Core.QueuedBytes > 0, "the call is queued while it waits");
+        cancellation.Cancel();
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.Cancelled, error.Code);
+        // The cancelled call left the queue and the total.
+        Assert.Equal(0, harness.Core.QueuedBytes);
+    }
+
+    [Fact]
+    public void QueueBoundTotalGoesDownWhenThePageGoesAway()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 200;
+        harness.Emit("app.a", Padded("app.a", 100));
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        harness.Core.PageStarted(); // a new page: the old queue is discarded
+        // The new page starts with an empty total.
+        Assert.Equal(0, harness.Core.QueuedBytes);
+        Assert.Contains(DiagnosticKind.EventDropped, harness.Kinds);
+    }
+
+    [Fact]
+    public void QueueBoundIsTheLargerOf16MiBAndMaxMessageSize()
+    {
+        // With the default 1 MiB limit, the bound is 16 MiB.
+        var harness = new Harness();
+        Assert.Equal(16L * 1024 * 1024, harness.Core.QueueSizeLimit);
+        // With a larger limit, the bound is the limit, so a message over 16 MiB
+        // but within maxMessageSize is queued, not dropped: a fixed 16 MiB bound
+        // would refuse it.
+        int maxMessageSize = 17 * 1024 * 1024;
+        var diagnostics = new List<Diagnostic>();
+        var core = new BridgeCore(maxMessageSize, diagnostics.Add, action => action());
+        Assert.Equal(maxMessageSize, core.QueueSizeLimit);
+        int bytes = 16 * 1024 * 1024 + 1024;
+        core.Emit("app.big", new JsonString(new string('a', bytes - 22 - "app.big".Length)), _ => { });
+        Assert.Equal(bytes, core.QueuedBytes);
+        Assert.Empty(diagnostics);
+    }
+
     // Calls: timeouts and cancellation
 
     [Fact]
