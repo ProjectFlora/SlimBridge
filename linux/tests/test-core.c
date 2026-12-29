@@ -707,9 +707,9 @@ test_call_page_gone (Fixture      *f,
 }
 
 /* Queue bound (spec section 13.6): a data-less event {"event":"page.x"} is
- * 18 bytes, so with a bound of 50 two events (36 bytes) fit and a third is
- * dropped. The tests lower the bound through the internal seam; the bound is
- * fixed in production. */
+ * 18 bytes, so with a bound of 36 two events fit exactly (36 bytes) and a
+ * third is dropped. The tests lower the bound through the internal seam; the
+ * bound is fixed in production. */
 
 static void
 test_queue_bound_drops_event (Fixture      *f,
@@ -717,12 +717,12 @@ test_queue_bound_drops_event (Fixture      *f,
 {
   GError *error = NULL;
 
-  sb_core_set_queue_size_limit_for_tests (f->core, 50);
+  sb_core_set_queue_size_limit_for_tests (f->core, 36);
   g_assert_true (sb_core_emit (f->core, "page.a", NULL, &error)); /* 18 bytes, queued */
   g_assert_no_error (error);
-  g_assert_true (sb_core_emit (f->core, "page.b", NULL, &error)); /* 36 bytes, queued */
+  g_assert_true (sb_core_emit (f->core, "page.b", NULL, &error)); /* 36 bytes: exactly the bound, still queued */
   g_assert_no_error (error);
-  g_assert_true (sb_core_emit (f->core, "page.c", NULL, &error)); /* 54 > 50: dropped */
+  g_assert_true (sb_core_emit (f->core, "page.c", NULL, &error)); /* 54 > 36: dropped */
   g_assert_no_error (error);
   g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 36);
   g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED);
