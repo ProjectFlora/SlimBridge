@@ -60,6 +60,17 @@ final class JSONParserTests: XCTestCase {
         }
     }
 
+    func testInvalidJSONWithADuplicateMemberIsASyntaxError() {
+        // Spec §11 checks "not valid JSON" before duplicate members.
+        for text in [#"{"a":1,"a":2"#, #"{"a":1,"a":2} x"#, #"[{"a":1,"a":2},]"#] {
+            XCTAssertThrowsError(try JSONParser.parse(text), "accepted \(text)") { error in
+                guard case .syntax = error as? JSONParseError else {
+                    return XCTFail("unexpected error \(error) for \(text)")
+                }
+            }
+        }
+    }
+
     func testComparesMemberNamesAfterUnescaping() {
         XCTAssertThrowsError(try JSONParser.parse(#"{"a":1,"\u0061":2}"#)) { error in
             XCTAssertEqual(error as? JSONParseError, .duplicateMember(name: "a"))

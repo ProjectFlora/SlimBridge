@@ -29,6 +29,8 @@ struct JSONParser {
     private let bytes: [UInt8]
     private var index = 0
     private var depth = 0
+    /// The first duplicate member name found, if any.
+    private var duplicate: String?
 
     private init(_ text: String) {
         bytes = Array(text.utf8)
@@ -87,6 +89,10 @@ struct JSONParser {
         guard parser.index == parser.bytes.count else {
             throw parser.syntaxError("unexpected text after the value")
         }
+        // Reported only once the whole text is known to be valid JSON, so
+        // that invalid JSON is always a syntax error (spec §11 checks "not
+        // valid JSON" first).
+        if let name = parser.duplicate { throw JSONParseError.duplicateMember(name: name) }
         return value
     }
 
@@ -132,8 +138,8 @@ struct JSONParser {
             // Compared by exact UTF-16 code units (see `JSONValue.Key`), so
             // that canonically equivalent names, and names that differ only
             // in a lone surrogate, are not duplicates.
-            if members.updateValue(value, forKey: name) != nil {
-                throw JSONParseError.duplicateMember(name: name.name)
+            if members.updateValue(value, forKey: name) != nil, duplicate == nil {
+                duplicate = name.name
             }
             skipWhitespace()
             guard index < bytes.count else { throw syntaxError("unexpected end of text in an object") }
