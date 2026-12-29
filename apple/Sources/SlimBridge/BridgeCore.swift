@@ -66,6 +66,9 @@ final class BridgeCore {
         /// The application requests and events made before the handshake
         /// completed, in the order they were made (spec §13.6).
         var queue: [QueuedMessage] = []
+        /// The total UTF-8 size of the messages in `queue`, in bytes, counted
+        /// against the queue bound (spec §13.6).
+        var queuedBytes = 0
         /// The requests delivered to the page and not answered yet.
         var outstanding: [String: PendingCall] = [:]
         /// Whether `flushQueue()` is currently draining the queue. When
@@ -189,6 +192,11 @@ final class BridgeCore {
     }
 
     let maxMessageSize: Int
+    /// The pre-handshake queue size bound (spec §13.6): the larger of
+    /// ``ProtocolRules/defaultQueueSizeLimit`` and `maxMessageSize`, so a
+    /// message within the size limit always fits in an empty queue. Tests lower
+    /// it to fill a small queue; it is not a public option.
+    var queueSizeLimit: Int
     private let onDiagnostic: (@MainActor (Diagnostic) -> Void)?
     private let clock: any SlimBridgeClock
     private var handlers: [String: Handler] = [:]
@@ -227,6 +235,7 @@ final class BridgeCore {
         clock: any SlimBridgeClock = ContinuousClock()
     ) {
         self.maxMessageSize = maxMessageSize
+        self.queueSizeLimit = max(ProtocolRules.defaultQueueSizeLimit, maxMessageSize)
         self.onDiagnostic = onDiagnostic
         self.clock = clock
     }
@@ -243,6 +252,11 @@ final class BridgeCore {
     /// when it is made, before it suspends: the tests read this to observe
     /// that registration explicitly, instead of assuming it after a yield.
     var queuedMessageCount: Int { page.queue.count }
+
+    /// The total UTF-8 size of the current page's queued messages, in bytes
+    /// (spec §13.6). The tests read this to check the queue bound's accounting:
+    /// that the total goes up as messages join and down as they leave.
+    var queuedByteCount: Int { page.queuedBytes }
 
     /// The number of the current page's calls the page has not answered yet.
     ///
@@ -536,6 +550,17 @@ final class BridgeCore {
                 message: "Not connected: the page's origin is not allowed for delivery"))
             return
         }
+        // The queue bound (spec §13.6): a call that would join the queue but
+        // does not fit rejects locally with -32004, before any timeout task or
+        // queue entry is created for it.
+        if !(isHandshakeComplete && !page.flushing) {
+            guard page.queuedBytes + text.utf8.count <= queueSizeLimit else {
+                continuation.resume(throwing: BridgeError(
+                    code: ErrorCode.notConnected,
+                    message: "Not connected: the pre-handshake queue is full"))
+                return
+            }
+        }
         let effective = timeout ?? ProtocolRules.defaultCallTimeout
         // The timeout runs from when the call was made, so the deadline is
         // fixed here, and the pending call and the timeout task share it.
@@ -549,6 +574,7 @@ final class BridgeCore {
             page.outstanding[id] = pending
             send(pending.text, callId: id, failOnMissingReceiver: true)
         } else {
+            page.queuedBytes += text.utf8.count
             page.queue.append(.call(id: id, pending))
         }
     }
@@ -595,6 +621,12 @@ final class BridgeCore {
             }
             send(text, callId: nil, failOnMissingReceiver: true)
         } else {
+            let size = text.utf8.count
+            guard page.queuedBytes + size <= queueSizeLimit else {
+                report(.eventDropped, "Dropped the event \(event): the pre-handshake queue is full")
+                return
+            }
+            page.queuedBytes += size
             page.queue.append(.event(name: event, text: text))
         }
     }
@@ -687,6 +719,9 @@ final class BridgeCore {
         while !page.queue.isEmpty {
             let batch = page.queue
             page.queue.removeAll(keepingCapacity: true)
+            // The whole batch has left the queue; messages a diagnostic callback
+            // makes while it is processed join a fresh total (spec §13.6).
+            page.queuedBytes = 0
             for message in batch {
                 switch message {
                 case .call(let id, let pending):
@@ -750,6 +785,7 @@ final class BridgeCore {
             if case .call(let queuedId, _) = $0 { return queuedId == id }
             return false
         }), case .call(_, let pending) = page.queue.remove(at: index) {
+            page.queuedBytes -= pending.text.utf8.count
             settle(pending, with: result)
         }
         // Already settled (a late response, or a duplicate signal): the

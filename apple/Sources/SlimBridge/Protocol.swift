@@ -119,6 +119,11 @@ enum ProtocolRules {
     /// The minimum size limit every implementation accepts (spec §10).
     static let minimumMaxMessageSize = 1_048_576
 
+    /// The default pre-handshake queue size bound (spec §13.6): 16 MiB. The
+    /// effective bound is the larger of this and the message size limit, so a
+    /// message within the size limit always fits in an empty queue.
+    static let defaultQueueSizeLimit = 16 * 1_048_576
+
     /// The reserved module prefix (spec §8).
     static let reservedPrefix = "slimbridge."
 
