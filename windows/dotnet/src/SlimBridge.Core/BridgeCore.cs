@@ -949,7 +949,7 @@ internal sealed class BridgeCore
         pending.Timeout?.Dispose();
     }
 
-    /// <summary>Sends the whole queue, in order (spec section 13.6). Runs synchronously on the thread that owns the web view. Every entry is rechecked before it is sent: if the delivery allowlist was tightened while the drain runs — by a diagnostic callback of a failed delivery — back to a rule that holds the page's unknown CSP classification (issue #196), the unsent entries go back to the head of the queue, ahead of the messages the callback made, and the drain ends: they wait for the classification, and its flush delivers them in order.</summary>
+    /// <summary>Sends the whole queue, in order (spec section 13.6). Runs synchronously on the thread that owns the web view. Every entry is rechecked before it is sent: if the delivery allowlist was tightened while the drain runs — by a diagnostic callback of a failed delivery — back to a rule that holds the page's unknown CSP classification (issue #196), the unsent entries go back to the head of the queue, ahead of the messages the callback made, and the drain ends: they wait for the classification, and its flush delivers them in order. Throughout the drain the total keeps the unsent entries' bytes counted, so a message a diagnostic callback makes cannot consume the capacity a re-hold puts back in the queue (spec section 13.6).</summary>
     private void FlushQueue(Action<string> send)
     {
         PageState page = _page;
@@ -958,12 +958,14 @@ internal sealed class BridgeCore
             // Each batch leaves the queue in one step, so a message made while
             // the drain runs — by a diagnostic callback of a failed delivery —
             // joins the queue and the drain picks it up, keeping the FIFO order.
+            // The batch's bytes stay in the total while its entries are in it,
+            // and each entry takes its bytes out as it leaves — sent, refused,
+            // or settled — so the bound of spec section 13.6 stays exact: a
+            // message a callback makes cannot consume the capacity the unsent
+            // entries still hold, which the re-hold below puts back in the
+            // queue.
             List<QueuedMessage> batch = page.Queue;
             page.Queue = new List<QueuedMessage>();
-            // The batch has left the queue; a message a diagnostic callback
-            // makes while it is processed joins a fresh total (spec section
-            // 13.6).
-            page.QueuedBytes = 0;
             for (int i = 0; i < batch.Count; i++)
             {
                 if (_detached)
@@ -988,10 +990,18 @@ internal sealed class BridgeCore
                     // settled first: its callback may have run already and
                     // found it nowhere, so nothing else would settle it.
                     batch.RemoveRange(0, i);
-                    batch.RemoveAll(message => message is QueuedCall call && SettleCancelledOrExpiredCall(call));
-                    // The unsent entries go back to the queue: their bytes
-                    // return to the total with them (spec section 13.6).
-                    foreach (QueuedMessage reheld in batch) page.QueuedBytes += reheld.Bytes;
+                    for (int k = batch.Count - 1; k >= 0; k--)
+                    {
+                        if (batch[k] is QueuedCall call && SettleCancelledOrExpiredCall(call))
+                        {
+                            page.QueuedBytes -= batch[k].Bytes;
+                            batch.RemoveAt(k);
+                        }
+                    }
+                    // The unsent entries go back to the queue with their bytes
+                    // still counted: they never left the total, so the message a
+                    // diagnostic callback made while the drain ran could not
+                    // consume their capacity (spec section 13.6).
                     page.Queue.InsertRange(0, batch);
                     return;
                 }
@@ -1029,6 +1039,9 @@ internal sealed class BridgeCore
                         TrySend(send, queuedEvent.Text);
                         break;
                 }
+                // The message has left the queue — sent, refused, or settled —
+                // and its bytes leave the total with it (spec section 13.6).
+                page.QueuedBytes -= batch[i].Bytes;
             }
         }
     }

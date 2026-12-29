@@ -1217,6 +1217,51 @@ public class BridgeCoreSendTests
     }
 
     [Fact]
+    public void AReholdKeepsTheQueueBoundExactWhenTheCallbackMakesMessages()
+    {
+        // The bound of spec section 13.6 survives the re-hold a tightened
+        // allowlist causes: the unsent entries keep their bytes counted
+        // through the drain, so the event the diagnostic callback makes
+        // cannot consume their capacity — it is dropped like any event that
+        // does not fit, and the re-inserted entry waits for the
+        // classification with the total still exact.
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 200;
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        // The queue holds exactly the bound: two 100-byte events.
+        harness.Emit("page.first", Padded("page.first", 100));
+        harness.Emit("page.second", Padded("page.second", 100));
+        Assert.Equal(200, harness.Core.QueuedBytes);
+        harness.ConnectFrom(null);
+        // The first delivery of the drain fails, and the app — reacting to the
+        // failed delivery from the diagnostic callback — restores the
+        // exact-origin rule and makes an event of its own: 150 bytes, which
+        // fit an empty queue but not the queue as it is.
+        harness.FailSendContaining = "page.first";
+        harness.OnReported = diagnostic =>
+        {
+            if (diagnostic.Kind != DiagnosticKind.DeliveryError) return;
+            harness.SetDelivery(AllowedOrigins.Origins("https://app.example"));
+            harness.Emit("page.duringCallback", Padded("page.duringCallback", 150));
+        };
+        harness.SetDelivery(AllowedOrigins.Any);
+        // The failed event is reported as a delivery error. The callback's
+        // event does not fit — the unsent entry still holds its 100 bytes —
+        // so it is dropped and reported instead of joining the queue: the
+        // total never passed the bound, and the hold is back.
+        Assert.Equal(new[] { DiagnosticKind.DeliveryError, DiagnosticKind.EventDropped }, harness.Kinds);
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        // The delayed response classifies the document as plain: the
+        // exact-origin rule allows its origin, and the held event is
+        // delivered. The dropped event never goes out.
+        harness.Classify(false, "https://app.example/index.html");
+        Assert.Contains(harness.Sent, text => text.StartsWith("{\"event\":\"page.second\"", StringComparison.Ordinal));
+        Assert.DoesNotContain(harness.Sent, text => text.Contains("page.duringCallback"));
+        Assert.Equal(0, harness.Core.QueuedBytes);
+    }
+
+    [Fact]
     public async Task ACallCancelledOrExpiredDuringTheDrainIsSettledWhenTheHoldReturns()
     {
         // While the drain runs, the unsent messages are in neither the queue
