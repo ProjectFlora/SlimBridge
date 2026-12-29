@@ -22,6 +22,9 @@ obj/
 TestResults/
 *.user
 .vs/
+# The DocFX metadata models of `docfx metadata` (#240); CI regenerates them on
+# every docs run
+windows/dotnet/api/
 
 # Node / JavaScript
 node_modules/
