@@ -886,6 +886,99 @@ class BridgeCoreTest {
         assertEquals(JsonString("ok"), call.result!!.getOrThrow())
     }
 
+    // The data string that makes an event's JSON text exactly `bytes` long:
+    // {"event":"<name>","data":"<n a's>"} is 22 + name.length + n bytes.
+    private fun paddedData(name: String, bytes: Int): JsonString = JsonString("a".repeat(bytes - 22 - name.length))
+
+    @Test
+    fun queueBoundDropsAnEventThatDoesNotFit() {
+        core.queueSizeLimit = 100
+        core.emit("app.first", paddedData("app.first", 100)) // exactly 100 bytes: fits an empty queue
+        assertEquals(100L, core.queuedByteCount)
+        core.emit("app.over", JsonString("a")) // 22 + 8 + 1 = 31 bytes: 100 + 31 > 100, dropped
+        assertEquals(100L, core.queuedByteCount)
+        assertEquals(listOf(Diagnostic.Kind.EVENT_DROPPED), kinds())
+        // The event that fit is still sent at the flush; the dropped one never is.
+        val sent = mutableListOf<String>()
+        val reply = BridgeCore.Reply { sent.add(it) }
+        core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, Any(), reply)
+        runMain()
+        assertEquals(0L, core.queuedByteCount)
+        assertTrue(sent.any { it.startsWith("""{"event":"app.first"""") })
+        assertTrue(sent.none { it.startsWith("""{"event":"app.over"""") })
+    }
+
+    @Test
+    fun queueBoundRejectsACallThatDoesNotFit() {
+        core.queueSizeLimit = 100
+        core.emit("app.filler", paddedData("app.filler", 100)) // the queue now holds exactly the bound
+        assertEquals(100L, core.queuedByteCount)
+        val call = startCall("page.echo") // does not fit: rejects with -32004, never queued
+        val error = call.result!!.exceptionOrNull() as BridgeError
+        assertEquals(ErrorCode.NOT_CONNECTED, error.code)
+        assertEquals(100L, core.queuedByteCount)
+    }
+
+    @Test
+    fun queueBoundTotalGoesDownOnFlush() {
+        core.queueSizeLimit = 200
+        core.emit("app.a", paddedData("app.a", 100))
+        core.emit("app.b", paddedData("app.b", 100))
+        assertEquals(200L, core.queuedByteCount)
+        val sent = mutableListOf<String>()
+        val reply = BridgeCore.Reply { sent.add(it) }
+        core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, Any(), reply)
+        runMain()
+        assertEquals(0L, core.queuedByteCount)
+        assertTrue(sent.any { it.startsWith("""{"event":"app.a"""") })
+        assertTrue(sent.any { it.startsWith("""{"event":"app.b"""") })
+    }
+
+    @Test
+    fun queueBoundTotalGoesDownOnTimeout() {
+        core.queueSizeLimit = 200
+        val call = startCall("page.echo", timeout = Duration.ofMillis(50))
+        assertNull(call.result) // queued, waiting for the page
+        assertTrue(core.queuedByteCount > 0)
+        timer.fireAll() // the timeout ends the call
+        val error = call.result!!.exceptionOrNull() as BridgeError
+        assertEquals(ErrorCode.TIMEOUT, error.code)
+        assertEquals(0L, core.queuedByteCount)
+    }
+
+    @Test
+    fun queueBoundTotalGoesDownWhenThePageGoesAway() {
+        core.queueSizeLimit = 200
+        core.emit("app.a", paddedData("app.a", 100)) // queued: no page yet
+        assertEquals(100L, core.queuedByteCount)
+        receive("""{"event":"page.changed"}""", Page()) // a page starts, no handshake; the event stays queued
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", Page()) // that page is gone
+        assertEquals(0L, core.queuedByteCount)
+        assertTrue(kinds().contains(Diagnostic.Kind.EVENT_DROPPED))
+    }
+
+    @Test
+    fun queueBoundIsTheLargerOf16MiBAndMaxMessageSize() {
+        // With the default 1 MiB limit, the bound is 16 MiB.
+        assertEquals(16L * 1024 * 1024, core.queueSizeLimit)
+        // With a larger limit, the bound is the limit, so a message over 16 MiB
+        // but within maxMessageSize is queued, not dropped: a fixed 16 MiB bound
+        // would refuse it.
+        val maxMessageSize = 17 * 1024 * 1024
+        val localDiagnostics = mutableListOf<Diagnostic>()
+        val localCore = BridgeCore(
+            maxMessageSize = maxMessageSize,
+            onDiagnostic = { localDiagnostics.add(it) },
+            mainExecutor = { },
+            callTimer = noTimer,
+        )
+        assertEquals(maxMessageSize.toLong(), localCore.queueSizeLimit)
+        val bytes = 16 * 1024 * 1024 + 1024
+        localCore.emit("app.big", JsonString("a".repeat(bytes - 22 - "app.big".length)))
+        assertEquals(bytes.toLong(), localCore.queuedByteCount)
+        assertTrue(localDiagnostics.isEmpty())
+    }
+
     @Test
     fun numbersCallRequestIdsPerPage() {
         val sentA = connect()
