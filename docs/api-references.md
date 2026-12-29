@@ -9,7 +9,7 @@ shared repository version (CONTRIBUTING.md, "Versioning and releases").
 | Package | Language | Generator | Reference |
 | --- | --- | --- | --- |
 | `apple/` (Swift) | Swift | [DocC](https://developer.apple.com/documentation/docc), via `xcodebuild docbuild` | [/apple/](https://projectflora.github.io/SlimBridge/apple/) |
-| `android/` (Kotlin) | Kotlin | [Dokka](https://kotlinlang.org/docs/dokka-gradient.html) (Dokka Gradle plugin) | [/android/](https://projectflora.github.io/SlimBridge/android/) |
+| `android/` (Kotlin) | Kotlin | [Dokka](https://kotlinlang.org/docs/dokka-gradle.html) (Dokka Gradle plugin) | [/android/](https://projectflora.github.io/SlimBridge/android/) |
 | `js/` (TypeScript) | TypeScript | [TypeDoc](https://typedoc.org), via `typedoc-ts7` | [/js/](https://projectflora.github.io/SlimBridge/js/) |
 | `windows/dotnet/` (C#) | C# | [DocFX](https://dotnet.github.io/docfx/) | [/windows/](https://projectflora.github.io/SlimBridge/windows/) |
 | `linux/` (C) | C | [gi-docgen](https://gnome.pages.gitlab.gnome.org/gi-docgen/), reads the meson introspection data | [/linux/](https://projectflora.github.io/SlimBridge/linux/) |
@@ -27,20 +27,32 @@ build-time only and never part of the published package.
 
 `.github/workflows/docs.yml` builds the five references:
 
-- **On pull requests**, the same five jobs run without deploying: a change
-  that breaks a generator fails the PR.
-- **On pushes to `main`**, a deploy job downloads the five references, runs
-  `scripts/build-docs-site.mjs` (which validates that all five are present
-  and generates the landing page), and publishes the site to GitHub Pages.
-  Publishing from `main` keeps the site current; a release tags a `main`
-  commit, so the references at release time are built from it. Versioned
-  snapshots per release are a possible later addition (Actions deploys
-  replace the whole site, so per-version history needs more machinery).
+- **On pull requests**, the same five jobs run, and an assemble job downloads
+  their output, runs `scripts/build-docs-site.mjs` (which validates that all
+  five references are present with a usable entry point and generates the
+  landing page), and uploads the assembled site without deploying: a change
+  that breaks a generator or the assembly fails the PR.
+- **On pushes to `main`**, a deploy job publishes that assembled site to
+  GitHub Pages. Publishing from `main` keeps the site current; a release tags
+  a `main` commit, so the references at release time are built from it.
+  Versioned snapshots per release are a possible later addition (Actions
+  deploys replace the whole site, so per-version history needs more machinery).
+
+Both triggers are path-filtered: the workflow runs only when a change could
+affect the references or the site — the five package directories, the site
+assembler and its test, and the workflow itself. A push to `main` that touches
+none of those paths cannot change the site's content, so it skips the rebuild.
 
 Each reference keeps its generator's own output layout; the site only adds the
 landing page. The DocC reference is the exception: its root `index.html` is an
 SPA shell whose asset URLs ignore the hosting base path, so the workflow
-replaces it with a redirect to the first topic page.
+replaces it with a static landing page that links to both Swift modules.
+
+The Apple reference is uploaded as a tar archive: DocC names topic directories
+and data files after Swift symbols that contain characters GitHub artifact
+uploads reject (such as ':'), and a tar archive preserves the generated paths.
+The assemble job extracts the archive and verifies that the site serves a
+colon-named topic together with the data file its client fetches for it.
 
 The DocFX landing page (`windows/dotnet/index.md`) links to the generated
 `api/toc.html`, which DocFX reports as an `InvalidFileLink` warning: the link
