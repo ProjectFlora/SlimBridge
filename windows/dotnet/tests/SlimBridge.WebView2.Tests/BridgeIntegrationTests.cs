@@ -681,6 +681,66 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         });
     }
 
+    // Redirects (issue #57): the origin is that of the document the redirect
+    // ends at, never that of the URL the navigation started with.
+
+    /// <summary>A server whose <c>/redirect</c> answers with a redirect to <paramref name="location"/>.</summary>
+    private static LocalServer RedirectServer(string location) => new(new Dictionary<string, LocalServer.Page>
+    {
+        ["/redirect"] = new("", null, StatusCode: 302, Location: location),
+    });
+
+    [Fact]
+    public async Task ARedirectFromAnAllowedOriginDoesNotLendItsOrigin()
+    {
+        using var test = new TestBridge(allowAnyOrigin: false);
+        int calls = 0;
+        test.Bridge.Register("math.add", _ =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult<object?>(new { sum = 3 });
+        });
+        using var other = new LocalServer(SandboxPages);
+        using var allowed = RedirectServer($"{other.Origin}/plain.html");
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(allowed.Origin));
+        test.Bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins(allowed.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, $"{allowed.Origin}/redirect");
+            Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__result"));
+            Assert.Contains(test.Diagnostics, diagnostic =>
+                diagnostic.Kind == DiagnosticKind.OriginNotAllowed && diagnostic.Message.Contains(other.Origin));
+            // Nor does delivery reach the document. A delivered call would be
+            // answered with Method not found.
+            BridgeException error = await Assert.ThrowsAsync<BridgeException>(() => test.Bridge.CallAsync("page.greet"));
+            Assert.Equal(ErrorCode.NotConnected, error.Code);
+            // Other failures share that code: the refusal names the origin the
+            // redirect ended at.
+            Assert.Contains(test.Diagnostics, diagnostic =>
+                diagnostic.Kind == DiagnosticKind.DeliveryOriginNotAllowed && diagnostic.Message.Contains($"({other.Origin})"));
+        });
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task ARedirectToAnAllowedOriginIsServed()
+    {
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var allowed = new LocalServer(SandboxPages);
+        using var other = RedirectServer($"{allowed.Origin}/plain.html");
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(allowed.Origin));
+        test.Bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins(allowed.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, $"{other.Origin}/redirect");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+            // Delivery reaches the document too.
+            await _fixture.EvaluateAsync(webView, "SlimBridge.bridge.handle('page.greet', () => 'hello'); 'ok';");
+            Assert.Equal("\"hello\"", (await test.Bridge.CallAsync("page.greet")).ToJsonText());
+        });
+    }
+
     // Late attachment and the response ordering (issue #196, decisions): a
     // document that committed before the attach is unknown — judged by no
     // origin — until the next observed navigation, and a response dispatched

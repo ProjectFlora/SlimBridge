@@ -8,6 +8,8 @@ in [#41](https://github.com/ProjectFlora/SlimBridge/issues/41). The adapter
 itself lands in [#42](https://github.com/ProjectFlora/SlimBridge/issues/42)
 and later issues of the Windows milestone.
 
+API reference: [projectflora.github.io/SlimBridge/windows/](https://projectflora.github.io/SlimBridge/windows/).
+
 ## Status
 
 The C# core (#42) is implemented here: the solution `dotnet/SlimBridge.slnx`

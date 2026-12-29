@@ -1,0 +1,209 @@
+# Threat model
+
+What SlimBridge protects, from whom, how, and what it leaves to the app. It
+covers the protocol ([`spec/protocol.md`](../spec/protocol.md)) and all five
+implementations, and ends with the record of the security review done before
+1.0 ([#57](https://github.com/ProjectFlora/SlimBridge/issues/57)).
+
+To report a vulnerability, see [SECURITY.md](../SECURITY.md).
+
+## What is protected
+
+| Asset | Threat |
+|---|---|
+| The native functionality behind the app's handlers | Web content the app did not allow calls it |
+| The data in the app's events and calls | Web content the app did not allow receives it |
+| The app process | A message crashes it, corrupts its memory, or blocks it |
+| The page | Data from the native side runs as script in it |
+
+## Who is trusted
+
+| Party | Trust |
+|---|---|
+| The app and its handlers | Trusted. The app chooses the allowlists |
+| The WebView and the OS | Trusted to report a document's origin or URL, and whether a message is from the main frame, correctly |
+| A page of an allowed origin | Trusted with exactly the modules that allow its origin. Its messages are still validated |
+| Any other page | Not trusted: it may send anything, at any time |
+| Subframes, whatever their origin | Their own messages are not trusted. A frame of the page's own origin can still act as the page (see [Third-party frames](#third-party-frames)) |
+
+The boundary is the native side's receive path. The JS side runs in the page
+and can be replaced by it, so nothing the JS side checks protects the native
+side.
+
+## Threats and controls
+
+### Untrusted page content
+
+A page of an origin that is not allowed calls a method.
+
+- Every module has its own allowlist of exact origins. A module without one
+  is not callable from any origin
+- The native side takes the origin from the platform, never from the message
+- The origin check comes before the method lookup, so a refused page cannot
+  learn which methods exist
+- An opaque origin (`data:`, `file:`, a sandboxed document) matches no exact
+  entry
+- The handshake is open to any origin (on Android, any that matches the
+  `attach` rules). It gives a page the protocol version and no access to a
+  module
+
+A page sends malformed messages.
+
+- The native side checks the size (1 MiB by default) before parsing, and the
+  nesting depth (512 levels) while parsing (spec section 10)
+- Each implementation has a strict parser that refuses duplicate member names,
+  so two readers cannot understand one message differently (spec section 2)
+- The parsers and the receive path are fuzzed (see [Fuzzing](#fuzzing))
+
+### Third-party frames
+
+An iframe, such as an ad, uses the bridge of the page that embeds it. The
+controls below filter the messages a frame sends itself:
+
+| Platform | Control |
+|---|---|
+| Apple | The shim runs in the main frame only, and a request from a subframe is refused with -32000 |
+| Android | The platform injects the channel into every frame that matches the `attach` rules. A request from a subframe is refused with -32000 |
+| Windows | The bridge listens only to the top-level document's messages. An iframe gets no answer |
+| Linux | A subframe cannot reach the message handler |
+
+The filter also applies to subframes of the main frame's own origin, but it
+does not isolate them. The browser lets a script in a same-origin frame reach
+into the parent page, so it can use the parent's bridge and any other API the
+parent has, and its calls look like the parent's own. Only the origin boundary
+isolates a frame: load untrusted content from a separate origin, or in an
+iframe with a `sandbox` attribute that does not contain `allow-same-origin`.
+
+### Navigation and redirects
+
+The web view moves to another origin, by a link, a script, or a redirect.
+
+- Requests are judged by the origin of the document that sent them, not by the
+  URL the app asked for. After a redirect, that is the origin the redirect
+  ended at
+- The app's events and calls are delivered only to origins the app allowed,
+  and to none by default (spec section 12.1). On Android, the rules given to
+  `attach` decide this
+- A new document starts a new handshake. Calls that wait for the old one are
+  rejected, and its queued events are dropped
+
+Known limits:
+
+- **Apple and Windows**: the platform cannot bind a delivery to one document.
+  A message the app sends between a navigation committing and the bridge
+  learning of it is checked against the old page and can reach the new one. A
+  page that has not completed its handshake does not run its handlers for it,
+  but a page restored from the back/forward cache can (spec section 12.1).
+  Android and Linux bind each delivery to a document
+- **Windows**: WebView2 reports a document's URL, not its security origin. The
+  adapter reads the response headers to find sandboxed documents, and treats a
+  document it could not classify as opaque
+
+### Message flooding
+
+A page sends many or large messages to slow the app down or use its memory.
+
+- The size and depth limits bound the work for one message. On Linux, the
+  parser sorts object-member names when checking for duplicates
+- There is no limit on the number of messages, and the messages the app queues
+  for a page before its handshake are not bounded. See
+  [#315](https://github.com/ProjectFlora/SlimBridge/issues/315),
+  [#316](https://github.com/ProjectFlora/SlimBridge/issues/316), and
+  [#317](https://github.com/ProjectFlora/SlimBridge/issues/317)
+
+### Script injection from the native side
+
+Data in an event, a call, or a response runs as script in the page.
+
+- No implementation builds JavaScript source from data. Messages go to the
+  page as arguments of a fixed function (Apple, Linux) or as a posted string
+  (Android, Windows), and the shim parses them as JSON
+- The scripts the adapters inject are constants
+
+## What the app must do
+
+- **Allow only origins you control, over `https` or a custom scheme.** Script
+  injected into an allowed page (XSS) has that page's full access: use a
+  Content Security Policy
+- **Do not open a module to any origin** unless it is safe for every page on
+  the web. The same goes for `"*"` in Android's `attach` rules
+- **Validate `params` in each handler.** The bridge checks that `params` is an
+  object, not what is in it
+- **Put no secrets in error messages.** An error a handler returns on purpose
+  reaches the page
+- **Treat diagnostics as untrusted text.** They can quote what a page sent,
+  such as a member name, and can be long. Escape and shorten them before you
+  show or store them
+- **Isolate untrusted frames.** Give framed content you do not trust a
+  separate origin, or a `sandbox` without `allow-same-origin`. The bridge's
+  frame filter does not stop a same-origin frame (see
+  [Third-party frames](#third-party-frames))
+- **Restrict navigation** if the web view should only show your pages. The
+  bridge refuses other origins, but does not stop them from loading
+- **Keep the WebView updated.** SlimBridge relies on it for the origin
+
+## Out of scope
+
+- Vulnerabilities in the WebView or the OS
+- An attacker who already runs code in the app's process, or controls the
+  device
+- The network: use `https`
+
+## Fuzzing
+
+The unit tests of the JS, Apple, Android, and Windows packages mutate the
+spec's example messages with a seeded generator, so a run is repeatable:
+
+| Package | Test |
+|---|---|
+| JS | `js/test/fuzz.test.ts` |
+| Apple | `apple/Tests/SlimBridgeTests/MessageFuzzTests.swift` |
+| Android | `android/slimbridge/src/test/kotlin/net/projectflora/slimbridge/MessageFuzzTest.kt` |
+| Windows | `windows/dotnet/tests/SlimBridge.Core.Tests/MessageFuzzTests.cs` |
+
+On every one of these platforms, they check that a text the parser accepts
+loses no member, that any other text is refused with one of the parser's own
+errors, that the receive path answers only requests, and, on the native side,
+that a refused origin never reaches a handler.
+
+Whether the parser was right to accept or refuse a text is checked only where
+the platform has a parser to compare with:
+
+- **JS**: compared with `JSON.parse`, plus the check for duplicate members
+- **Windows**: compared with `System.Text.Json`, except for texts that are
+  nested too deeply or contain a raw lone surrogate. For a member name with an
+  escaped lone surrogate, only the JSON syntax is compared
+- **Apple and Android**: not compared. A parser that wrongly refuses a valid
+  text, or accepts an invalid one without losing a member, would pass the fuzz
+  tests. Only the fixed cases of the parser's unit tests (`JSONParserTests.swift`
+  and `JsonTest.kt`) and the conformance cases check this decision
+
+Two environment variables change a run:
+
+- `SLIMBRIDGE_FUZZ_ITERATIONS`: the number of mutated messages
+- `SLIMBRIDGE_FUZZ_SEED`: the seed
+
+The Linux adapter is written in C, so it is fuzzed with libFuzzer and
+sanitizers instead: see [`linux/ci/fuzz.sh`](../linux/ci/fuzz.sh).
+
+## Review record
+
+### 2026-12-29, version 0.7.0 (#57)
+
+**Method**: reading the protocol, the JS package, and the four native adapters
+(parsers, receive path, origin handling, delivery, injected scripts) against
+the spec, plus the fuzz tests above. It was done by a coding agent in this
+repository's issue workflow, not by an independent auditor.
+
+**Result**: no way around an origin check was found, no JavaScript source is
+built from data, and no input was found that crashes a parser.
+
+| Finding | State |
+|---|---|
+| Apple reported a duplicate member name for a text that is also not valid JSON, against the order in spec section 11 | Fixed with #57 |
+| The JS, Apple, Android, and Windows message handling was not fuzzed | Fixed with #57 |
+| No adapter had a test for a cross-origin redirect | Fixed with #57 on Windows; [#319](https://github.com/ProjectFlora/SlimBridge/issues/319) for the others |
+| The queue of messages waiting for the handshake is not bounded | [#315](https://github.com/ProjectFlora/SlimBridge/issues/315) |
+| Nothing limits how many messages a page can make the native side parse | [#316](https://github.com/ProjectFlora/SlimBridge/issues/316) |
+| Linux holds messages during the document check without a size limit | [#317](https://github.com/ProjectFlora/SlimBridge/issues/317) |
+| Apple accepts a message whose web view is gone | [#318](https://github.com/ProjectFlora/SlimBridge/issues/318) |

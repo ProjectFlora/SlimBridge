@@ -1,0 +1,35 @@
+{
+  "metadata": [
+    {
+      "src": [
+        {
+          "src": "src/SlimBridge.Core",
+          "files": [
+            "**.csproj"
+          ]
+        },
+        {
+          "src": "src/SlimBridge.WebView2",
+          "files": [
+            "**.csproj"
+          ]
+        }
+      ],
+      "dest": "api",
+      "properties": {
+        "OutputType": "Library"
+      }
+    }
+  ],
+  "build": {
+    "content": [
+      {
+        "files": [
+          "index.md",
+          "api/**.yml"
+        ],
+        "dest": "."
+      }
+    ]
+  }
+}

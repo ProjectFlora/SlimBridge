@@ -43,6 +43,7 @@
     "check:api": "node scripts/api-listing.ts --check",
     "prepack": "node scripts/license.ts",
     "typecheck": "tsc --project tsconfig.json",
+    "docs": "typedoc",
     "test": "node --test \"test/**/*.test.ts\"",
     "test:coverage": "c8 --all --src src --reporter=text-summary --reporter=lcov node --test \"test/**/*.test.ts\"",
     "test:conformance": "node --test test/conformance.test.ts",
@@ -54,13 +55,17 @@
   },
   "overrides": {
     "glob": "^14.0.6",
-    "minimatch": "^11.0.8"
+    "minimatch": "^11.0.8",
+    "typedoc-ts7": {
+      "minimatch": "^10.2.5"
+    }
   },
   "devDependencies": {
     "@babel/parser": "8.1.9",
     "@types/node": "26.6.12",
     "c8": "12.0.0",
     "esbuild": "0.28.2",
+    "typedoc-ts7": "0.28.24",
     "typescript": "7.1.2"
   }
 }
