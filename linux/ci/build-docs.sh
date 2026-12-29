@@ -11,7 +11,9 @@
 # It documents the default WebKitGTK API (6.0): the 4.1 build is a
 # compatibility build of the same sources (#48), and one reference documents
 # one API. The GIR's namespace version (6.0) is that API; the package version
-# shown in the reference comes from linux/gi-docgen.toml.
+# shown in the reference comes from the `version` in meson.build, which the
+# script injects into the gi-docgen config (a release bumps meson.build, not
+# a second literal).
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
@@ -47,6 +49,19 @@ if [ -z "$gir" ]; then
 fi
 echo "GIR: $gir"
 
+# The reference's package version comes from meson.build, the source a
+# release bumps (CONTRIBUTING.md, "Versioning and releases"): gi-docgen
+# reads the version from its config, so the script injects it into a copy of
+# the config instead of keeping a second literal in sync.
+version="$(meson introspect --projectinfo "$build" |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')"
+sed "s/^version = .*/version = \"$version\"/" gi-docgen.toml > "$build/gi-docgen.toml"
+if ! grep -q "^version = \"$version\"" "$build/gi-docgen.toml"; then
+  echo "could not inject the version into the gi-docgen config" >&2
+  exit 1
+fi
+echo "Package version: $version"
+
 # gi-docgen is not packaged for Debian; the pinned release installs into its
 # own virtual environment. Bump the pin with the docs site rebuild
 # (docs/api-references.md).
@@ -57,7 +72,7 @@ mkdir -p "$root/docs-output/linux"
 # --no-namespace-dir puts the reference at the output root: the site links
 # to it as one directory (docs-output/linux/index.html).
 /tmp/gidocgen-venv/bin/gi-docgen generate \
-  --config gi-docgen.toml \
+  --config "$build/gi-docgen.toml" \
   --add-include-path /usr/share/gir-1.0 \
   --output-dir "$root/docs-output/linux" \
   --no-namespace-dir \

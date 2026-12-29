@@ -4,10 +4,12 @@
 # (#240). linux/ci/build-docs.sh generates the reference from the GIR that
 # the meson build produces with its introspection option (linux/meson.build).
 #
-# The version below is the package version and tracks the `version` in
-# meson.build: a release bumps every package source together
-# (CONTRIBUTING.md, "Versioning and releases"). The GIR's own namespace
-# version (6.0) is the WebKitGTK API the reference documents (#48).
+# The version below is the package version; the docs build
+# (linux/ci/build-docs.sh) injects the `version` from meson.build, the source
+# a release bumps (CONTRIBUTING.md, "Versioning and releases"), into the
+# config it passes to gi-docgen, so the reference can never show an older
+# version than the package. The GIR's own namespace version (6.0) is the
+# WebKitGTK API the reference documents (#48).
 
 [library]
 description = "The Linux adapter: a dependency-free bridge between WebKitGTK web content and native code"
@@ -35,5 +37,7 @@ description = "The WebKitGTK WebView library"
 docs_url = "https://webkitgtk.org/reference/webkitgtk/stable/"
 
 [source-location]
-base_url = "https://github.com/ProjectFlora/SlimBridge/blob/main/"
+# The GIR records source paths relative to the meson root (linux/), so the
+# links need the linux/ prefix to point at files in the repository.
+base_url = "https://github.com/ProjectFlora/SlimBridge/blob/main/linux/"
 file_format = "{filename}#L{line}"
