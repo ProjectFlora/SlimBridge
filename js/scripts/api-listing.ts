@@ -144,7 +144,8 @@ async function findDeclaration(url: URL, name: string): Promise<{ url: URL; name
   return link && findDeclaration(link.url, link.name);
 }
 
-async function declarationLines(index: URL): Promise<string[]> {
+/** The declarations of everything the module `index` exports, and of the types those declarations use. */
+export async function declarationLines(index: URL): Promise<string[]> {
   const exported = [...(await loadModule(index)).exports].sort();
   const lines: string[] = [];
   const listed = new Set<string>();
@@ -161,7 +162,8 @@ async function declarationLines(index: URL): Promise<string[]> {
     const found = await findDeclaration(index, name);
     if (!found) throw new Error(`${index.href} exports ${name}, which has no declaration`);
     listed.add(`${found.url.href}#${found.name}`);
-    await list(found, 'export ');
+    // An alias is the name an app imports, and the declaration does not show it.
+    await list(found, found.name === name ? 'export ' : `// Exported as ${name}:\nexport `);
   }
   for (let next = internal.shift(); next !== undefined; next = internal.shift()) {
     const key = `${next.url.href}#${next.name}`;
@@ -306,22 +308,27 @@ async function buildListing(project: string): Promise<string> {
   ].join('\n');
 }
 
-const current = await withInstalledPackage(buildListing);
-if (process.argv.includes('--check')) {
-  const committed = (await readFile(LISTING, 'utf8').catch(() => '')).replaceAll('\r\n', '\n');
-  if (committed === current) {
-    console.log('OK: the public API matches api/slimbridge.api.txt');
+async function main(): Promise<void> {
+  const current = await withInstalledPackage(buildListing);
+  if (process.argv.includes('--check')) {
+    const committed = (await readFile(LISTING, 'utf8').catch(() => '')).replaceAll('\r\n', '\n');
+    if (committed === current) {
+      console.log('OK: the public API matches api/slimbridge.api.txt');
+    } else {
+      const before = committed.split('\n');
+      const after = current.split('\n');
+      console.error('The public API differs from api/slimbridge.api.txt:');
+      for (const line of before) if (!after.includes(line)) console.error(`- ${line}`);
+      for (const line of after) if (!before.includes(line)) console.error(`+ ${line}`);
+      console.error('If the change is intended, run `npm run build:api` and commit the file (docs/public-api.md).');
+      process.exitCode = 1;
+    }
   } else {
-    const before = committed.split('\n');
-    const after = current.split('\n');
-    console.error('The public API differs from api/slimbridge.api.txt:');
-    for (const line of before) if (!after.includes(line)) console.error(`- ${line}`);
-    for (const line of after) if (!before.includes(line)) console.error(`+ ${line}`);
-    console.error('If the change is intended, run `npm run build:api` and commit the file (docs/public-api.md).');
-    process.exitCode = 1;
+    await mkdir(new URL('./', LISTING), { recursive: true });
+    await writeFile(LISTING, current);
+    console.log('Wrote api/slimbridge.api.txt');
   }
-} else {
-  await mkdir(new URL('./', LISTING), { recursive: true });
-  await writeFile(LISTING, current);
-  console.log('Wrote api/slimbridge.api.txt');
 }
+
+// Not when a test imports this module.
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
