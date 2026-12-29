@@ -706,6 +706,127 @@ test_call_page_gone (Fixture      *f,
   outcome_clear (&queued);
 }
 
+/* Queue bound (spec section 13.6): a data-less event {"event":"page.x"} is
+ * 18 bytes, so with a bound of 50 two events (36 bytes) fit and a third is
+ * dropped. The tests lower the bound through the internal seam; the bound is
+ * fixed in production. */
+
+static void
+test_queue_bound_drops_event (Fixture      *f,
+                              gconstpointer data)
+{
+  GError *error = NULL;
+
+  sb_core_set_queue_size_limit_for_tests (f->core, 50);
+  g_assert_true (sb_core_emit (f->core, "page.a", NULL, &error)); /* 18 bytes, queued */
+  g_assert_no_error (error);
+  g_assert_true (sb_core_emit (f->core, "page.b", NULL, &error)); /* 36 bytes, queued */
+  g_assert_no_error (error);
+  g_assert_true (sb_core_emit (f->core, "page.c", NULL, &error)); /* 54 > 50: dropped */
+  g_assert_no_error (error);
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 36);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED);
+  connect_page (f);
+  /* The two that fit were sent (the hello result and two events); the dropped
+   * one never was. */
+  g_assert_cmpuint (f->sent->len, ==, 3);
+  g_assert_cmpstr (g_ptr_array_index (f->sent, 1), ==, "{\"event\":\"page.a\"}");
+  g_assert_cmpstr (g_ptr_array_index (f->sent, 2), ==, "{\"event\":\"page.b\"}");
+}
+
+static void
+test_queue_bound_rejects_call (Fixture      *f,
+                               gconstpointer data)
+{
+  CallOutcome outcome = { 0 };
+  GError      *error  = NULL;
+
+  sb_core_set_queue_size_limit_for_tests (f->core, 50);
+  g_assert_true (sb_core_emit (f->core, "page.a", NULL, &error)); /* 36 bytes queued */
+  g_assert_true (sb_core_emit (f->core, "page.b", NULL, &error));
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 36);
+  /* The call does not fit in the full queue: it rejects with -32004 and is
+   * never queued. */
+  sb_core_call (f->core, "page.x", NULL, -1, NULL, on_call_done, &outcome);
+  wait_for (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 36);
+  outcome_clear (&outcome);
+}
+
+static void
+test_queue_bound_total_goes_down_on_flush (Fixture      *f,
+                                           gconstpointer data)
+{
+  GError *error = NULL;
+
+  sb_core_set_queue_size_limit_for_tests (f->core, 50);
+  g_assert_true (sb_core_emit (f->core, "page.a", NULL, &error));
+  g_assert_true (sb_core_emit (f->core, "page.b", NULL, &error));
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 36);
+  connect_page (f);
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 0);
+}
+
+static void
+test_queue_bound_total_goes_down_on_timeout (Fixture      *f,
+                                             gconstpointer data)
+{
+  CallOutcome outcome = { 0 };
+
+  sb_core_set_queue_size_limit_for_tests (f->core, 200);
+  sb_core_call (f->core, "page.x", NULL, 20, NULL, on_call_done, &outcome); /* queued */
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) > 0);
+  wait_for (&outcome); /* the context runs; the 20 ms timer ends the call */
+  g_assert_error (outcome.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_TIMEOUT);
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 0);
+  outcome_clear (&outcome);
+}
+
+static void
+test_queue_bound_total_goes_down_on_cancel (Fixture      *f,
+                                            gconstpointer data)
+{
+  CallOutcome   outcome      = { 0 };
+  GCancellable *cancellable = g_cancellable_new ();
+
+  sb_core_set_queue_size_limit_for_tests (f->core, 200);
+  sb_core_call (f->core, "page.x", NULL, 0, cancellable, on_call_done, &outcome); /* queued */
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) > 0);
+  g_cancellable_cancel (cancellable);
+  wait_for (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_CANCELLED);
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 0);
+  outcome_clear (&outcome);
+  g_object_unref (cancellable);
+}
+
+static void
+test_queue_bound_total_goes_down_when_page_gone (Fixture      *f,
+                                                 gconstpointer data)
+{
+  GError *error = NULL;
+
+  sb_core_set_queue_size_limit_for_tests (f->core, 200);
+  g_assert_true (sb_core_emit (f->core, "page.a", NULL, &error)); /* queued */
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 18);
+  sb_core_page_started (f->core); /* a new page: the old queue is dropped */
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 0);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED);
+}
+
+static void
+test_queue_bound_is_the_larger_of_16mib_and_max_message_size (Fixture      *f,
+                                                              gconstpointer data)
+{
+  /* With the default 1 MiB limit, the bound is 16 MiB. */
+  g_assert_true (sb_core_get_queue_size_limit_for_tests (f->core) == (gsize) (16 * 1024 * 1024));
+  /* A larger message size limit raises the bound to it. */
+  SbCore *big = sb_core_new (17 * 1024 * 1024, NULL, NULL, on_send, on_diagnostic, f);
+  g_assert_true (sb_core_get_queue_size_limit_for_tests (big) == (gsize) (17 * 1024 * 1024));
+  sb_core_unref (big);
+}
+
 static void
 test_call_not_delivered (Fixture      *f,
                          gconstpointer data)
@@ -1324,6 +1445,13 @@ main (int    argc,
   ADD ("/core/call-timeout", test_call_timeout);
   ADD ("/core/call-cancel", test_call_cancel);
   ADD ("/core/call-page-gone", test_call_page_gone);
+  ADD ("/core/queue-bound-drops-event", test_queue_bound_drops_event);
+  ADD ("/core/queue-bound-rejects-call", test_queue_bound_rejects_call);
+  ADD ("/core/queue-bound-goes-down-on-flush", test_queue_bound_total_goes_down_on_flush);
+  ADD ("/core/queue-bound-goes-down-on-timeout", test_queue_bound_total_goes_down_on_timeout);
+  ADD ("/core/queue-bound-goes-down-on-cancel", test_queue_bound_total_goes_down_on_cancel);
+  ADD ("/core/queue-bound-goes-down-when-page-gone", test_queue_bound_total_goes_down_when_page_gone);
+  ADD ("/core/queue-bound-is-larger-of-16mib-and-max-message-size", test_queue_bound_is_the_larger_of_16mib_and_max_message_size);
   ADD ("/core/call-not-delivered", test_call_not_delivered);
   ADD ("/core/call-invalid", test_call_invalid);
   ADD ("/core/answer-after-page-gone", test_answer_after_page_gone);

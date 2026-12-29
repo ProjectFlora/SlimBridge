@@ -22,6 +22,11 @@
  * params, result, or data is never turned into nodes. */
 #define MESSAGE_LEVELS 2
 
+/* The default pre-handshake queue size bound (spec section 13.6): 16 MiB. The
+ * effective bound is the larger of this and the message size limit, so a
+ * message within the size limit always fits in an empty queue. */
+#define SLIM_BRIDGE_QUEUE_SIZE_LIMIT ((gsize) (16 * 1024 * 1024))
+
 typedef struct
 {
   SlimBridgeMethodHandler func;
@@ -71,6 +76,9 @@ typedef struct
   GHashTable *outstanding; /* id -> PendingCall *, owned */
   GQueue     *queue;       /* Queued *, owned */
   gboolean    flushing;
+  /* The total UTF-8 size of the messages in queue, in bytes, counted against
+   * the queue bound (spec section 13.6). */
+  gsize       queued_bytes;
   /* The origin of the page's document, in normal form, for the delivery
    * allowlist; NULL while unknown or opaque. */
   char *origin;
@@ -80,6 +88,10 @@ struct _SbCore
 {
   gatomicrefcount      ref_count;
   guint                max_message_size;
+  /* The pre-handshake queue size bound (spec section 13.6): the larger of
+   * SLIM_BRIDGE_QUEUE_SIZE_LIMIT and max_message_size. Fixed in v1; the
+   * tests lower it to fill a small queue. */
+  gsize                queue_size_limit;
   gpointer             owner;
   GMainContext        *context;
   SbCoreSendFunc       send;
@@ -274,6 +286,7 @@ settle_call (SbCore     *core,
 
       if (queued->call != NULL && strcmp (queued->call->id, id) == 0)
         {
+          core->page->queued_bytes -= queued->len;
           g_queue_delete_link (core->page->queue, link);
           call = queued->call;
           queued->call = NULL;
@@ -435,6 +448,8 @@ sb_core_new (guint                max_message_size,
   core = g_new0 (SbCore, 1);
   g_atomic_ref_count_init (&core->ref_count);
   core->max_message_size = max_message_size;
+  core->queue_size_limit =
+      max_message_size > SLIM_BRIDGE_QUEUE_SIZE_LIMIT ? (gsize) max_message_size : SLIM_BRIDGE_QUEUE_SIZE_LIMIT;
   core->owner = owner;
   core->context = context != NULL ? g_main_context_ref (context) : g_main_context_ref_thread_default ();
   core->send = send;
@@ -472,6 +487,28 @@ guint
 sb_core_get_max_message_size (SbCore *core)
 {
   return core->max_message_size;
+}
+
+/* Test-only seams for the pre-handshake queue bound (spec section 13.6). The
+ * bound is fixed in production (sb_core_new() sets it); these let the unit
+ * tests fill a small queue and check the running total. They are internal to
+ * sb-core.h and are not part of the public API. */
+void
+sb_core_set_queue_size_limit_for_tests (SbCore *core, gsize limit)
+{
+  core->queue_size_limit = limit;
+}
+
+gsize
+sb_core_get_queue_size_limit_for_tests (SbCore *core)
+{
+  return core->queue_size_limit;
+}
+
+gsize
+sb_core_get_queued_bytes_for_tests (SbCore *core)
+{
+  return core->page->queued_bytes;
 }
 
 GMainContext *
@@ -597,6 +634,7 @@ flush_queue (SbCore *core)
     {
       PendingCall *call = queued->call;
 
+      page->queued_bytes -= queued->len;
       if (call == NULL)
         {
           /* A queued message is checked when it is sent, so the allowlist in
@@ -1550,11 +1588,19 @@ sb_core_emit (SbCore     *core,
     }
   else
     {
+      if (core->page->queued_bytes + out->len > core->queue_size_limit)
+        {
+          report (core, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED,
+                  "Dropped the event %s: the pre-handshake queue is full", event);
+          g_string_free (out, TRUE);
+          return TRUE;
+        }
       Queued *queued = g_new0 (Queued, 1);
 
       queued->event = g_strdup (event);
       queued->len = out->len;
       queued->text = g_string_free (out, FALSE);
+      core->page->queued_bytes += queued->len;
       g_queue_push_tail (core->page->queue, queued);
     }
   return TRUE;
@@ -1624,6 +1670,15 @@ sb_core_call (SbCore             *core,
   call->text = g_string_free (out, FALSE);
   call->generation = core->generation;
   call->timeout_ms = effective;
+  /* The queue bound (spec section 13.6): a call that would join the queue but
+   * does not fit is rejected with -32004, before any timeout task or queue
+   * entry is created for it. */
+  if ((core->page->version == 0 || core->page->flushing)
+      && core->page->queued_bytes + call->len > core->queue_size_limit)
+    {
+      settle_error (call, not_connected ("the pre-handshake queue is full"), NULL);
+      return;
+    }
   if (effective > 0)
     {
       call->deadline = g_get_monotonic_time () + (gint64) effective * 1000;
@@ -1660,6 +1715,8 @@ sb_core_call (SbCore             *core,
 
       queued->call = call;
       queued->event = g_strdup (method);
+      queued->len = call->len;
+      core->page->queued_bytes += queued->len;
       g_queue_push_tail (core->page->queue, queued);
     }
 }
