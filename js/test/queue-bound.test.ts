@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { afterEach, describe, test } from 'node:test';
+import { describe, test } from 'node:test';
 
 import {
   BridgeError,
@@ -9,10 +9,8 @@ import {
   type BridgeOptions,
   type Diagnostic,
 } from '../src/index.ts';
-import { testQueuedBytes } from '../src/bridge.ts';
+import { createBridgeForTesting, testQueuedBytes } from '../src/bridge.ts';
 import { flush, MockTransport } from './mock-transport.ts';
-
-const HOOK = '__slimbridgeTestHooks';
 
 interface Setup {
   bridge: Bridge;
@@ -21,17 +19,15 @@ interface Setup {
 }
 
 /**
- * Creates a bridge that is `connecting`, with the internal test hook set to
- * `limitBytes` when given (the hook is read once, while the bridge is created).
- * The hook is removed right after, so it never leaks into another bridge.
+ * Creates a bridge that is `connecting`, with the pre-handshake queue bound set
+ * to `limitBytes` through the test-only factory when given (the package's own
+ * `createBridge` always uses the spec §13.6 bound).
  */
 function setup(limitBytes?: number, options: Partial<BridgeOptions> = {}): Setup {
-  const root = globalThis as Record<string, unknown>;
-  if (limitBytes !== undefined) root[HOOK] = { queueLimitBytes: limitBytes };
   const transport = new MockTransport();
   const diagnostics: Diagnostic[] = [];
-  const bridge = createBridge({ transport, onDiagnostic: (d) => diagnostics.push(d), ...options });
-  delete root[HOOK];
+  const bridgeOptions: BridgeOptions = { transport, onDiagnostic: (d) => diagnostics.push(d), ...options };
+  const bridge = limitBytes === undefined ? createBridge(bridgeOptions) : createBridgeForTesting(bridgeOptions, limitBytes);
   return { bridge, transport, diagnostics };
 }
 
@@ -75,10 +71,6 @@ function eventNames(transport: MockTransport): string[] {
     .map((message) => message['event'] as string);
 }
 
-afterEach(() => {
-  delete (globalThis as Record<string, unknown>)[HOOK];
-});
-
 describe('pre-handshake queue bound (spec §13.6)', () => {
   test('an event that fills the queue to the bound is queued, and one over the bound is dropped', async () => {
     const { bridge, transport, diagnostics } = setup(100);
@@ -98,25 +90,25 @@ describe('pre-handshake queue bound (spec §13.6)', () => {
   });
 
   test('the queue-overflow report does not reenter when the diagnostics hook forwards events', () => {
-    const root = globalThis as Record<string, unknown>;
-    root[HOOK] = { queueLimitBytes: 100 };
     const transport = new MockTransport();
     const diagnostics: Diagnostic[] = [];
     let reports = 0;
     let bridge!: Bridge;
-    bridge = createBridge({
-      transport,
-      onDiagnostic: (d) => {
-        diagnostics.push(d);
-        // Forward the diagnostic to the page as an event, as a diagnostics panel
-        // does: the forwarded event meets the same full queue. Without the guard
-        // its drop is reported too and the hook reenters without end. The counter
-        // bounds the reentry so a regression fails the test, not the stack.
-        reports += 1;
-        if (reports <= 10) bridge.emit('diagnostics.reported', 'a');
+    bridge = createBridgeForTesting(
+      {
+        transport,
+        onDiagnostic: (d) => {
+          diagnostics.push(d);
+          // Forward the diagnostic to the page as an event, as a diagnostics panel
+          // does: the forwarded event meets the same full queue. Without the guard
+          // its drop is reported too and the hook reenters without end. The counter
+          // bounds the reentry so a regression fails the test, not the stack.
+          reports += 1;
+          if (reports <= 10) bridge.emit('diagnostics.reported', 'a');
+        },
       },
-    });
-    delete root[HOOK];
+      100,
+    );
     bridge.emit('qb.first', padTo('qb.first', 100)); // the queue now holds exactly the bound
     assert.equal(queuedBytes(bridge), 100);
     bridge.emit('qb.over', 'a'); // 130 bytes: does not fit, dropped and reported once

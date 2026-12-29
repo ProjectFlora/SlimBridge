@@ -338,21 +338,27 @@ type QueuedMessage =
  */
 export const testQueuedBytes = new WeakMap<Bridge, () => number>();
 
-/**
- * Reads the pre-handshake queue size bound from the internal test hook
- * `globalThis.__slimbridgeTestHooks.queueLimitBytes`, or `undefined` when the
- * hook is absent or its value is not a positive safe integer. The hook is not a
- * public package option: the conformance runner and the package's tests use it
- * to fill a small queue (spec §13.6).
- */
-function readTestQueueLimit(): number | undefined {
-  const hooks = (globalThis as unknown as { __slimbridgeTestHooks?: { queueLimitBytes?: unknown } }).__slimbridgeTestHooks;
-  const limit = hooks?.queueLimitBytes;
-  return typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
-}
-
 /** Creates a bridge that sends and receives messages through `options.transport`. */
 export function createBridge(options: BridgeOptions): Bridge {
+  return createBridgeWithQueueLimit(options, undefined);
+}
+
+/**
+ * @internal Test-only seam: creates a bridge whose pre-handshake queue bound
+ * (spec §13.6) is `queueLimitBytes` — the spec bound when it is `undefined` —
+ * so that tests and the conformance runner can fill a small queue. Not part of
+ * the public API: the package index does not re-export it, and the shipped
+ * `createBridge`, npm or shim, always uses the spec bound. The shim exposes it
+ * as `SlimBridge.__createBridgeForTesting`.
+ */
+export function createBridgeForTesting(options: BridgeOptions, queueLimitBytes?: number): Bridge {
+  if (queueLimitBytes !== undefined && (!Number.isSafeInteger(queueLimitBytes) || queueLimitBytes <= 0)) {
+    throw new RangeError(`queueLimitBytes must be a positive safe integer, got ${String(queueLimitBytes)}`);
+  }
+  return createBridgeWithQueueLimit(options, queueLimitBytes);
+}
+
+function createBridgeWithQueueLimit(options: BridgeOptions, queueLimit: number | undefined): Bridge {
   const { transport, onDiagnostic } = options;
   const idPrefix = options.idPrefix ?? 'js-';
   const maxMessageSize = options.maxMessageSize ?? DEFAULT_MAX_MESSAGE_SIZE;
@@ -371,8 +377,9 @@ export function createBridge(options: BridgeOptions): Bridge {
   }
   // The pre-handshake queue size bound (spec §13.6): the larger of 16 MiB and
   // the message size limit, so a message within the size limit always fits in an
-  // empty queue. The internal test hook can lower it for a small queue.
-  const queueSizeLimit = readTestQueueLimit() ?? Math.max(QUEUE_SIZE_LIMIT, maxMessageSize);
+  // empty queue. The bound is not configurable through the public API: only the
+  // test-only createBridgeForTesting reaches this function with another bound.
+  const queueSizeLimit = queueLimit ?? Math.max(QUEUE_SIZE_LIMIT, maxMessageSize);
 
   let closed = false;
   /** Sent requests waiting for their response. */

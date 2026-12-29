@@ -125,7 +125,7 @@
           "properties": {
             "handshakeTimeoutMs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
             "queueLimitBytes": {
-              "description": "The JS side's pre-handshake queue size bound, in UTF-8 bytes, through the package's internal test hook. Not a public package option.",
+              "description": "The JS side's pre-handshake queue size bound, in UTF-8 bytes, through the shim's internal test factory. Not a public package option.",
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991

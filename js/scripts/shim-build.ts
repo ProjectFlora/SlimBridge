@@ -38,8 +38,8 @@ export const SHIM_COPIES: readonly string[] = [
  * work. #28 measured 21,244 bytes with the automatic bridge. #62 shrank the
  * shim to 20,398 bytes once M1 was complete, and lowered the budget to
  * 22 KiB, leaving about 2 KiB of headroom. #315 (the pre-handshake queue size
- * bound) added about 530 bytes, bringing the shim to 22,614 bytes and the
- * budget to 23 KiB, leaving about 900 bytes of headroom.
+ * bound) added about 690 bytes, bringing the shim to 22,775 bytes and the
+ * budget to 23 KiB, leaving about 780 bytes of headroom.
  *
  * The budget guards against unnoticed growth; it is not a platform limit.
  * The cost that matters is parsing and running the shim on every navigation,
