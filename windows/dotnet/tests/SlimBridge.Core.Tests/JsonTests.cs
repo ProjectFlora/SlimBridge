@@ -77,6 +77,21 @@ public class JsonTests
     }
 
     [Fact]
+    public void ALoneSurrogateInANameIsKeptAndCompared()
+    {
+        // The fuzz tests cannot compare these names with System.Text.Json.
+        // Not a theory: attribute arguments are UTF-8, which has no lone surrogates.
+        foreach (string name in new[] { "\\ud800", "\ud800" }) // Escaped and raw.
+        {
+            var value = Assert.IsType<JsonObject>(JsonValue.Parse($"{{\"{name}\":1,\"\\udc00\":2,\"\ufffd\":3}}"));
+            Assert.Equal(3, value.Count);
+            Assert.True(value.Contains("\ud800"));
+            var error = Assert.Throws<JsonParseException>(() => JsonValue.Parse($"{{\"{name}\":1,\"\\ud800\":2}}"));
+            Assert.Equal(JsonParseException.Reason.DuplicateMember, error.Kind);
+        }
+    }
+
+    [Fact]
     public void AcceptsNestingUpTo512Levels()
     {
         string text = new string('[', 512) + new string(']', 512);
