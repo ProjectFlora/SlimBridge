@@ -161,10 +161,24 @@ spec's example messages with a seeded generator, so a run is repeatable:
 | Android | `android/slimbridge/src/test/kotlin/net/projectflora/slimbridge/MessageFuzzTest.kt` |
 | Windows | `windows/dotnet/tests/SlimBridge.Core.Tests/MessageFuzzTests.cs` |
 
-They check that the parser accepts and refuses the right texts and loses no
-member, that the receive path answers only requests, and, on the native side,
-that a refused origin never reaches a handler. Two environment variables change
-a run:
+On every one of these platforms, they check that a text the parser accepts
+loses no member, that any other text is refused with one of the parser's own
+errors, that the receive path answers only requests, and, on the native side,
+that a refused origin never reaches a handler.
+
+Whether the parser was right to accept or refuse a text is checked only where
+the platform has a parser to compare with:
+
+- **JS**: compared with `JSON.parse`, plus the check for duplicate members
+- **Windows**: compared with `System.Text.Json`, except for texts that are
+  nested too deeply or contain a raw lone surrogate. For a member name with an
+  escaped lone surrogate, only the JSON syntax is compared
+- **Apple and Android**: not compared. A parser that wrongly refuses a valid
+  text, or accepts an invalid one without losing a member, would pass the fuzz
+  tests. Only the fixed cases of the parser's unit tests (`JSONParserTests.swift`
+  and `JsonTest.kt`) and the conformance cases check this decision
+
+Two environment variables change a run:
 
 - `SLIMBRIDGE_FUZZ_ITERATIONS`: the number of mutated messages
 - `SLIMBRIDGE_FUZZ_SEED`: the seed
