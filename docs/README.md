@@ -9,6 +9,8 @@ SlimBridge is an independent project by ProjectFlora.
 | [agent-workflows/phase-plan.md](agent-workflows/phase-plan.md) | Plan phase (steps 1–2): understand the issue, post the plan |
 | [agent-workflows/phase-implement.md](agent-workflows/phase-implement.md) | Implement phase (steps 3–5): implement, self-review, open the PR |
 | [agent-workflows/phase-pr.md](agent-workflows/phase-pr.md) | PR phase (steps 6–7): handle CI and reviews, final report |
+| [api-review-1.0.md](api-review-1.0.md) | The API review for 1.0: what changed, what was kept on purpose, and what must land before the freeze is complete |
+| [public-api.md](public-api.md) | The committed public API listings: how CI checks them, and how to update them |
 | [ci-runner-retry.md](ci-runner-retry.md) | How to read CI runs that failed only because GitHub never assigned a macOS runner, the automatic retry rule, and its review date |
 | [ci-swift-codeql-profiling.md](ci-swift-codeql-profiling.md) | Measurements of the Swift CodeQL CI build: phase timings, with/without CodeQL comparison, and the optimization decisions (#161) |
 | [coverage.md](coverage.md) | Coverage reporting: Codecov as the standard PR report, the changed-line table fallback, per-platform flags, missing-report handling, and onboarding an adapter |

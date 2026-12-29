@@ -472,6 +472,9 @@ windows/
   [#46](https://github.com/ProjectFlora/SlimBridge/issues/46); see
   [Publishing](#publishing)). The WinUI 3 adapter (#182) will add
   `SlimBridge.WinUI` as a third package
+- Each package lists its public API in `PublicAPI.Shipped.txt`, and
+  `dotnet build` fails when the two differ
+  ([docs/public-api.md](../docs/public-api.md))
 
 ## JS shim
 

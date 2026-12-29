@@ -614,6 +614,11 @@ cd android
 ./gradlew connectedDebugAndroidTest  # instrumented WebView test (emulator or device)
 ```
 
+`./gradlew build` also compares the public API of both modules with the
+committed listings in `*/api/`. After an intended change, run
+`./gradlew updateApiListing` and commit the result
+([docs/public-api.md](../docs/public-api.md)).
+
 The instrumented test (`src/androidTest/`) loads pages from the test APK's
 assets through `WebViewAssetLoader`, at `https://appassets.androidplatform.net`,
 so it needs no network. It needs a device whose Android System WebView passes

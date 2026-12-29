@@ -526,6 +526,9 @@ xcodebuild build -scheme SlimBridge -destination 'generic/platform=iOS' CODE_SIG
 once with Xcode 26 (see [Supported Xcode versions](#supported-xcode-versions)),
 with `swift test --skip ConformanceTests`.
 
+The Xcode 27 run also compares the public API with the committed listing,
+`apple/api/slimbridge.api.txt` ([docs/public-api.md](../docs/public-api.md)).
+
 ### Conformance suite
 
 `ConformanceTests` runs the shared [conformance suite](../conformance/README.md)
