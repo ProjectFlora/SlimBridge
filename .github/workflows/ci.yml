@@ -53,6 +53,9 @@ jobs:
       - name: Test the line classifier
         run: node --test scripts/test_code_lines.mjs
 
+      - name: Test the docs site assembler
+        run: node --test scripts/test_build_docs_site.mjs
+
       - name: Test the Python scripts
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
