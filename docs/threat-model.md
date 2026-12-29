@@ -24,7 +24,7 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | The WebView and the OS | Trusted to report a document's origin or URL, and whether a message is from the main frame, correctly |
 | A page of an allowed origin | Trusted with exactly the modules that allow its origin. Its messages are still validated |
 | Any other page | Not trusted: it may send anything, at any time |
-| Subframes, whatever their origin | Not trusted |
+| Subframes, whatever their origin | Their own messages are not trusted. A frame of the page's own origin can still act as the page (see [Third-party frames](#third-party-frames)) |
 
 The boundary is the native side's receive path. The JS side runs in the page
 and can be replaced by it, so nothing the JS side checks protects the native
@@ -57,7 +57,8 @@ A page sends malformed messages.
 
 ### Third-party frames
 
-An iframe, such as an ad, uses the bridge of the page that embeds it.
+An iframe, such as an ad, uses the bridge of the page that embeds it. The
+controls below filter the messages a frame sends itself:
 
 | Platform | Control |
 |---|---|
@@ -66,7 +67,12 @@ An iframe, such as an ad, uses the bridge of the page that embeds it.
 | Windows | The bridge listens only to the top-level document's messages. An iframe gets no answer |
 | Linux | A subframe cannot reach the message handler |
 
-This holds for subframes of the main frame's own origin too.
+The filter also applies to subframes of the main frame's own origin, but it
+does not isolate them. The browser lets a script in a same-origin frame reach
+into the parent page, so it can use the parent's bridge and any other API the
+parent has, and its calls look like the parent's own. Only the origin boundary
+isolates a frame: load untrusted content from a separate origin, or in an
+iframe with a `sandbox` attribute that does not contain `allow-same-origin`.
 
 ### Navigation and redirects
 
@@ -97,8 +103,8 @@ Known limits:
 
 A page sends many or large messages to slow the app down or use its memory.
 
-- The size and depth limits bound the work for one message, and the parsers
-  take time linear in its size
+- The size and depth limits bound the work for one message. On Linux, the
+  parser sorts object-member names when checking for duplicates
 - There is no limit on the number of messages, and the messages the app queues
   for a page before its handshake are not bounded. See
   [#315](https://github.com/ProjectFlora/SlimBridge/issues/315),
@@ -128,6 +134,10 @@ Data in an event, a call, or a response runs as script in the page.
 - **Treat diagnostics as untrusted text.** They can quote what a page sent,
   such as a member name, and can be long. Escape and shorten them before you
   show or store them
+- **Isolate untrusted frames.** Give framed content you do not trust a
+  separate origin, or a `sandbox` without `allow-same-origin`. The bridge's
+  frame filter does not stop a same-origin frame (see
+  [Third-party frames](#third-party-frames))
 - **Restrict navigation** if the web view should only show your pages. The
   bridge refuses other origins, but does not stop them from loading
 - **Keep the WebView updated.** SlimBridge relies on it for the origin
