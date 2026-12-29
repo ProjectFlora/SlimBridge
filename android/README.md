@@ -8,6 +8,8 @@ The minimums and the project layout below were decided in
 [#34](https://github.com/ProjectFlora/SlimBridge/issues/34); the adapter's
 core was added in [#35](https://github.com/ProjectFlora/SlimBridge/issues/35).
 
+API reference: [projectflora.github.io/SlimBridge/android/](https://projectflora.github.io/SlimBridge/android/).
+
 ## Status
 
 The page calls methods that the app registers in Kotlin, and the app sends

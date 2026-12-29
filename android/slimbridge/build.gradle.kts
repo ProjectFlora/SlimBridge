@@ -11,6 +11,10 @@ plugins {
     alias(libs.plugins.ksp)
     id("maven-publish")
     id("signing")
+    // Dokka (#240): declared after AGP on purpose. With AGP's built-in Kotlin
+    // the Dokka plugin must be applied after AGP, or the module is skipped
+    // (Kotlin/dokka#4415).
+    alias(libs.plugins.dokka)
 }
 
 // The composite-build coordinates (android/README.md, "Applying the processor
@@ -194,5 +198,17 @@ afterEvaluate {
             sign(publishing.publications.getByName("release"))
             isRequired = true
         }
+    }
+}
+
+// Dokka (#240): the HTML API reference CI generates with
+// :slimbridge:dokkaGeneratePublicationHtml into build/dokka/html and publishes
+// on the docs site (docs/api-references.md). Build tooling only: the plugin
+// adds no dependency to the AAR, and the javadoc jar Maven Central requires
+// stays AGP's built-in Dokka output (the publishing block above).
+dokka {
+    dokkaPublications.html {
+        moduleName.set("slimbridge")
+        moduleVersion.set(providers.gradleProperty("slimbridge.version").get())
     }
 }

@@ -1,0 +1,381 @@
+name: Docs
+
+# Builds the API references of the five packages with their generators
+# (docs/api-references.md) and publishes them on the GitHub Pages site
+# (projectflora.github.io/SlimBridge/).
+#
+# Pull requests build the same references and assemble the site without
+# deploying, so a change that breaks a generator or the assembly fails the
+# PR. Pushes to main additionally run the deploy job, which publishes the
+# assembled site. Publishing from main keeps the site current; a release tags
+# a main commit, so the references at release time are built from it.
+#
+# The workflow is not watched by ci-runner-retry.yml: the docs jobs are not
+# merge requirements, and a docs run that never gets its macOS runner fails
+# visibly without blocking anything.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      # Each job reads its own package's sources; the filters are the union
+      # of what the five jobs read, plus the pieces every job's output feeds
+      # into (the site assembler and its test) and the workflow itself.
+      - 'apple/**'
+      - 'Package.swift'
+      - 'android/**'
+      - 'js/**'
+      - 'windows/**'
+      - 'linux/**'
+      - 'scripts/build-docs-site.mjs'
+      - 'scripts/test_build_docs_site.mjs'
+      - '.github/workflows/docs.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apple/**'
+      - 'Package.swift'
+      - 'android/**'
+      - 'js/**'
+      - 'windows/**'
+      - 'linux/**'
+      - 'scripts/build-docs-site.mjs'
+      - 'scripts/test_build_docs_site.mjs'
+      - '.github/workflows/docs.yml'
+
+concurrency:
+  group: "docs-${{ github.event.pull_request.number || github.ref }}"
+  # Only cancel superseded PR runs: a deployment in progress on main runs to
+  # completion, so the site never loses a deploy to a newer push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  apple:
+    name: Apple reference (DocC)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The package scheme documents both library targets (the adapter and
+      # the declaration macros); the swift-syntax dependencies of the macro
+      # target produce archives of their own, which the steps below ignore.
+      - name: Build the DocC archives
+        run: xcodebuild docbuild -scheme SlimBridge-Package -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/docc"
+
+      # DocC transforms one archive per site and replaces the output
+      # directory, so the two module archives are merged at the archive
+      # level first: their data directories are per module and do not
+      # overlap.
+      - name: Merge the module archives
+        run: |
+          products="$RUNNER_TEMP/docc/Build/Products/Debug"
+          merged="$RUNNER_TEMP/merged/SlimBridge.doccarchive"
+          rm -rf "$RUNNER_TEMP/merged"
+          mkdir -p "$(dirname "$merged")"
+          cp -R "$products/SlimBridge.doccarchive" "$merged"
+          cp -R "$products/SlimBridgeMacros.doccarchive/data/." "$merged/data/"
+
+      - name: Transform the archive to static hosting
+        run: |
+          # docc creates the output directory but not its parents.
+          mkdir -p docs-output
+          xcrun docc process-archive transform-for-static-hosting \
+            "$RUNNER_TEMP/merged/SlimBridge.doccarchive" \
+            --output-path docs-output/apple \
+            --hosting-base-path "${GITHUB_REPOSITORY#*/}/apple"
+          # The root index.html of a transformed archive is the DocC SPA
+          # shell: its asset URLs ignore the hosting base path, so it
+          # renders blank on a project page site. Replace it with a landing
+          # page linking the two module references; every topic page
+          # carries correct base-path links.
+          cat > docs-output/apple/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>SlimBridge (Swift) API reference</title>
+            <style>
+              body { font-family: system-ui, sans-serif; line-height: 1.5; margin: 0 auto; max-width: 46rem; padding: 2rem 1rem; }
+              li { border-top: 1px solid #d0d7de; padding: 0.75rem 0; }
+              li a { font-size: 1.1rem; font-weight: 600; }
+              li p { margin: 0.25rem 0 0; color: #57606a; }
+            </style>
+          </head>
+          <body>
+            <h1>SlimBridge (Swift) API reference</h1>
+            <ul>
+              <li>
+                <a href="documentation/slimbridge/">SlimBridge</a>
+                <p>The WKWebView adapter: iOS, iPadOS, and macOS.</p>
+              </li>
+              <li>
+                <a href="documentation/slimbridgemacros/">SlimBridgeMacros</a>
+                <p>The declaration macros: @SlimBridgeModule, @SlimBridgeMethod, @SlimBridgeEvent.</p>
+              </li>
+            </ul>
+          </body>
+          </html>
+          EOF
+
+      # upload-artifact rejects paths containing characters such as ':', and
+      # DocC names topic directories and data files after Swift symbols that
+      # contain it (operators, labelled initializers). The tree is packaged
+      # as a tar archive, which preserves every generated path; the
+      # "Assemble the site" job extracts it.
+      - name: Package the reference
+        run: tar -czf apple-reference.tar.gz -C docs-output apple
+
+      - name: Upload the reference
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-apple
+          path: apple-reference.tar.gz
+          if-no-files-found: error
+
+  android:
+    name: Android reference (Dokka)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      # The HTML publication of the slimbridge module (android/slimbridge/
+      # build.gradle.kts); the plugin is build tooling only and adds no
+      # dependency to the published AAR.
+      - name: Generate the Dokka HTML reference
+        working-directory: android
+        run: ./gradlew :slimbridge:dokkaGeneratePublicationHtml
+
+      - name: Upload the reference
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-android
+          path: android/slimbridge/build/dokka/html
+          if-no-files-found: error
+
+  js:
+    name: Web reference (TypeDoc)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: js/package-lock.json
+
+      # typedoc-ts7, the TypeScript 7-compatible TypeDoc fork (docs/
+      # api-references.md); npm run docs in js/ runs it with js/typedoc.json.
+      - name: Generate the TypeDoc reference
+        working-directory: js
+        run: |
+          npm ci
+          npm run docs
+
+      - name: Upload the reference
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-js
+          path: js/docs
+          if-no-files-found: error
+
+  windows:
+    name: Windows reference (DocFX)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      # The pinned DocFX release (docs/api-references.md). Both source
+      # projects carry EnableWindowsTargeting, so their metadata loads on
+      # Linux too.
+      - name: Install DocFX
+        run: dotnet tool install -g docfx --version 2.82.0
+
+      # Two steps: the metadata phase analyzes the projects into the
+      # gitignored api/ models, the build phase turns them into the HTML
+      # reference. The landing page's link to the generated api/toc.html
+      # reports one InvalidFileLink warning; it is expected (docs/
+      # api-references.md) and the link works in the output.
+      - name: Build the reference
+        working-directory: windows/dotnet
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/docs-output"
+          docfx metadata docfx.json
+          docfx build docfx.json --output "$GITHUB_WORKSPACE/docs-output/windows"
+
+      - name: Upload the reference
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-windows
+          path: docs-output/windows
+          if-no-files-found: error
+
+  linux:
+    name: Linux reference (gi-docgen)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The same Debian 13 container as the test run (linux/ci/
+      # build-and-test.sh): the script builds with the meson introspection
+      # option and runs gi-docgen on the generated GIR, writing
+      # docs-output/linux/.
+      - name: Build the reference
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src debian:trixie bash linux/ci/build-docs.sh
+
+      - name: Upload the reference
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-linux
+          path: docs-output/linux
+          if-no-files-found: error
+
+  assemble:
+    name: Assemble the site
+    needs: [apple, android, js, windows, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Download the references
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: docs-*
+          path: docs-output
+
+      # The Apple reference is a tar archive: its tree contains paths that
+      # artifact uploads reject (DocC names them after Swift symbols with
+      # colons), and the archive preserves the generated paths. Extract it
+      # into docs-output/ so the layout matches the other references.
+      - name: Extract the Apple reference
+        run: |
+          tar -xzf docs-output/docs-apple/apple-reference.tar.gz -C docs-output
+          rm -rf docs-output/docs-apple
+
+      # download-artifact writes docs-output/<artifact name>/; the site
+      # assembler expects docs-output/<platform>/.
+      - name: Flatten the artifact directories
+        run: |
+          for dir in docs-output/docs-*; do
+            mv "$dir" "docs-output/${dir#docs-output/docs-}"
+          done
+
+      # Validates that all five references are present with a usable entry
+      # point and generates the landing page (docs/api-references.md). Runs
+      # on pull requests too: a generator whose output moved or disappeared
+      # fails the PR instead of surfacing at deploy time.
+      - name: Assemble the site
+        run: node scripts/build-docs-site.mjs
+
+      # The DocC client renders every topic from its JSON under data/, and
+      # topic paths of Swift operators and labelled initializers contain
+      # colons. Verify the assembled site serves such a topic: its page and
+      # the data file the client fetches for it.
+      - name: Verify the colon-named DocC topics
+        run: |
+          set -euo pipefail
+          topic="$(find docs-site/apple/documentation -type d -name '*:*' -print -quit)"
+          if [ -z "$topic" ]; then
+            echo "::error::no colon-named topic page under docs-site/apple/documentation"
+            exit 1
+          fi
+          for file in "$topic/index.html" "docs-site/apple/data/${topic#docs-site/apple/}.json"; do
+            if [ ! -s "$file" ]; then
+              echo "::error::missing or empty: $file"
+              exit 1
+            fi
+          done
+          echo "Served with data: $topic"
+
+      # The assembled site contains the colon-named DocC paths verified
+      # above, and an artifact upload rejects a file path containing them.
+      # Package the site as a tar archive, the way the Apple reference
+      # arrives here: the upload carries one archive, and the deploy job
+      # extracts it before publishing.
+      - name: Package the assembled site
+        run: tar -czf docs-site.tar.gz docs-site
+
+      - name: Upload the assembled site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site
+          path: docs-site.tar.gz
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy the site
+    # Only main publishes; pull requests stop at the assemble job.
+    if: github.event_name == 'push'
+    needs: [assemble]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download the assembled site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-site
+          path: site-archive
+
+      # The artifact carries the site as a tar archive: the colon-named
+      # DocC paths inside it cannot travel through an artifact upload as
+      # plain files. Extract it into docs-site/ before publishing;
+      # upload-pages-artifact archives the directory itself, so the
+      # published site keeps every generated path.
+      - name: Extract the assembled site
+        run: tar -xzf site-archive/docs-site.tar.gz
+
+      - name: Publish the site artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: docs-site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
