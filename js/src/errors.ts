@@ -58,6 +58,7 @@ export interface BridgeErrorOptions {
  * with that error object.
  */
 export class BridgeError extends Error {
+  /** The error's name, always `BridgeError`. */
   override readonly name = 'BridgeError';
   /** What went wrong: a reserved code ({@link ErrorCode}) or an application code. */
   readonly code: number;

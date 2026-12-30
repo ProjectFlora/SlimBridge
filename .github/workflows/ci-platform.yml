@@ -191,6 +191,15 @@ jobs:
         working-directory: js
         run: npm run check:api
 
+      # The documentation coverage of the public API (#239): TypeDoc's
+      # notDocumented validation, with its warnings as errors. The reference
+      # the docs site generates (docs/api-references.md) comes from the same
+      # tool and configuration, so checking and generating stay one tool.
+      - name: Check the JS package's documentation coverage
+        if: inputs.platform == 'js'
+        working-directory: js
+        run: npm run check:docs
+
       # The SwiftPM manifest at the root defines the Apple target under apple/.
       # `swift test` runs the unit tests and the WKWebView integration test on
       # macOS; the xcodebuild step checks that the package also builds for iOS.
@@ -223,6 +232,19 @@ jobs:
           python3 scripts/api_listing.py swift apple/api/slimbridge.api.txt \
             --symbol-graphs "$(dirname "$graph")" --module SlimBridge --module SlimBridgeMacros \
             --save api-listing-apple.txt
+
+      # The documentation coverage of the public API (#239): every public
+      # declaration with a source location needs a doc comment. The check
+      # reads the symbol graph the listing step above dumped, so it runs in
+      # the same lane: the graph depends on the compiler.
+      - name: Check the Swift package's documentation coverage
+        if: inputs.platform == 'apple' && inputs.api-listing
+        run: |
+          set -euo pipefail
+          graph="$(find .build -path '*/symbolgraph/*' -name SlimBridge.symbols.json | head -n 1)"
+          test -n "$graph" || { echo "No symbol graph of SlimBridge under .build" >&2; exit 1; }
+          python3 scripts/doc_comments.py --symbol-graphs "$(dirname "$graph")" \
+            --module SlimBridge --module SlimBridgeMacros
 
       # As for linux above: a contributor without a Mac takes the file from here.
       - name: Upload the current apple API listing
@@ -532,6 +554,19 @@ jobs:
           flags: android
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
+
+      # The documentation coverage of the public API (#239): Dokka's
+      # reportUndocumented warnings (android/slimbridge/build.gradle.kts),
+      # turned into a build failure by SLIMBRIDGE_DOKKA_STRICT. The step runs
+      # after the uploads above, so a coverage failure there and a missing KDoc
+      # here stay independent. The docs-site build runs the same task without
+      # the variable (docs/api-references.md).
+      - name: Check the Android package's documentation coverage
+        if: inputs.platform == 'android'
+        working-directory: android
+        env:
+          SLIMBRIDGE_DOKKA_STRICT: '1'
+        run: ./gradlew :slimbridge:dokkaGeneratePublicationHtml
 
       # The example app under examples/android/ includes the build above
       # through a composite build, so it assembles the library from this

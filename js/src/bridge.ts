@@ -94,6 +94,7 @@ export type DiagnosticKind =
 
 /** A protocol problem, reported locally to `onDiagnostic` and never sent to the other side. */
 export interface Diagnostic {
+  /** What happened, as a {@link DiagnosticKind}. */
   kind: DiagnosticKind;
   /** A human-readable description. */
   message: string;
@@ -157,7 +158,9 @@ export type MethodHandler = (params: JsonObject) => unknown;
 export interface AbortSignalLike {
   /** Whether the signal has been aborted. */
   readonly aborted: boolean;
+  /** Calls the listener when the signal aborts, as the DOM's `AbortSignal` does. */
   addEventListener(type: 'abort', listener: () => void, options?: { once?: boolean }): void;
+  /** Removes a listener added with `addEventListener`. */
   removeEventListener(type: 'abort', listener: () => void): void;
 }
 

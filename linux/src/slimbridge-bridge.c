@@ -900,6 +900,8 @@ slim_bridge_bridge_new (void)
  * slim_bridge_bridge_get_max_message_size:
  * @bridge: a #SlimBridgeBridge
  *
+ * The bridge's limit on message size, in UTF-8 bytes.
+ *
  * Returns: the size limit of messages, in UTF-8 bytes
  */
 guint
@@ -912,6 +914,8 @@ slim_bridge_bridge_get_max_message_size (SlimBridgeBridge *bridge)
 /**
  * slim_bridge_bridge_get_injects_shim:
  * @bridge: a #SlimBridgeBridge
+ *
+ * Whether attaching adds the JS shim to the web view.
  *
  * Returns: whether attaching adds the JS shim
  */

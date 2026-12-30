@@ -16,12 +16,17 @@ import Foundation
 /// (to read `params` without a fixed shape) and return it as its result. It is
 /// also the type of ``BridgeError/data``.
 public enum JSONValue: Sendable, Equatable, Hashable {
+    /// The JSON null.
     case null
+    /// A JSON boolean.
     case bool(Bool)
     /// A number, as its JSON text (for example `"42"`, `"-0.5"`, or `"1e3"`).
     case number(String)
+    /// A JSON string.
     case string(String)
+    /// A JSON array, whose elements keep their order.
     case array([JSONValue])
+    /// A JSON object, keyed by ``Key``.
     case object([Key: JSONValue])
 
     /// The JSON text of this value, without insignificant whitespace.
@@ -186,6 +191,7 @@ extension JSONValue {
             codeUnits = Array(name.utf16)
         }
 
+        /// Creates a key for the member name, as a string literal.
         public init(stringLiteral value: String) {
             self.init(value)
         }
@@ -195,12 +201,15 @@ extension JSONValue {
             self.codeUnits = codeUnits
         }
 
+        /// The name, for printing and interpolation.
         public var description: String { name }
 
+        /// Compares two keys by their exact UTF-16 code units.
         public static func == (lhs: Key, rhs: Key) -> Bool {
             lhs.codeUnits == rhs.codeUnits
         }
 
+        /// Hashes the key's UTF-16 code units.
         public func hash(into hasher: inout Hasher) {
             hasher.combine(codeUnits)
         }
@@ -304,22 +313,27 @@ extension JSONValue {
 // MARK: - Literals
 
 extension JSONValue: ExpressibleByBooleanLiteral {
+    /// Creates a boolean.
     public init(booleanLiteral value: Bool) { self = .bool(value) }
 }
 
 extension JSONValue: ExpressibleByIntegerLiteral {
+    /// Creates a number from an integer literal.
     public init(integerLiteral value: Int) { self = .number(String(value)) }
 }
 
 extension JSONValue: ExpressibleByFloatLiteral {
+    /// Creates a number from a float literal.
     public init(floatLiteral value: Double) { self = .number(String(value)) }
 }
 
 extension JSONValue: ExpressibleByStringLiteral {
+    /// Creates a string.
     public init(stringLiteral value: String) { self = .string(value) }
 }
 
 extension JSONValue: ExpressibleByArrayLiteral {
+    /// Creates an array.
     public init(arrayLiteral elements: JSONValue...) { self = .array(elements) }
 }
 
@@ -333,6 +347,7 @@ extension JSONValue: ExpressibleByDictionaryLiteral {
 // MARK: - Codable
 
 extension JSONValue: Codable {
+    /// Decodes a JSON value from a decoder.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer()
         if container.decodeNil() {
@@ -356,6 +371,10 @@ extension JSONValue: Codable {
         }
     }
 
+    /// Encodes this value into an encoder. A number's text is written
+    /// through the integer type that holds it exactly, or through a finite
+    /// `Double` that may round; text that is not a JSON number, or a number
+    /// no finite `Double` can hold, makes encoding throw.
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.singleValueContainer()
         switch self {

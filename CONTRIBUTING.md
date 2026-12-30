@@ -98,6 +98,25 @@ as brace placement.
 | Shell, YAML, JSON, XML / `.csproj` | Current style | 2 spaces | 3 |
 | `project.pbxproj` | Written by Xcode | tabs | Generated, never hand-formatted |
 
+## Documentation comments
+
+Every package's public API carries documentation comments: the API reference
+(docs/api-references.md) is generated from them, and each package's CI fails
+when a public declaration has none. The rule covers what an app sees: the
+committed listings of [docs/public-api.md](docs/public-api.md) say what the
+public API is, and these checks say it is documented. Internal code needs no
+comment by this rule. A declaration the compiler synthesizes has no place to
+carry one and is exempt; a conformance you write yourself is a declaration,
+and it needs a comment like any other.
+
+| Package | Check | Runs in |
+| --- | --- | --- |
+| `slimbridge` (npm) | TypeDoc's `notDocumented` validation, with its warnings as errors: `npm run check:docs` | the js job |
+| `SlimBridge` (Swift, with its macros) | `scripts/doc_comments.py` over the package's symbol graph | the `apple` job on the latest supported Xcode |
+| `slimbridge` (Maven) | Dokka's `reportUndocumented`, with `failOnWarning` under `SLIMBRIDGE_DOKKA_STRICT` | the android job |
+| `SlimBridge.Core`, `SlimBridge.WebView2` (NuGet) | the compiler's CS1591 as an error (`GenerateDocumentationFile` with `TreatWarningsAsErrors`) | every `dotnet build` |
+| `slimbridge` (Linux) | `gi-docgen check` on the build's GIR, with the `check_ignore` exemptions of `linux/gi-docgen.toml` | the linux job, in `linux/ci/build-and-test.sh` |
+
 ## Pull requests
 
 - One issue per PR, with `Closes #{number}` in the description

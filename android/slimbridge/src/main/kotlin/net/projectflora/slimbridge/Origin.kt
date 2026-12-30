@@ -19,12 +19,17 @@ public sealed class AllowedOrigins {
      * wildcards: `https://app.example` does not allow
      * `https://www.app.example` or `http://app.example`. An empty set allows
      * no origin.
+     *
+     * @property origins the origins on the list.
      */
     public class Origins(public val origins: Set<String>) : AllowedOrigins() {
+        /** True when [other] is an [Origins] with the same set of origins. */
         override fun equals(other: Any?): Boolean = other is Origins && origins == other.origins
 
+        /** The hash code of [origins]. */
         override fun hashCode(): Int = origins.hashCode()
 
+        /** The set of origins, for logs. */
         override fun toString(): String = "AllowedOrigins.Origins($origins)"
     }
 
@@ -35,6 +40,7 @@ public sealed class AllowedOrigins {
      * rules of [Bridge.attach] still limit which pages are reached.
      */
     public object AnyOrigin : AllowedOrigins() {
+        /** The fixed name, for logs. */
         override fun toString(): String = "AllowedOrigins.AnyOrigin"
     }
 }

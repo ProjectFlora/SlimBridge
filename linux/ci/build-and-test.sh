@@ -16,7 +16,7 @@ coverage="${SLIMBRIDGE_COVERAGE:-}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-  ca-certificates gcc meson ninja-build pkg-config \
+  ca-certificates gcc meson ninja-build pkg-config python3 python3-venv \
   libglib2.0-dev libgtk-4-dev libgtk-3-dev libjson-glib-dev \
   libwebkitgtk-6.0-dev libwebkit2gtk-4.1-dev \
   gobject-introspection libgirepository1.0-dev gir1.2-webkit-6.0 gir1.2-webkit2-4.1 \
@@ -98,3 +98,15 @@ for api in 6.0 4.1; do
     grep '^SF:' "$report" | sed 's/^SF:/  /'
   fi
 done
+
+# The documentation coverage of the public API (#239): gi-docgen check on the
+# default API's GIR, with the check_ignore exemptions of gi-docgen.toml. The
+# 4.1 build documents the same sources (#48), so one check covers the package,
+# like the docs site, which generates the reference from this GIR alone
+# (linux/ci/build-docs.sh). The venv and the pin copy build-docs.sh; bump both
+# with it.
+python3 -m venv /tmp/gidocgen-venv
+/tmp/gidocgen-venv/bin/pip install --quiet gi-docgen==2026.1
+/tmp/gidocgen-venv/bin/gi-docgen check \
+  -C gi-docgen.toml --add-include-path /usr/share/gir-1.0 \
+  /tmp/build-6.0/SlimBridge-6.0.gir

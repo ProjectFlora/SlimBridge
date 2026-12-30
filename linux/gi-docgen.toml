@@ -41,3 +41,29 @@ docs_url = "https://webkitgtk.org/reference/webkitgtk/stable/"
 # links need the linux/ prefix to point at files in the repository.
 base_url = "https://github.com/ProjectFlora/SlimBridge/blob/main/linux/"
 file_format = "{filename}#L{line}"
+
+# The documentation-coverage check (#239; CI runs `gi-docgen check` on the
+# build's GIR in linux/ci/build-and-test.sh): the GObject boilerplate the
+# macros and G_DEFINE_ENUM carry no gtk-doc comment and cannot carry one.
+# These entries exempt it from the check, through the tool's own
+# check_ignore key. The moved-to top-level `quark` entries the GIR also
+# holds are not flagged by the check, so they need no entry here.
+[[object]]
+name = "Error"
+  [[object.function]]
+  name = "quark"
+  check_ignore = true
+
+[[object]]
+name = "ProtocolError"
+  [[object.function]]
+  name = "quark"
+  check_ignore = true
+
+[[object]]
+name = "BridgeClass"
+check_ignore = true
+
+[[object]]
+name = "InvocationClass"
+check_ignore = true

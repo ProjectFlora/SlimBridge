@@ -10,7 +10,7 @@
 package net.projectflora.slimbridge
 
 /**
- * Declares the annotated [object] as a SlimBridge module named [name].
+ * Declares the annotated `object` as a SlimBridge module named [name].
  *
  * [name] is the module name: one lowerCamelCase segment, the first segment of
  * every method and event name the module defines, and never `slimbridge`

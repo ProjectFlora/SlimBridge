@@ -154,6 +154,8 @@ sb_invocation_new (SbCore     *core,
  * slim_bridge_invocation_get_method:
  * @invocation: a #SlimBridgeInvocation
  *
+ * The method the page called, written `module.member` (spec section 8).
+ *
  * Returns: the name of the method the page called.
  */
 const char *
@@ -166,6 +168,8 @@ slim_bridge_invocation_get_method (SlimBridgeInvocation *invocation)
 /**
  * slim_bridge_invocation_get_params:
  * @invocation: a #SlimBridgeInvocation
+ *
+ * The parameters the page sent, as JSON text.
  *
  * Returns: the JSON text of the request's `params` object, as the page sent
  *   it, or `{}` when the request has none (spec section 4).
@@ -180,6 +184,8 @@ slim_bridge_invocation_get_params (SlimBridgeInvocation *invocation)
 /**
  * slim_bridge_invocation_get_origin:
  * @invocation: a #SlimBridgeInvocation
+ *
+ * The origin of the page's document that sent the request.
  *
  * Returns: the origin of the document that sent the request, serialized as
  *   the web platform does (`https://app.example`), or `null` for an opaque

@@ -462,6 +462,7 @@ public class Bridge(options: Options = Options.Builder().build()) {
         check(Looper.myLooper() == Looper.getMainLooper()) { "Bridge methods must be called on the main thread" }
     }
 
+    /** The protocol constants and the support check. */
     public companion object {
         /** The size limit every implementation accepts, and the default: 1 MiB (spec section 10). */
         public const val DEFAULT_MAX_MESSAGE_SIZE: Int = ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE
