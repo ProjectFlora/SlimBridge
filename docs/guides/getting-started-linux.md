@@ -79,7 +79,7 @@ math_add (SlimBridgeBridge    *bridge,
   gint64 b = json_object_get_int_member (params, "b");
   g_object_unref (parser);
 
-  char *result = g_strdup_printf ("{\"sum\": %lld}", (long long) (a + b));
+  char *result = g_strdup_printf ("%lld", (long long) (a + b));
   slim_bridge_invocation_return_result (invocation, result);
   g_free (result);
 }
@@ -114,7 +114,7 @@ call the method you registered:
 
 ```js
 await SlimBridge.bridge.whenConnected();   // resolves once the app is reachable
-const reply = await SlimBridge.bridge.call('math.add', { a: 1, b: 2 }); // { sum: 3 }
+const sum = await SlimBridge.bridge.call('math.add', { a: 1, b: 2 }); // 3
 ```
 
 Calls made before the handshake completes wait in a queue and are sent once the
@@ -124,7 +124,7 @@ outside an app early. See [The page's bridge](../../js/README.md#the-pages-bridg
 ## The first call
 
 Load a page served from `https://app.example` and run the snippet above. The
-page shows `{ sum: 3 }`, and the app's handler ran with `a = 1`, `b = 2`. A page
+page shows `3`, and the app's handler ran with `a = 1`, `b = 2`. A page
 from any other origin is refused with `-32000` (`Origin not allowed`) before the
 handler runs, because the `math` module's allowlist does not include it.
 
