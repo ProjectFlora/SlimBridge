@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The manifest of the instrumented test APK. The redirect tests (issue #319)
+  load real http:// pages from the test's own local server on the loopback,
+  so cleartext to the loopback must be permitted (see
+  res/xml/network_security_config.xml).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The redirect tests (issue #319) serve their pages from a local
+         server in the test process and load them over http://: the test APK
+         needs the network permission for both. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:networkSecurityConfig="@xml/network_security_config" />
+</manifest>

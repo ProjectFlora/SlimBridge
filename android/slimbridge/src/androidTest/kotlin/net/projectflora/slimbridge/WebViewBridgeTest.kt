@@ -14,6 +14,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -464,6 +465,155 @@ class WebViewBridgeTest {
             assertEquals("$name should be refused", JsonNumber.of(ErrorCode.ORIGIN_NOT_ALLOWED), entry["code"])
         }
         assertTrue(diagnostics.any { it.kind == Diagnostic.Kind.ORIGIN_NOT_ALLOWED })
+    }
+
+    // Redirects (issue #319): the origin is that of the document the redirect
+    // ends at, never that of the URL the navigation started with, as the
+    // Windows tests of #57 pin. WebView does not follow a redirect response
+    // returned from `shouldInterceptRequest`, so the pages are served over
+    // real HTTP by `LocalServer`.
+
+    /**
+     * The page of the redirect tests: it connects, calls `math.add`, handles
+     * `page.echo`, listens for `app.tick`, and reports the outcome and its own
+     * origin through `testResults`, like the asset pages do.
+     */
+    private val redirectPage = """
+        <!doctype html>
+        <meta charset="utf-8">
+        <title>SlimBridge redirect test</title>
+        <script>
+          (async () => {
+            const report = (value) => window.testResults.postMessage(JSON.stringify(value));
+            if (typeof SlimBridge === 'undefined') {
+              report({ shim: false, channel: typeof window.slimbridge });
+              return;
+            }
+            const bridge = SlimBridge.bridge;
+            try {
+              await bridge.whenConnected();
+            } catch (error) {
+              report({ shim: true, connected: false, code: error.code, message: error.message });
+              return;
+            }
+            bridge.handle('page.echo', (params) => ({ echoed: params['text'] }));
+            bridge.on('app.tick', (data) => { report({ tick: data }); });
+            let add;
+            try {
+              add = { result: await bridge.call('math.add', { a: 1, b: 2 }) };
+            } catch (error) {
+              add = { code: error.code, message: error.message };
+            }
+            report({ shim: true, connected: true, add, origin: location.origin });
+          })();
+        </script>
+    """.trimIndent()
+
+    /** Bumped by every `math.add` the handler runs: the refused redirect must
+     *  never reach the handler. */
+    private val mathAddCalls = java.util.concurrent.atomic.AtomicInteger()
+
+    /**
+     * Sets up the web view and the bridge for the redirect tests, and loads
+     * [startUrl] from the local servers. Both server origins are channel
+     * rules, so the document a redirect ends at has the shim and the channel
+     * whatever the start URL was; the module and delivery allowlists name
+     * [allowedOrigin] only, so the adapter-level allowlist is what refuses or
+     * serves the page — the Windows redirect scenario (WebView2 has no
+     * platform origin gate).
+     */
+    @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
+    private fun loadRedirect(startUrl: String, allowedOrigin: String, otherOrigin: String) {
+        instrumentation.runOnMainSync {
+            webView = WebView(context)
+            webView.settings.javaScriptEnabled = true
+            WebViewCompat.addWebMessageListener(webView, "testResults", setOf("*")) { _, message, _, _, _ ->
+                results.add(message.data ?: "")
+            }
+            bridge = Bridge(
+                Bridge.Options.Builder()
+                    .setOnDiagnostic { diagnostics.add(it) }
+                    .build(),
+            )
+            bridge.register("math.add") { params ->
+                mathAddCalls.incrementAndGet()
+                val a = (params["a"] as JsonNumber).toIntOrNull()!!
+                val b = (params["b"] as JsonNumber).toIntOrNull()!!
+                JsonNumber.of(a + b)
+            }
+            bridge.register("app.echo") { params -> params["text"] ?: JsonNull }
+            val allowed = AllowedOrigins.Origins(setOf(allowedOrigin))
+            bridge.setAllowedOrigins("math", allowed)
+            bridge.setDeliveryAllowedOrigins(allowed)
+            bridge.attach(webView, setOf(allowedOrigin, otherOrigin))
+            webView.loadUrl(startUrl)
+        }
+    }
+
+    @Test
+    fun aRedirectFromAnAllowedOriginDoesNotLendItsOrigin() {
+        // The navigation starts at the allowed origin and ends at the other
+        // one: the document's origin is the other server's, so its requests
+        // are refused and delivery does not reach it, like the Windows test.
+        val other = LocalServer(mapOf("/plain.html" to LocalServer.Page(body = redirectPage)))
+        val allowed = LocalServer(mapOf("/redirect" to LocalServer.Page(status = 302, location = "${other.origin}/plain.html")))
+        try {
+            loadRedirect("${allowed.origin}/redirect", allowed.origin, other.origin)
+            val report = nextResult()
+            assertEquals(JsonBool.TRUE, report["connected"])
+            // The document's origin is the redirect target's, not the start
+            // URL's: the module allowlist names the allowed origin only, so
+            // the call is refused.
+            assertEquals(JsonString(other.origin), report["origin"])
+            val add = report["add"] as JsonObject
+            assertEquals("the call should be refused", JsonNumber.of(ErrorCode.ORIGIN_NOT_ALLOWED), add["code"])
+            assertTrue(diagnostics.any { it.kind == Diagnostic.Kind.ORIGIN_NOT_ALLOWED })
+            // Nor does delivery reach the document: the event is dropped.
+            instrumentation.runOnMainSync {
+                bridge.emit("app.tick", JsonObject("text" to JsonString("refused")))
+            }
+            assertNull("The event should not be delivered", results.poll(1, TimeUnit.SECONDS))
+            // The call to the page fails with -32004 instead of reaching it.
+            val error = assertThrows(BridgeError::class.java) {
+                callPageMethod("page.echo", JsonObject("text" to JsonString("refused")))
+            }
+            assertEquals(ErrorCode.NOT_CONNECTED, error.code)
+            assertTrue(diagnostics.any { it.kind == Diagnostic.Kind.DELIVERY_ORIGIN_NOT_ALLOWED })
+            // The handler was never invoked.
+            assertEquals(0, mathAddCalls.get())
+        } finally {
+            allowed.close()
+            other.close()
+        }
+    }
+
+    @Test
+    fun aRedirectToAnAllowedOriginIsServed() {
+        // The navigation starts outside the allowlist and ends at the allowed
+        // origin: the document is served, like the Windows test.
+        val allowed = LocalServer(mapOf("/plain.html" to LocalServer.Page(body = redirectPage)))
+        val other = LocalServer(mapOf("/redirect" to LocalServer.Page(status = 302, location = "${allowed.origin}/plain.html")))
+        try {
+            loadRedirect("${other.origin}/redirect", allowed.origin, other.origin)
+            val report = nextResult()
+            assertEquals(JsonBool.TRUE, report["connected"])
+            assertEquals(JsonString(allowed.origin), report["origin"])
+            assertEquals(JsonObject("result" to JsonNumber("3")), report["add"])
+            // Delivery reaches the document too.
+            instrumentation.runOnMainSync {
+                bridge.emit("app.tick", JsonObject("text" to JsonString("served")))
+            }
+            val tick = nextResult()
+            assertEquals(JsonString("served"), (tick["tick"] as JsonObject)["text"])
+            assertEquals(
+                JsonObject("echoed" to JsonString("served")),
+                callPageMethod("page.echo", JsonObject("text" to JsonString("served"))),
+            )
+            assertEquals(1, mathAddCalls.get())
+        } finally {
+            allowed.close()
+            other.close()
+        }
     }
 
     @Test
