@@ -1231,15 +1231,27 @@ final class WebViewIntegrationTests: XCTestCase {
 
     /// The page of the redirect tests: it calls `math.add` as it parses and
     /// records the outcome in `window.__result`, like the Windows sandbox call
-    /// page: the call is among the first messages the document sends.
+    /// page: the call is among the first messages the document sends. It also
+    /// listens for `session.changed` and records the events it receives in
+    /// `window.__events`, so a test can see whether delivery reached the
+    /// document, like the delivery page of #134.
     private static func redirectCallPage() -> String {
         """
         <!doctype html><html><head><title>SlimBridge</title></head><body><script>
         window.__result = null;
+        window.__events = [];
+        window.__eventsReady = false;
         if (!window.SlimBridge) { window.__result = 'NO SHIM'; } else {
             SlimBridge.bridge.call('math.add', { a: 1, b: 2 }).then(
                 result => { window.__result = JSON.stringify({ ok: true, result: result ?? null }); },
                 error => { window.__result = 'ERR ' + error.code; });
+            (async () => {
+                await SlimBridge.bridge.whenConnected();
+                SlimBridge.bridge.on('session.changed', (data) => {
+                    window.__events.push(data);
+                });
+                window.__eventsReady = true;
+            })();
         }
         </script></head><body></html>
         """
@@ -1268,6 +1280,20 @@ final class WebViewIntegrationTests: XCTestCase {
             }
             return String(window.__result);
             """, in: webView)
+    }
+
+    /// Waits until the redirect page's event listener is registered, and
+    /// returns whether it became so. An event emitted before this is true
+    /// could arrive before the listener exists, so a test waits for it first.
+    @MainActor
+    private func waitUntilRedirectListenerReady(_ webView: WKWebView) async throws -> Bool {
+        let ready = try await evaluate("""
+            for (let i = 0; i < 200 && window.__eventsReady !== true; i++) {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+            }
+            return String(window.__eventsReady === true);
+            """, in: webView)
+        return ready == "true"
     }
 
     @MainActor
@@ -1304,6 +1330,13 @@ final class WebViewIntegrationTests: XCTestCase {
             $0.kind == .originNotAllowed && $0.message.contains(other.origin)
         })
 
+        // The page listens for the event before it is emitted, so an empty
+        // recording below means the delivery was refused, not that the
+        // listener was registered too late.
+        guard try await waitUntilRedirectListenerReady(webView) else {
+            return XCTFail("The redirect page did not become ready to listen")
+        }
+
         // Nor does delivery reach the document: the event is dropped, and the
         // call fails with -32004 without being sent.
         try bridge.emit("session.changed", data: ["token": "redirected"])
@@ -1313,6 +1346,10 @@ final class WebViewIntegrationTests: XCTestCase {
         XCTAssertTrue(log.entries.contains {
             $0.kind == .deliveryOriginNotAllowed && $0.message.contains("(\(other.origin))")
         })
+        // The page recorded no event: the gate stopped the delivery before
+        // the document, not only after it.
+        let events = try await evaluate("return JSON.stringify(window.__events ?? null);", in: webView)
+        XCTAssertEqual(events, "[]")
         let call = Task { @MainActor () async throws -> JSONValue in
             try await bridge.call("page.greet", timeout: .seconds(10))
         }
@@ -1349,8 +1386,20 @@ final class WebViewIntegrationTests: XCTestCase {
         let result = try await redirectPageResult(webView)
         XCTAssertEqual(result, #"{"ok":true,"result":3}"#)
 
-        // Delivery reaches the document too: a handler registered now answers
-        // a call from the app.
+        // Delivery reaches the document too: the page's listener records the
+        // event with the payload the app sent, and a handler registered now
+        // answers a call from the app.
+        guard try await waitUntilRedirectListenerReady(webView) else {
+            return XCTFail("The redirect page did not become ready to listen")
+        }
+        try bridge.emit("session.changed", data: ["token": "served"])
+        let events = try await evaluate("""
+            for (let i = 0; i < 200 && (window.__events?.length ?? 0) < 1; i++) {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+            }
+            return JSON.stringify(window.__events ?? null);
+            """, in: webView)
+        XCTAssertEqual(events, #"[{"token":"served"}]"#)
         let registered = try await evaluate("""
             SlimBridge.bridge.handle('page.greet', () => 'hello');
             return 'ok';

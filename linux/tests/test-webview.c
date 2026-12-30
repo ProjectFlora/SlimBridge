@@ -768,10 +768,10 @@ test_origin_not_allowed (Fixture      *f,
 
 typedef struct
 {
-  char  *path;     /* owned */
-  int    status;   /* 200 or 302 */
-  char  *body;     /* owned; the body of a 200 */
-  char  *location; /* owned; the URL a 302 points to */
+  char *path;     /* owned */
+  int   status;   /* 200 or 302 */
+  char *body;     /* owned; the body of a 200 */
+  char *location; /* owned; the URL a 302 points to */
 } ServerPage;
 
 typedef struct
@@ -780,7 +780,7 @@ typedef struct
   guint16  port;
   char    *origin; /* "http://127.0.0.1:port", as the bridge reports it */
   GThread *thread;
-  GArray  *pages;  /* ServerPage */
+  GArray  *pages; /* ServerPage */
   gint     stopping;
 } TestServer;
 
@@ -791,7 +791,7 @@ test_server_new (void)
   server->pages = g_array_new (FALSE, FALSE, sizeof (ServerPage));
   int fd = socket (AF_INET, SOCK_STREAM, 0);
   g_assert_cmpint (fd, >=, 0);
-  int    reuse = 1;
+  int reuse = 1;
   setsockopt (fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof (reuse));
   struct sockaddr_in address;
   memset (&address, 0, sizeof (address));
@@ -824,49 +824,52 @@ test_server_serve_page (TestServer *server,
 }
 
 static void
-respond (int client,
-         GArray *pages,
+respond (int         client,
+         GArray     *pages,
          const char *path)
 {
   ServerPage *found = NULL;
   for (guint i = 0; i < pages->len && found == NULL; i++)
-  {
-    ServerPage *entry = &g_array_index (pages, ServerPage, i);
-    if (g_strcmp0 (entry->path, path) == 0)
-      found = entry;
-  }
+    {
+      ServerPage *entry = &g_array_index (pages, ServerPage, i);
+      if (g_strcmp0 (entry->path, path) == 0)
+        found = entry;
+    }
   char *message;
   if (found != NULL && found->status == 302)
-  {
-    message = g_strdup_printf ("HTTP/1.1 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\n"
-                                     "Connection: close\r\n\r\n",
-                               found->location);
-  }
+    {
+      message = g_strdup_printf ("HTTP/1.1 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\n"
+                                 "Connection: close\r\n\r\n",
+                                 found->location);
+    }
   else if (found != NULL)
-  {
-    message = g_strdup_printf ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
-                                     "Content-Length: %lu\r\nConnection: close\r\n\r\n%s",
-                               (unsigned long) strlen (found->body != NULL ? found->body : ""),
-                               found->body != NULL ? found->body : "");
-  }
+    {
+      message = g_strdup_printf ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                                 "Content-Length: %lu\r\nConnection: close\r\n\r\n%s",
+                                 (unsigned long) strlen (found->body != NULL ? found->body : ""),
+                                 found->body != NULL ? found->body : "");
+    }
   else
-  {
-    message = g_strdup ("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-  }
+    {
+      message = g_strdup ("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }
   size_t length = strlen (message);
   size_t sent = 0;
   while (sent < length)
-  {
-    ssize_t written = send (client, message + sent, length - sent, 0);
-    if (written <= 0)
-      break; /* the client went away */
-    sent += (size_t) written;
-  }
+    {
+      /* MSG_NOSIGNAL: a client that cancels while the response is being sent
+       * must not end the process with SIGPIPE; the write fails with EPIPE
+       * instead, which the loop handles. */
+      ssize_t written = send (client, message + sent, length - sent, MSG_NOSIGNAL);
+      if (written <= 0)
+        break; /* the client went away */
+      sent += (size_t) written;
+    }
   g_free (message);
 }
 
 static void
-serve_client (int client,
+serve_client (int     client,
               GArray *pages)
 {
   /* A client that connects but never sends must not block the loop. */
@@ -899,23 +902,23 @@ serve (gpointer data)
 {
   TestServer *server = data;
   while (!g_atomic_int_get (&server->stopping))
-  {
-    struct pollfd watch;
-    watch.fd = server->listen_fd;
-    watch.events = POLLIN;
-    watch.revents = 0;
-    int ready = poll (&watch, 1, 200);
-    if (ready < 0)
-      break; /* the listener went away: the run ends */
-    if (ready == 0)
-      continue; /* a timeout: recheck the stopping flag */
-    int client = accept (server->listen_fd, NULL, NULL);
-    if (client >= 0)
     {
-      serve_client (client, server->pages);
-      close (client);
+      struct pollfd watch;
+      watch.fd = server->listen_fd;
+      watch.events = POLLIN;
+      watch.revents = 0;
+      int ready = poll (&watch, 1, 200);
+      if (ready < 0)
+        break; /* the listener went away: the run ends */
+      if (ready == 0)
+        continue; /* a timeout: recheck the stopping flag */
+      int client = accept (server->listen_fd, NULL, NULL);
+      if (client >= 0)
+        {
+          serve_client (client, server->pages);
+          close (client);
+        }
     }
-  }
   return NULL;
 }
 
@@ -932,12 +935,12 @@ test_server_stop (TestServer *server)
   g_thread_join (server->thread);
   close (server->listen_fd);
   for (guint i = 0; i < server->pages->len; i++)
-  {
-    ServerPage *entry = &g_array_index (server->pages, ServerPage, i);
-    g_free (entry->path);
-    g_free (entry->body);
-    g_free (entry->location);
-  }
+    {
+      ServerPage *entry = &g_array_index (server->pages, ServerPage, i);
+      g_free (entry->path);
+      g_free (entry->body);
+      g_free (entry->location);
+    }
   g_array_free (server->pages, TRUE);
   g_free (server->origin);
   g_free (server);
@@ -980,7 +983,7 @@ test_redirect_from_an_allowed_origin (Fixture      *f,
 
   TestServer *other = test_server_new ();
   test_server_serve_page (other, "/plain.html", 200, redirect_page, NULL);
-  char *location = g_strdup_printf ("%s/plain.html", other->origin);
+  char       *location = g_strdup_printf ("%s/plain.html", other->origin);
   TestServer *allowed = test_server_new ();
   test_server_serve_page (allowed, "/redirect", 302, NULL, location);
   g_free (location);
@@ -1036,7 +1039,7 @@ test_redirect_to_an_allowed_origin_is_served (Fixture      *f,
 
   TestServer *allowed = test_server_new ();
   test_server_serve_page (allowed, "/plain.html", 200, redirect_page, NULL);
-  char *location = g_strdup_printf ("%s/plain.html", allowed->origin);
+  char       *location = g_strdup_printf ("%s/plain.html", allowed->origin);
   TestServer *other = test_server_new ();
   test_server_serve_page (other, "/redirect", 302, NULL, location);
   g_free (location);

@@ -126,6 +126,11 @@ final class LocalServer: @unchecked Sendable {
         // A client that connects but never sends must not block the loop.
         var receiveTimeout = timeval(tv_sec: 2, tv_usec: 0)
         _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &receiveTimeout, socklen_t(MemoryLayout<timeval>.size))
+        // A client that cancels while the response is being sent must not end
+        // the process with SIGPIPE: the option turns the write into an EPIPE
+        // the send loop handles.
+        var noSIGPIPE: Int32 = 1
+        _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSIGPIPE, socklen_t(MemoryLayout<Int32>.size))
         var buffer = [UInt8](repeating: 0, count: 8192)
         let received = recv(client, &buffer, buffer.count, 0)
         guard received > 0 else { return }
