@@ -16,6 +16,7 @@ SlimBridge is an independent project by ProjectFlora.
 | [ci-swift-codeql-profiling.md](ci-swift-codeql-profiling.md) | Measurements of the Swift CodeQL CI build: phase timings, with/without CodeQL comparison, and the optimization decisions (#161) |
 | [coverage.md](coverage.md) | Coverage reporting: Codecov as the standard PR report, the changed-line table fallback, per-platform flags, missing-report handling, and onboarding an adapter |
 | [dependabot.md](dependabot.md) | The weekly Dependabot update schedule, how to validate it, and how to compare CI queue times |
+| [guides/README.md](guides/README.md) | The user guides: getting started on each platform, and the bridge's features across platforms |
 | [test-analytics.md](test-analytics.md) | Codecov Test Analytics: which CI suite uploads test results, tokenless-upload behavior, and where to find the results |
 | [threat-model.md](threat-model.md) | The threat model: what the bridge protects and from whom, what the app must do, the fuzz tests, and the record of the security review |
 | [../SECURITY.md](../SECURITY.md) | How to report a vulnerability, and which versions get fixes |

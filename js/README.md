@@ -11,6 +11,7 @@ timeouts and cancellation, and the JS side of the [handshake](#handshake) —
 and is also built into an [injectable shim](#injectable-shim) that starts
 the page's bridge automatically ([#28](https://github.com/ProjectFlora/SlimBridge/issues/28)).
 
+Getting started: [docs/guides/getting-started-js.md](../docs/guides/getting-started-js.md).
 API reference: [projectflora.github.io/SlimBridge/js/](https://projectflora.github.io/SlimBridge/js/).
 
 Supported protocol versions: **1** (spec §13.2). They are exported as
