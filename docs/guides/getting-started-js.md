@@ -65,9 +65,12 @@ WebView2) and returns `undefined` in a plain browser. Calls made before the
 handshake completes wait in a queue and are sent once the bridge connects, so
 there is no need to wait — `whenConnected()` tells a page outside an app early.
 
-Set the native side to not inject the shim when the page bundles the package
-(`injectsShim: false` on Apple, `injects-shim` `FALSE` on Linux), so the page's
-own copy is the only bridge on the channel.
+The shim and a bundled copy each want the channel, and a channel serves one
+bridge at a time. On Apple and Linux you can set the native side to not inject
+the shim (`injectsShim: false`, `injects-shim` `FALSE`); otherwise a bundled copy
+uses a second channel (Android, WebKit) or closes the shim's bridge first
+(WebView2). [The page's bridge](../../js/README.md#the-pages-bridge) covers all
+of it.
 
 ## The first call
 
@@ -80,7 +83,7 @@ Events, native-to-JS calls, and error handling are the same from the page on
 every platform:
 
 ```js
-bridge.on('network.statusChanged', (data) => console.log((data).online));
+bridge.on('network.statusChanged', (data) => console.log(data.online));
 bridge.handle('page.getScrollPosition', () => ({ y: window.scrollY }));
 ```
 

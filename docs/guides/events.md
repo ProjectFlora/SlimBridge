@@ -26,9 +26,11 @@ order they were added; an event with no listener is dropped silently.
 | [Windows](../../windows/README.md) | `bridge.Emit("network.statusChanged", JsonValue?)` |
 | [Linux](../../linux/README.md) | `slim_bridge_bridge_emit(bridge, "network.statusChanged", "{...}", &error)` |
 
-On the native side, omitting the data (`nil`, `null`, `NULL`) sends an event
-with no `data` member, and an explicit null (`JSONValue.null`, `JsonNull.Instance`,
-the text `"null"`) sends a `null` payload.
+On the native side, omitting the data sends an event with no `data` member, and
+an explicit null sends a `null` payload — the two are distinct (spec §6); each
+package README shows the spelling (`nil` / `.null` on Apple, `null` / `JsonNull`
+on Android, `null` / `JsonNull.Instance` on Windows, `NULL` / the text `"null"`
+on Linux).
 
 ## Web content → native
 
