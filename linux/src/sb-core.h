@@ -52,6 +52,13 @@ void    sb_core_unref (SbCore *core);
 guint         sb_core_get_max_message_size (SbCore *core);
 GMainContext *sb_core_get_context (SbCore *core);
 
+/* Test-only seams for the pre-handshake queue bound (spec section 13.6): the
+ * bound is fixed in production, these let the unit tests fill a small queue
+ * and check the running total. Not part of the public API. */
+void  sb_core_set_queue_size_limit_for_tests (SbCore *core, gsize limit);
+gsize sb_core_get_queue_size_limit_for_tests (SbCore *core);
+gsize sb_core_get_queued_bytes_for_tests (SbCore *core);
+
 /* Stops for good: later messages are ignored, answers still pending are
  * dropped, and the page's calls are rejected with -32004. */
 void     sb_core_detach (SbCore *core);

@@ -61,6 +61,12 @@ internal sealed class BridgeCore
         public List<QueuedMessage> Queue = new();
 
         /// <summary>
+        /// The total UTF-8 size of the messages in <see cref="Queue"/>, in
+        /// bytes, counted against the queue bound (spec section 13.6).
+        /// </summary>
+        public long QueuedBytes;
+
+        /// <summary>
         /// Whether the queue is being flushed after the hello result: a message
         /// made while the drain runs joins the queue instead of being sent
         /// ahead of the queued messages (spec section 13.6).
@@ -147,8 +153,16 @@ internal sealed class BridgeCore
     /// <summary>A message waiting in the page's queue (spec section 13.6).</summary>
     private abstract class QueuedMessage
     {
+        protected QueuedMessage(long bytes) => Bytes = bytes;
+
         /// <summary>The JSON text of the message.</summary>
         public abstract string Text { get; }
+
+        /// <summary>
+        /// The message's UTF-8 size in bytes (spec section 10), counted against
+        /// the queue bound (spec section 13.6).
+        /// </summary>
+        public long Bytes { get; }
 
         /// <summary>
         /// Whether the diagnostics hook made the message while it was reporting
@@ -162,7 +176,9 @@ internal sealed class BridgeCore
     /// <summary>A call waiting for the handshake (spec section 13.6).</summary>
     private sealed class QueuedCall : QueuedMessage
     {
-        public QueuedCall(string id, PendingCall pending) => (Id, Pending) = (id, pending);
+        public QueuedCall(string id, PendingCall pending)
+            : base(ProtocolRules.Utf8Size(pending.Text)) =>
+            (Id, Pending) = (id, pending);
 
         /// <summary>The request's id.</summary>
         public string Id { get; }
@@ -177,7 +193,9 @@ internal sealed class BridgeCore
     /// <summary>An event waiting for the handshake (spec section 13.6).</summary>
     private sealed class QueuedEvent : QueuedMessage
     {
-        public QueuedEvent(string name, string text) => (Name, Text) = (name, text);
+        public QueuedEvent(string name, string text)
+            : base(ProtocolRules.Utf8Size(text)) =>
+            (Name, Text) = (name, text);
 
         /// <summary>The event's name, for the drop report.</summary>
         public string Name { get; }
@@ -213,6 +231,17 @@ internal sealed class BridgeCore
     private bool _reportingDeliveryRefusal;
 
     /// <summary>
+    /// Whether a queue-overflow drop is being reported. A diagnostics hook that
+    /// forwards every diagnostic to the page as an event would otherwise reenter
+    /// itself without end: the forwarded event meets the same full queue and is
+    /// dropped with another report, and on .NET the recursion ends in a
+    /// StackOverflowException that no handler can catch. As with the delivery
+    /// refusal, the drop made while an overflow report runs is not reported
+    /// again.
+    /// </summary>
+    private bool _reportingQueueOverflow;
+
+    /// <summary>
     /// The page native-to-JS messages go to. A navigation or a reload replaces
     /// it with a fresh state (<see cref="PageStarted"/>): the handshake state
     /// lasts for the lifetime of the page (spec section 13.4).
@@ -236,12 +265,29 @@ internal sealed class BridgeCore
                 $"maxMessageSize must be at least {ProtocolRules.MinimumMaxMessageSize} bytes (spec section 10)",
                 nameof(maxMessageSize));
         _maxMessageSize = maxMessageSize;
+        QueueSizeLimit = Math.Max(ProtocolRules.QueueSizeLimit, maxMessageSize);
         _onDiagnostic = onDiagnostic;
         _post = post;
     }
 
     /// <summary>The size limit of this bridge, in UTF-8 bytes.</summary>
     public int MaxMessageSize => _maxMessageSize;
+
+    /// <summary>
+    /// The pre-handshake queue size bound (spec section 13.6): the larger of
+    /// 16 MiB and <see cref="MaxMessageSize"/>, so a message within the size
+    /// limit always fits in an empty queue. Tests lower it to fill a small
+    /// queue; it is not a public option.
+    /// </summary>
+    internal long QueueSizeLimit { get; set; }
+
+    /// <summary>
+    /// The total UTF-8 size of the current page's queued messages, in bytes
+    /// (spec section 13.6). Tests read this to check the queue bound's
+    /// accounting: that the total goes up as messages join and down as they
+    /// leave.
+    /// </summary>
+    internal long QueuedBytes => _page.QueuedBytes;
 
     /// <summary>
     /// Registers the handler for a method name (<c>module.member</c>,
@@ -465,6 +511,27 @@ internal sealed class BridgeCore
         }
     }
 
+    /// <summary>
+    /// Reports the drop of <paramref name="eventName"/> because the
+    /// pre-handshake queue is full (spec section 13.6). The drop of a message
+    /// the diagnostics hook made while an overflow report runs is not reported:
+    /// the hook's event meets the same full queue, and reporting its drop too
+    /// would reenter without end, as with the delivery refusal.
+    /// </summary>
+    private void ReportQueueOverflow(string eventName)
+    {
+        if (_reportingQueueOverflow) return;
+        _reportingQueueOverflow = true;
+        try
+        {
+            Report(DiagnosticKind.EventDropped, $"Dropped the event {eventName}: the pre-handshake queue is full");
+        }
+        finally
+        {
+            _reportingQueueOverflow = false;
+        }
+    }
+
     /// <summary>The -32004 error of a call refused by the delivery allowlist (spec section 12.1).</summary>
     private static BridgeException DeliveryRefused() =>
         NotConnected("the page's origin is not allowed for delivery");
@@ -639,7 +706,16 @@ internal sealed class BridgeCore
         }
         else
         {
-            _page.Queue.Add(new QueuedEvent(eventName, text) { QuietRefusal = _reportingDeliveryRefusal && _page.Flushing });
+            QueuedEvent queued = new(eventName, text) { QuietRefusal = _reportingDeliveryRefusal && _page.Flushing };
+            // The queue bound (spec section 13.6): an event that does not fit is
+            // dropped and reported, and never queued.
+            if (_page.QueuedBytes + queued.Bytes > QueueSizeLimit)
+            {
+                ReportQueueOverflow(eventName);
+                return;
+            }
+            _page.QueuedBytes += queued.Bytes;
+            _page.Queue.Add(queued);
         }
     }
 
@@ -767,6 +843,22 @@ internal sealed class BridgeCore
             throw DeliveryRefused();
         }
 
+        // The queue bound (spec section 13.6): a call that would join the
+        // queue but does not fit is rejected with -32004, before any timeout
+        // task or queue entry is created for it. A caller that already
+        // cancelled gets -32002 instead, as the delivery gate above and the
+        // queued path below give it: the bound must not turn the caller's own
+        // cancellation into a connection failure (spec section 9.3).
+        if (!SendsImmediately(_page))
+        {
+            long bytes = ProtocolRules.Utf8Size(text);
+            if (_page.QueuedBytes + bytes > QueueSizeLimit)
+            {
+                if (cancellationToken.IsCancellationRequested) throw CancelledError();
+                throw NotConnected("the pre-handshake queue is full");
+            }
+        }
+
         // The page generation the call belongs to: request ids start over with
         // each new page (spec section 7), so a settlement that outlived its
         // page must not settle the new page's call with the same id.
@@ -807,7 +899,9 @@ internal sealed class BridgeCore
             if (!TrySend(send, text)) SettleCall(id, generation, NotConnected("the message was not delivered to the page"));
             return completion.Task;
         }
-        _page.Queue.Add(new QueuedCall(id, pending) { QuietRefusal = _reportingDeliveryRefusal && _page.Flushing });
+        QueuedCall queuedCall = new(id, pending) { QuietRefusal = _reportingDeliveryRefusal && _page.Flushing };
+        _page.QueuedBytes += queuedCall.Bytes;
+        _page.Queue.Add(queuedCall);
         pending.CallerRegistration = cancellationToken.Register(() => _post(() => SettleCall(id, generation, CancelledError())));
         if (cancellationToken.IsCancellationRequested) SettleCall(id, generation, CancelledError());
         return completion.Task;
@@ -858,6 +952,7 @@ internal sealed class BridgeCore
         {
             if (_page.Queue[i] is QueuedCall queued && queued.Id == id)
             {
+                _page.QueuedBytes -= queued.Bytes;
                 _page.Queue.RemoveAt(i);
                 Settle(queued.Pending, error);
                 return;
@@ -889,7 +984,7 @@ internal sealed class BridgeCore
         pending.Timeout?.Dispose();
     }
 
-    /// <summary>Sends the whole queue, in order (spec section 13.6). Runs synchronously on the thread that owns the web view. Every entry is rechecked before it is sent: if the delivery allowlist was tightened while the drain runs — by a diagnostic callback of a failed delivery — back to a rule that holds the page's unknown CSP classification (issue #196), the unsent entries go back to the head of the queue, ahead of the messages the callback made, and the drain ends: they wait for the classification, and its flush delivers them in order.</summary>
+    /// <summary>Sends the whole queue, in order (spec section 13.6). Runs synchronously on the thread that owns the web view. Every entry is rechecked before it is sent: if the delivery allowlist was tightened while the drain runs — by a diagnostic callback of a failed delivery — back to a rule that holds the page's unknown CSP classification (issue #196), the unsent entries go back to the head of the queue, ahead of the messages the callback made, and the drain ends: they wait for the classification, and its flush delivers them in order. Throughout the drain the total keeps the unsent entries' bytes counted, so a message a diagnostic callback makes cannot consume the capacity a re-hold puts back in the queue (spec section 13.6).</summary>
     private void FlushQueue(Action<string> send)
     {
         PageState page = _page;
@@ -898,6 +993,12 @@ internal sealed class BridgeCore
             // Each batch leaves the queue in one step, so a message made while
             // the drain runs — by a diagnostic callback of a failed delivery —
             // joins the queue and the drain picks it up, keeping the FIFO order.
+            // The batch's bytes stay in the total while its entries are in it,
+            // and each entry takes its bytes out as it leaves the queue for
+            // processing, so the bound of spec section 13.6 stays exact: a
+            // message a callback makes cannot consume the capacity the unsent
+            // entries still hold, which the re-hold below puts back in the
+            // queue.
             List<QueuedMessage> batch = page.Queue;
             page.Queue = new List<QueuedMessage>();
             for (int i = 0; i < batch.Count; i++)
@@ -924,10 +1025,29 @@ internal sealed class BridgeCore
                     // settled first: its callback may have run already and
                     // found it nowhere, so nothing else would settle it.
                     batch.RemoveRange(0, i);
-                    batch.RemoveAll(message => message is QueuedCall call && SettleCancelledOrExpiredCall(call));
+                    for (int k = batch.Count - 1; k >= 0; k--)
+                    {
+                        if (batch[k] is QueuedCall call && SettleCancelledOrExpiredCall(call))
+                        {
+                            page.QueuedBytes -= batch[k].Bytes;
+                            batch.RemoveAt(k);
+                        }
+                    }
+                    // The unsent entries go back to the queue with their bytes
+                    // still counted: they never left the total, so the message a
+                    // diagnostic callback made while the drain ran could not
+                    // consume their capacity (spec section 13.6).
                     page.Queue.InsertRange(0, batch);
                     return;
                 }
+                // The entry has passed the last point where it can go back to
+                // the queue — the hold check above — so its bytes leave the
+                // total now, before the switch runs code that can call back:
+                // the diagnostic callback of a failed delivery, a refusal
+                // report. The message a callback makes is then measured
+                // against the capacity the unsent tail still holds, and the
+                // entry just processed holds none of it (spec section 13.6).
+                page.QueuedBytes -= batch[i].Bytes;
                 switch (batch[i])
                 {
                     case QueuedCall call:

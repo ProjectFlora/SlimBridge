@@ -80,6 +80,9 @@ internal class BridgeCore(
         /** The events and calls waiting for the handshake (spec section 13.6). */
         val queue = ArrayDeque<QueuedMessage>()
 
+        /** The total UTF-8 size of the messages in [queue], in bytes, counted against the queue bound (spec section 13.6). */
+        var queuedBytes: Long = 0
+
         /** The calls waiting for the page's response, by id (spec section 9.3). */
         val outstanding = HashMap<String, PendingCall>()
 
@@ -93,12 +96,13 @@ internal class BridgeCore(
     /**
      * One message waiting in a page's queue (spec section 13.6).
      *
+     * @property bytes its UTF-8 size, counted against the queue bound.
      * @property quietRefusal whether a refusal by the delivery allowlist is not
      *   reported: see [reportDeliveryRefusal].
      */
-    private sealed class QueuedMessage(val quietRefusal: Boolean) {
-        class Event(val name: String, val text: String, quietRefusal: Boolean) : QueuedMessage(quietRefusal)
-        class Call(val pending: PendingCall, quietRefusal: Boolean) : QueuedMessage(quietRefusal)
+    private sealed class QueuedMessage(val bytes: Long, val quietRefusal: Boolean) {
+        class Event(val name: String, val text: String, bytes: Long, quietRefusal: Boolean) : QueuedMessage(bytes, quietRefusal)
+        class Call(val pending: PendingCall, bytes: Long, quietRefusal: Boolean) : QueuedMessage(bytes, quietRefusal)
     }
 
     /**
@@ -193,6 +197,32 @@ internal class BridgeCore(
             "maxMessageSize must be at least ${ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE} bytes (spec section 10)"
         }
     }
+
+    /**
+     * The pre-handshake queue size bound (spec section 13.6): the larger of
+     * 16 MiB and [maxMessageSize], so a message within the size limit always
+     * fits in an empty queue. Tests lower it to fill a small queue; it is not a
+     * public option.
+     */
+    var queueSizeLimit: Long = maxMessageSize.toLong().coerceAtLeast(ProtocolRules.QUEUE_SIZE_LIMIT)
+
+    /**
+     * Whether a queue-overflow drop is being reported (spec section 13.6). A
+     * diagnostics hook that forwards every diagnostic to the page as an event
+     * would otherwise reenter without end: the forwarded event meets the same
+     * full queue and is dropped with another report, and the recursion ends in
+     * a StackOverflowError the process cannot survive. As with the delivery
+     * refusal on the other adapters, the drop made while an overflow report runs
+     * is not reported again.
+     */
+    private var reportingQueueOverflow = false
+
+    /**
+     * The total UTF-8 size of the current page's queued messages, in bytes
+     * (spec section 13.6). Tests read this to check the queue bound's
+     * accounting: that the total goes up as messages join and down as they leave.
+     */
+    val queuedByteCount: Long get() = currentPage.queuedBytes
 
     fun register(method: String, handler: Handler) {
         if (!ProtocolRules.isValidName(method)) {
@@ -816,6 +846,26 @@ internal class BridgeCore(
         }
     }
 
+    /**
+     * Reports the drop of [event] because the pre-handshake queue is full (spec
+     * section 13.6). The drop of a message the diagnostics hook made while an
+     * overflow report runs is not reported: the hook's event meets the same full
+     * queue, and reporting its drop too would reenter without end, as with the
+     * delivery refusal on the other adapters.
+     */
+    private fun reportQueueOverflow(event: String) {
+        if (reportingQueueOverflow) return
+        reportingQueueOverflow = true
+        try {
+            report(
+                Diagnostic.Kind.EVENT_DROPPED,
+                "Dropped the event $event: the pre-handshake queue is full",
+            )
+        } finally {
+            reportingQueueOverflow = false
+        }
+    }
+
     // Sending (native → JS), spec sections 6, 9.3, and 12
 
     /**
@@ -856,7 +906,13 @@ internal class BridgeCore(
                 reportDeliveryRefusal("the event $event", page)
             }
         } else {
-            page.queue.addLast(QueuedMessage.Event(event, text, isQuietRefusal(page)))
+            val size = ProtocolRules.utf8Size(text)
+            if (page.queuedBytes + size > queueSizeLimit) {
+                reportQueueOverflow(event)
+                return
+            }
+            page.queuedBytes += size
+            page.queue.addLast(QueuedMessage.Event(event, text, size, isQuietRefusal(page)))
         }
     }
 
@@ -906,11 +962,26 @@ internal class BridgeCore(
                 )
                 return@suspendCoroutine
             }
-            val sendsNow = page.version != null && !page.flushing
+            // The queue bound (spec section 13.6): a call that would join the
+            // queue but does not fit rejects with -32004, before any timeout
+            // task or queue entry is created for it.
+            val willQueue = page.version == null || page.flushing
+            var queuedSize = 0L
+            if (willQueue) {
+                queuedSize = ProtocolRules.utf8Size(text)
+                if (page.queuedBytes + queuedSize > queueSizeLimit) {
+                    continuation.resumeWith(
+                        Result.failure(
+                            BridgeError(ErrorCode.NOT_CONNECTED, "Not connected: the pre-handshake queue is full"),
+                        ),
+                    )
+                    return@suspendCoroutine
+                }
+            }
             // Refused before the call is registered: no timeout starts for a
             // request that is never sent. A queued call is checked when the
             // queue is flushed instead.
-            if (sendsNow && !deliveryAllowed(page)) {
+            if (!willQueue && !deliveryAllowed(page)) {
                 reportDeliveryRefusal("the request $id ($method)", page)
                 continuation.resumeWith(Result.failure(deliveryRefused()))
                 return@suspendCoroutine
@@ -922,11 +993,12 @@ internal class BridgeCore(
                     settle(pending, BridgeError(ErrorCode.TIMEOUT, "Timeout: no response within ${timeoutMillis}ms"))
                 }
             }
-            if (sendsNow) {
+            if (!willQueue) {
                 page.outstanding[id] = pending
                 sendCall(page, pending)
             } else {
-                page.queue.addLast(QueuedMessage.Call(pending, isQuietRefusal(page)))
+                page.queuedBytes += queuedSize
+                page.queue.addLast(QueuedMessage.Call(pending, queuedSize, isQuietRefusal(page)))
             }
         }
     }
@@ -996,7 +1068,7 @@ internal class BridgeCore(
         val page = pending.page ?: return
         if (page.outstanding[pending.id] === pending) page.outstanding.remove(pending.id)
         val index = page.queue.indexOfFirst { it is QueuedMessage.Call && it.pending === pending }
-        if (index >= 0) page.queue.removeAt(index)
+        if (index >= 0) page.queuedBytes -= page.queue.removeAt(index).bytes
     }
 
     /**
@@ -1010,6 +1082,7 @@ internal class BridgeCore(
         try {
             while (page.queue.isNotEmpty()) {
                 val message = page.queue.removeFirst()
+                page.queuedBytes -= message.bytes
                 val allowed = deliveryAllowed(page)
                 when (message) {
                     is QueuedMessage.Event -> if (allowed) {

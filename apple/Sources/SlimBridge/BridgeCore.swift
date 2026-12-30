@@ -66,6 +66,9 @@ final class BridgeCore {
         /// The application requests and events made before the handshake
         /// completed, in the order they were made (spec §13.6).
         var queue: [QueuedMessage] = []
+        /// The total UTF-8 size of the messages in `queue`, in bytes, counted
+        /// against the queue bound (spec §13.6).
+        var queuedBytes = 0
         /// The requests delivered to the page and not answered yet.
         var outstanding: [String: PendingCall] = [:]
         /// Whether `flushQueue()` is currently draining the queue. When
@@ -189,6 +192,11 @@ final class BridgeCore {
     }
 
     let maxMessageSize: Int
+    /// The pre-handshake queue size bound (spec §13.6): the larger of
+    /// ``ProtocolRules/defaultQueueSizeLimit`` and `maxMessageSize`, so a
+    /// message within the size limit always fits in an empty queue. Tests lower
+    /// it to fill a small queue; it is not a public option.
+    var queueSizeLimit: Int
     private let onDiagnostic: (@MainActor (Diagnostic) -> Void)?
     private let clock: any SlimBridgeClock
     private var handlers: [String: Handler] = [:]
@@ -200,6 +208,13 @@ final class BridgeCore {
     /// page.
     private var deliveryOrigins: OriginRule?
     private var page = PageState()
+    /// Whether a queue-overflow drop is being reported (spec §13.6). A diagnostics
+    /// hook that forwards every diagnostic to the page as an event would otherwise
+    /// reenter without end: the forwarded event meets the same full queue and is
+    /// dropped with another report, and the recursion ends in a stack overflow the
+    /// process cannot survive. As with the delivery refusal on the other adapters,
+    /// the drop made while an overflow report runs is not reported again.
+    private var reportingQueueOverflow = false
     /// The generation of the current page: zero at start, and one more after
     /// every page change, `startPage(token:)` or `restorePage(token:)` (spec §13.4).
     ///
@@ -227,6 +242,7 @@ final class BridgeCore {
         clock: any SlimBridgeClock = ContinuousClock()
     ) {
         self.maxMessageSize = maxMessageSize
+        self.queueSizeLimit = max(ProtocolRules.defaultQueueSizeLimit, maxMessageSize)
         self.onDiagnostic = onDiagnostic
         self.clock = clock
     }
@@ -243,6 +259,11 @@ final class BridgeCore {
     /// when it is made, before it suspends: the tests read this to observe
     /// that registration explicitly, instead of assuming it after a yield.
     var queuedMessageCount: Int { page.queue.count }
+
+    /// The total UTF-8 size of the current page's queued messages, in bytes
+    /// (spec §13.6). The tests read this to check the queue bound's accounting:
+    /// that the total goes up as messages join and down as they leave.
+    var queuedByteCount: Int { page.queuedBytes }
 
     /// The number of the current page's calls the page has not answered yet.
     ///
@@ -536,6 +557,17 @@ final class BridgeCore {
                 message: "Not connected: the page's origin is not allowed for delivery"))
             return
         }
+        // The queue bound (spec §13.6): a call that would join the queue but
+        // does not fit rejects locally with -32004, before any timeout task or
+        // queue entry is created for it.
+        if !(isHandshakeComplete && !page.flushing) {
+            guard page.queuedBytes + text.utf8.count <= queueSizeLimit else {
+                continuation.resume(throwing: BridgeError(
+                    code: ErrorCode.notConnected,
+                    message: "Not connected: the pre-handshake queue is full"))
+                return
+            }
+        }
         let effective = timeout ?? ProtocolRules.defaultCallTimeout
         // The timeout runs from when the call was made, so the deadline is
         // fixed here, and the pending call and the timeout task share it.
@@ -549,6 +581,7 @@ final class BridgeCore {
             page.outstanding[id] = pending
             send(pending.text, callId: id, failOnMissingReceiver: true)
         } else {
+            page.queuedBytes += text.utf8.count
             page.queue.append(.call(id: id, pending))
         }
     }
@@ -595,6 +628,12 @@ final class BridgeCore {
             }
             send(text, callId: nil, failOnMissingReceiver: true)
         } else {
+            let size = text.utf8.count
+            guard page.queuedBytes + size <= queueSizeLimit else {
+                reportQueueOverflow(event)
+                return
+            }
+            page.queuedBytes += size
             page.queue.append(.event(name: event, text: text))
         }
     }
@@ -672,6 +711,12 @@ final class BridgeCore {
     /// the number of messages: each batch leaves the queue in one step, instead
     /// of one `removeFirst()` (which shifts the rest) per message.
     ///
+    /// The drain belongs to the page generation that supplied the queue. A
+    /// diagnostic callback can end that page mid-drain — `detach()`, or the
+    /// page goes away — and the batch still holds its unsent entries: they are
+    /// settled or dropped like a gone page's queue (spec §13.6), and never
+    /// charge the replacement page's total, outstanding calls, or queue.
+    ///
     /// A queued call is rechecked before it is sent (spec §9.3): the hello
     /// that triggers the flush can be processed after the caller cancelled
     /// the call, or after its deadline elapsed, while the settlement job that
@@ -684,12 +729,31 @@ final class BridgeCore {
     /// leaves the queue (spec §12.1): a refused call is settled with Not
     /// connected (-32004), a refused event is dropped, and both are reported.
     private func flushQueue() {
-        while !page.queue.isEmpty {
+        let generation = pageGeneration
+        while generation == pageGeneration, !page.queue.isEmpty {
             let batch = page.queue
             page.queue.removeAll(keepingCapacity: true)
-            for message in batch {
+            // The batch's bytes stay in the total while its entries are in it,
+            // and each entry takes its bytes out as it leaves — sent, settled,
+            // or refused — so the bound of spec §13.6 stays exact: a message a
+            // diagnostic callback makes while the drain runs joins the queue
+            // against the total the unsent entries still hold, and cannot
+            // consume the capacity they have not released yet.
+            var index = 0
+            while index < batch.count {
+                // The page that supplied the batch ended mid-drain: its unsent
+                // tail is settled or dropped here, and the replacement page's
+                // state — its total, its outstanding calls, its queue — is left
+                // alone.
+                guard generation == pageGeneration else {
+                    settleUnsentTail(batch[index...])
+                    return
+                }
+                let message = batch[index]
+                index += 1
                 switch message {
                 case .call(let id, let pending):
+                    page.queuedBytes -= pending.text.utf8.count
                     if pending.signal.isCancelled {
                         settle(pending, with: .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
                         continue
@@ -710,12 +774,32 @@ final class BridgeCore {
                     page.outstanding[id] = pending
                     send(pending.text, callId: id, failOnMissingReceiver: true)
                 case .event(let name, let text):
+                    page.queuedBytes -= text.utf8.count
                     guard deliveryAllows(page.origin) else {
                         report(.deliveryOriginNotAllowed, "Did not deliver the event \(name) to the page: its origin (\(pageOriginText)) is not allowed for delivery")
                         continue
                     }
                     send(text, callId: nil, failOnMissingReceiver: true)
                 }
+            }
+        }
+    }
+
+    /// Settles or drops the unsent tail of a flush batch whose page ended
+    /// mid-drain: its queued calls are rejected with Not connected (-32004),
+    /// since their responses can no longer arrive, and its queued events are
+    /// dropped and reported — the treatment a gone page's queue gets (spec
+    /// §13.6). The tail's bytes left the total with the page that held them:
+    /// the replacement page's state is not touched.
+    private func settleUnsentTail(_ tail: ArraySlice<QueuedMessage>) {
+        let reason = isDetached ? "the bridge was detached" : "the page went away"
+        let gone = BridgeError(code: ErrorCode.notConnected, message: "Not connected: \(reason)")
+        for message in tail {
+            switch message {
+            case .call(_, let pending):
+                settle(pending, with: .failure(gone))
+            case .event(let name, _):
+                report(.eventDropped, "Dropped the event \(name): \(reason)")
             }
         }
     }
@@ -750,6 +834,7 @@ final class BridgeCore {
             if case .call(let queuedId, _) = $0 { return queuedId == id }
             return false
         }), case .call(_, let pending) = page.queue.remove(at: index) {
+            page.queuedBytes -= pending.text.utf8.count
             settle(pending, with: result)
         }
         // Already settled (a late response, or a duplicate signal): the
@@ -1110,5 +1195,17 @@ final class BridgeCore {
 
     func report(_ kind: Diagnostic.Kind, _ message: String, _ error: (any Error)? = nil) {
         onDiagnostic?(Diagnostic(kind: kind, message: message, error: error))
+    }
+
+    /// Reports the drop of `event` because the pre-handshake queue is full
+    /// (spec §13.6). The drop of a message the diagnostics hook made while an
+    /// overflow report runs is not reported: the hook's event meets the same full
+    /// queue, and reporting its drop too would reenter without end, as with the
+    /// delivery refusal on the other adapters.
+    private func reportQueueOverflow(_ event: String) {
+        guard !reportingQueueOverflow else { return }
+        reportingQueueOverflow = true
+        defer { reportingQueueOverflow = false }
+        report(.eventDropped, "Dropped the event \(event): the pre-handshake queue is full")
     }
 }

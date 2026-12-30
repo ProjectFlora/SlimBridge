@@ -37,20 +37,22 @@ export const SHIM_COPIES: readonly string[] = [
  * bytes with the handshake, and the rest was headroom for #28 and later
  * work. #28 measured 21,244 bytes with the automatic bridge. #62 shrank the
  * shim to 20,398 bytes once M1 was complete, and lowered the budget to
- * 22 KiB, leaving about 2 KiB of headroom.
+ * 22 KiB, leaving about 2 KiB of headroom. #315 (the pre-handshake queue size
+ * bound) added about 690 bytes, bringing the shim to 22,775 bytes and the
+ * budget to 23 KiB, leaving about 780 bytes of headroom.
  *
  * The budget guards against unnoticed growth; it is not a platform limit.
  * The cost that matters is parsing and running the shim on every navigation,
  * in every frame it is injected into.
  */
-export const SHIM_SIZE_BUDGET = 22 * 1024;
+export const SHIM_SIZE_BUDGET = 23 * 1024;
 
 /**
  * Internal property names that the shim build shortens (esbuild `mangleProps`).
  * Each one is on an object that never leaves the bundle: pending calls
- * (`timer`, `detachAbort`), queue records (`entry`, `text`, `settingUp`),
- * listener and handler registrations (`listener`, `handler`), and the JSON
- * duplicate-member scanner (`expectingKey`).
+ * (`timer`, `detachAbort`), queue records (`entry`, `text`, `settingUp`,
+ * `bytes`), listener and handler registrations (`listener`, `handler`), and the
+ * JSON duplicate-member scanner (`expectingKey`).
  *
  * Never add a name that web content or another copy of the package can see:
  * anything in the public API or in a diagnostic (such as `kind` or
@@ -58,7 +60,7 @@ export const SHIM_SIZE_BUDGET = 22 * 1024;
  * `nextIds`, which a bundled copy of the package shares with the shim through
  * `Symbol.for('slimbridge.channels.v1')` (see src/channels.ts).
  */
-export const MANGLED_PROPERTIES = /^(?:timer|detachAbort|entry|text|settingUp|listener|handler|expectingKey)$/;
+export const MANGLED_PROPERTIES = /^(?:timer|detachAbort|entry|text|settingUp|bytes|listener|handler|expectingKey)$/;
 
 export interface BuildShimOptions {
   /** Overrides {@link SHIM_SIZE_BUDGET}. */

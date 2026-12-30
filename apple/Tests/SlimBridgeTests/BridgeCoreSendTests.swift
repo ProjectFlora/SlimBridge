@@ -563,6 +563,226 @@ final class BridgeCoreSendTests: XCTestCase {
         XCTAssertEqual(delivered(harness, 2), ["event": "page.changed"])
     }
 
+    // MARK: - Queue bound (spec §13.6)
+
+    /// The data string that makes an event's JSON text exactly `bytes` long:
+    /// `{"event":"<name>","data":"<n a's>"}` is 22 + name.count + n bytes.
+    private func paddedData(_ name: String, _ bytes: Int) -> JSONValue {
+        .string(String(repeating: "a", count: bytes - 22 - name.count))
+    }
+
+    @MainActor
+    func testTheQueueBoundDropsAnEventThatDoesNotFit() async throws {
+        let harness = Harness()
+        harness.core.queueSizeLimit = 100
+        // An event whose text is exactly 100 bytes: it fits an empty queue (0 + 100 <= 100).
+        try harness.core.emit("e.first", data: paddedData("e.first", 100))
+        XCTAssertEqual(harness.core.queuedByteCount, 100)
+        XCTAssertEqual(harness.core.queuedMessageCount, 1)
+        // The next event does not fit (100 + 29 > 100): it is dropped and reported, and never queued.
+        try harness.core.emit("e.over", data: .string("a"))
+        XCTAssertEqual(harness.core.queuedByteCount, 100, "the dropped event does not change the total")
+        XCTAssertEqual(harness.core.queuedMessageCount, 1)
+        XCTAssertEqual(harness.kinds, [.eventDropped])
+        // The event that fit is still sent at the flush.
+        _ = try await harness.connect()
+        XCTAssertEqual(stringMember(delivered(harness, 1), "event"), "e.first")
+    }
+
+    @MainActor
+    func testTheQueueBoundRejectsACallThatDoesNotFit() async throws {
+        let harness = Harness()
+        harness.core.queueSizeLimit = 100
+        try harness.core.emit("e.filler", data: paddedData("e.filler", 100))
+        XCTAssertEqual(harness.core.queuedByteCount, 100)
+        // A call that does not fit in the full queue rejects with -32004 and is never queued.
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: ["a": 1], timeout: .zero)
+        }
+        defer { call.cancel() }
+        do {
+            _ = try await awaitSettled(call, "the rejected call")
+            XCTFail("The call should have been rejected")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.notConnected)
+        }
+        XCTAssertEqual(harness.core.queuedByteCount, 100, "the rejected call was never queued")
+        XCTAssertEqual(harness.core.queuedMessageCount, 1)
+    }
+
+    @MainActor
+    func testTheQueueBoundTotalGoesDownOnFlush() async throws {
+        let harness = Harness()
+        harness.core.queueSizeLimit = 200
+        try harness.core.emit("e.a", data: paddedData("e.a", 100))
+        try harness.core.emit("e.b", data: paddedData("e.b", 100))
+        XCTAssertEqual(harness.core.queuedByteCount, 200)
+        _ = try await harness.connect()
+        XCTAssertEqual(harness.core.queuedByteCount, 0, "the flush emptied the queue and the total")
+    }
+
+    @MainActor
+    func testTheQueueBoundCountsTheUnsentBatchDuringAFlush() async throws {
+        let harness = Harness(delivery: .origins(["https://app.example"]))
+        // A page whose origin is not allowed: the flush refuses its queued
+        // events one by one, and each refusal reports a diagnostic.
+        harness.core.startPage(token: "p", origin: Self.evilOrigin)
+        harness.core.queueSizeLimit = 200
+        // Two events fill the bound exactly: 100 bytes each.
+        try harness.core.emit("e.first", data: paddedData("e.first", 100))
+        try harness.core.emit("e.second", data: paddedData("e.second", 100))
+        XCTAssertEqual(harness.core.queuedByteCount, 200)
+        // A one-shot diagnostic callback, like a diagnostics panel that
+        // forwards what it sees: on the first refusal, while the flush still
+        // holds the unsent second entry, it makes an event larger than the
+        // capacity the first entry's departure frees. The second entry still
+        // holds its 100 bytes of the bound, so the event does not fit and is
+        // dropped (spec §13.6).
+        let big = paddedData("e.big", 200)
+        var fired = false
+        harness.onDiagnosticItem = { [weak harness] diagnostic in
+            guard !fired, diagnostic.kind == .deliveryOriginNotAllowed else { return }
+            fired = true
+            try? harness?.core.emit("e.big", data: big)
+        }
+        _ = try await harness.connect()
+        // The refusal of the first event, the drop of the event that did not
+        // fit, then the refusal of the second.
+        XCTAssertEqual(harness.kinds, [.deliveryOriginNotAllowed, .eventDropped, .deliveryOriginNotAllowed])
+        XCTAssertEqual(harness.core.queuedByteCount, 0, "the flush drained the queue and the total")
+        // Only the hello result went out: neither queued event nor the big one.
+        XCTAssertEqual(harness.transport.delivered.count, 1)
+    }
+
+    @MainActor
+    func testTheUnsentTailIsSettledWhenThePageEndsMidDrain() async throws {
+        // The ways a page can end while the flush drains its queue: the
+        // bridge is detached, or the page goes away. A diagnostic callback of
+        // a refusal runs the end synchronously, while the drain still holds
+        // the batch's unsent entries: they belong to the page that is gone,
+        // never to its replacement.
+        let ends: [(String, String, @MainActor (BridgeCore) -> Void)] = [
+            ("detach", "the bridge was detached", { $0.detach() }),
+            ("a new page", "the page went away", { $0.startPage(token: "next-page") }),
+        ]
+        for (_, reason, end) in ends {
+            let harness = Harness(delivery: .origins(["https://app.example"]))
+            // A page whose origin is not allowed: the flush refuses its queued
+            // messages one by one, and each refusal reports a diagnostic.
+            harness.core.startPage(token: "p", origin: Self.evilOrigin)
+            harness.core.queueSizeLimit = 1000
+            try harness.core.emit("e.first", data: paddedData("e.first", 100))
+            // A call and another event wait behind it: both are still unsent
+            // when the first refusal's diagnostic callback ends the page.
+            let call = Task { @MainActor in
+                try await harness.core.call("math.add", params: ["a": 1], timeout: .zero)
+            }
+            defer { call.cancel() }
+            await waitForQueued(harness, 2)
+            try harness.core.emit("e.second", data: paddedData("e.second", 100))
+            // One-shot diagnostic callback: on the first refusal, mid-drain,
+            // it ends the page.
+            var fired = false
+            harness.onDiagnosticItem = { [weak harness] diagnostic in
+                guard !fired, diagnostic.kind == .deliveryOriginNotAllowed, let harness else { return }
+                fired = true
+                end(harness.core)
+            }
+            _ = try await harness.connect()
+            // The first event was refused; the unsent tail got the gone page's
+            // treatment: the call settled, the event dropped and reported.
+            XCTAssertEqual(harness.kinds, [.deliveryOriginNotAllowed, .eventDropped])
+            XCTAssertEqual(harness.diagnostics.last?.message, "Dropped the event e.second: \(reason)")
+            // The replacement page's total is zero: the drain charged nothing
+            // to it, and the gone page's bytes left with it (spec §13.6).
+            XCTAssertEqual(harness.core.queuedByteCount, 0, "the drain left the new page's total alone")
+            // The queued call was settled with Not connected: its response can
+            // no longer arrive.
+            do {
+                _ = try await awaitSettled(call, "the queued call")
+                XCTFail("The call should have been settled")
+            } catch let error as BridgeError {
+                XCTAssertEqual(error.code, ErrorCode.notConnected)
+                XCTAssertEqual(error.message, "Not connected: \(reason)")
+            }
+            // Only the hello result went out: no queued message reached the page.
+            XCTAssertEqual(harness.transport.delivered.count, 1)
+        }
+    }
+
+    @MainActor
+    func testTheQueueBoundTotalGoesDownOnTimeout() async throws {
+        let harness = Harness()
+        harness.core.queueSizeLimit = 200
+        let call = Task { @MainActor in
+            try await harness.core.call("math.add", params: nil, timeout: .milliseconds(50))
+        }
+        defer { call.cancel() }
+        await waitForQueued(harness, 1)
+        XCTAssertGreaterThan(harness.core.queuedByteCount, 0, "the call is queued while it waits")
+        do {
+            _ = try await awaitSettled(call, "the timed-out call")
+            XCTFail("The call should have timed out")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.timeout)
+        }
+        XCTAssertEqual(harness.core.queuedByteCount, 0, "the timed-out call left the queue and the total")
+    }
+
+    @MainActor
+    func testTheQueueBoundTotalGoesDownWhenThePageGoesAway() async throws {
+        let harness = Harness()
+        harness.core.queueSizeLimit = 200
+        try harness.core.emit("e.a", data: paddedData("e.a", 100))
+        XCTAssertEqual(harness.core.queuedByteCount, 100)
+        // A new page discards the old queue: the new page starts with an empty total.
+        harness.core.startPage(token: "next-page")
+        XCTAssertEqual(harness.core.queuedByteCount, 0)
+    }
+
+    @MainActor
+    func testTheQueueBoundIsTheLargerOf16MiBAndMaxMessageSize() async throws {
+        let maxMessageSize = 17 * 1024 * 1024
+        let harness = Harness(maxMessageSize: maxMessageSize)
+        // The bound is the larger of 16 MiB and the message size limit.
+        XCTAssertEqual(harness.core.queueSizeLimit, maxMessageSize)
+        // A single message over 16 MiB, within maxMessageSize, is queued, not dropped:
+        // a fixed 16 MiB bound would refuse it.
+        let bytes = 16 * 1024 * 1024 + 1024
+        try harness.core.emit("e.big", data: paddedData("e.big", bytes))
+        XCTAssertEqual(harness.core.queuedByteCount, bytes)
+        XCTAssertEqual(harness.kinds, [], "nothing was dropped or reported")
+    }
+
+    @MainActor
+    func testTheQueueOverflowReportDoesNotReenter() throws {
+        let harness = Harness()
+        harness.core.queueSizeLimit = 100
+        try harness.core.emit("e.first", data: paddedData("e.first", 100)) // the queue now holds exactly the bound
+        XCTAssertEqual(harness.core.queuedByteCount, 100)
+        // A diagnostics hook that forwards every diagnostic to the page as an
+        // event, as a diagnostics panel does: the forwarded event meets the same
+        // full queue. Without the guard its drop is reported too and the hook
+        // reenters without end, ending in a stack overflow the process cannot
+        // survive. The counter bounds the reentry so a regression fails the test.
+        var reports = 0
+        harness.onDiagnosticItem = { [weak harness] _ in
+            reports += 1
+            if reports <= 10 {
+                try? harness?.core.emit("diagnostics.reported", data: .string("a"))
+            }
+        }
+        try harness.core.emit("e.over", data: .string("a")) // does not fit: dropped and reported once
+        XCTAssertEqual(reports, 1, "the hook ran once; the forwarded event was not reported again")
+        XCTAssertEqual(harness.kinds, [.eventDropped])
+        XCTAssertEqual(harness.core.queuedByteCount, 100, "the dropped event and the hook event never joined the queue")
+        // The guard ends with the report: a later overflow is reported again.
+        harness.onDiagnosticItem = nil
+        try harness.core.emit("e.over2", data: .string("a"))
+        XCTAssertEqual(harness.kinds.count, 2)
+        XCTAssertEqual(harness.core.queuedByteCount, 100)
+    }
+
     // MARK: - Timeout
 
     @MainActor

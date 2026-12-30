@@ -26,6 +26,7 @@ import {
   PROTOCOL_VERSIONS,
 } from '../src/index.ts';
 import type { Bridge, BridgeState, CallOptions, EventListener, MethodHandler } from '../src/index.ts';
+import { createBridgeForTesting } from '../src/bridge.ts';
 import { abortedError, checkName, readCallOptions, toJsonText, toParamsText } from '../src/validate.ts';
 
 /**
@@ -159,6 +160,10 @@ if (!Object.prototype.hasOwnProperty.call(globalThis, 'SlimBridge')) {
     createWebKitTransport,
     createAndroidTransport,
     createWebView2Transport,
+    // Internal test seam for the conformance runner: creates a bridge with a
+    // small queue bound (spec §13.6). Not the documented API; the page's own
+    // bridges come from createBridge, which always uses the spec bound.
+    __createBridgeForTesting: createBridgeForTesting,
   });
   Object.defineProperty(globalThis, 'SlimBridge', { value: api, writable: false, enumerable: false, configurable: false });
 }

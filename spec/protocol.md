@@ -760,9 +760,17 @@ queues them instead. These rules apply to both sides:
   from when the application made the call, so it can end while the call is
   still queued. A call that times out (-32001) or is cancelled (-32002)
   while queued is removed from the queue and never sent.
-- An implementation MAY bound the queue. A call that does not fit rejects
-  locally with Not connected (-32004), and an event that does not fit is
-  dropped and reported to the diagnostics hook.
+- Implementations SHOULD bound the queue by the total size of the messages
+  it holds: the sum of the sizes ([Size limits](#10-size-limits)) of the
+  queued requests and events. The bound is the larger of 16 MiB
+  (16,777,216 bytes) and the implementation's message size limit, so that a
+  message within the size limit always fits in an empty queue. It is not
+  configurable in v1. The bound is checked when a message joins the queue:
+  a call that does not fit rejects locally with Not connected (-32004), and
+  an event that does not fit is dropped and reported to the diagnostics
+  hook. The total goes down as messages leave the queue, whether they are
+  sent at the flush, time out, are cancelled, or are dropped when the page
+  is gone.
 - The JS side empties its queue as the table in
   [JS side states](#135-js-side-states) says when it becomes `unavailable` or
   `incompatible`.

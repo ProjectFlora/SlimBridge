@@ -446,6 +446,203 @@ public class BridgeCoreSendTests
         Assert.Equal("1", (await second).ToJsonText());
     }
 
+    // Queue bound (spec section 13.6)
+
+    /// <summary>The data string that makes an event's JSON text exactly
+    /// <c>bytes</c> long: <c>{"event":"name","data":"n a's"}</c> is 22 +
+    /// name.Length + n bytes.</summary>
+    private static JsonString Padded(string name, int bytes) => new(new string('a', bytes - 22 - name.Length));
+
+    [Fact]
+    public void QueueBoundDropsAnEventThatDoesNotFit()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 100;
+        harness.Emit("app.first", Padded("app.first", 100)); // exactly 100 bytes: fits an empty queue
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        harness.Emit("app.over", new JsonString("a")); // 22 + 8 + 1 = 31: 100 + 31 > 100, dropped
+        // The dropped event does not change the total.
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        Assert.Contains(DiagnosticKind.EventDropped, harness.Kinds);
+        harness.Connect();
+        // The event that fit is sent at the flush; the dropped one never is.
+        Assert.Equal(2, harness.Sent.Count);
+        Assert.StartsWith("{\"event\":\"app.first\"", harness.Sent[1]);
+    }
+
+    [Fact]
+    public async Task QueueBoundRejectsACallThatDoesNotFit()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 100;
+        harness.Emit("app.filler", Padded("app.filler", 100)); // the queue now holds exactly the bound
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await harness.Call("page.echo"));
+        Assert.Equal(ErrorCode.NotConnected, error.Code);
+        // The rejected call was never queued.
+        Assert.Equal(100, harness.Core.QueuedBytes);
+    }
+
+    [Fact]
+    public async Task QueueBoundGivesAnAlreadyCancelledCallCancelledNotQueueFull()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 100;
+        harness.Emit("app.filler", Padded("app.filler", 100)); // the queue now holds exactly the bound
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        // A call the caller already cancelled fails with -32002 (Cancelled)
+        // even when the queue is full: the bound must not turn the caller's
+        // own cancellation into a connection failure (spec section 9.3).
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(
+            async () => await harness.Call("page.echo", null, null, cancellation.Token));
+        Assert.Equal(ErrorCode.Cancelled, error.Code);
+        // The call was never queued: the queue is untouched.
+        Assert.Equal(100, harness.Core.QueuedBytes);
+    }
+
+    [Fact]
+    public void QueueBoundTotalGoesDownOnFlush()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 200;
+        harness.Emit("app.a", Padded("app.a", 100));
+        harness.Emit("app.b", Padded("app.b", 100));
+        Assert.Equal(200, harness.Core.QueuedBytes);
+        harness.Connect();
+        // The flush emptied the queue and the total.
+        Assert.Equal(0, harness.Core.QueuedBytes);
+    }
+
+    [Fact]
+    public async Task QueueBoundTotalGoesDownOnTimeout()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 200;
+        Task<JsonValue> call = harness.Call("page.echo", null, TimeSpan.FromMilliseconds(50));
+        Assert.True(harness.Core.QueuedBytes > 0, "the call is queued while it waits");
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.Timeout, error.Code);
+        // The timed-out call left the queue and the total.
+        Assert.Equal(0, harness.Core.QueuedBytes);
+    }
+
+    [Fact]
+    public async Task QueueBoundTotalGoesDownOnCancellation()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 200;
+        using var cancellation = new CancellationTokenSource();
+        Task<JsonValue> call = harness.Call("page.echo", null, null, cancellation.Token);
+        Assert.True(harness.Core.QueuedBytes > 0, "the call is queued while it waits");
+        cancellation.Cancel();
+        BridgeException error = await Assert.ThrowsAsync<BridgeException>(async () => await call);
+        Assert.Equal(ErrorCode.Cancelled, error.Code);
+        // The cancelled call left the queue and the total.
+        Assert.Equal(0, harness.Core.QueuedBytes);
+    }
+
+    [Fact]
+    public void QueueBoundTotalGoesDownWhenThePageGoesAway()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 200;
+        harness.Emit("app.a", Padded("app.a", 100));
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        harness.Core.PageStarted(); // a new page: the old queue is discarded
+        // The new page starts with an empty total.
+        Assert.Equal(0, harness.Core.QueuedBytes);
+        Assert.Contains(DiagnosticKind.EventDropped, harness.Kinds);
+    }
+
+    [Fact]
+    public void QueueBoundIsTheLargerOf16MiBAndMaxMessageSize()
+    {
+        // With the default 1 MiB limit, the bound is 16 MiB.
+        var harness = new Harness();
+        Assert.Equal(16L * 1024 * 1024, harness.Core.QueueSizeLimit);
+        // With a larger limit, the bound is the limit, so a message over 16 MiB
+        // but within maxMessageSize is queued, not dropped: a fixed 16 MiB bound
+        // would refuse it.
+        int maxMessageSize = 17 * 1024 * 1024;
+        var diagnostics = new List<Diagnostic>();
+        var core = new BridgeCore(maxMessageSize, diagnostics.Add, action => action());
+        Assert.Equal(maxMessageSize, core.QueueSizeLimit);
+        int bytes = 16 * 1024 * 1024 + 1024;
+        core.Emit("app.big", new JsonString(new string('a', bytes - 22 - "app.big".Length)), _ => { });
+        Assert.Equal(bytes, core.QueuedBytes);
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public void AQueueOverflowReportDoesNotReenter()
+    {
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 100;
+        harness.Emit("app.first", Padded("app.first", 100)); // the queue now holds exactly the bound
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        // A diagnostics hook that forwards every diagnostic to the page as an
+        // event, as a diagnostics panel does: the forwarded event meets the same
+        // full queue. Without the guard its drop is reported too and the hook
+        // reenters without end — a StackOverflowException no handler catches. The
+        // counter bounds the reentry so a regression fails the test, not the process.
+        int reports = 0;
+        harness.OnReported = _ =>
+        {
+            reports++;
+            if (reports <= 10) harness.Emit("diagnostics.reported", new JsonString("a"));
+        };
+        harness.Emit("app.over", new JsonString("a")); // does not fit: dropped and reported once
+        Assert.Equal(1, reports);
+        Assert.Equal(new[] { DiagnosticKind.EventDropped }, harness.Kinds);
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        // The guard ends with the report: a later overflow is reported again.
+        harness.OnReported = null;
+        harness.Emit("app.over2", new JsonString("a"));
+        Assert.Equal(2, harness.Kinds.Count);
+        Assert.Equal(100, harness.Core.QueuedBytes);
+    }
+
+    [Fact]
+    public void AFailedDeliveryFreesItsCapacityForTheCallbackEventThatExactlyFits()
+    {
+        // The bound of spec section 13.6 counts the queue as it is when the
+        // diagnostic callback of a failed delivery runs: the entry whose
+        // delivery failed has left the queue, so its capacity is free for the
+        // message the callback makes. An event that exactly fits the remaining
+        // queue joins it and is delivered — it is not dropped as full against
+        // the entry that is already gone.
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 200;
+        // The queue holds exactly the bound: two 100-byte events.
+        harness.Emit("page.first", Padded("page.first", 100));
+        harness.Emit("page.second", Padded("page.second", 100));
+        Assert.Equal(200, harness.Core.QueuedBytes);
+        // The first delivery of the drain fails, and the app — reacting to the
+        // failed delivery from the diagnostic callback — makes an event of its
+        // own: 100 bytes, which fit the queue exactly once the failed entry's
+        // bytes are out of the total.
+        harness.FailSendContaining = "page.first";
+        harness.OnReported = diagnostic =>
+        {
+            if (diagnostic.Kind != DiagnosticKind.DeliveryError) return;
+            harness.Emit("page.duringCallback", Padded("page.duringCallback", 100));
+        };
+        harness.Connect();
+        // The failed event is reported as a delivery error, and nothing else:
+        // the callback's event joined the queue instead of being dropped.
+        Assert.Equal(new[] { DiagnosticKind.DeliveryError }, harness.Kinds);
+        // The drain delivers the queue as it kept it — the failed event's text
+        // is recorded before its delivery fails — the second event, then the
+        // event the callback made.
+        Assert.StartsWith("{\"event\":\"page.first\"", harness.Sent[1]);
+        Assert.StartsWith("{\"event\":\"page.second\"", harness.Sent[2]);
+        Assert.StartsWith("{\"event\":\"page.duringCallback\"", harness.Sent[3]);
+        Assert.Equal(4, harness.Sent.Count);
+        Assert.Equal(0, harness.Core.QueuedBytes);
+    }
+
     // Calls: timeouts and cancellation
 
     [Fact]
@@ -1094,6 +1291,51 @@ public class BridgeCoreSendTests
         // was made, and the page's answer settles it.
         harness.Answer("native-1", "{\"ok\":true}");
         Assert.Equal("{\"ok\":true}", (await heldCall).ToJsonText());
+    }
+
+    [Fact]
+    public void AReholdKeepsTheQueueBoundExactWhenTheCallbackMakesMessages()
+    {
+        // The bound of spec section 13.6 survives the re-hold a tightened
+        // allowlist causes: the unsent entries keep their bytes counted
+        // through the drain, so the event the diagnostic callback makes
+        // cannot consume their capacity — it is dropped like any event that
+        // does not fit, and the re-inserted entry waits for the
+        // classification with the total still exact.
+        var harness = new Harness();
+        harness.Core.QueueSizeLimit = 200;
+        harness.Core.PageStarted();
+        harness.Classify(null);
+        // The queue holds exactly the bound: two 100-byte events.
+        harness.Emit("page.first", Padded("page.first", 100));
+        harness.Emit("page.second", Padded("page.second", 100));
+        Assert.Equal(200, harness.Core.QueuedBytes);
+        harness.ConnectFrom(null);
+        // The first delivery of the drain fails, and the app — reacting to the
+        // failed delivery from the diagnostic callback — restores the
+        // exact-origin rule and makes an event of its own: 150 bytes, which
+        // fit an empty queue but not the queue as it is.
+        harness.FailSendContaining = "page.first";
+        harness.OnReported = diagnostic =>
+        {
+            if (diagnostic.Kind != DiagnosticKind.DeliveryError) return;
+            harness.SetDelivery(AllowedOrigins.Origins("https://app.example"));
+            harness.Emit("page.duringCallback", Padded("page.duringCallback", 150));
+        };
+        harness.SetDelivery(AllowedOrigins.AnyOrigin);
+        // The failed event is reported as a delivery error. The callback's
+        // event does not fit — the unsent entry still holds its 100 bytes —
+        // so it is dropped and reported instead of joining the queue: the
+        // total never passed the bound, and the hold is back.
+        Assert.Equal(new[] { DiagnosticKind.DeliveryError, DiagnosticKind.EventDropped }, harness.Kinds);
+        Assert.Equal(100, harness.Core.QueuedBytes);
+        // The delayed response classifies the document as plain: the
+        // exact-origin rule allows its origin, and the held event is
+        // delivered. The dropped event never goes out.
+        harness.Classify(false, "https://app.example/index.html");
+        Assert.Contains(harness.Sent, text => text.StartsWith("{\"event\":\"page.second\"", StringComparison.Ordinal));
+        Assert.DoesNotContain(harness.Sent, text => text.Contains("page.duringCallback"));
+        Assert.Equal(0, harness.Core.QueuedBytes);
     }
 
     [Fact]

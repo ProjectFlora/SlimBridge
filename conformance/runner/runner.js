@@ -686,10 +686,24 @@
     }
 
     var failure;
-    try {
-      bridge = root.SlimBridge.createBridge(bridgeOptions);
-    } catch (error) {
-      failure = { step: null, message: 'Could not create the bridge: ' + describe(error) };
+    // A case that sets bridge.queueLimitBytes builds its bridge through the
+    // shim's internal test factory, which takes the bound as a parameter. The
+    // shipped createBridge always uses the spec §13.6 default: the bound is
+    // not configurable in v1, so the factory is the only way a case gets a
+    // small bound to fill.
+    var queueLimitBytes = setup.bridge ? setup.bridge.queueLimitBytes : undefined;
+    if (queueLimitBytes !== undefined && typeof root.SlimBridge.__createBridgeForTesting !== 'function') {
+      failure = { step: null, message: 'The shim exposes no __createBridgeForTesting, so the case cannot set the queue bound' };
+    }
+    if (!failure) {
+      try {
+        bridge =
+          queueLimitBytes === undefined
+            ? root.SlimBridge.createBridge(bridgeOptions)
+            : root.SlimBridge.__createBridgeForTesting(bridgeOptions, queueLimitBytes);
+      } catch (error) {
+        failure = { step: null, message: 'Could not create the bridge: ' + describe(error) };
+      }
     }
 
     var outcome = failure
