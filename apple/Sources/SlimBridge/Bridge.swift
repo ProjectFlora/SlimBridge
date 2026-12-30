@@ -29,8 +29,11 @@ import WebKit
 /// the bridge serves — a second web view created from the same configuration,
 /// such as a popup — is dropped and reported to
 /// ``Options/onDiagnostic``, without touching the served web view's state,
-/// also after the served web view is released: give each web view its own
-/// configuration and its own bridge. ``detach()``
+/// also after the served web view is released. A message that carries no web
+/// view at all — its web view was released before the message was handled —
+/// is dropped the same way, since it cannot be attributed to the served web
+/// view: give each web view its own configuration and its own bridge.
+/// ``detach()``
 /// ends that: it removes the bridge's script message handlers, and a detached
 /// bridge cannot be re-attached.
 ///
@@ -565,9 +568,13 @@ public final class Bridge {
     /// named one already. After that, only that web view is accepted, also
     /// once it is released, so that a surviving web view that shares its
     /// configuration never takes its place. A message without a web view is
-    /// accepted, as before.
-    private func adopt(_ view: WKWebView?) -> Bool {
-        guard let view else { return true }
+    /// refused, before and after the bridge serves one: `webView` is a weak
+    /// reference that WebKit fills from the message's page, so nil means the
+    /// sending web view was released before the message was handled. Such a
+    /// message cannot be attributed to the served web view, and a check that
+    /// cannot be made refuses.
+    func adopt(_ view: WKWebView?) -> Bool {
+        guard let view else { return false }
         guard isBound else {
             webView = view
             isBound = true
