@@ -660,6 +660,13 @@ The ready event:
   in the current page. A hello version mismatch, or any other error response,
   does not complete it. The JS side's handshake is complete in the
   `connected` state.
+- A hello result counts as **sent** once the native side has handed it to its
+  transport, even if the transport then reports, at once or later, that it
+  could not deliver it. After such a failure the native side's handshake
+  stays complete and its version stays fixed: it sends its queue and later
+  application messages as usual, and answers a later hello as described
+  below. See the known limitation in
+  [Receiving before the handshake completes](#137-receiving-before-the-handshake-completes).
 - **The first hello result fixes the version for the page.** The version in
   the first hello result the native side sends in a page is the page's
   version, and the native side MUST NOT change it until the page is gone, even
@@ -782,13 +789,15 @@ queues them instead. These rules apply to both sides:
 
 ### 13.7 Receiving before the handshake completes
 
-A side that follows [Sending before the handshake completes](#136-sending-before-the-handshake-completes)
+As long as the hello result is delivered, a side that follows
+[Sending before the handshake completes](#136-sending-before-the-handshake-completes)
 never sends an application message to a side whose handshake is not complete,
 because messages in one direction arrive in order: the JS side receives the
 hello result before anything the native side sent after it. These rules,
 which are also rows of the table in
 [Malformed and unexpected messages](#11-malformed-and-unexpected-messages),
-keep a receiver safe from a side that does not follow them:
+keep a receiver safe when the hello result was not delivered, and from a side
+that does not follow the sending rules:
 
 - A valid request other than `slimbridge.hello` is answered with Not
   connected (-32004). It is checked before Method not found, so the answer
@@ -797,6 +806,16 @@ keep a receiver safe from a side that does not follow them:
   diagnostics hook.
 - Responses are handled as usual: a hello response settles its hello, and any
   other response matches no outstanding request and is dropped silently.
+
+**Known limitation: a hello result that is not delivered.** The native side's
+handshake is complete even when the delivery of its hello result fails
+([Starting the handshake](#134-starting-the-handshake)). If the transport
+delivers later messages, the native side's application messages can then reach
+a JS side that is still `connecting`, or already `unavailable`. By the rules
+above, that JS side answers the requests with Not connected (-32004), and drops
+the events and reports them to its diagnostics hook. Whether the native side
+should hold its queue back instead is tracked in
+[#334](https://github.com/ProjectFlora/SlimBridge/issues/334).
 
 ### 13.8 Sequence examples
 
