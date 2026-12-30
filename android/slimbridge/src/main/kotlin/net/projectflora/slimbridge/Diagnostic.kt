@@ -96,5 +96,6 @@ public class Diagnostic(
         DELIVERY_ORIGIN_NOT_ALLOWED,
     }
 
+    /** The kind and the message, for logs. */
     override fun toString(): String = "Diagnostic($kind: $message)"
 }

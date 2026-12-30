@@ -36,8 +36,10 @@ public sealed class JsonValue {
         return output.toString()
     }
 
+    /** The JSON text, the same as [toJsonText]. */
     final override fun toString(): String = toJsonText()
 
+    /** Parses JSON text into values. */
     public companion object {
         /**
          * Parses JSON text strictly, the way the bridge reads messages: an
@@ -54,12 +56,19 @@ public sealed class JsonValue {
 /** The JSON `null`. */
 public data object JsonNull : JsonValue()
 
-/** `true` or `false`. */
+/**
+ * `true` or `false`.
+ *
+ * @property value the boolean.
+ */
 public class JsonBool private constructor(public val value: Boolean) : JsonValue() {
+    /** True when [other] is a [JsonBool] with the same value. */
     override fun equals(other: Any?): Boolean = other is JsonBool && other.value == value
 
+    /** The hash code of [value]. */
     override fun hashCode(): Int = value.hashCode()
 
+    /** The two JSON booleans, and a lookup between them. */
     public companion object {
         /** The JSON `true`. */
         @JvmField public val TRUE: JsonBool = JsonBool(true)
@@ -172,10 +181,13 @@ public class JsonNumber(public val text: String) : JsonValue() {
         }
     }
 
+    /** True when [other] is a [JsonNumber] with the same text. */
     override fun equals(other: Any?): Boolean = other is JsonNumber && other.text == text
 
+    /** The hash code of [text]. */
     override fun hashCode(): Int = text.hashCode()
 
+    /** Creates a number from a Kotlin value. */
     public companion object {
         /** The number [value]. */
         @JvmStatic
@@ -236,10 +248,16 @@ public class JsonNumber(public val text: String) : JsonValue() {
     }
 }
 
-/** A string. */
+/**
+ * A string.
+ *
+ * @property value the string's text.
+ */
 public class JsonString(public val value: String) : JsonValue() {
+    /** True when [other] is a [JsonString] with the same text. */
     override fun equals(other: Any?): Boolean = other is JsonString && other.value == value
 
+    /** The hash code of [value]. */
     override fun hashCode(): Int = value.hashCode()
 }
 
@@ -253,9 +271,11 @@ public class JsonArray(elements: List<JsonValue>) :
     List<JsonValue> by Collections.unmodifiableList(elements.toList()) {
     public constructor(vararg elements: JsonValue) : this(elements.asList())
 
+    /** True when [other] is a [List] with the same elements, in the same order. */
     override fun equals(other: Any?): Boolean =
         other is List<*> && size == other.size && indices.all { this[it] == other[it] }
 
+    /** The hash code of the elements, in order. */
     override fun hashCode(): Int = fold(1) { hash, element -> 31 * hash + element.hashCode() }
 }
 
@@ -272,11 +292,14 @@ public class JsonObject(members: Map<String, JsonValue>) :
     Map<String, JsonValue> by Collections.unmodifiableMap(LinkedHashMap(members)) {
     public constructor(vararg members: Pair<String, JsonValue>) : this(linkedMapOf(*members))
 
+    /** True when [other] is a [Map] with the same entries. */
     override fun equals(other: Any?): Boolean =
         other is Map<*, *> && size == other.size && entries.all { (name, value) -> other[name] == value }
 
+    /** The hash code of the entries, in any order. */
     override fun hashCode(): Int = entries.sumOf { (name, value) -> name.hashCode() xor value.hashCode() }
 
+    /** The constants for objects. */
     public companion object {
         /** The empty object, `{}`. */
         @JvmField public val EMPTY: JsonObject = JsonObject(emptyMap())
