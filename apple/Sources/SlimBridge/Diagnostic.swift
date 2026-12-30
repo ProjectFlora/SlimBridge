@@ -66,12 +66,19 @@ public struct Diagnostic: Sendable {
         case deliveryError
     }
 
+    /// The protocol problem that was reported.
     public let kind: Kind
     /// A description for logs.
     public let message: String
     /// The underlying error, if any.
     public let error: (any Error)?
 
+    /// Creates a diagnostic.
+    ///
+    /// - Parameters:
+    ///   - kind: The protocol problem that was reported.
+    ///   - message: A description for logs.
+    ///   - error: The underlying error, if any.
     public init(kind: Kind, message: String, error: (any Error)? = nil) {
         self.kind = kind
         self.message = message
