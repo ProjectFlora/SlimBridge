@@ -139,10 +139,25 @@ on_core_diagnostic (SlimBridgeDiagnosticKind kind,
 static void
 report (SlimBridgeBridge        *self,
         SlimBridgeDiagnosticKind kind,
-        const char              *message)
+        const char              *format,
+        ...) G_GNUC_PRINTF (3, 4);
+
+static void
+report (SlimBridgeBridge        *self,
+        SlimBridgeDiagnosticKind kind,
+        const char              *format,
+        ...)
 {
-  if (self->state == STATE_ATTACHED)
-    g_signal_emit (self, signals[SIGNAL_DIAGNOSTIC], 0, kind, message);
+  va_list args;
+  char   *message;
+
+  if (self->state != STATE_ATTACHED)
+    return;
+  va_start (args, format);
+  message = g_strdup_vprintf (format, args);
+  va_end (args);
+  g_signal_emit (self, signals[SIGNAL_DIAGNOSTIC], 0, kind, message);
+  g_free (message);
 }
 
 /* The ready signal (spec section 13.4), respecting the conformance hold
