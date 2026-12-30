@@ -16,6 +16,8 @@ on:
       - 'examples/apple/**'
       # Checks the public API listing (#58)
       - 'scripts/api_listing.py'
+      # The documentation coverage check (#239) runs in the apple lane
+      - 'scripts/doc_comments.py'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-apple.yml'
       # Codecov applies codecov.yml to the uploads of the same commit, so a
@@ -30,6 +32,8 @@ on:
       - 'examples/apple/**'
       # Checks the public API listing (#58)
       - 'scripts/api_listing.py'
+      # The documentation coverage check (#239) runs in the apple lane
+      - 'scripts/doc_comments.py'
       - '.github/workflows/ci-platform.yml'
       - '.github/workflows/ci-apple.yml'
       # Codecov applies codecov.yml to the uploads of the same commit, so a

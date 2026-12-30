@@ -58,6 +58,8 @@ FIXTURES = {
   'scripts/verify-sourcelink.cs' => %w[windows],
   # The apple and linux jobs check the public API listings with it (#58).
   'scripts/api_listing.py' => %w[apple linux],
+  # The apple lane's documentation coverage check reads it (#239).
+  'scripts/doc_comments.py' => %w[apple],
   # The Android and Windows publish dry-runs compare the packed license with
   # the root LICENSE (#241).
   'LICENSE' => %w[android windows],
