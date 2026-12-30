@@ -206,9 +206,19 @@ afterEvaluate {
 // on the docs site (docs/api-references.md). Build tooling only: the plugin
 // adds no dependency to the AAR, and the javadoc jar Maven Central requires
 // stays AGP's built-in Dokka output (the publishing block above).
+//
+// The documentation-coverage check (#239): reportUndocumented makes every
+// public declaration without a KDoc a warning. The android CI job runs the
+// task with SLIMBRIDGE_DOKKA_STRICT set, and failOnWarning then turns the
+// warnings into a build failure. The docs-site build (docs.yml) runs the same
+// task without the variable, so it keeps generating the reference.
 dokka {
+    dokkaSourceSets.configureEach {
+        reportUndocumented.set(true)
+    }
     dokkaPublications.html {
         moduleName.set("slimbridge")
         moduleVersion.set(providers.gradleProperty("slimbridge.version").get())
+        failOnWarning.set(providers.environmentVariable("SLIMBRIDGE_DOKKA_STRICT").isPresent)
     }
 }

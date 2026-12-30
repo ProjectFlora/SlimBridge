@@ -555,6 +555,19 @@ jobs:
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
 
+      # The documentation coverage of the public API (#239): Dokka's
+      # reportUndocumented warnings (android/slimbridge/build.gradle.kts),
+      # turned into a build failure by SLIMBRIDGE_DOKKA_STRICT. The step runs
+      # after the uploads above, so a coverage failure there and a missing KDoc
+      # here stay independent. The docs-site build runs the same task without
+      # the variable (docs/api-references.md).
+      - name: Check the Android package's documentation coverage
+        if: inputs.platform == 'android'
+        working-directory: android
+        env:
+          SLIMBRIDGE_DOKKA_STRICT: '1'
+        run: ./gradlew :slimbridge:dokkaGeneratePublicationHtml
+
       # The example app under examples/android/ includes the build above
       # through a composite build, so it assembles the library from this
       # checkout too (examples/android/README.md). CI assembles the APK only,
