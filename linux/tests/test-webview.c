@@ -751,6 +751,54 @@ test_origin_not_allowed (Fixture      *f,
   g_assert_cmpuint (f->reports->len, ==, 1);
 }
 
+/* The script of test_oversized_message_not_held, in the relay's world: a
+ * presence notice for a token that is not the relay's, then a message one
+ * byte over the default 1 MiB limit (1048576) for that token. */
+static const char oversized_script[] = "(() => {"
+                                       "  const post = (message) => window.webkit.messageHandlers.slimbridge.postMessage(message);"
+                                       "  post({ token: 'oversized-test', origin: self.origin });"
+                                       "  post({ token: 'oversized-test', origin: self.origin, text: 'x'.repeat(1048577) });"
+                                       "  return true;"
+                                       "})()";
+
+/* The script only queues the two posts and returns true; the test waits for
+ * the diagnostic, so the result is released here. */
+static void
+on_relay_script (GObject      *source,
+                 GAsyncResult *result,
+                 gpointer      user_data)
+{
+  JSCValue *value = webkit_web_view_call_async_javascript_function_finish (WEBKIT_WEB_VIEW (source), result, NULL);
+
+  g_clear_object (&value);
+}
+
+/* An oversized message that arrives while its document is being checked is
+ * dropped at once, with the MESSAGE_TOO_LARGE report, and never held until
+ * the check ends (#317). */
+static void
+test_oversized_message_not_held (Fixture      *f,
+                                 gconstpointer data)
+{
+  gboolean timed_out = FALSE;
+  guint    timer;
+
+  webkit_web_view_load_html (f->web_view, page, BASE_URI);
+  wait_for_reports (f, 1);
+
+  /* Both posts are delivered in order, before the notice's token check
+   * completes, so the message meets the hold of a document under check. The
+   * check then finds that the token is not the relay's, and drops the
+   * document. */
+  webkit_web_view_call_async_javascript_function (f->web_view, oversized_script, -1, NULL, "slimbridge", NULL, NULL,
+                                                  on_relay_script, NULL);
+  timer = g_timeout_add_seconds (TIMEOUT_SECONDS, on_timeout, &timed_out);
+  while (!has_diagnostic (f, SLIM_BRIDGE_DIAGNOSTIC_MESSAGE_TOO_LARGE) && !timed_out)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_false (timed_out);
+  g_source_remove (timer);
+}
+
 static void
 test_attach_rules (void)
 {
@@ -804,6 +852,7 @@ main (int    argc,
               test_release_from_call_on_web_view_gone, teardown);
   g_test_add ("/webview/shared-manager", Fixture, NULL, setup, test_shared_manager, teardown);
   g_test_add ("/webview/origin-not-allowed", Fixture, NULL, setup, test_origin_not_allowed, teardown);
+  g_test_add ("/webview/oversized-message-not-held", Fixture, NULL, setup, test_oversized_message_not_held, teardown);
   g_test_add_func ("/webview/attach-rules", test_attach_rules);
   return g_test_run ();
 }

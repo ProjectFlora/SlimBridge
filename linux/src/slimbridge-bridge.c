@@ -465,8 +465,18 @@ on_script_message (WebKitUserContentManager *manager,
         }
       else if ((held = g_hash_table_lookup (self->unverified, token)) != NULL)
         {
-          /* Its document is being checked: the message waits for the result. */
-          if (held->len < SB_MAX_HELD_MESSAGES)
+          /* Its document is being checked: the message waits for the result,
+           * unless it is above the size limit. An oversized message is
+           * dropped at once, with the report sb_core_receive gives (spec
+           * section 10.2): holding it would tie up memory until the check
+           * ends, for a message that is dropped either way. */
+          if (bytes != NULL && g_bytes_get_size (bytes) > self->max_message_size)
+            {
+              report (self, SLIM_BRIDGE_DIAGNOSTIC_MESSAGE_TOO_LARGE,
+                      "Dropped a message of %" G_GSIZE_FORMAT " bytes; the limit is %u", g_bytes_get_size (bytes),
+                      self->max_message_size);
+            }
+          else if (held->len < SB_MAX_HELD_MESSAGES)
             {
               HeldMessage *held_message = g_new0 (HeldMessage, 1);
 
