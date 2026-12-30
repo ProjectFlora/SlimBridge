@@ -191,6 +191,15 @@ jobs:
         working-directory: js
         run: npm run check:api
 
+      # The documentation coverage of the public API (#239): TypeDoc's
+      # notDocumented validation, with its warnings as errors. The reference
+      # the docs site generates (docs/api-references.md) comes from the same
+      # tool and configuration, so checking and generating stay one tool.
+      - name: Check the JS package's documentation coverage
+        if: inputs.platform == 'js'
+        working-directory: js
+        run: npm run check:docs
+
       # The SwiftPM manifest at the root defines the Apple target under apple/.
       # `swift test` runs the unit tests and the WKWebView integration test on
       # macOS; the xcodebuild step checks that the package also builds for iOS.
