@@ -378,6 +378,33 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testAMessageWithoutAWebViewIsRefusedOnceTheBridgeServesOne() {
+        // A message whose web view is nil comes from a web view that was
+        // released before the message was handled (issue #318). Once the
+        // bridge serves a web view, the message must be refused instead of
+        // passing the identity check unattributed.
+        let bridge = Bridge()
+        let served = WKWebView(frame: .zero)
+        XCTAssertTrue(bridge.adopt(served), "The first web view is adopted")
+        XCTAssertFalse(bridge.adopt(nil), "A message without a web view is refused once the bridge serves one")
+        XCTAssertTrue(bridge.adopt(served), "The served web view is still accepted")
+        XCTAssertFalse(bridge.adopt(WKWebView(frame: .zero)), "Another web view is still refused")
+    }
+
+    @MainActor
+    func testAMessageWithoutAWebViewIsRefusedBeforeTheBridgeServesOne() {
+        // Before any message adopts a web view, a message without one is
+        // refused too: it cannot be attributed to a web view. The first
+        // message from a live web view still adopts it afterwards.
+        let bridge = Bridge()
+        XCTAssertFalse(bridge.adopt(nil), "A message without a web view is refused before the bridge serves one")
+        let first = WKWebView(frame: .zero)
+        XCTAssertTrue(bridge.adopt(first), "A live web view is still adopted afterwards")
+        XCTAssertTrue(bridge.adopt(first), "The adopted web view keeps its place")
+        XCTAssertFalse(bridge.adopt(nil), "A message without a web view stays refused")
+    }
+
+    @MainActor
     func testADetachedBridgeSendsNothingToThePage() async throws {
         let log = KindLog()
         let bridge = Bridge(options: .init(onDiagnostic: { log.kinds.append($0.kind) }))

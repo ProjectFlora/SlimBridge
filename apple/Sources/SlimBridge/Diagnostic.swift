@@ -34,6 +34,9 @@ public struct Diagnostic: Sendable {
         /// serves: a second web view was created from the same configuration
         /// (such as a popup), and its messages are dropped, without touching
         /// the served web view's handshake state, instead of taking it over.
+        /// A message that carries no web view — its sending web view was
+        /// released before the message was handled — is dropped the same way,
+        /// because it cannot be attributed to the served web view.
         case unexpectedWebView
         /// A request came from an origin that the method's module does not
         /// allow. The page receives -32000.
