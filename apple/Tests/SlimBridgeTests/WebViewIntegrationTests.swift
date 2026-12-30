@@ -2,6 +2,7 @@
 import Foundation
 import WebKit
 import XCTest
+import os
 @testable import SlimBridge
 
 /// End-to-end tests with a real WKWebView: the injected shim calls Swift
@@ -1218,6 +1219,145 @@ final class WebViewIntegrationTests: XCTestCase {
         let answeredAgain: JSONValue = try await bridge.call("draft.read", timeout: .seconds(10))
         XCTAssertEqual(answeredAgain, "appEvents-answer")
         withExtendedLifetime(handler) {}
+    }
+
+    // MARK: - Redirects (issue #319)
+
+    // The origin is that of the document the redirect ends at, never that of
+    // the URL the navigation started with, as the Windows tests of #57 pin.
+    // WKWebView does not follow a redirect from a `WKURLSchemeHandler` (the
+    // navigation fails with "Frame load interrupted" instead of committing the
+    // target), so the pages are served over real HTTP by `LocalServer`.
+
+    /// The page of the redirect tests: it calls `math.add` as it parses and
+    /// records the outcome in `window.__result`, like the Windows sandbox call
+    /// page: the call is among the first messages the document sends.
+    private static func redirectCallPage() -> String {
+        """
+        <!doctype html><html><head><title>SlimBridge</title></head><body><script>
+        window.__result = null;
+        if (!window.SlimBridge) { window.__result = 'NO SHIM'; } else {
+            SlimBridge.bridge.call('math.add', { a: 1, b: 2 }).then(
+                result => { window.__result = JSON.stringify({ ok: true, result: result ?? null }); },
+                error => { window.__result = 'ERR ' + error.code; });
+        }
+        </script></head><body></html>
+        """
+    }
+
+    /// A counter the page-call handler bumps, safe from the handler's executor.
+    private final class CallCounter: @unchecked Sendable {
+        private let lock = OSAllocatedUnfairLock<Int>(initialState: 0)
+
+        func increment() {
+            lock.withLock { $0 += 1 }
+        }
+
+        var count: Int {
+            lock.withLock { $0 }
+        }
+    }
+
+    /// Waits until the redirect page's `window.__result` holds a value, and
+    /// returns it (`"null"` when the page never set one).
+    @MainActor
+    private func redirectPageResult(_ webView: WKWebView) async throws -> String? {
+        try await evaluate("""
+            for (let i = 0; i < 200 && window.__result === null; i++) {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+            }
+            return String(window.__result);
+            """, in: webView)
+    }
+
+    @MainActor
+    func testARedirectFromAnAllowedOriginDoesNotLendItsOrigin() async throws {
+        let log = DiagnosticLog()
+        let bridge = Bridge(options: .init(onDiagnostic: { [log] diagnostic in
+            log.entries.append(diagnostic)
+        }))
+        let calls = CallCounter()
+        try bridge.register("math.add") { (p: AddParams) async throws -> Int in
+            calls.increment()
+            return p.a + p.b
+        }
+        let other = LocalServer(pages: ["/plain.html": .init(body: Self.redirectCallPage())])
+        let allowed = LocalServer(pages: ["/redirect": .init(status: 302, location: "\(other.origin)/plain.html")])
+        defer {
+            allowed.stop()
+            other.stop()
+        }
+        try bridge.setAllowedOrigins(.origins([allowed.origin]), forModule: "math")
+        try bridge.setDeliveryAllowedOrigins(.origins([allowed.origin]))
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+
+        // The navigation starts at the allowed origin and ends at the other
+        // one: the document's origin is the other server's.
+        try await navigate(webView) { $0.load(URLRequest(url: URL(string: "\(allowed.origin)/redirect")!)) }
+        let result = try await redirectPageResult(webView)
+        XCTAssertEqual(result, "ERR -32000")
+
+        // The refusal names the origin the redirect ended at.
+        XCTAssertTrue(log.entries.contains {
+            $0.kind == .originNotAllowed && $0.message.contains(other.origin)
+        })
+
+        // Nor does delivery reach the document: the event is dropped, and the
+        // call fails with -32004 without being sent.
+        try bridge.emit("session.changed", data: ["token": "redirected"])
+        // A short wait is enough for a delivery that must not happen, and the
+        // wait is on the Swift side, as in the delivery gate test.
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(log.entries.contains {
+            $0.kind == .deliveryOriginNotAllowed && $0.message.contains("(\(other.origin))")
+        })
+        let call = Task { @MainActor () async throws -> JSONValue in
+            try await bridge.call("page.greet", timeout: .seconds(10))
+        }
+        defer { call.cancel() }
+        do {
+            let answered = try await awaitSettled(call, "the call to the redirected document")
+            XCTFail("The call should have been refused, but it returned \(answered)")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.notConnected)
+        }
+        // The handler was never invoked.
+        XCTAssertEqual(calls.count, 0)
+    }
+
+    @MainActor
+    func testARedirectToAnAllowedOriginIsServed() async throws {
+        let bridge = Bridge(options: Bridge.Options())
+        try bridge.register("math.add") { (p: AddParams) async throws -> Int in p.a + p.b }
+        let allowed = LocalServer(pages: ["/plain.html": .init(body: Self.redirectCallPage())])
+        let other = LocalServer(pages: ["/redirect": .init(status: 302, location: "\(allowed.origin)/plain.html")])
+        defer {
+            other.stop()
+            allowed.stop()
+        }
+        try bridge.setAllowedOrigins(.origins([allowed.origin]), forModule: "math")
+        try bridge.setDeliveryAllowedOrigins(.origins([allowed.origin]))
+        let configuration = WKWebViewConfiguration()
+        bridge.attach(to: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+
+        // The navigation starts outside the allowlist and ends at the allowed
+        // origin: the document is served.
+        try await navigate(webView) { $0.load(URLRequest(url: URL(string: "\(other.origin)/redirect")!)) }
+        let result = try await redirectPageResult(webView)
+        XCTAssertEqual(result, #"{"ok":true,"result":3}"#)
+
+        // Delivery reaches the document too: a handler registered now answers
+        // a call from the app.
+        let registered = try await evaluate("""
+            SlimBridge.bridge.handle('page.greet', () => 'hello');
+            return 'ok';
+            """, in: webView)
+        XCTAssertEqual(registered, "ok")
+        let answered: JSONValue = try await bridge.call("page.greet", timeout: .seconds(10))
+        XCTAssertEqual(answered, "hello")
     }
 }
 #endif
