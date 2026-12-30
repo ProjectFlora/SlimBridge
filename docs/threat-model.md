@@ -117,8 +117,8 @@ A page sends many or large messages to slow the app down or use its memory.
   runs per message of about 1 MiB): one long string about 3.6 ms, a typical
   list of small objects about 19 ms, one object with many members about
   8 ms; a flood of 100 list-shaped messages blocks the UI thread for about
-  1.9 s. No single message of these shapes exceeds 100 ms. Accepted for 1.0
-  as a known limitation, not permanently: the real fix is tracked in
+  1.9 s. No single message observed in this run exceeded 100 ms. Accepted
+  for 1.0 as a known limitation, not permanently: the real fix is tracked in
   [#330](https://github.com/ProjectFlora/SlimBridge/issues/330)
 
 ### Script injection from the native side
