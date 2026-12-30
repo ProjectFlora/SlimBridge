@@ -72,6 +72,9 @@ public final class Bridge {
         /// handler that threw. Nothing reported here reaches the page.
         public var onDiagnostic: (@MainActor (Diagnostic) -> Void)?
 
+        /// Creates options for a ``Bridge``. Each parameter matches the
+        /// property it sets; see the property's documentation for its
+        /// meaning and limits.
         public init(
             maxMessageSize: Int = Bridge.defaultMaxMessageSize,
             injectsShim: Bool = true,
