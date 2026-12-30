@@ -180,6 +180,7 @@ extension JSONValue {
         /// The name's UTF-16 code units, lone surrogates included.
         let codeUnits: [UInt16]
 
+        /// Creates a key for the member name.
         public init(_ name: String) {
             self.name = name
             codeUnits = Array(name.utf16)

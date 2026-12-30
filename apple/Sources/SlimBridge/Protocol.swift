@@ -48,6 +48,8 @@ public struct BridgeError: Error, Sendable, Equatable {
     /// Extra information, or `nil` for no `data` member.
     public var data: JSONValue?
 
+    /// Creates an error. `message` and `data` reach the web content, so
+    /// they must not contain secrets.
     public init(code: Int32, message: String, data: JSONValue? = nil) {
         self.code = code
         self.message = message
