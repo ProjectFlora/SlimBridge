@@ -110,6 +110,16 @@ A page sends many or large messages to slow the app down or use its memory.
   [#315](https://github.com/ProjectFlora/SlimBridge/issues/315),
   [#316](https://github.com/ProjectFlora/SlimBridge/issues/316), and
   [#317](https://github.com/ProjectFlora/SlimBridge/issues/317)
+- Every message a page posts is parsed on the app's UI thread before the
+  origin check, whatever the page's origin, so a page can slow the app's UI
+  down ([#316](https://github.com/ProjectFlora/SlimBridge/issues/316)).
+  Measured on the Apple adapter (release build, Apple M5 Max, median of 41
+  runs per message of about 1 MiB): one long string about 3.6 ms, a typical
+  list of small objects about 19 ms, one object with many members about
+  8 ms; a flood of 100 list-shaped messages blocks the UI thread for about
+  1.9 s. No single message of these shapes exceeds 100 ms. Accepted for 1.0
+  as a known limitation, not permanently: the real fix is tracked in
+  [#330](https://github.com/ProjectFlora/SlimBridge/issues/330)
 
 ### Script injection from the native side
 
@@ -140,6 +150,11 @@ Data in an event, a call, or a response runs as script in the page.
   [Third-party frames](#third-party-frames))
 - **Restrict navigation** if the web view should only show your pages. The
   bridge refuses other origins, but does not stop them from loading
+- **Do not show pages you do not control in a web view with the bridge
+  attached**: every message is parsed on the UI thread before the origin
+  check, whatever the page's origin, so a page can slow the app's UI down (see
+  [Message flooding](#message-flooding)). If you must show one, keep the
+  bridge away from it, or close it
 - **Keep the WebView updated.** SlimBridge relies on it for the origin
 
 ## Out of scope
@@ -204,6 +219,6 @@ built from data, and no input was found that crashes a parser.
 | The JS, Apple, Android, and Windows message handling was not fuzzed | Fixed with #57 |
 | No adapter had a test for a cross-origin redirect | Fixed with #57 on Windows; [#319](https://github.com/ProjectFlora/SlimBridge/issues/319) for the others |
 | The queue of messages waiting for the handshake is not bounded | [#315](https://github.com/ProjectFlora/SlimBridge/issues/315) |
-| Nothing limits how many messages a page can make the native side parse | [#316](https://github.com/ProjectFlora/SlimBridge/issues/316) |
+| Nothing limits how many messages a page can make the native side parse | Accepted for 1.0 and documented in [Message flooding](#message-flooding); the real fix is [#330](https://github.com/ProjectFlora/SlimBridge/issues/330) |
 | Linux holds messages during the document check without a size limit | [#317](https://github.com/ProjectFlora/SlimBridge/issues/317) |
 | Apple accepts a message whose web view is gone | [#318](https://github.com/ProjectFlora/SlimBridge/issues/318) |
