@@ -224,6 +224,19 @@ jobs:
             --symbol-graphs "$(dirname "$graph")" --module SlimBridge --module SlimBridgeMacros \
             --save api-listing-apple.txt
 
+      # The documentation coverage of the public API (#239): every public
+      # declaration with a source location needs a doc comment. The check
+      # reads the symbol graph the listing step above dumped, so it runs in
+      # the same lane: the graph depends on the compiler.
+      - name: Check the Swift package's documentation coverage
+        if: inputs.platform == 'apple' && inputs.api-listing
+        run: |
+          set -euo pipefail
+          graph="$(find .build -path '*/symbolgraph/*' -name SlimBridge.symbols.json | head -n 1)"
+          test -n "$graph" || { echo "No symbol graph of SlimBridge under .build" >&2; exit 1; }
+          python3 scripts/doc_comments.py --symbol-graphs "$(dirname "$graph")" \
+            --module SlimBridge --module SlimBridgeMacros
+
       # As for linux above: a contributor without a Mac takes the file from here.
       - name: Upload the current apple API listing
         if: failure() && inputs.platform == 'apple' && inputs.api-listing
