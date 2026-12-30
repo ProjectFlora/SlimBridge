@@ -103,6 +103,8 @@ slim_bridge_diagnostic_kind_get_type (void)
  * slim_bridge_get_protocol_versions:
  * @n_versions: (out): the number of versions
  *
+ * The protocol versions this library supports (spec section 13.2).
+ *
  * Returns: (array length=n_versions) (transfer none): the protocol versions
  *   this library supports (spec section 13.2).
  */
