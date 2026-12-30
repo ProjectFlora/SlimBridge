@@ -372,8 +372,9 @@ extension JSONValue: Codable {
     }
 
     /// Encodes this value into an encoder. A number's text is written
-    /// through the closest type that represents it exactly, or encoding
-    /// throws.
+    /// through the integer type that holds it exactly, or through a finite
+    /// `Double` that may round; text that is not a JSON number, or a number
+    /// no finite `Double` can hold, makes encoding throw.
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.singleValueContainer()
         switch self {
