@@ -37,12 +37,13 @@ The page's bridge comes with the package: the adapter injects the
 
 Check that a Runtime is installed, create the WebView2 control and its
 `CoreWebView2`, register the methods the page may call, set the allowlists,
-attach the bridge, and only then navigate. `Bridge.IsSupported` checks Runtime
-presence; the interface check happens in `AttachAsync`. The app runs from an
-explicit `[STAThread]` entry point: WebView2 initialization fails when the UI
-thread is MTA, and top-level statements generate an MTA entry point. This
-WinForms example serves a local folder at a real origin so the allowlist can
-name it; WPF works the same way with the same `CoreWebView2` calls.
+attach the bridge, only then navigate, and detach when the window closes.
+`Bridge.IsSupported` checks Runtime presence; the interface check happens in
+`AttachAsync`. The app runs from an explicit `[STAThread]` entry point:
+WebView2 initialization fails when the UI thread is MTA, and top-level
+statements generate an MTA entry point. This WinForms example serves a local
+folder at a real origin so the allowlist can name it; WPF works the same way
+with the same `CoreWebView2` calls.
 
 ```csharp
 using System.Text.Json;
@@ -70,6 +71,12 @@ internal static class Program
         var webView = new WinFormsWebView2 { Dock = DockStyle.Fill };
         form.Controls.Add(webView);
 
+        // The bridge lives in a variable both handlers can see, so FormClosing
+        // can detach it, and the flag lets the startup handler stop once the
+        // form is closing, as examples/windows/Program.cs does.
+        Bridge? bridge = null;
+        bool closing = false;
+
         form.Load += async (_, _) => {
             // Runtime presence check first, before anything is created: with no
             // Runtime installed, EnsureCoreWebView2Async() below fails before the
@@ -85,16 +92,19 @@ internal static class Program
                 }
 
                 await webView.EnsureCoreWebView2Async();
+                // The window may have closed while the control was initializing:
+                // stop before touching the control again (see FormClosing below).
+                if (closing) return;
                 CoreWebView2 core = webView.CoreWebView2;
 
                 // Serve a local folder at https://app.example, a real origin the
                 // allowlist can name. A file:// page has an opaque origin and matches
-                // no entry. The example app serves the same way, from a web/ folder
-                // beside the app.
+                // no entry. BaseDirectory is the build output, so the project must
+                // copy the page there: see "Serve the page" below.
                 string webFolder = Path.Combine(AppContext.BaseDirectory, "web");
                 core.SetVirtualHostNameToFolderMapping("app.example", webFolder, CoreWebView2HostResourceAccessKind.DenyCors);
 
-                var bridge = new Bridge(new Bridge.Options {
+                bridge = new Bridge(new Bridge.Options {
                     OnDiagnostic = diagnostic => Console.WriteLine($"SlimBridge: {diagnostic}"),
                 });
 
@@ -119,7 +129,17 @@ internal static class Program
                 // an interface the bridge needs throws WebView2NotSupportedException,
                 // and nothing is attached.
                 await bridge.AttachAsync(core);
+                // The window may have closed while the shim was registering:
+                // FormClosing already detached the bridge, so stop instead of
+                // navigating on the closing control.
+                if (closing) return;
                 core.Navigate($"{PageOrigin}/index.html");
+            } catch (Exception) when (closing) {
+                // The window closed while startup was pending: the control is
+                // being disposed, and the disposal can fault the await itself.
+                // This handler is async void, so an escaped exception would crash
+                // the app during shutdown; stop quietly, as
+                // examples/windows/Program.cs does.
             } catch (WebView2RuntimeNotFoundException error) {
                 // No Runtime is installed: the probe and the control's initialization
                 // both surface this as the SDK's exception.
@@ -127,6 +147,16 @@ internal static class Program
             } catch (WebView2NotSupportedException error) {
                 Console.WriteLine($"SlimBridge: cannot attach: {error.Message}");
             }
+        };
+
+        // Closing the window detaches the bridge. Set the flag first: the
+        // startup handler may be parked at an await and must see the form going
+        // away before it touches the control again. Detaching before
+        // AttachAsync finished is a no-op, and one mid-registration unwinds it
+        // (Bridge.Detach), so the startup handler's flag checks stop it.
+        form.FormClosing += (_, _) => {
+            closing = true;
+            bridge?.Detach();
         };
 
         Application.Run(form);
@@ -144,13 +174,39 @@ attaches ([Windows README](../../windows/README.md#webview2-runtime-feature-chec
 the [example app](../../examples/windows/README.md) shows the same checks with
 a message box instead of a crash.
 
-Detach the bridge when the window closes (`bridge.Detach()`).
+Closing the window detaches the bridge: the `FormClosing` handler sets the flag
+first, then calls `bridge?.Detach()`. The startup handler checks the flag after
+each `await` and stops, because it is `async void`: run on past its last await it
+would touch the disposed control, and a disposal exception escaping it would
+crash the app during shutdown.
+[examples/windows/Program.cs](../../examples/windows/Program.cs) shows the same
+structure on a full form.
+
+### Serve the page
+
+The mapping serves `web` from `AppContext.BaseDirectory` — the build output
+directory, not the source tree. Keep the page at `web/index.html` in the project
+and copy the folder to the output with an MSBuild item, as
+[examples/windows/ExampleApp.csproj](../../examples/windows/ExampleApp.csproj)
+does:
+
+```xml
+<ItemGroup>
+  <!-- Copy the page next to the app, where the mapping above serves it from. -->
+  <Content Include="web/**" CopyToOutputDirectory="PreserveNewest" />
+</ItemGroup>
+```
+
+Without the item, the build succeeds but MSBuild leaves the file in the source
+tree, and the mapped URL has no page to load.
 
 ## The page
 
-The injected shim defines `SlimBridge.bridge`. Wait for the connection, then
-call the method you registered. The call returns a promise; a minimal page
-runs it in an async function and shows the first call's result or error:
+Save the page as `web/index.html` in the project, so the `Content` item above
+copies it into the folder the mapping serves. The injected shim defines
+`SlimBridge.bridge`. Wait for the connection, then call the method you
+registered. The call returns a promise; a minimal page runs it in an async
+function and shows the first call's result or error:
 
 ```html
 <p>sum: <span id="result">…</span></p>

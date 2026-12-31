@@ -31,11 +31,21 @@ app is set up.
 
 Each native adapter injects the package into the WebView as one script, so the
 page needs no bundler and no npm package of its own: the adapter defines
-`SlimBridge` on injection and creates the page's bridge on it. Use it directly:
+`SlimBridge` on injection and creates the page's bridge on it. Use it directly,
+wrapped in an async function so a plain `<script>` can run it — top-level
+`await` is a syntax error outside a module, and a module using it needs
+Chromium 89 or later, newer than the WebView2 minimum above:
 
 ```js
-await SlimBridge.bridge.whenConnected();   // resolves once the app is reachable
-const sum = await SlimBridge.bridge.call('math.add', { a: 1, b: 2 }); // 3
+(async () => {
+  try {
+    await SlimBridge.bridge.whenConnected();   // resolves once the app is reachable
+    const sum = await SlimBridge.bridge.call('math.add', { a: 1, b: 2 }); // 3
+    console.log(sum);
+  } catch (error) {
+    console.error(`failed: ${error.code} ${error.message}`);
+  }
+})();
 ```
 
 The automatic bridge supports one startup order: the native side registers its
