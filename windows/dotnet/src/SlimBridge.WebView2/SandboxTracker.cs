@@ -64,11 +64,8 @@ internal sealed class SandboxTracker
         /// <summary>The classification of the response, or <c>null</c> while it is unknown.</summary>
         public bool? Sandboxed { get; set; }
 
-        /// <summary>Whether the browser reported an opaque origin for the document (<see cref="FrameNavigated"/>).</summary>
+        /// <summary>Whether an opaque origin that may be the document's was reported (<see cref="OpaqueOriginReported"/>).</summary>
         public bool Opaque { get; set; }
-
-        /// <summary>Whether that report was certainly this navigation's own.</summary>
-        public bool Reported { get; set; }
     }
 
     /// <summary>The navigations in progress, oldest first.</summary>
@@ -85,16 +82,6 @@ internal sealed class SandboxTracker
     /// the commit: that response may still arrive during the next navigation.
     /// </summary>
     private string? _unansweredUrl;
-
-    /// <summary>
-    /// How many documents committed without a report of the browser that was
-    /// certainly their own (<see cref="FrameNavigated"/>), less the reports
-    /// that came since. While it is not zero, a report may be the current
-    /// document's late one, even when a navigation is in progress. A report
-    /// that never comes leaves the count too high, which only makes an opaque
-    /// report apply to the document being left as well.
-    /// </summary>
-    private int _missingReports;
 
     /// <summary>
     /// Whether the current top-level document is sandboxed by its
@@ -149,7 +136,6 @@ internal sealed class SandboxTracker
         bool withoutCommit = _navigations.RemoveAll(navigation => navigation.Id == id) > 0;
         if (!withoutCommit || !succeeded) return false;
         DocumentSandboxed = null;
-        _missingReports++;
         return true;
     }
 
@@ -283,36 +269,29 @@ internal sealed class SandboxTracker
     }
 
     /// <summary>
-    /// A top-level document committed, and the browser reported whether its
-    /// origin is opaque (<c>Page.frameNavigated</c> of the DevTools Protocol,
-    /// issue #290). It only ever makes a document opaque: a Runtime before 159
-    /// derives the origin from the URL, so <c>false</c> is no evidence that
+    /// A top-level document committed, and the browser reported an opaque
+    /// origin for it (<c>Page.frameNavigated</c> of the DevTools Protocol,
+    /// issue #290). A report of another origin has no counterpart here: a
+    /// Runtime before 159 derives it from the URL, so it is no evidence that
     /// the document is plain.
     ///
-    /// The event normally comes just before <see cref="ContentLoading"/>, so
-    /// it takes effect there and the document being left keeps its state. It
-    /// has no navigation id: with one navigation in progress the latest event
-    /// is its own, and with several an opaque origin applies to all of them.
-    /// Without a navigation in progress the event is late, and belongs to the
-    /// current document. It may also be late when a navigation is in progress
-    /// and an event is still missing (<see cref="_missingReports"/>): an
-    /// opaque origin then applies to the current document too, which would
-    /// otherwise stay plain if that navigation is aborted. Returns whether the
-    /// current document became opaque.
+    /// The report does not name its navigation, and nothing guarantees when it
+    /// arrives, or that reports arrive in the order the documents committed.
+    /// It therefore applies to every document it can belong to: the current
+    /// one, and that of each navigation in progress. It is never taken back.
+    /// The report normally comes just before <see cref="ContentLoading"/>, so
+    /// the document being left turns opaque right before it goes away. A plain
+    /// document that was in progress during another one's report stays opaque
+    /// until the next navigation.
+    ///
+    /// Returns whether the current document became opaque.
     /// </summary>
-    public bool FrameNavigated(bool opaque)
+    public bool OpaqueOriginReported()
     {
-        bool mayBeLate = _missingReports > 0;
-        if (mayBeLate) _missingReports--;
-        foreach (Navigation navigation in _navigations)
-        {
-            navigation.Opaque = opaque || (navigation.Opaque && _navigations.Count > 1);
-            navigation.Reported = !mayBeLate && _navigations.Count == 1;
-        }
-        // An unknown document has no origin to take away while the next one is
-        // about to commit.
-        bool applies = _navigations.Count == 0 ? DocumentSandboxed != true : mayBeLate && DocumentSandboxed == false;
-        if (!opaque || !applies) return false;
+        foreach (Navigation navigation in _navigations) navigation.Opaque = true;
+        // An unknown document has no origin to take away, so it stays unknown
+        // while the report is more likely the next document's.
+        if (DocumentSandboxed == true || (DocumentSandboxed == null && _navigations.Count > 0)) return false;
         DocumentSandboxed = true;
         return true;
     }
@@ -321,7 +300,7 @@ internal sealed class SandboxTracker
     /// The document of navigation <paramref name="id"/> begins loading
     /// (<c>ContentLoading</c>, raised before any of its content loads): it
     /// takes the classification of its own navigation, and is opaque when the
-    /// browser said so (<see cref="FrameNavigated"/>). Without either it is
+    /// browser said so (<see cref="OpaqueOriginReported"/>). Without either it is
     /// unknown for its whole life: the previous document's classification does
     /// not carry over to it, and cannot authorize it (issue #196). A newer
     /// navigation that already started stays tracked.
@@ -331,7 +310,6 @@ internal sealed class SandboxTracker
         int index = _navigations.FindIndex(navigation => navigation.Id == id);
         Navigation? committed = index < 0 ? null : _navigations[index];
         DocumentSandboxed = committed is { Opaque: true } ? true : committed?.Sandboxed;
-        if (committed is not { Reported: true }) _missingReports++;
         _unansweredUrl = committed is { Answered: false } ? committed.Url : null;
         // An older navigation cannot commit any more.
         _navigations.RemoveRange(0, index + 1);

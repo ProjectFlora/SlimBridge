@@ -70,11 +70,14 @@ of the following hold:
     opaque one makes the document opaque, whatever its response headers were
     taken to say. It never makes a document plain: up to Chromium 158 the
     field is derived from the document's URL, so there a sandboxed document
-    looks like any other. The adapter enables the protocol's `Page` domain
-    when it attaches, and leaves it enabled when it detaches. A host that uses
-    the protocol through the same `CoreWebView2` shares that state: after
-    `Page.disable`, and wherever the event is missing, the response headers
-    alone decide.
+    looks like any other. The event does not name its navigation, and nothing
+    guarantees the order of these events, so an opaque origin applies to the
+    current document and to every navigation in progress. A plain document that
+    was loading at that moment is refused until the next navigation. The
+    adapter enables the protocol's `Page` domain when it attaches, and leaves
+    it enabled when it detaches. A host that uses the protocol through the
+    same `CoreWebView2` shares that state: after `Page.disable`, and wherever
+    the event is missing, the response headers alone decide.
   - Known limitation: the header check cannot see a document whose response
     the bridge is not told about — one synthesized by a service worker, or
     served from a cache without a response event. Such a document is never

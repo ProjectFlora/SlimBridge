@@ -399,44 +399,30 @@ public class SandboxTrackerTests
 
     private const string DocumentUrl = "https://app.example/document.html";
 
+    /// <summary>Starts a navigation to <see cref="DocumentUrl"/> whose response is taken as plain.</summary>
+    private static void StartPlain(SandboxTracker tracker, ulong id)
+    {
+        tracker.NavigationStarting(id, DocumentUrl);
+        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
+    }
+
     [Theory]
-    [InlineData("plain", true, true)]
-    [InlineData("plain", false, false)]
-    [InlineData("sandboxed", true, true)]
-    [InlineData("sandboxed", false, true)]
-    [InlineData("none", true, true)]
-    [InlineData("none", false, null)]
-    public void AReportedOriginOnlyEverMakesADocumentOpaque(string response, bool opaque, bool? expected)
+    [InlineData("plain")]
+    [InlineData("sandboxed")]
+    [InlineData("none")]
+    public void AReportedOpaqueOriginMakesTheDocumentOpaque(string response)
     {
         SandboxTracker tracker = new();
         tracker.NavigationStarting(1, DocumentUrl);
         if (response != "none")
             Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", response == "plain" ? NotSandboxing : Sandboxing);
-        Assert.False(tracker.FrameNavigated(opaque));
+        Assert.False(tracker.OpaqueOriginReported());
         tracker.ContentLoading(1);
-        Assert.Equal(expected, tracker.DocumentSandboxed);
-    }
-
-    [Fact]
-    public void AReportedOriginTakesEffectAtTheCommit()
-    {
-        SandboxTracker tracker = new();
-        tracker.NavigationStarting(1, DocumentUrl);
-        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
-        tracker.FrameNavigated(false);
-        tracker.ContentLoading(1);
-        tracker.NavigationStarting(2, DocumentUrl);
-        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
-        // The document being left keeps its state until the next one commits.
-        Assert.False(tracker.FrameNavigated(true));
-        Assert.False(tracker.DocumentSandboxed);
-        tracker.ContentLoading(2);
         Assert.True(tracker.DocumentSandboxed);
         // The next document does not inherit it.
-        tracker.NavigationStarting(3, DocumentUrl);
-        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
-        tracker.FrameNavigated(false);
-        tracker.ContentLoading(3);
+        tracker.NavigationStarting(2, "https://app.example/next.html");
+        Respond(tracker, "https://app.example/next.html", "Sec-Fetch-Dest: document", NotSandboxing);
+        tracker.ContentLoading(2);
         Assert.False(tracker.DocumentSandboxed);
     }
 
@@ -444,86 +430,32 @@ public class SandboxTrackerTests
     public void ALateReportAppliesToTheCurrentDocument()
     {
         SandboxTracker tracker = new();
-        tracker.NavigationStarting(1, DocumentUrl);
-        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
+        StartPlain(tracker, 1);
         tracker.ContentLoading(1);
-        Assert.False(tracker.FrameNavigated(false));
         Assert.False(tracker.DocumentSandboxed);
-        Assert.True(tracker.FrameNavigated(true));
+        Assert.True(tracker.OpaqueOriginReported());
         Assert.True(tracker.DocumentSandboxed);
-        // Reported once, and never taken back.
-        Assert.False(tracker.FrameNavigated(true));
-        Assert.False(tracker.FrameNavigated(false));
-        Assert.True(tracker.DocumentSandboxed);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ALateReportDuringTheNextNavigationAppliesToTheCurrentDocumentToo(bool aborted)
-    {
-        // The document commits before its report, and the next navigation
-        // starts before the report arrives.
-        SandboxTracker tracker = new();
-        tracker.NavigationStarting(1, DocumentUrl);
-        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
-        tracker.ContentLoading(1);
-        tracker.NavigationStarting(2, "https://app.example/next.html");
-        Assert.True(tracker.FrameNavigated(true));
-        Assert.True(tracker.DocumentSandboxed);
-        if (aborted)
-        {
-            Assert.False(tracker.NavigationCompleted(2, succeeded: false));
-            Assert.True(tracker.DocumentSandboxed);
-            return;
-        }
-        // The next document's own report replaces the late one.
-        Respond(tracker, "https://app.example/next.html", "Sec-Fetch-Dest: document", NotSandboxing);
-        Assert.False(tracker.FrameNavigated(false));
-        tracker.ContentLoading(2);
-        Assert.False(tracker.DocumentSandboxed);
-    }
-
-    [Fact]
-    public void ALateReportAfterAnotherLateOneAppliesToItsDocument()
-    {
-        // Every report comes after its document's commit. The first one may
-        // also have been the second document's, so that one still counts as
-        // not reported.
-        SandboxTracker tracker = new();
-        tracker.NavigationStarting(1, DocumentUrl);
-        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
-        tracker.ContentLoading(1);
-        tracker.NavigationStarting(2, DocumentUrl);
-        Assert.False(tracker.FrameNavigated(false));
-        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
-        tracker.ContentLoading(2);
-        Assert.False(tracker.DocumentSandboxed);
-        tracker.NavigationStarting(3, DocumentUrl);
-        Assert.True(tracker.FrameNavigated(true));
+        Assert.False(tracker.OpaqueOriginReported());
         Assert.True(tracker.DocumentSandboxed);
     }
 
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
-    public void ALateReportOfAnEarlierDocumentDoesNotCountAsTheCurrentOnes(int earlier)
+    [InlineData(3)]
+    public void ALateReportDuringAnAbortedNavigationAppliesToTheCurrentDocument(int documents)
     {
-        // Several documents commit before any report. The reports of the
-        // earlier ones then arrive while the last one is current, and its own
-        // arrives during a navigation that is aborted.
+        // The report does not name its document, so it applies to the current
+        // one however many committed before it without a report.
         SandboxTracker tracker = new();
         ulong id = 0;
-        for (int i = 0; i <= earlier; i++)
+        for (int i = 0; i < documents; i++)
         {
-            tracker.NavigationStarting(++id, DocumentUrl);
-            Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
+            StartPlain(tracker, ++id);
             tracker.ContentLoading(id);
         }
-        for (int i = 0; i < earlier; i++) Assert.False(tracker.FrameNavigated(false));
-        Assert.False(tracker.DocumentSandboxed);
         tracker.NavigationStarting(++id, "https://app.example/aborted.html");
-        Assert.True(tracker.FrameNavigated(true));
+        Assert.True(tracker.OpaqueOriginReported());
         Assert.False(tracker.NavigationCompleted(id, succeeded: false));
         Assert.True(tracker.DocumentSandboxed);
     }
@@ -531,20 +463,19 @@ public class SandboxTrackerTests
     [Fact]
     public void AReportDuringSeveralNavigationsAppliesToAllOfThem()
     {
-        // The event has no navigation id, so the opaque origin wins until
-        // only one navigation is left.
+        // Reports may arrive in any order, so none of the documents that were
+        // in progress is taken as plain. One more navigation recovers.
         SandboxTracker tracker = new();
-        tracker.NavigationStarting(1, DocumentUrl);
-        tracker.NavigationStarting(2, DocumentUrl);
-        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
-        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
-        tracker.FrameNavigated(true);
-        tracker.FrameNavigated(false);
+        StartPlain(tracker, 1);
+        StartPlain(tracker, 2);
+        tracker.OpaqueOriginReported();
         tracker.ContentLoading(1);
         Assert.True(tracker.DocumentSandboxed);
-        tracker.FrameNavigated(false);
         tracker.ContentLoading(2);
-        Assert.NotEqual(true, tracker.DocumentSandboxed);
+        Assert.True(tracker.DocumentSandboxed);
+        StartPlain(tracker, 3);
+        tracker.ContentLoading(3);
+        Assert.False(tracker.DocumentSandboxed);
     }
 
     [Theory]
@@ -553,16 +484,15 @@ public class SandboxTrackerTests
     public void ARestoreThatRaisesContentLoadingIsNeverPlain(bool opaque)
     {
         // The order measured on Runtime 159: ContentLoading, then
-        // NavigationCompleted, then the event, and no response.
+        // NavigationCompleted, then the report, and no response.
         SandboxTracker tracker = new();
-        tracker.NavigationStarting(1, DocumentUrl);
-        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
+        StartPlain(tracker, 1);
         tracker.ContentLoading(1);
         tracker.NavigationStarting(2, "https://app.example/restored.html");
         tracker.ContentLoading(2);
         Assert.Null(tracker.DocumentSandboxed);
         Assert.False(tracker.NavigationCompleted(2, succeeded: true));
-        Assert.Equal(opaque, tracker.FrameNavigated(opaque));
+        if (opaque) Assert.True(tracker.OpaqueOriginReported());
         Assert.Equal(opaque ? true : null, tracker.DocumentSandboxed);
     }
 

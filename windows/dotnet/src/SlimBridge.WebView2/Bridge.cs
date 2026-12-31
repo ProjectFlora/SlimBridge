@@ -679,17 +679,16 @@ public sealed class Bridge : IDisposable
     /// </summary>
     private void OnFrameNavigated(object? sender, CoreWebView2DevToolsProtocolEventReceivedEventArgs e)
     {
-        bool? opaque;
+        bool opaque;
         try
         {
-            opaque = FrameOrigin.IsOpaque(e.ParameterObjectAsJson);
+            opaque = FrameOrigin.IsOpaque(e.ParameterObjectAsJson) == true;
         }
         catch (COMException)
         {
             return;
         }
-        if (opaque is null) return;
-        if (_sandbox.FrameNavigated(opaque.Value)) _core.DocumentClassification(true, null, Send);
+        if (opaque && _sandbox.OpaqueOriginReported()) _core.DocumentClassification(true, null, Send);
     }
 
     /// <summary>The MIME type of a <c>Content-Type</c> header value is an HTML document type.</summary>
