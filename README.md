@@ -66,9 +66,11 @@ in [`Package.swift`](Package.swift):
 - The APIs the adapter needs (`WKScriptMessageHandlerWithReply` and
   `callAsyncJavaScript`) need only iOS 14 / macOS 11, so the API floor does
   not decide the minimum
-- iOS 18 and macOS 15 are the oldest generations still receiving Apple
-  security updates. The bridge exposes native functionality to web content,
-  so it does not support OS generations whose WebKit no longer gets security
+- iOS 18 and macOS 15 are the oldest generations that Apple still updates
+  regularly with security fixes. Older ones get only occasional updates: in
+  the last quarter of 2026, iPadOS 17 and macOS 14 got one each, and Safari 27
+  is not available for macOS 14. The bridge exposes native functionality to
+  web content, so it does not support OS generations without regular security
   fixes
 - They match the baseline of
   [NativeOIDC](https://github.com/ProjectFlora/NativeOIDC), so apps that use
