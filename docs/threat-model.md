@@ -96,8 +96,9 @@ Known limits:
   but a page restored from the back/forward cache can (spec section 12.1).
   Android and Linux bind each delivery to a document
 - **Windows**: WebView2 reports a document's URL, not its security origin. The
-  adapter reads the response headers to find sandboxed documents, and treats a
-  document it could not classify as opaque
+  adapter reads the response headers, and the origin the DevTools Protocol
+  reports, to find sandboxed documents, and treats a document it could not
+  classify as opaque
 
 ### Message flooding
 

@@ -63,6 +63,18 @@ of the following hold:
     `sandbox` directive with `allow-same-origin` keeps the document's
     origin, and only an enforcing response header can sandbox a document:
     a `<meta>` policy and a Report-Only header cannot.
+  - The adapter also reads the origin that the browser itself reports for each
+    committed document, `securityOrigin` in the DevTools Protocol's
+    `Page.frameNavigated` event
+    ([#290](https://github.com/ProjectFlora/SlimBridge/issues/290)). An
+    opaque one makes the document opaque, whatever its response headers were
+    taken to say. It never makes a document plain: up to Chromium 158 the
+    field is derived from the document's URL, so there a sandboxed document
+    looks like any other. The adapter enables the protocol's `Page` domain
+    when it attaches, and leaves it enabled when it detaches. A host that uses
+    the protocol through the same `CoreWebView2` shares that state: after
+    `Page.disable`, and wherever the event is missing, the response headers
+    alone decide.
   - Known limitation: the header check cannot see a document whose response
     the bridge is not told about — one synthesized by a service worker, or
     served from a cache without a response event. Such a document is never
@@ -114,11 +126,18 @@ of the following hold:
     missing or late in consecutive navigations, and the server has to change
     the `sandbox` directive between them, for a document to be taken as plain
     from another one's response. The event does not identify its navigation,
-    so this adapter cannot rule that out. It was not observed.
-    A page restored from the back/forward cache raises no `ContentLoading`.
-    It is unknown from the moment its navigation completes, until the next
-    navigation; a message it sends before that is judged by the previous
-    page's classification.
+    so the header check cannot rule that out. It was not observed. From
+    Runtime 159 on, the origin the browser reports catches it; it remains on
+    older Runtimes, and when that report is missing
+    ([#290](https://github.com/ProjectFlora/SlimBridge/issues/290)).
+    A page restored from the back/forward cache is unknown until the next
+    navigation, or opaque when the browser reports that. WebView2 does not
+    restore pages by default; with the browser flag that enables it, Runtime
+    159 raised `ContentLoading` for the restored page, which makes it unknown
+    from its start, and the page could not exchange messages with the host.
+    On a Runtime that raises no `ContentLoading` for a restore, the page
+    becomes unknown when its navigation completes, and a message it sends
+    before that is judged by the previous page's classification.
   - A document that committed before the bridge attached — a page that loaded
     first, and the bridge attached to it afterwards — is unknown too, until
     the next observed navigation classifies its own document: its navigation
