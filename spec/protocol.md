@@ -813,9 +813,20 @@ handshake is complete even when the delivery of its hello result fails
 delivers later messages, the native side's application messages can then reach
 a JS side that is still `connecting`, or already `unavailable`. By the rules
 above, that JS side answers the requests with Not connected (-32004), and drops
-the events and reports them to its diagnostics hook. Whether the native side
-should hold its queue back instead is tracked in
-[#334](https://github.com/ProjectFlora/SlimBridge/issues/334).
+the events and reports them to its diagnostics hook.
+
+This is the decided behavior of v1
+([#334](https://github.com/ProjectFlora/SlimBridge/issues/334)):
+
+- A transport that fails to deliver the hello result normally fails to deliver
+  the messages after it too, for example because the page is gone. Holding the
+  queue back would then change nothing.
+- Some transports report a failure only later. Waiting for their result would
+  delay the queue in every normal start, and refusing the page's requests
+  meanwhile could refuse a page that is already `connected`.
+- A transport that reports no failure does not prove that the page is
+  connected. Only a confirmation from the page would, and v1 defines none
+  ([Open questions](#15-open-questions)).
 
 ### 13.8 Sequence examples
 
@@ -990,3 +1001,9 @@ These are not decided by v1 and are left for later issues or versions:
 3. **Exposing JS → native events**: the wire allows events in both
    directions. Whether the JS package exposes an API to emit them is decided
    with the TypeScript core ([#7](https://github.com/ProjectFlora/SlimBridge/issues/7)).
+4. **Confirming the connection to the native side**: v1 has no message that
+   tells the native side that the JS side is `connected`, so a lost hello
+   result leaves the known limitation in
+   [Receiving before the handshake completes](#137-receiving-before-the-handshake-completes).
+   Whether a later version adds one is tracked in
+   [#347](https://github.com/ProjectFlora/SlimBridge/issues/347).
