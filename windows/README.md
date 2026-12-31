@@ -372,8 +372,8 @@ the report, and fails on any failed case.
   WPF and WinForms apps, but adds a second runtime to test and restricts the
   language and the APIs the code can use
 
-The target follows the .NET support lifecycle, so it is rechecked before 1.0
-and whenever the oldest supported LTS release changes.
+The target follows the .NET support lifecycle, so it is rechecked before
+each major or minor release and whenever the oldest supported LTS release changes.
 
 ### Windows 10 22H2 and Windows 11
 
@@ -387,7 +387,7 @@ and whenever the oldest supported LTS release changes.
 
 Windows 10 itself no longer gets OS security updates outside ESU. Keep both
 Windows and the WebView2 Runtime up to date. This minimum is rechecked before
-1.0 and before October 2028.
+each major or minor release, and before October 2028.
 
 ### WebView2 Runtime: feature check, fail closed
 

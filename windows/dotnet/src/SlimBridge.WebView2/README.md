@@ -67,7 +67,7 @@ Every bridge method runs on the thread that owns the web view.
 - [Windows adapter guide](https://github.com/ProjectFlora/SlimBridge/blob/main/windows/README.md):
   origins and frames, native-to-JS delivery, minimums, hosts
 - [Example app](https://github.com/ProjectFlora/SlimBridge/tree/main/examples/windows)
-- [Release notes](https://github.com/ProjectFlora/SlimBridge/releases)
+- [Changelog](https://github.com/ProjectFlora/SlimBridge/blob/main/CHANGELOG.md)
 
-Pre-1.0: the protocol and the API may change between minor versions.
+From 1.0, a breaking change needs a major version.
 Licensed under the Apache License 2.0.

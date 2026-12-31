@@ -11,8 +11,9 @@ no third-party runtime dependencies.
 
 ## Status
 
-Pre-1.0: the protocol and the APIs may still change between minor versions.
-Released packages:
+Stable since 1.0: a breaking change needs a major version (see
+[Compatibility from 1.0](CONTRIBUTING.md#compatibility-from-10)). Released
+packages:
 
 | Package | Platform | Install |
 | --- | --- | --- |
@@ -23,7 +24,7 @@ Released packages:
 | `slimbridge` (C library) ([`linux/`](linux/)) | Linux (WebKitGTK) | Source, from `0.6.0` (see [Building and testing](linux/README.md#building-and-testing)) |
 
 See the [milestones](https://github.com/ProjectFlora/SlimBridge/milestones)
-for the roadmap and the
+for the roadmap, the [changelog](CHANGELOG.md) for what changed, and the
 [releases](https://github.com/ProjectFlora/SlimBridge/releases) for each
 package's release notes.
 
@@ -83,7 +84,7 @@ an update within a generation may be available only for some devices (see
 latest security-patched OS version available for each device.
 
 The minimums follow Apple's security-update window, so they are rechecked
-before 1.0.
+before each major or minor release.
 
 The Android minimum was decided in
 [#34](https://github.com/ProjectFlora/SlimBridge/issues/34) by the same rule:

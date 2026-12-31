@@ -23,7 +23,7 @@ The public types an app uses with an adapter live here, in the
 
 - [Windows adapter guide](https://github.com/ProjectFlora/SlimBridge/blob/main/windows/README.md)
 - [The SlimBridge protocol](https://github.com/ProjectFlora/SlimBridge/blob/main/spec/protocol.md)
-- [Release notes](https://github.com/ProjectFlora/SlimBridge/releases)
+- [Changelog](https://github.com/ProjectFlora/SlimBridge/blob/main/CHANGELOG.md)
 
-Pre-1.0: the protocol and the API may change between minor versions.
+From 1.0, a breaking change needs a major version.
 Licensed under the Apache License 2.0.

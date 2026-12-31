@@ -336,7 +336,7 @@ These are minimums, not a security patch level. Keep WebKitGTK updated to
 the latest release your distribution ships.
 
 The minimum follows the distributions' security support, so it is rechecked
-before 1.0 and when upstream or the distributions move to a newer series.
+before each major or minor release and when upstream or the distributions move to a newer series.
 
 ## Build and layout
 

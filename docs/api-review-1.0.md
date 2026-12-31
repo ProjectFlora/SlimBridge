@@ -9,20 +9,19 @@ kept on purpose, and what must still land. The current API is in the
 
 ## Status
 
-The freeze is complete when these have landed:
+The freeze is complete. These landed after the review:
 
 - [#322](https://github.com/ProjectFlora/SlimBridge/issues/322): the delivery
   allowlist on Android ([below](#android-delivery-allowlist-322))
 - [#323](https://github.com/ProjectFlora/SlimBridge/issues/323): an extensible
   `Bridge.Options` in Kotlin ([below](#kotlin-bridgeoptions-323))
 
-Two more issues must be decided before 1.0, because they may add limits, and
-with them new options or a change in behavior:
+Two more issues were decided before 1.0. Neither added an option:
 
 - [#315](https://github.com/ProjectFlora/SlimBridge/issues/315): a bound for
-  the queue of messages waiting for the handshake
+  the queue of messages waiting for the handshake. It is fixed
 - [#316](https://github.com/ProjectFlora/SlimBridge/issues/316): how the native
-  side handles a flood of messages
+  side handles a flood of messages. It is a documented limitation
 
 [#257](https://github.com/ProjectFlora/SlimBridge/issues/257) (detecting page
 changes on Android) does not change the API: it was decided to keep
@@ -67,7 +66,7 @@ revision within format 1 may add
 | .NET | `AllowedOrigins.Any` → `AllowedOrigins.AnyOrigin` | The name in Swift and Kotlin |
 | Kotlin, .NET | `call` and `CallAsync` take a `JsonObject?` for the params | Anything but an object was refused at run time. Now it does not compile |
 
-## Decided, not landed yet
+## Decided in the review, landed later
 
 ### Android delivery allowlist (#322)
 

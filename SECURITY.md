@@ -31,8 +31,10 @@ response time and no bug bounty.
 
 ## Supported versions
 
-Security fixes go into a new release from `main`. Before 1.0, only the latest
-released version is supported: older minor versions get no backports.
+Only the latest released version is supported. Security fixes go into a new
+release from `main`, and older major and minor versions get no backports.
+Within a major version, updating does not break an app (see
+[Compatibility from 1.0](CONTRIBUTING.md#compatibility-from-10)).
 
 ## Scope
 
