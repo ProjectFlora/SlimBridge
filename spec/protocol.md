@@ -11,7 +11,8 @@ interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119)
 and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174) when, and only when,
 they appear in all capitals.
 
-Status: draft for v1.
+Status: version 1, final. What a later change may do is in
+[Protocol versions and package versions](#132-protocol-versions-and-package-versions).
 
 ## Contents
 
@@ -565,6 +566,12 @@ so it needs no new top-level members.
 
 ### 13.2 Protocol versions and package versions
 
+- **Version 1 is final.** A change that lets two sides that both follow
+  version 1 stop working together needs a new protocol version. That includes
+  a change to the messages, to what a side must accept, and to how it must
+  answer. This document can still change without one to clarify a rule, or to
+  change what one side does on its own when the other side cannot tell the
+  difference.
 - The protocol version is independent of the package version. A package
   release does not change the protocol version, and a package's version
   number does not encode it. From 0.3.0 on, every SlimBridge package (the
