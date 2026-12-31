@@ -63,6 +63,9 @@ internal sealed class SandboxTracker
 
         /// <summary>The classification of the response, or <c>null</c> while it is unknown.</summary>
         public bool? Sandboxed { get; set; }
+
+        /// <summary>Whether the browser reported an opaque origin for the document (<see cref="FrameNavigated"/>).</summary>
+        public bool Opaque { get; set; }
     }
 
     /// <summary>The navigations in progress, oldest first.</summary>
@@ -83,7 +86,8 @@ internal sealed class SandboxTracker
     /// <summary>
     /// Whether the current top-level document is sandboxed by its
     /// <c>Content-Security-Policy</c> headers into an opaque origin (issue
-    /// #196), or <c>null</c> while its classification is unknown: its response
+    /// #196), or the browser reported an opaque origin for it (issue #290).
+    /// <c>null</c> while its classification is unknown: its response
     /// was not seen before the commit, or it committed before the bridge
     /// attached. A document that is not known to be plain — sandboxed or
     /// unknown — has its messages reported to the core without a source, so
@@ -123,7 +127,9 @@ internal sealed class SandboxTracker
     ///
     /// One that succeeds without a commit restored a page from the
     /// back/forward cache: the current classification is another document's,
-    /// so the restored one is unknown. Returns whether that happened.
+    /// so the restored one is unknown. Runtime 159 raises
+    /// <c>ContentLoading</c> for a restore, which has the same result earlier
+    /// (issue #290). Returns whether that happened.
     /// </summary>
     public bool NavigationCompleted(ulong id, bool succeeded)
     {
@@ -263,9 +269,40 @@ internal sealed class SandboxTracker
     }
 
     /// <summary>
+    /// A top-level document committed, and the browser reported whether its
+    /// origin is opaque (<c>Page.frameNavigated</c> of the DevTools Protocol,
+    /// issue #290). It only ever makes a document opaque: a Runtime before 159
+    /// derives the origin from the URL, so <c>false</c> is no evidence that
+    /// the document is plain.
+    ///
+    /// The event normally comes just before <see cref="ContentLoading"/>, so
+    /// it takes effect there and the document being left keeps its state. It
+    /// has no navigation id: with one navigation in progress the latest event
+    /// is its own, and with several an opaque origin applies to all of them.
+    /// Without a navigation in progress the event is late, and belongs to the
+    /// current document. Returns whether that made the current document
+    /// opaque.
+    /// </summary>
+    public bool FrameNavigated(bool opaque)
+    {
+        if (_navigations.Count == 0)
+        {
+            if (!opaque || DocumentSandboxed == true) return false;
+            DocumentSandboxed = true;
+            return true;
+        }
+        foreach (Navigation navigation in _navigations)
+        {
+            navigation.Opaque = opaque || (navigation.Opaque && _navigations.Count > 1);
+        }
+        return false;
+    }
+
+    /// <summary>
     /// The document of navigation <paramref name="id"/> begins loading
     /// (<c>ContentLoading</c>, raised before any of its content loads): it
-    /// takes the classification of its own navigation. Without one it is
+    /// takes the classification of its own navigation, and is opaque when the
+    /// browser said so (<see cref="FrameNavigated"/>). Without either it is
     /// unknown for its whole life: the previous document's classification does
     /// not carry over to it, and cannot authorize it (issue #196). A newer
     /// navigation that already started stays tracked.
@@ -274,7 +311,7 @@ internal sealed class SandboxTracker
     {
         int index = _navigations.FindIndex(navigation => navigation.Id == id);
         Navigation? committed = index < 0 ? null : _navigations[index];
-        DocumentSandboxed = committed?.Sandboxed;
+        DocumentSandboxed = committed is { Opaque: true } ? true : committed?.Sandboxed;
         _unansweredUrl = committed is { Answered: false } ? committed.Url : null;
         // An older navigation cannot commit any more.
         _navigations.RemoveRange(0, index + 1);
