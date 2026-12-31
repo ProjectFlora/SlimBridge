@@ -12,6 +12,13 @@
 #include <slimbridge/slimbridge.h>
 #include <string.h>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
 #define BASE_URI "https://app.example/"
 #define TIMEOUT_SECONDS 60
 
@@ -751,6 +758,330 @@ test_origin_not_allowed (Fixture      *f,
   g_assert_cmpuint (f->reports->len, ==, 1);
 }
 
+/* A minimal HTTP server for the redirect tests (issue #319): the load_html
+ * pages cannot produce a real redirect, and a document is judged by the
+ * origin it ends at, so the tests need a real 302 over real HTTP. It runs on
+ * a background thread that touches no GLib objects: blocking sockets with a
+ * poll timeout, so a stop is prompt. One request per connection, and every
+ * response closes the connection. The pages belong to the server and are
+ * freed with it. */
+
+typedef struct
+{
+  char *path;     /* owned */
+  int   status;   /* 200 or 302 */
+  char *body;     /* owned; the body of a 200 */
+  char *location; /* owned; the URL a 302 points to */
+} ServerPage;
+
+typedef struct
+{
+  int      listen_fd;
+  guint16  port;
+  char    *origin; /* "http://127.0.0.1:port", as the bridge reports it */
+  GThread *thread;
+  GArray  *pages; /* ServerPage */
+  gint     stopping;
+} TestServer;
+
+static TestServer *
+test_server_new (void)
+{
+  TestServer *server = g_new0 (TestServer, 1);
+  server->pages = g_array_new (FALSE, FALSE, sizeof (ServerPage));
+  int fd = socket (AF_INET, SOCK_STREAM, 0);
+  g_assert_cmpint (fd, >=, 0);
+  int reuse = 1;
+  setsockopt (fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof (reuse));
+  struct sockaddr_in address;
+  memset (&address, 0, sizeof (address));
+  address.sin_family = AF_INET;
+  g_assert_cmpint (inet_pton (AF_INET, "127.0.0.1", &address.sin_addr), ==, 1);
+  address.sin_port = 0;
+  g_assert_cmpint (bind (fd, (struct sockaddr *) &address, sizeof (address)), ==, 0);
+  socklen_t length = sizeof (address);
+  g_assert_cmpint (getsockname (fd, (struct sockaddr *) &address, &length), ==, 0);
+  g_assert_cmpint (listen (fd, 8), ==, 0);
+  server->listen_fd = fd;
+  server->port = ntohs (address.sin_port);
+  server->origin = g_strdup_printf ("http://127.0.0.1:%u", (unsigned int) server->port);
+  return server;
+}
+
+static void
+test_server_serve_page (TestServer *server,
+                        const char *path,
+                        int         status,
+                        const char *body,
+                        const char *location)
+{
+  ServerPage entry;
+  entry.path = g_strdup (path);
+  entry.status = status;
+  entry.body = g_strdup (body);
+  entry.location = g_strdup (location);
+  g_array_append_val (server->pages, entry);
+}
+
+static void
+respond (int         client,
+         GArray     *pages,
+         const char *path)
+{
+  ServerPage *found = NULL;
+  for (guint i = 0; i < pages->len && found == NULL; i++)
+    {
+      ServerPage *entry = &g_array_index (pages, ServerPage, i);
+      if (g_strcmp0 (entry->path, path) == 0)
+        found = entry;
+    }
+  char *message;
+  if (found != NULL && found->status == 302)
+    {
+      message = g_strdup_printf ("HTTP/1.1 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\n"
+                                 "Connection: close\r\n\r\n",
+                                 found->location);
+    }
+  else if (found != NULL)
+    {
+      message = g_strdup_printf ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                                 "Content-Length: %lu\r\nConnection: close\r\n\r\n%s",
+                                 (unsigned long) strlen (found->body != NULL ? found->body : ""),
+                                 found->body != NULL ? found->body : "");
+    }
+  else
+    {
+      message = g_strdup ("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }
+  size_t length = strlen (message);
+  size_t sent = 0;
+  while (sent < length)
+    {
+      /* MSG_NOSIGNAL: a client that cancels while the response is being sent
+       * must not end the process with SIGPIPE; the write fails with EPIPE
+       * instead, which the loop handles. */
+      ssize_t written = send (client, message + sent, length - sent, MSG_NOSIGNAL);
+      if (written <= 0)
+        break; /* the client went away */
+      sent += (size_t) written;
+    }
+  g_free (message);
+}
+
+static void
+serve_client (int     client,
+              GArray *pages)
+{
+  /* A client that connects but never sends must not block the loop. */
+  struct timeval receive_timeout;
+  receive_timeout.tv_sec = 2;
+  receive_timeout.tv_usec = 0;
+  setsockopt (client, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout, sizeof (receive_timeout));
+  char    buffer[8192];
+  ssize_t received = recv (client, buffer, sizeof (buffer) - 1, 0);
+  if (received <= 0)
+    return;
+  buffer[received] = '\0';
+  char *line_end = strstr (buffer, "\r\n");
+  if (line_end == NULL)
+    return;
+  *line_end = '\0';
+  /* The request line: METHOD SP PATH SP VERSION. */
+  char *path = strchr (buffer, ' ');
+  if (path == NULL)
+    return;
+  path++;
+  char *end = strchr (path, ' ');
+  if (end != NULL)
+    *end = '\0';
+  respond (client, pages, path);
+}
+
+static gpointer
+serve (gpointer data)
+{
+  TestServer *server = data;
+  while (!g_atomic_int_get (&server->stopping))
+    {
+      struct pollfd watch;
+      watch.fd = server->listen_fd;
+      watch.events = POLLIN;
+      watch.revents = 0;
+      int ready = poll (&watch, 1, 200);
+      if (ready < 0)
+        break; /* the listener went away: the run ends */
+      if (ready == 0)
+        continue; /* a timeout: recheck the stopping flag */
+      int client = accept (server->listen_fd, NULL, NULL);
+      if (client >= 0)
+        {
+          serve_client (client, server->pages);
+          close (client);
+        }
+    }
+  return NULL;
+}
+
+static void
+test_server_start (TestServer *server)
+{
+  server->thread = g_thread_new ("slimbridge-test-server", serve, server);
+}
+
+static void
+test_server_stop (TestServer *server)
+{
+  g_atomic_int_set (&server->stopping, 1);
+  g_thread_join (server->thread);
+  close (server->listen_fd);
+  for (guint i = 0; i < server->pages->len; i++)
+    {
+      ServerPage *entry = &g_array_index (server->pages, ServerPage, i);
+      g_free (entry->path);
+      g_free (entry->body);
+      g_free (entry->location);
+    }
+  g_array_free (server->pages, TRUE);
+  g_free (server->origin);
+  g_free (server);
+}
+
+/* The page of the redirect tests: it calls math.echo, reports the codes and
+ * its own origin, listens for app.ping, and handles page.double, like the
+ * page above. It is served over real HTTP by the local server, so a redirect
+ * can move the document to another origin. */
+static const char redirect_page[] =
+    "<!doctype html><html><body><script>\n"
+    "(async () => {\n"
+    "  const bridge = SlimBridge.bridge;\n"
+    "  const report = (value) => bridge.call('test.report', value);\n"
+    "  bridge.handle('page.double', (params) => ({ doubled: params.n * 2 }));\n"
+    "  bridge.on('app.ping', (data) => { report({ ping: true }); });\n"
+    "  await bridge.whenConnected();\n"
+    "  let codes;\n"
+    "  try {\n"
+    "    await bridge.call('math.echo', { n: 1 });\n"
+    "    codes = ['ok'];\n"
+    "  } catch (error) {\n"
+    "    codes = [error.code];\n"
+    "  }\n"
+    "  await report({ codes, origin: location.origin });\n"
+    "})();\n"
+    "</script></body></html>";
+
+/* A redirect from an allowed origin does not lend its origin (issue #319):
+ * the document ends at another origin, and its requests and delivery are
+ * judged by that origin, not by the URL the navigation started with, as the
+ * Windows tests of #57 pin. */
+static void
+test_redirect_from_an_allowed_origin (Fixture      *f,
+                                      gconstpointer data)
+{
+  GError     *error = NULL;
+  CallOutcome outcome = { 0 };
+  gboolean    quiet = FALSE;
+
+  TestServer *other = test_server_new ();
+  test_server_serve_page (other, "/plain.html", 200, redirect_page, NULL);
+  char       *location = g_strdup_printf ("%s/plain.html", other->origin);
+  TestServer *allowed = test_server_new ();
+  test_server_serve_page (allowed, "/redirect", 302, NULL, location);
+  g_free (location);
+  test_server_start (other);
+  test_server_start (allowed);
+
+  /* The math and delivery allowlists name the allowed origin only. */
+  const char *math_origins[] = { allowed->origin, NULL };
+  g_assert_true (slim_bridge_bridge_set_allowed_origins (f->bridge, "math", math_origins, &error));
+  g_assert_no_error (error);
+  g_assert_true (slim_bridge_bridge_set_delivery_allowed_origins (f->bridge, math_origins, &error));
+  g_assert_no_error (error);
+
+  /* The navigation starts at the allowed origin and ends at the other one. */
+  char *start = g_strdup_printf ("%s/redirect", allowed->origin);
+  webkit_web_view_load_uri (f->web_view, start);
+  g_free (start);
+
+  wait_for_reports (f, 1);
+  assert_contains (report (f, 0), "\"codes\":[-32000]");
+  char *origin = g_strdup_printf ("\"origin\":\"%s\"", other->origin);
+  assert_contains (report (f, 0), origin);
+  g_free (origin);
+  g_assert_cmpstr (g_ptr_array_index (f->origins, 0), ==, other->origin);
+  g_assert_true (has_diagnostic (f, SLIM_BRIDGE_DIAGNOSTIC_ORIGIN_NOT_ALLOWED));
+
+  /* Not on the delivery allowlist: the event is dropped, the call fails. */
+  g_assert_true (slim_bridge_bridge_emit (f->bridge, "app.ping", NULL, &error));
+  g_assert_no_error (error);
+  g_assert_true (has_diagnostic (f, SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED));
+  slim_bridge_bridge_call (f->bridge, "page.double", "{\"n\":1}", -1, NULL, on_call_done, &outcome);
+  wait_for_call (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  g_clear_error (&outcome.error);
+  g_timeout_add_seconds (1, on_quiet_period, &quiet);
+  while (!quiet)
+    g_main_context_iteration (NULL, TRUE);
+  g_assert_cmpuint (f->reports->len, ==, 1);
+
+  test_server_stop (allowed);
+  test_server_stop (other);
+}
+
+/* A redirect to an allowed origin is served (issue #319): the navigation
+ * starts outside the allowlists and ends at the allowed origin, and the
+ * document is served like any other page of it. */
+static void
+test_redirect_to_an_allowed_origin_is_served (Fixture      *f,
+                                              gconstpointer data)
+{
+  GError     *error = NULL;
+  CallOutcome outcome = { 0 };
+
+  TestServer *allowed = test_server_new ();
+  test_server_serve_page (allowed, "/plain.html", 200, redirect_page, NULL);
+  char       *location = g_strdup_printf ("%s/plain.html", allowed->origin);
+  TestServer *other = test_server_new ();
+  test_server_serve_page (other, "/redirect", 302, NULL, location);
+  g_free (location);
+  test_server_start (other);
+  test_server_start (allowed);
+
+  const char *math_origins[] = { allowed->origin, NULL };
+  g_assert_true (slim_bridge_bridge_set_allowed_origins (f->bridge, "math", math_origins, &error));
+  g_assert_no_error (error);
+  g_assert_true (slim_bridge_bridge_set_delivery_allowed_origins (f->bridge, math_origins, &error));
+  g_assert_no_error (error);
+
+  /* The navigation starts outside the allowlists and ends at the allowed
+   * origin. */
+  char *start = g_strdup_printf ("%s/redirect", other->origin);
+  webkit_web_view_load_uri (f->web_view, start);
+  g_free (start);
+
+  wait_for_reports (f, 1);
+  assert_contains (report (f, 0), "\"codes\":[\"ok\"]");
+  char *origin = g_strdup_printf ("\"origin\":\"%s\"", allowed->origin);
+  assert_contains (report (f, 0), origin);
+  g_free (origin);
+  g_assert_cmpstr (g_ptr_array_index (f->origins, 0), ==, allowed->origin);
+  g_assert_false (has_diagnostic (f, SLIM_BRIDGE_DIAGNOSTIC_ORIGIN_NOT_ALLOWED));
+
+  /* Delivery reaches the document: the event arrives, and the call is
+   * answered. */
+  g_assert_true (slim_bridge_bridge_emit (f->bridge, "app.ping", NULL, &error));
+  g_assert_no_error (error);
+  wait_for_reports (f, 2);
+  assert_contains (report (f, 1), "\"ping\":true");
+  slim_bridge_bridge_call (f->bridge, "page.double", "{\"n\":21}", -1, NULL, on_call_done, &outcome);
+  wait_for_call (&outcome);
+  g_assert_no_error (outcome.error);
+  g_assert_cmpstr (outcome.result, ==, "{\"doubled\":42}");
+  g_free (outcome.result);
+
+  test_server_stop (allowed);
+  test_server_stop (other);
+}
+
 /* The script of test_oversized_message_not_held, in the relay's world: a
  * presence notice for a token that is not the relay's, then a message one
  * byte over the default 1 MiB limit (1048576) for that token. */
@@ -852,6 +1183,10 @@ main (int    argc,
               test_release_from_call_on_web_view_gone, teardown);
   g_test_add ("/webview/shared-manager", Fixture, NULL, setup, test_shared_manager, teardown);
   g_test_add ("/webview/origin-not-allowed", Fixture, NULL, setup, test_origin_not_allowed, teardown);
+  g_test_add ("/webview/redirect-from-an-allowed-origin", Fixture, NULL, setup,
+              test_redirect_from_an_allowed_origin, teardown);
+  g_test_add ("/webview/redirect-to-an-allowed-origin", Fixture, NULL, setup,
+              test_redirect_to_an_allowed_origin_is_served, teardown);
   g_test_add ("/webview/oversized-message-not-held", Fixture, NULL, setup, test_oversized_message_not_held, teardown);
   g_test_add_func ("/webview/attach-rules", test_attach_rules);
   return g_test_run ();

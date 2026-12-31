@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The redirect tests (issue #319) load real http:// pages from the test's own
+  local server on the loopback: cleartext is permitted there only. Everything
+  else keeps the platform default (cleartext refused).
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>
