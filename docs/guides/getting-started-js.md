@@ -47,17 +47,23 @@ you need custom options, create a bridge yourself with
 ## Bundle the package
 
 If your page has its own build, install the package and create the bridge on the
-platform transport:
+platform transport. The injected shim's bridge already listens on the default
+channel, so close it first and let the bundled copy take the channel over:
 
-```ts
+```js
 import { createBridge, detectTransport } from 'slimbridge';
 
 const transport = detectTransport();
 if (!transport) throw new Error('Not running in a SlimBridge app');
+
+// The shim's bridge already listens on this channel; closing it frees the
+// channel for the bundled bridge (alternatives below).
+SlimBridge.bridge.close();
+
 const bridge = createBridge({ transport });
 
 await bridge.whenConnected();
-const sum = await bridge.call<number>('math.add', { a: 1, b: 2 });
+const sum = await bridge.call('math.add', { a: 1, b: 2 });
 ```
 
 `detectTransport()` finds the platform API present in the page (WebKit, Android,
@@ -66,11 +72,14 @@ handshake completes wait in a queue and are sent once the bridge connects, so
 there is no need to wait — `whenConnected()` tells a page outside an app early.
 
 The shim and a bundled copy each want the channel, and a channel serves one
-bridge at a time. On Apple and Linux you can set the native side to not inject
-the shim (`injectsShim: false`, `injects-shim` `FALSE`); otherwise a bundled copy
-uses a second channel (Android, WebKit) or closes the shim's bridge first
-(WebView2). [The page's bridge](../../js/README.md#the-pages-bridge) covers all
-of it.
+bridge at a time. Closing the shim's bridge is the only option on WebView2,
+which has a single channel, and it works on every platform. Instead, you can
+set the native side to not inject the shim at all (`injectsShim: false` on
+Apple, `setInjectsShim(false)` on Android, `InjectsShim = false` on Windows,
+`injects-shim` `FALSE` on Linux), leaving the bundled copy the page's only
+bridge, or keep both by giving the bundled copy a second channel registered by
+the native side (Android, WebKit). [The page's bridge](../../js/README.md#the-pages-bridge)
+covers all of it.
 
 ## The first call
 
