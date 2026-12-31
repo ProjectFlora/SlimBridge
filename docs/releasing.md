@@ -64,7 +64,7 @@ version=1.0.0
 commit=...   # the full SHA of the merge commit on main
 
 for tag in "js-v$version" "maven-v$version" "nuget-v$version" "v$version"; do
-  git tag "$tag" "$commit" || break
+  git tag -a -m "$tag" "$tag" "$commit" || break
   git push origin "refs/tags/$tag" || break
 done
 ```
@@ -72,7 +72,7 @@ done
 The loop stops at the first failure, because a published version cannot be
 replaced. If it stops, find out why before you push anything else: check which
 commit the tag points to, here (`git rev-parse "$tag^{commit}"`) and on GitHub
-(`git ls-remote origin "refs/tags/$tag"`). If the tag is not on GitHub, delete
+(`git ls-remote origin "refs/tags/$tag^{}"`). If the tag is not on GitHub, delete
 the local one if there is one (`git tag -d "$tag"`). Never move or delete a tag
 that is on GitHub. Then run the loop again with only the tags that are not on
 GitHub yet, in the same order.
