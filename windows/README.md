@@ -8,6 +8,7 @@ in [#41](https://github.com/ProjectFlora/SlimBridge/issues/41). The adapter
 itself lands in [#42](https://github.com/ProjectFlora/SlimBridge/issues/42)
 and later issues of the Windows milestone.
 
+Getting started: [docs/guides/getting-started-windows.md](../docs/guides/getting-started-windows.md).
 API reference: [projectflora.github.io/SlimBridge/windows/](https://projectflora.github.io/SlimBridge/windows/).
 
 ## Status
@@ -26,6 +27,12 @@ app](../examples/windows/) shows the adapter at work. The packages are on
 NuGet as [`SlimBridge.Core`](https://www.nuget.org/packages/SlimBridge.Core)
 and [`SlimBridge.WebView2`](https://www.nuget.org/packages/SlimBridge.WebView2)
 from 0.5.0 ([Publishing](#publishing)).
+
+## Protocol versions
+
+This package supports SlimBridge protocol version **1**
+(`Bridge.ProtocolVersions` is `[1]`). See
+[Protocol versions and package versions](../spec/protocol.md#132-protocol-versions-and-package-versions).
 
 ## Origins and frames
 

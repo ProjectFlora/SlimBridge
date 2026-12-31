@@ -27,6 +27,9 @@ for the roadmap and the
 [releases](https://github.com/ProjectFlora/SlimBridge/releases) for each
 package's release notes.
 
+The [user guides](docs/guides/) take an existing WebView to the first call on
+each platform, and cover the bridge's features across platforms.
+
 ## Goals
 
 - A single bridge protocol, defined once in [`spec/`](spec/) and implemented identically everywhere

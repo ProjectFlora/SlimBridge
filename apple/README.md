@@ -9,6 +9,7 @@ sources live here. The minimum supported OS versions are iOS/iPadOS 18 and
 macOS 15; see [Supported platforms](../README.md#supported-platforms) for the
 rationale.
 
+Getting started: [docs/guides/getting-started-apple.md](../docs/guides/getting-started-apple.md).
 API reference: [projectflora.github.io/SlimBridge/apple/](https://projectflora.github.io/SlimBridge/apple/).
 
 ## Status
