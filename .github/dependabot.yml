@@ -51,6 +51,13 @@ updates:
       android-build:
         patterns:
           - "*"
+    # Temporary (#345): both tools must match the Kotlin compiler that AGP
+    # brings in (KGP 2.2.10 with AGP 9.5.3; see android/gradle/libs.versions.toml).
+    # Newer releases fail the build (#343). AGP itself is not ignored, so its
+    # 9.6 update still arrives; #345 moves the build to it and removes these.
+    ignore:
+      - dependency-name: "org.jetbrains.kotlin:abi-tools"
+      - dependency-name: "dev.zacsweers.kctfork:*"
 
   - package-ecosystem: pip
     directory: /conformance/tools

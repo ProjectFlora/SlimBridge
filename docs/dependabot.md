@@ -26,6 +26,17 @@ update PRs arrived within a minute; together with a `main` push they started
 19 macOS jobs in about two minutes, and one Apple build waited nearly 38
 minutes in the queue.
 
+## Ignored dependencies
+
+| Ecosystem | Dependency | Why | Removed by |
+| --- | --- | --- | --- |
+| gradle | `org.jetbrains.kotlin:abi-tools` | Kept on the Kotlin version of the build's compiler, which AGP brings in (KGP 2.2.10 with AGP 9.5.3). 2.5.0 moved its API to other packages, and the API listing task failed ([#343](https://github.com/ProjectFlora/SlimBridge/pull/343)) | [#345](https://github.com/ProjectFlora/SlimBridge/issues/345) |
+| gradle | `dev.zacsweers.kctfork:*` | Releases after 0.11.1 bundle Kotlin metadata that the 2.2.10 compiler cannot read | [#345](https://github.com/ProjectFlora/SlimBridge/issues/345) |
+
+Both entries are temporary. AGP is not ignored, so Dependabot still opens
+the AGP 9.6 update; #345 moves the build to AGP 9.6 and its Kotlin 2.5,
+updates both tools, and removes these entries.
+
 ## What the schedule does not change
 
 - **Directories and grouping**: the same five update entries and the same
