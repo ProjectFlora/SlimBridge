@@ -25,11 +25,11 @@ arrives before the bridge connects is answered with `-32004` (`Not connected`).
 | --- | --- | --- |
 | [Apple](../../apple/README.md) | `try await bridge.call("page.getScrollPosition", timeout: .seconds(5))` | `JSONValue` or a typed `R` |
 | [Android](../../android/README.md) | `val y = bridge.call("page.getScrollPosition")` (`suspend`, main thread) | the page's result |
-| [Windows](../../windows/README.md) | `JsonValue y = await bridge.CallAsync("page.getState", timeout: TimeSpan.FromSeconds(5))` | `JsonValue` |
+| [Windows](../../windows/README.md) | `JsonValue y = await bridge.CallAsync("page.getScrollPosition", timeout: TimeSpan.FromSeconds(5))` | `JsonValue` |
 | [Linux](../../linux/README.md) | `slim_bridge_bridge_call(bridge, "page.getScrollPosition", NULL, -1, NULL, on_result, NULL)` | via the callback's `GError` |
 
 ```swift
-let state: JSONValue = try await bridge.call("app.state", timeout: .seconds(5))
+let position: JSONValue = try await bridge.call("page.getScrollPosition", timeout: .seconds(5))
 ```
 
 ```kotlin
@@ -39,7 +39,7 @@ lifecycleScope.launch { // on the main thread
 ```
 
 ```csharp
-JsonValue state = await bridge.CallAsync("page.getState", timeout: TimeSpan.FromSeconds(5));
+JsonValue position = await bridge.CallAsync("page.getScrollPosition", timeout: TimeSpan.FromSeconds(5));
 ```
 
 ## Delivery, queuing, and timeout
