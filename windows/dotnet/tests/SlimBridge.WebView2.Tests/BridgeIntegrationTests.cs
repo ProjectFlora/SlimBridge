@@ -681,6 +681,51 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         });
     }
 
+    // The origin the browser reports (issue #290)
+
+    [Fact]
+    public async Task ASandboxedDocumentTheHeaderCheckCannotClassifyIsOpaque()
+    {
+        // The header check reads HTML responses only, so it leaves this
+        // document unknown, and delivery to it would wait. The Runtime reports
+        // its opaque origin, so delivery is refused at once. Before Chromium
+        // 159 the reported origin is derived from the URL, and it still waits.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        using var server = new LocalServer(new Dictionary<string, LocalServer.Page>
+        {
+            ["/text"] = new("text", "sandbox allow-scripts", ContentType: "text/plain"),
+        });
+        test.Bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/text");
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, ConnectedState));
+            BridgeException error = await Assert.ThrowsAsync<BridgeException>(
+                () => test.Bridge.CallAsync("page.greet", null, TimeSpan.FromMilliseconds(1000)));
+            int runtime = int.Parse(_fixture.Environment.BrowserVersionString.Split('.')[0]);
+            Assert.Equal(runtime >= 159 ? ErrorCode.NotConnected : ErrorCode.Timeout, error.Code);
+        });
+    }
+
+    [Fact]
+    public async Task TheHeaderCheckWorksAfterTheHostDisablesThePageDomain()
+    {
+        // The host shares the DevTools Protocol session, so it can stop the
+        // events for the bridge. The classification is then the headers' alone.
+        using var test = new TestBridge(allowAnyOrigin: false);
+        test.Bridge.Register("math.add", _ => Task.FromResult<object?>(new { sum = 3 }));
+        using var server = new LocalServer(SandboxPages);
+        test.Bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(server.Origin));
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            await webView.CallDevToolsProtocolMethodAsync("Page.disable", "{}");
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/plain.html");
+            Assert.Equal("\"{\\\"ok\\\":true,\\\"result\\\":{\\\"sum\\\":3}}\"", await _fixture.PollAsync(webView, "window.__result"));
+            await _fixture.NavigateToUrlAsync(webView, $"{server.Origin}/sandboxed.html");
+            Assert.Equal("\"ERR -32000\"", await _fixture.PollAsync(webView, "window.__result"));
+        });
+    }
+
     // Redirects (issue #57): the origin is that of the document the redirect
     // ends at, never that of the URL the navigation started with.
 

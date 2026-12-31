@@ -383,9 +383,9 @@ public class SandboxTrackerTests
     [InlineData(false)]
     public void ARestoredPageDoesNotInheritTheClassificationOfThePageBefore(bool restored)
     {
-        // A page restored from the back/forward cache raises no
-        // ContentLoading. A download or an aborted navigation raises none
-        // either, but fails, and the current document stays.
+        // A restore that raises no ContentLoading. A download or an aborted
+        // navigation raises none either, but fails, and the current document
+        // stays.
         SandboxTracker tracker = new();
         tracker.NavigationStarting(1, "https://app.example/plain.html");
         Respond(tracker, "https://app.example/plain.html", "Sec-Fetch-Dest: document", NotSandboxing);
@@ -393,6 +393,107 @@ public class SandboxTrackerTests
         tracker.NavigationStarting(2, "https://app.example/sandboxed.html");
         Assert.Equal(restored, tracker.NavigationCompleted(2, succeeded: restored));
         Assert.Equal(restored ? null : false, tracker.DocumentSandboxed);
+    }
+
+    // The origin the browser reports (issue #290)
+
+    private const string DocumentUrl = "https://app.example/document.html";
+
+    /// <summary>Starts a navigation to <see cref="DocumentUrl"/> whose response is taken as plain.</summary>
+    private static void StartPlain(SandboxTracker tracker, ulong id)
+    {
+        tracker.NavigationStarting(id, DocumentUrl);
+        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
+    }
+
+    [Theory]
+    [InlineData("plain")]
+    [InlineData("sandboxed")]
+    [InlineData("none")]
+    public void AReportedOpaqueOriginMakesTheDocumentOpaque(string response)
+    {
+        SandboxTracker tracker = new();
+        tracker.NavigationStarting(1, DocumentUrl);
+        if (response != "none")
+            Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", response == "plain" ? NotSandboxing : Sandboxing);
+        Assert.False(tracker.OpaqueOriginReported());
+        tracker.ContentLoading(1);
+        Assert.True(tracker.DocumentSandboxed);
+        // The next document does not inherit it.
+        tracker.NavigationStarting(2, "https://app.example/next.html");
+        Respond(tracker, "https://app.example/next.html", "Sec-Fetch-Dest: document", NotSandboxing);
+        tracker.ContentLoading(2);
+        Assert.False(tracker.DocumentSandboxed);
+    }
+
+    [Fact]
+    public void ALateReportAppliesToTheCurrentDocument()
+    {
+        SandboxTracker tracker = new();
+        StartPlain(tracker, 1);
+        tracker.ContentLoading(1);
+        Assert.False(tracker.DocumentSandboxed);
+        Assert.True(tracker.OpaqueOriginReported());
+        Assert.True(tracker.DocumentSandboxed);
+        Assert.False(tracker.OpaqueOriginReported());
+        Assert.True(tracker.DocumentSandboxed);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void ALateReportDuringAnAbortedNavigationAppliesToTheCurrentDocument(int documents)
+    {
+        // The report does not name its document, so it applies to the current
+        // one however many committed before it without a report.
+        SandboxTracker tracker = new();
+        ulong id = 0;
+        for (int i = 0; i < documents; i++)
+        {
+            StartPlain(tracker, ++id);
+            tracker.ContentLoading(id);
+        }
+        tracker.NavigationStarting(++id, "https://app.example/aborted.html");
+        Assert.True(tracker.OpaqueOriginReported());
+        Assert.False(tracker.NavigationCompleted(id, succeeded: false));
+        Assert.True(tracker.DocumentSandboxed);
+    }
+
+    [Fact]
+    public void AReportDuringSeveralNavigationsAppliesToAllOfThem()
+    {
+        // Reports may arrive in any order, so none of the documents that were
+        // in progress is taken as plain. One more navigation recovers.
+        SandboxTracker tracker = new();
+        StartPlain(tracker, 1);
+        StartPlain(tracker, 2);
+        tracker.OpaqueOriginReported();
+        tracker.ContentLoading(1);
+        Assert.True(tracker.DocumentSandboxed);
+        tracker.ContentLoading(2);
+        Assert.True(tracker.DocumentSandboxed);
+        StartPlain(tracker, 3);
+        tracker.ContentLoading(3);
+        Assert.False(tracker.DocumentSandboxed);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARestoreThatRaisesContentLoadingIsNeverPlain(bool opaque)
+    {
+        // The order measured on Runtime 159: ContentLoading, then
+        // NavigationCompleted, then the report, and no response.
+        SandboxTracker tracker = new();
+        StartPlain(tracker, 1);
+        tracker.ContentLoading(1);
+        tracker.NavigationStarting(2, "https://app.example/restored.html");
+        tracker.ContentLoading(2);
+        Assert.Null(tracker.DocumentSandboxed);
+        Assert.False(tracker.NavigationCompleted(2, succeeded: true));
+        if (opaque) Assert.True(tracker.OpaqueOriginReported());
+        Assert.Equal(opaque ? true : null, tracker.DocumentSandboxed);
     }
 
     [Fact]
