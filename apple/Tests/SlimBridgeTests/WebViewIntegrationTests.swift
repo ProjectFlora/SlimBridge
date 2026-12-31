@@ -1350,6 +1350,9 @@ final class WebViewIntegrationTests: XCTestCase {
         // the document, not only after it.
         let events = try await evaluate("return JSON.stringify(window.__events ?? null);", in: webView)
         XCTAssertEqual(events, "[]")
+        // The count pins which diagnostics the call itself adds: the event
+        // refusal above is already in the log.
+        let beforeCall = log.entries.count
         let call = Task { @MainActor () async throws -> JSONValue in
             try await bridge.call("page.greet", timeout: .seconds(10))
         }
@@ -1360,6 +1363,16 @@ final class WebViewIntegrationTests: XCTestCase {
         } catch let error as BridgeError {
             XCTAssertEqual(error.code, ErrorCode.notConnected)
         }
+        // The refusal is tied to this call, not to a generic disconnected
+        // transport: after it settled, the log holds a new request-specific
+        // deliveryOriginNotAllowed naming the origin the redirect ended at,
+        // as the Windows redirect test does. The gate reports the refusal
+        // before the call resumes, so the entry is already in the log.
+        XCTAssertTrue(log.entries[beforeCall...].contains {
+            $0.kind == .deliveryOriginNotAllowed
+                && $0.message.contains("the request")
+                && $0.message.contains("(\(other.origin))")
+        })
         // The handler was never invoked.
         XCTAssertEqual(calls.count, 0)
     }
