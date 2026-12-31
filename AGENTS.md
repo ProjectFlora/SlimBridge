@@ -17,7 +17,8 @@ Design rules that are easy to break:
 - Change the protocol in `spec/` first, then the conformance cases, then the implementations. Never let one implementation drift from the spec
 - The bridge exposes native functionality to web content. Treat origin checks, message validation, and size limits as security features: do not loosen them to make something work
 - Platform minimums (iOS/iPadOS 18, macOS 15) are decided. Do not change them without an issue
-- Pre-1.0: protocol and API changes are allowed, but call them out in the PR description
+- From 1.0, a breaking API change needs a major version, and protocol v1 is final ([CONTRIBUTING.md](CONTRIBUTING.md#compatibility-from-10)). Do not make either without an issue that decides it
+- A change that matters to an app gets an entry in [CHANGELOG.md](CHANGELOG.md), under `Unreleased`, in the same PR
 - A public API change updates the committed API listing in the same PR: [docs/public-api.md](docs/public-api.md)
 
 Conventions (branches, commits, PRs, license): [CONTRIBUTING.md](CONTRIBUTING.md).

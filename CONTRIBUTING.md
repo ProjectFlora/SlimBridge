@@ -139,11 +139,7 @@ number above both.
   package with the same version, including a package with no changes since
   the previous release. A package that is not released yet joins at the
   version of the release that first publishes it.
-- **Pre-1.0 semantics.** Until 1.0, a minor version (0.3.0 → 0.4.0) may make
-  breaking changes to the protocol or any package's API; a patch version
-  (0.3.0 → 0.3.1) does not. This applies to every package. The protocol
-  version is a separate number (see
-  [Protocol versions and package versions](spec/protocol.md#132-protocol-versions-and-package-versions)).
+- **Before 1.0**, a minor version could make breaking changes.
 - **From 1.0**, the rules in [Compatibility from 1.0](#compatibility-from-10)
   apply.
 - **Tags keep their per-package prefixes.** Each package's release workflow
@@ -165,26 +161,12 @@ number above both.
 - **Milestones carry the version they release**, for example
   "M4: Android (v0.4.0)".
 
-To release a version:
+To release a version, follow [docs/releasing.md](docs/releasing.md).
 
-1. Merge one pull request that bumps the version in every package source
-   that records it (today the JS, Android, Windows, and Linux packages: see
-   [js/README.md](js/README.md#publishing),
-   [android/README.md](android/README.md#publishing),
-   [windows/README.md](windows/README.md#publishing), and
-   `linux/meson.build`; the Swift package has no version in its sources).
-   Name its branch `issue-{number}-release-{version}`,
-   with dashes where the version has dots (for example
-   `issue-118-release-0-3-0`), following the convention above.
-2. Tag that merge commit on `main` once per package, with the same version
-   (for example `v0.3.0` and `js-v0.3.0`), and push each tag separately
-   (`git push origin v0.3.0`, then `git push origin js-v0.3.0`). GitHub
-   Actions creates no push event when more than three tags are pushed at
-   once, so a combined push of every package's tag could leave the release
-   workflows unstarted.
-3. Each tag starts its package's release workflow, which checks, publishes,
-   and creates that package's GitHub Release. The package READMEs linked in
-   the table above describe what each workflow does and needs.
+[CHANGELOG.md](CHANGELOG.md) says what changed for an app in each release. A
+pull request that changes something an app can notice adds its entry under
+`## Unreleased`, at the top, in the section of each package it changes. The
+release's version bump renames that heading to the version.
 
 ### Compatibility from 1.0
 
