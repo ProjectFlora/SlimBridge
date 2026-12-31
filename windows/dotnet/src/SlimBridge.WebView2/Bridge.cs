@@ -96,6 +96,12 @@ public sealed class Bridge : IDisposable
     private SynchronizationContext? _syncContext;
 
     /// <summary>
+    /// The DevTools Protocol event that reports each committed document's
+    /// origin (issue #290), or <c>null</c> when it is not subscribed.
+    /// </summary>
+    private CoreWebView2DevToolsProtocolEventReceiver? _frameNavigated;
+
+    /// <summary>
     /// The CSP sandbox state of the top-level document (issue #196): the
     /// navigation in progress, the classification of its response, and the
     /// state of the committed document that messages are judged by. See the
@@ -325,6 +331,10 @@ public sealed class Bridge : IDisposable
     /// that loads after attaching runs its own handshake; the bridge sends
     /// <c>slimbridge.ready</c> when each page has loaded, and once here when
     /// the page had already loaded before the attach.
+    ///
+    /// It also enables the <c>Page</c> domain of the DevTools Protocol, to
+    /// read the origin of each document (windows/README.md, "Origins and
+    /// frames").
     /// </summary>
     /// <exception cref="WebView2NotSupportedException">When the installed
     /// Runtime lacks an interface the bridge needs. Nothing is attached then.
@@ -399,6 +409,28 @@ public sealed class Bridge : IDisposable
             // classified at its ContentLoading instead.
             _core.DocumentClassification(_sandbox.DocumentSandboxed, null, Send);
             if (!_readyHeld) _core.SendReady(Send);
+        }
+        if (_state == State.Attached) await ReportFrameOrigins(webView);
+    }
+
+    /// <summary>
+    /// Asks the DevTools Protocol to report the origin of each document that
+    /// commits (issue #290). It is an extra check that can only make a
+    /// document opaque, so any failure is ignored: the classification by
+    /// response headers works without it, and an attached bridge must not
+    /// fail because of it.
+    /// </summary>
+    private async Task ReportFrameOrigins(CoreWebView2 webView)
+    {
+        try
+        {
+            _frameNavigated = webView.GetDevToolsProtocolEventReceiver("Page.frameNavigated");
+            _frameNavigated.DevToolsProtocolEventReceived += OnFrameNavigated;
+            await webView.CallDevToolsProtocolMethodAsync("Page.enable", "{}");
+        }
+        catch (Exception)
+        {
+            // Not available, or the web view is gone by now.
         }
     }
 
@@ -476,6 +508,9 @@ public sealed class Bridge : IDisposable
         webView.NavigationStarting -= OnNavigationStarting;
         webView.FrameNavigationStarting -= OnFrameNavigationStarting;
         webView.WebResourceResponseReceived -= OnWebResourceResponseReceived;
+        // The Page domain stays enabled: the host may use it too.
+        if (_frameNavigated != null) _frameNavigated.DevToolsProtocolEventReceived -= OnFrameNavigated;
+        _frameNavigated = null;
     }
 
     /// <summary>
@@ -636,6 +671,27 @@ public sealed class Bridge : IDisposable
         }
     }
 
+    /// <summary>
+    /// A document committed in some frame (<c>Page.frameNavigated</c>). When
+    /// it is the top-level one and its origin is opaque, its messages are
+    /// reported without an origin, whatever its response headers were taken to
+    /// say (issue #290).
+    /// </summary>
+    private void OnFrameNavigated(object? sender, CoreWebView2DevToolsProtocolEventReceivedEventArgs e)
+    {
+        bool? opaque;
+        try
+        {
+            opaque = FrameOrigin.IsOpaque(e.ParameterObjectAsJson);
+        }
+        catch (COMException)
+        {
+            return;
+        }
+        if (opaque is null) return;
+        if (_sandbox.FrameNavigated(opaque.Value)) _core.DocumentClassification(true, null, Send);
+    }
+
     /// <summary>The MIME type of a <c>Content-Type</c> header value is an HTML document type.</summary>
     private static bool IsHtml(string contentType)
     {
@@ -651,9 +707,10 @@ public sealed class Bridge : IDisposable
         // new handshake (spec section 13.4). ContentLoading is raised before
         // any content loads, including the document-start shim scripts, so the
         // new page's hello meets the fresh state, and it is not raised for a
-        // same-page navigation (a hash or the history API) or for a page
-        // restored from the back/forward cache, which keep their context and
-        // their handshake.
+        // same-page navigation (a hash or the history API), which keeps its
+        // context and its handshake. Runtime 159 raises it for a page restored
+        // from the back/forward cache, whose classification is then unknown
+        // (issue #290).
         //
         // The new document's classification takes effect here: the tracker
         // binds the response it recorded to the committed document, or the

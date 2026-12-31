@@ -10,8 +10,8 @@ namespace SlimBridge.WebView2.Tests;
 /// cannot set response headers, and <c>WebResourceRequested</c> does not fire
 /// for mapped hosts (WebView2Feedback #2103), so the tests of the sandboxed
 /// document handling (issue #196) serve their pages from here. It runs on a
-/// background thread and serves the pages given at construction as
-/// <c>text/html</c>, with an optional <c>Content-Security-Policy</c> header.
+/// background thread and serves the pages given at construction, as
+/// <c>text/html</c> by default, with an optional <c>Content-Security-Policy</c> header.
 /// </summary>
 internal sealed class LocalServer : IDisposable
 {
@@ -21,11 +21,11 @@ internal sealed class LocalServer : IDisposable
 
     /// <summary>A page the server serves: its body, and its optional
     /// <c>Content-Security-Policy</c> header value, how long the response
-    /// takes, its status, whether it is a download, and the URL a redirect
-    /// status points to.</summary>
+    /// takes, its status, whether it is a download, the URL a redirect status
+    /// points to, and its <c>Content-Type</c>.</summary>
     internal sealed record Page(
         string Body, string? ContentSecurityPolicy, int DelayMs = 0, int StatusCode = 200, bool Download = false,
-        string? Location = null);
+        string? Location = null, string ContentType = "text/html");
 
     /// <summary>The server's origin, as the bridge reports it:
     /// <c>http://127.0.0.1:port</c>.</summary>
@@ -98,7 +98,7 @@ internal sealed class LocalServer : IDisposable
         }
         if (page.Location is not null) context.Response.RedirectLocation = page.Location;
         if (page.Download) context.Response.Headers["Content-Disposition"] = "attachment; filename=\"test.html\"";
-        context.Response.ContentType = "text/html";
+        context.Response.ContentType = page.ContentType;
         if (page.ContentSecurityPolicy is not null)
             context.Response.Headers["Content-Security-Policy"] = page.ContentSecurityPolicy;
         context.Response.ContentLength64 = body.Length;
