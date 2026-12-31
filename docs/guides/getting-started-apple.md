@@ -26,6 +26,7 @@ for the version.
 Add the package with Swift Package Manager. In your `Package.swift`:
 
 ```swift
+platforms: [.iOS(.v18), .macOS(.v15)],
 dependencies: [
     .package(url: "https://github.com/ProjectFlora/SlimBridge.git", from: "1.0.0"),
 ],
@@ -35,6 +36,10 @@ targets: [
     ]),
 ]
 ```
+
+Without `platforms`, the build fails: SwiftPM then assumes older OS versions
+than the package supports. `.v18` and `.v15` need `swift-tools-version: 6.0` or
+later. An app target in Xcode uses its deployment target instead.
 
 In Xcode, choose **File > Add Package Dependencies**, enter
 `https://github.com/ProjectFlora/SlimBridge.git`, and add the `SlimBridge`
