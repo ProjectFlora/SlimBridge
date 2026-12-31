@@ -51,59 +51,81 @@ using WinFormsWebView2 = Microsoft.Web.WebView2.WinForms.WebView2;
 
 const string PageOrigin = "https://app.example";
 
-// Runtime presence check first, before anything is created: with no Runtime
-// installed, EnsureCoreWebView2Async() below fails before the fallback could
-// run. The bridge fails closed (windows/README.md, "WebView2 Runtime: feature
-// check, fail closed"). Show a message instead of attaching.
-if (!Bridge.IsSupported) {
-    return;
-}
-
+// The form hosts the web view: add the control so the page is visible, and
+// run the setup from Load, once the form has a handle, which the control
+// needs to create its CoreWebView2. The example app
+// (examples/windows/Program.cs) shows the same structure as a full app.
+Form form = new() { Text = "SlimBridge guide", Width = 1000, Height = 700 };
 var webView = new WinFormsWebView2 { Dock = DockStyle.Fill };
-await webView.EnsureCoreWebView2Async();
-CoreWebView2 core = webView.CoreWebView2;
+form.Controls.Add(webView);
 
-// Serve a local folder at https://app.example, a real origin the allowlist can
-// name. A file:// page has an opaque origin and matches no entry.
-core.SetVirtualHostNameToFolderMapping("app.example", webFolder, CoreWebView2HostResourceAccessKind.DenyCors);
+form.Load += async (_, _) => {
+    // Runtime presence check first, before anything is created: with no
+    // Runtime installed, EnsureCoreWebView2Async() below fails before the
+    // fallback could run. The probe itself throws in that case (it calls
+    // GetAvailableBrowserVersionString()), so the catch below handles the
+    // missing Runtime, as examples/windows/Program.cs does. The bridge fails
+    // closed (windows/README.md, "WebView2 Runtime: feature check, fail
+    // closed"); show a message instead of attaching.
+    try {
+        if (!Bridge.IsSupported) {
+            Console.WriteLine("SlimBridge: the WebView2 Runtime does not support the bridge");
+            return;
+        }
 
-var bridge = new Bridge(new Bridge.Options {
-    OnDiagnostic = diagnostic => Console.WriteLine($"SlimBridge: {diagnostic}"),
-});
+        await webView.EnsureCoreWebView2Async();
+        CoreWebView2 core = webView.CoreWebView2;
 
-// A method the page can call. A thrown BridgeException reaches the page as its
-// error object; the code is outside the protocol's reserved range.
-bridge.Register("math.add", parameters => {
-    if (!parameters.TryGetProperty("a", out JsonElement a) || !a.TryGetInt64(out long x) ||
-        !parameters.TryGetProperty("b", out JsonElement b) || !b.TryGetInt64(out long y)) {
-        throw new BridgeException(1, "a and b must be integers");
+        // Serve a local folder at https://app.example, a real origin the
+        // allowlist can name. A file:// page has an opaque origin and matches
+        // no entry.
+        core.SetVirtualHostNameToFolderMapping("app.example", webFolder, CoreWebView2HostResourceAccessKind.DenyCors);
+
+        var bridge = new Bridge(new Bridge.Options {
+            OnDiagnostic = diagnostic => Console.WriteLine($"SlimBridge: {diagnostic}"),
+        });
+
+        // A method the page can call. A thrown BridgeException reaches the
+        // page as its error object; the code is outside the protocol's
+        // reserved range.
+        bridge.Register("math.add", parameters => {
+            if (!parameters.TryGetProperty("a", out JsonElement a) || !a.TryGetInt64(out long x) ||
+                !parameters.TryGetProperty("b", out JsonElement b) || !b.TryGetInt64(out long y)) {
+                throw new BridgeException(1, "a and b must be integers");
+            }
+            return Task.FromResult<object?>(x + y);
+        });
+
+        // Closed by default: only these origins may call the math module, and
+        // only these origins receive the app's events and calls.
+        bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(PageOrigin));
+        bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins(PageOrigin));
+
+        // Attach before loading: pages that start loading after this call get
+        // the shim. Attach is also the interface check: a Runtime that lacks
+        // an interface the bridge needs throws WebView2NotSupportedException,
+        // and nothing is attached.
+        await bridge.AttachAsync(core);
+        core.Navigate($"{PageOrigin}/index.html");
+    } catch (WebView2RuntimeNotFoundException error) {
+        // No Runtime is installed: the probe and the control's initialization
+        // both surface this as the SDK's exception.
+        Console.WriteLine($"SlimBridge: the WebView2 Runtime is missing: {error.Message}");
+    } catch (WebView2NotSupportedException error) {
+        Console.WriteLine($"SlimBridge: cannot attach: {error.Message}");
     }
-    return Task.FromResult<object?>(x + y);
-});
+};
 
-// Closed by default: only these origins may call the math module, and only
-// these origins receive the app's events and calls.
-bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(PageOrigin));
-bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins(PageOrigin));
-
-// Attach before loading: pages that start loading after this call get the
-// shim. Attach is also the interface check: a Runtime that lacks an interface
-// the bridge needs throws WebView2NotSupportedException, and nothing is
-// attached.
-try {
-    await bridge.AttachAsync(core);
-} catch (WebView2NotSupportedException error) {
-    Console.WriteLine($"SlimBridge: cannot attach: {error.Message}");
-    return;
-}
-core.Navigate($"{PageOrigin}/index.html");
+Application.Run(form);
 ```
 
-The two checks cover different failures: `Bridge.IsSupported` is false when no
-Runtime is installed, and `AttachAsync` throws `WebView2NotSupportedException`
-when the installed Runtime lacks an interface the bridge needs. Either way the
-bridge fails closed and nothing attaches
-([Windows README](../../windows/README.md#webview2-runtime-feature-check-fail-closed));
+The two checks cover different failures: a missing Runtime surfaces as
+`WebView2RuntimeNotFoundException` from the presence probe (it calls
+`GetAvailableBrowserVersionString()`, which the SDK documents as throwing when
+no Runtime is installed), and the `catch` above handles it; `AttachAsync`
+throws `WebView2NotSupportedException` when the installed Runtime lacks an
+interface the bridge needs. Either way the bridge fails closed and nothing
+attaches ([Windows README](../../windows/README.md#webview2-runtime-feature-check-fail-closed));
 the [example app](../../examples/windows/README.md) shows the same checks with
 a message box instead of a crash.
 
