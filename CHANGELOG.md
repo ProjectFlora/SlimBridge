@@ -1,0 +1,132 @@
+# Changelog
+
+The changes in each release that matter to an app, for every package. All
+packages are released together with one version number
+([Versioning and releases](CONTRIBUTING.md#versioning-and-releases)). A
+package with no section under a version has no changes in it.
+
+This file starts at 1.0.0. For earlier versions, see the
+[releases](https://github.com/ProjectFlora/SlimBridge/releases).
+
+## 1.0.0
+
+The first stable release. From here on, a breaking change needs a major
+version: see [Compatibility from 1.0](CONTRIBUTING.md#compatibility-from-10).
+"Breaking" below means compared with 0.7.0.
+
+### All packages
+
+- Version 1 of the [protocol](spec/protocol.md) and format 1 of the
+  [method definitions](spec/method-definitions.md) are final. The messages are
+  the same as in 0.7.0, so a page and an app on different releases still
+  connect
+- **Changed:** the messages that wait for the handshake are limited to 16 MiB
+  in total, or to the message size limit if that is larger. A call that does
+  not fit fails with -32004, and an event that does not fit is dropped and
+  reported ([#315](https://github.com/ProjectFlora/SlimBridge/issues/315))
+- **Added:** [user guides](docs/guides/README.md), an
+  [API reference](https://projectflora.github.io/SlimBridge/) for every
+  package, and a [threat model](docs/threat-model.md)
+
+### npm: `slimbridge`
+
+Breaking:
+
+| 0.7.0 | 1.0.0 |
+| --- | --- |
+| `bridge.version`, also on the `SlimBridge` page global | `bridge.protocolVersion` |
+| Diagnostic kind `requestWithoutId` | `missingId` |
+| Diagnostic kind `sendError` | `deliveryError` |
+| An emitted event over the size or depth limit is reported as `messageTooLarge` or `tooDeep` | It is reported as `eventTooLarge` |
+| Exports `ErrorObject`, `DEFAULT_TRANSPORT_NAME`, and `DEFAULT_RECEIVE_NAME` | Removed, with no replacement |
+
+Added:
+
+- Diagnostic kind `responseTooLarge`, for a response over the size or depth
+  limit
+
+### Swift: `SlimBridge`
+
+No breaking changes.
+
+Changed:
+
+- A message whose web view was already released is refused, and reported as
+  `unexpectedWebView`
+  ([#318](https://github.com/ProjectFlora/SlimBridge/issues/318))
+- A message that is not valid JSON and also has a duplicate member name is
+  reported as `parseError` instead of `duplicateMember`
+
+### Android: `net.project-flora:slimbridge`
+
+Breaking:
+
+- **`emit` and `call` reach no page until the app sets a delivery allowlist.**
+  Before, they reached every page that matches the `attach` rules. This does
+  not show up when compiling. Name the origins that need the app's data:
+
+  ```kotlin
+  bridge.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf("https://app.example")))
+  ```
+
+  `AllowedOrigins.AnyOrigin` keeps the earlier behavior: the `attach` rules
+  still apply
+  ([#322](https://github.com/ProjectFlora/SlimBridge/issues/322))
+- `Bridge.Options` is made with a builder
+  ([#323](https://github.com/ProjectFlora/SlimBridge/issues/323)):
+
+  ```kotlin
+  // 0.7.0
+  Bridge(Bridge.Options(injectsShim = false))
+  // 1.0.0
+  Bridge(Bridge.Options.Builder().setInjectsShim(false).build())
+  ```
+
+- `Bridge.call` takes a `JsonObject?` for the params instead of a `JsonValue?`
+- `Diagnostic.Kind` has the new value `DELIVERY_ORIGIN_NOT_ALLOWED`, so a
+  `when` over it without an `else` branch needs one
+
+Changed:
+
+- `JsonObject` and `JsonArray` refuse changes made from Java code
+
+`net.project-flora:slimbridge-processor` has no changes of its own. Use the
+same version as the library.
+
+### Windows: `SlimBridge.Core` and `SlimBridge.WebView2`
+
+Breaking:
+
+| 0.7.0 | 1.0.0 |
+| --- | --- |
+| `AllowedOrigins.Any` | `AllowedOrigins.AnyOrigin` |
+| `Bridge.CallAsync` takes a `JsonValue?` for the params | It takes a `JsonObject?` |
+| `JsonObject.Set` | Build the object with its constructor: `new JsonObject([new("count", value)])` |
+| `JsonObject.Contains` | `ContainsKey` |
+| `JsonObject.NameAt`, `JsonObject.ValueAt`, `JsonNumber.IsValidNumberText` | No longer public |
+| `JsonValue`, `BridgeException`, and `BridgeRegistrationException` can be subclassed | They cannot |
+| Public constructors of `JsonParseException` and `WebView2NotSupportedException` | No longer public |
+
+Changed:
+
+- A document whose origin the browser reports as opaque is treated as opaque,
+  also when its response headers could not be matched to it. This needs
+  WebView2 Runtime 159 or later. For this, `AttachAsync` enables the `Page`
+  domain of the DevTools Protocol
+  ([#290](https://github.com/ProjectFlora/SlimBridge/issues/290))
+
+### Linux: `slimbridge` (C library)
+
+Breaking:
+
+- `slim_bridge_bridge_hold_ready_for_conformance()` and
+  `slim_bridge_bridge_send_ready_for_conformance()` are no longer public. They
+  were test hooks
+- The shared library exports only the `slim_bridge_*` functions of its public
+  header, and none of the internal `sb_*` functions
+
+Changed:
+
+- A message over the size limit is dropped as soon as it arrives, also while
+  the adapter still checks which document sent it
+  ([#317](https://github.com/ProjectFlora/SlimBridge/issues/317))

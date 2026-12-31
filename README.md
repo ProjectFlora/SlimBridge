@@ -11,8 +11,9 @@ no third-party runtime dependencies.
 
 ## Status
 
-Pre-1.0: the protocol and the APIs may still change between minor versions.
-Released packages:
+Stable since 1.0: a breaking change needs a major version (see
+[Compatibility from 1.0](CONTRIBUTING.md#compatibility-from-10)). Released
+packages:
 
 | Package | Platform | Install |
 | --- | --- | --- |
@@ -23,7 +24,7 @@ Released packages:
 | `slimbridge` (C library) ([`linux/`](linux/)) | Linux (WebKitGTK) | Source, from `0.6.0` (see [Building and testing](linux/README.md#building-and-testing)) |
 
 See the [milestones](https://github.com/ProjectFlora/SlimBridge/milestones)
-for the roadmap and the
+for the roadmap, the [changelog](CHANGELOG.md) for what changed, and the
 [releases](https://github.com/ProjectFlora/SlimBridge/releases) for each
 package's release notes.
 
@@ -65,9 +66,11 @@ in [`Package.swift`](Package.swift):
 - The APIs the adapter needs (`WKScriptMessageHandlerWithReply` and
   `callAsyncJavaScript`) need only iOS 14 / macOS 11, so the API floor does
   not decide the minimum
-- iOS 18 and macOS 15 are the oldest generations still receiving Apple
-  security updates. The bridge exposes native functionality to web content,
-  so it does not support OS generations whose WebKit no longer gets security
+- iOS 18 and macOS 15 are the oldest generations that Apple still updates
+  regularly with security fixes. Older ones get only occasional updates: in
+  the last quarter of 2026, iPadOS 17 and macOS 14 got one each, and Safari 27
+  is not available for macOS 14. The bridge exposes native functionality to
+  web content, so it does not support OS generations without regular security
   fixes
 - They match the baseline of
   [NativeOIDC](https://github.com/ProjectFlora/NativeOIDC), so apps that use
@@ -83,7 +86,7 @@ an update within a generation may be available only for some devices (see
 latest security-patched OS version available for each device.
 
 The minimums follow Apple's security-update window, so they are rechecked
-before 1.0.
+before each major or minor release.
 
 The Android minimum was decided in
 [#34](https://github.com/ProjectFlora/SlimBridge/issues/34) by the same rule:

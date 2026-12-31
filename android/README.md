@@ -523,8 +523,8 @@ plugins {
 }
 
 dependencies {
-    implementation("net.project-flora:slimbridge:0.7.0")
-    ksp("net.project-flora:slimbridge-processor:0.7.0")
+    implementation("net.project-flora:slimbridge:1.0.0")
+    ksp("net.project-flora:slimbridge-processor:1.0.0")
 }
 ```
 
@@ -580,7 +580,7 @@ device on Android 10 or later can still run an outdated WebView. Keep the
 Android System WebView up to date.
 
 The minimum follows Chromium's supported Android versions, so it is rechecked
-before 1.0 and whenever Chromium drops another Android version.
+before each major or minor release and whenever Chromium drops another Android version.
 
 ### `androidx.webkit` 1.18.0
 
