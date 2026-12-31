@@ -35,11 +35,11 @@ The page's bridge comes with the package: the adapter injects the
 
 ## Set up the bridge
 
-Create the WebView2 control and its `CoreWebView2`, check that the installed
-Runtime supports the bridge, register the methods the page may call, set the
-allowlists, attach the bridge, and only then navigate. This WinForms example
-serves a local folder at a real origin so the allowlist can name it; WPF works
-the same way with the same `CoreWebView2` calls.
+Check that the installed Runtime is present and supports the bridge, create
+the WebView2 control and its `CoreWebView2`, register the methods the page may
+call, set the allowlists, attach the bridge, and only then navigate. This
+WinForms example serves a local folder at a real origin so the allowlist can
+name it; WPF works the same way with the same `CoreWebView2` calls.
 
 ```csharp
 using System.Text.Json;
@@ -50,17 +50,16 @@ using WinFormsWebView2 = Microsoft.Web.WebView2.WinForms.WebView2;
 
 const string PageOrigin = "https://app.example";
 
-var webView = new WinFormsWebView2 { Dock = DockStyle.Fill };
-await webView.EnsureCoreWebView2Async();
-
-// The installed Runtime supports the bridge's interfaces? It fails closed:
-// check before creating the web view (windows/README.md, "WebView2 Runtime:
-// feature check, fail closed").
+// Runtime presence check first, before anything is created: with no Runtime
+// installed, EnsureCoreWebView2Async() below fails before the fallback could
+// run. The bridge fails closed (windows/README.md, "WebView2 Runtime: feature
+// check, fail closed"). Show a message instead of attaching.
 if (!Bridge.IsSupported) {
-    // Show a message instead of attaching.
     return;
 }
 
+var webView = new WinFormsWebView2 { Dock = DockStyle.Fill };
+await webView.EnsureCoreWebView2Async();
 CoreWebView2 core = webView.CoreWebView2;
 
 // Serve a local folder at https://app.example, a real origin the allowlist can

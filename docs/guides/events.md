@@ -12,7 +12,7 @@ The app sends an event with its adapter's `emit`, and the page listens with
 const off = SlimBridge.bridge.on('network.statusChanged', (data) => {
   console.log('online:', data.online);
 });
-off(); // stop listening
+// Call off() when the page no longer needs this listener.
 ```
 
 `data` is `undefined` when the event carries no payload, and `null` when the
@@ -60,7 +60,7 @@ receive.
 
 ## Names
 
-An event name is one or more lowerCamelCase segments (`network.statusChanged`),
+An event name has two or more lowerCamelCase segments (`network.statusChanged`),
 and the `slimbridge` module is reserved for the protocol (spec §8). An invalid
 or reserved name throws on the sending side.
 

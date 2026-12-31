@@ -45,10 +45,10 @@ The page's bridge comes with the package: the adapter injects the
 
 ## Set up the bridge
 
-Create a `Bridge`, register the methods the page may call, set the origin
-allowlist, and attach the bridge to the web view's configuration **before**
-creating the web view. Keep a strong reference to the bridge for as long as the
-web view uses it — WebKit holds it only weakly.
+Create a `Bridge`, register the methods the page may call, set the allowlists,
+and attach the bridge to the web view's configuration **before** creating the
+web view. Keep a strong reference to the bridge for as long as the web view
+uses it — WebKit holds it only weakly.
 
 ```swift
 import SlimBridge
@@ -68,6 +68,8 @@ final class BrowserController {
 
         // Closed by default: only these origins may call the math module.
         try bridge.setAllowedOrigins(.origins(["https://app.example"]), forModule: "math")
+        // Which pages the app's events and calls reach (also closed by default).
+        try bridge.setDeliveryAllowedOrigins(.origins(["https://app.example"]))
 
         let configuration = WKWebViewConfiguration()
         bridge.attach(to: configuration)   // before creating the web view

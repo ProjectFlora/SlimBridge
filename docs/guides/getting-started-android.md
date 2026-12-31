@@ -117,9 +117,13 @@ outside an app early. See [The page's bridge](../../js/README.md#the-pages-bridg
 ## The first call
 
 Load a page served from `https://app.example` and run the snippet above. The
-page shows `3`, and the app's handler ran with `a = 1`, `b = 2`. A page from any
-other origin is refused with `-32000` (`Origin not allowed`) before the handler
-runs, because the `math` module's allowlist does not include it.
+page shows `3`, and the app's handler ran with `a = 1`, `b = 2`. A page from
+any other origin gets neither the shim nor the channel — the `attach` rules
+above admit only `https://app.example` — so nothing it does reaches the app.
+`-32000` (`Origin not allowed`) is the module allowlist's answer, for a page
+the attach rules do admit but the `math` module's allowlist does not include:
+with a wider `attach` rule such as `https://*.example`, a page on another
+subdomain connects and is refused with `-32000` before the handler runs.
 
 To send an event to the page and call a method the page registered, see
 [Events](events.md) and [Native-to-JS calls](native-to-js-calls.md).

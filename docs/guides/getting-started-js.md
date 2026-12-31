@@ -57,8 +57,9 @@ const transport = detectTransport();
 if (!transport) throw new Error('Not running in a SlimBridge app');
 
 // The shim's bridge already listens on this channel; closing it frees the
-// channel for the bundled bridge (alternatives below).
-SlimBridge.bridge.close();
+// channel for the bundled bridge (alternatives below). A no-op when the shim
+// never loaded, as with the injection-disabled setting below.
+globalThis.SlimBridge?.bridge?.close();
 
 const bridge = createBridge({ transport });
 

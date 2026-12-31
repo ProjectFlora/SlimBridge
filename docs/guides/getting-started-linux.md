@@ -14,6 +14,7 @@ full GTK window, with events and the origin allowlist.
 | --- | --- |
 | WebKitGTK | 2.52 (`webkitgtk-6.0` for GTK 4, `webkit2gtk-4.1` for GTK 3) |
 | Toolchain | Meson, Ninja, a C11 compiler, the GTK 3 or 4 development packages |
+| JSON-GLib | Development package (`json-glib-1.0`): the sample below parses with it, and the default Meson build also builds the example app, which needs it |
 
 The adapter checks the WebKitGTK version at run time and refuses to attach below
 the minimum. See [Minimums](../../linux/README.md#minimums) for the details and
@@ -34,10 +35,16 @@ meson install -C build
 ```
 
 Your app links the installed library through its pkg-config module, which brings
-GLib and the selected WebKitGTK API:
+GLib and the selected WebKitGTK API. The module is named after the WebKitGTK
+API you built, and does not export JSON-GLib, so the sample below names
+`json-glib-1.0` too:
 
 ```sh
-cc myapp.c $(pkg-config --cflags --libs slimbridge-webkitgtk-6.0) -o myapp
+# GTK 4 build (-Dwebkit_api=6.0):
+cc myapp.c $(pkg-config --cflags --libs slimbridge-webkitgtk-6.0 json-glib-1.0) -o myapp
+
+# GTK 3 build (-Dwebkit_api=4.1):
+cc myapp.c $(pkg-config --cflags --libs slimbridge-webkit2gtk-4.1 json-glib-1.0) -o myapp
 ```
 
 The page's bridge comes with the adapter: it embeds the
