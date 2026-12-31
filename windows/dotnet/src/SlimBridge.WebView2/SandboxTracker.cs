@@ -87,13 +87,14 @@ internal sealed class SandboxTracker
     private string? _unansweredUrl;
 
     /// <summary>
-    /// Whether the browser's report for the committed document was seen
-    /// (<see cref="FrameNavigated"/>). Until then, a report may be its late
-    /// one, even while the next navigation is in progress. A document that
-    /// committed before the attach is unknown and needs no report, so it does
-    /// not count as waiting for one.
+    /// How many documents committed without a report of the browser that was
+    /// certainly their own (<see cref="FrameNavigated"/>), less the reports
+    /// that came since. While it is not zero, a report may be the current
+    /// document's late one, even when a navigation is in progress. A report
+    /// that never comes leaves the count too high, which only makes an opaque
+    /// report apply to the document being left as well.
     /// </summary>
-    private bool _documentReported = true;
+    private int _missingReports;
 
     /// <summary>
     /// Whether the current top-level document is sandboxed by its
@@ -148,7 +149,7 @@ internal sealed class SandboxTracker
         bool withoutCommit = _navigations.RemoveAll(navigation => navigation.Id == id) > 0;
         if (!withoutCommit || !succeeded) return false;
         DocumentSandboxed = null;
-        _documentReported = false;
+        _missingReports++;
         return true;
     }
 
@@ -294,20 +295,20 @@ internal sealed class SandboxTracker
     /// is its own, and with several an opaque origin applies to all of them.
     /// Without a navigation in progress the event is late, and belongs to the
     /// current document. It may also be late when a navigation is in progress
-    /// and the current document's own event was not seen: an opaque origin
-    /// then applies to the current document too, which would otherwise stay
-    /// plain if that navigation is aborted. Returns whether the current
-    /// document became opaque.
+    /// and an event is still missing (<see cref="_missingReports"/>): an
+    /// opaque origin then applies to the current document too, which would
+    /// otherwise stay plain if that navigation is aborted. Returns whether the
+    /// current document became opaque.
     /// </summary>
     public bool FrameNavigated(bool opaque)
     {
-        bool mayBeLate = !_documentReported;
+        bool mayBeLate = _missingReports > 0;
+        if (mayBeLate) _missingReports--;
         foreach (Navigation navigation in _navigations)
         {
             navigation.Opaque = opaque || (navigation.Opaque && _navigations.Count > 1);
             navigation.Reported = !mayBeLate && _navigations.Count == 1;
         }
-        _documentReported = true;
         // An unknown document has no origin to take away while the next one is
         // about to commit.
         bool applies = _navigations.Count == 0 ? DocumentSandboxed != true : mayBeLate && DocumentSandboxed == false;
@@ -330,7 +331,7 @@ internal sealed class SandboxTracker
         int index = _navigations.FindIndex(navigation => navigation.Id == id);
         Navigation? committed = index < 0 ? null : _navigations[index];
         DocumentSandboxed = committed is { Opaque: true } ? true : committed?.Sandboxed;
-        _documentReported = committed is { Reported: true };
+        if (committed is not { Reported: true }) _missingReports++;
         _unansweredUrl = committed is { Answered: false } ? committed.Url : null;
         // An older navigation cannot commit any more.
         _navigations.RemoveRange(0, index + 1);

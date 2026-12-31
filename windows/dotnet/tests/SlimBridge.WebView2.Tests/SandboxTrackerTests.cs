@@ -504,6 +504,30 @@ public class SandboxTrackerTests
         Assert.True(tracker.DocumentSandboxed);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ALateReportOfAnEarlierDocumentDoesNotCountAsTheCurrentOnes(int earlier)
+    {
+        // Several documents commit before any report. The reports of the
+        // earlier ones then arrive while the last one is current, and its own
+        // arrives during a navigation that is aborted.
+        SandboxTracker tracker = new();
+        ulong id = 0;
+        for (int i = 0; i <= earlier; i++)
+        {
+            tracker.NavigationStarting(++id, DocumentUrl);
+            Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
+            tracker.ContentLoading(id);
+        }
+        for (int i = 0; i < earlier; i++) Assert.False(tracker.FrameNavigated(false));
+        Assert.False(tracker.DocumentSandboxed);
+        tracker.NavigationStarting(++id, "https://app.example/aborted.html");
+        Assert.True(tracker.FrameNavigated(true));
+        Assert.False(tracker.NavigationCompleted(id, succeeded: false));
+        Assert.True(tracker.DocumentSandboxed);
+    }
+
     [Fact]
     public void AReportDuringSeveralNavigationsAppliesToAllOfThem()
     {
