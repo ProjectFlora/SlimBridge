@@ -457,6 +457,53 @@ public class SandboxTrackerTests
         Assert.True(tracker.DocumentSandboxed);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALateReportDuringTheNextNavigationAppliesToTheCurrentDocumentToo(bool aborted)
+    {
+        // The document commits before its report, and the next navigation
+        // starts before the report arrives.
+        SandboxTracker tracker = new();
+        tracker.NavigationStarting(1, DocumentUrl);
+        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
+        tracker.ContentLoading(1);
+        tracker.NavigationStarting(2, "https://app.example/next.html");
+        Assert.True(tracker.FrameNavigated(true));
+        Assert.True(tracker.DocumentSandboxed);
+        if (aborted)
+        {
+            Assert.False(tracker.NavigationCompleted(2, succeeded: false));
+            Assert.True(tracker.DocumentSandboxed);
+            return;
+        }
+        // The next document's own report replaces the late one.
+        Respond(tracker, "https://app.example/next.html", "Sec-Fetch-Dest: document", NotSandboxing);
+        Assert.False(tracker.FrameNavigated(false));
+        tracker.ContentLoading(2);
+        Assert.False(tracker.DocumentSandboxed);
+    }
+
+    [Fact]
+    public void ALateReportAfterAnotherLateOneAppliesToItsDocument()
+    {
+        // Every report comes after its document's commit. The first one may
+        // also have been the second document's, so that one still counts as
+        // not reported.
+        SandboxTracker tracker = new();
+        tracker.NavigationStarting(1, DocumentUrl);
+        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
+        tracker.ContentLoading(1);
+        tracker.NavigationStarting(2, DocumentUrl);
+        Assert.False(tracker.FrameNavigated(false));
+        Respond(tracker, DocumentUrl, "Sec-Fetch-Dest: document", NotSandboxing);
+        tracker.ContentLoading(2);
+        Assert.False(tracker.DocumentSandboxed);
+        tracker.NavigationStarting(3, DocumentUrl);
+        Assert.True(tracker.FrameNavigated(true));
+        Assert.True(tracker.DocumentSandboxed);
+    }
+
     [Fact]
     public void AReportDuringSeveralNavigationsAppliesToAllOfThem()
     {

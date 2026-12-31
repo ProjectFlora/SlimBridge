@@ -127,8 +127,10 @@ of the following hold:
     the `sandbox` directive between them, for a document to be taken as plain
     from another one's response. The event does not identify its navigation,
     so the header check cannot rule that out. It was not observed. From
-    Runtime 159 on, the origin the browser reports catches it; it remains on
-    older Runtimes, and when that report is missing
+    Runtime 159 on, the origin the browser reports catches it. It remains on
+    older Runtimes, when that report is missing, and until a late one arrives:
+    the report has no documented ordering guarantee either, though it came
+    before the document's first message in every measured load
     ([#290](https://github.com/ProjectFlora/SlimBridge/issues/290)).
     A page restored from the back/forward cache is unknown until the next
     navigation, or opaque when the browser reports that. WebView2 does not
