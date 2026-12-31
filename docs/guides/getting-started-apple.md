@@ -86,11 +86,22 @@ start.
 ## The page
 
 The injected shim defines `SlimBridge.bridge`. Wait for the connection, then
-call the method you registered:
+call the method you registered. The call returns a promise; a minimal page
+runs it in an async function and shows the first call's result or error:
 
-```js
-await SlimBridge.bridge.whenConnected();   // resolves once the app is reachable
-const sum = await SlimBridge.bridge.call('math.add', { a: 1, b: 2 }); // 3
+```html
+<p>sum: <span id="result">…</span></p>
+<script>
+  const result = document.getElementById('result');
+  (async () => {
+    try {
+      await SlimBridge.bridge.whenConnected();   // resolves once the app is reachable
+      result.textContent = await SlimBridge.bridge.call('math.add', { a: 1, b: 2 }); // 3
+    } catch (error) {
+      result.textContent = `failed: ${error.code} ${error.message}`;
+    }
+  })();
+</script>
 ```
 
 Calls made before the handshake completes wait in a queue and are sent once the

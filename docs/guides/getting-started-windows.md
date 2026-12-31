@@ -35,11 +35,12 @@ The page's bridge comes with the package: the adapter injects the
 
 ## Set up the bridge
 
-Check that the installed Runtime is present and supports the bridge, create
-the WebView2 control and its `CoreWebView2`, register the methods the page may
-call, set the allowlists, attach the bridge, and only then navigate. This
-WinForms example serves a local folder at a real origin so the allowlist can
-name it; WPF works the same way with the same `CoreWebView2` calls.
+Check that a Runtime is installed, create the WebView2 control and its
+`CoreWebView2`, register the methods the page may call, set the allowlists,
+attach the bridge, and only then navigate. `Bridge.IsSupported` checks Runtime
+presence; the interface check happens in `AttachAsync`. This WinForms example
+serves a local folder at a real origin so the allowlist can name it; WPF works
+the same way with the same `CoreWebView2` calls.
 
 ```csharp
 using System.Text.Json;
@@ -85,21 +86,48 @@ bridge.Register("math.add", parameters => {
 bridge.SetAllowedOrigins("math", AllowedOrigins.Origins(PageOrigin));
 bridge.SetDeliveryAllowedOrigins(AllowedOrigins.Origins(PageOrigin));
 
-// Attach before loading: pages that start loading after this call get the shim.
-await bridge.AttachAsync(core);
+// Attach before loading: pages that start loading after this call get the
+// shim. Attach is also the interface check: a Runtime that lacks an interface
+// the bridge needs throws WebView2NotSupportedException, and nothing is
+// attached.
+try {
+    await bridge.AttachAsync(core);
+} catch (WebView2NotSupportedException error) {
+    Console.WriteLine($"SlimBridge: cannot attach: {error.Message}");
+    return;
+}
 core.Navigate($"{PageOrigin}/index.html");
 ```
+
+The two checks cover different failures: `Bridge.IsSupported` is false when no
+Runtime is installed, and `AttachAsync` throws `WebView2NotSupportedException`
+when the installed Runtime lacks an interface the bridge needs. Either way the
+bridge fails closed and nothing attaches
+([Windows README](../../windows/README.md#webview2-runtime-feature-check-fail-closed));
+the [example app](../../examples/windows/README.md) shows the same checks with
+a message box instead of a crash.
 
 Detach the bridge when the window closes (`bridge.Detach()`).
 
 ## The page
 
 The injected shim defines `SlimBridge.bridge`. Wait for the connection, then
-call the method you registered:
+call the method you registered. The call returns a promise; a minimal page
+runs it in an async function and shows the first call's result or error:
 
-```js
-await SlimBridge.bridge.whenConnected();   // resolves once the app is reachable
-const sum = await SlimBridge.bridge.call('math.add', { a: 1, b: 2 }); // 3
+```html
+<p>sum: <span id="result">…</span></p>
+<script>
+  const result = document.getElementById('result');
+  (async () => {
+    try {
+      await SlimBridge.bridge.whenConnected();   // resolves once the app is reachable
+      result.textContent = await SlimBridge.bridge.call('math.add', { a: 1, b: 2 }); // 3
+    } catch (error) {
+      result.textContent = `failed: ${error.code} ${error.message}`;
+    }
+  })();
+</script>
 ```
 
 Calls made before the handshake completes wait in a queue and are sent once the
