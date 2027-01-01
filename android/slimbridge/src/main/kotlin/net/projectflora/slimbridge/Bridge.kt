@@ -139,9 +139,12 @@ public class Bridge(options: Options = Options.Builder().build()) {
 
     // The page's messages are parsed on one thread of their own, in order, so
     // that a page cannot keep the main thread busy with parsing (spec section
-    // 10.2). The thread ends when it has been idle for a while.
+    // 10.2). The thread ends when it has been idle for a while. The parser
+    // recurses once per nesting level: 512 levels (spec section 10) overflow
+    // the default stack of a thread, so it gets one the size of the main
+    // thread's.
     private val parseExecutor = ThreadPoolExecutor(1, 1, 10, TimeUnit.SECONDS, LinkedBlockingQueue()) { task ->
-        Thread(task, "slimbridge-parse")
+        Thread(null, task, "slimbridge-parse", PARSE_STACK_BYTES)
     }.apply { allowCoreThreadTimeOut(true) }
     private val core = BridgeCore(
         options.maxMessageSize,
@@ -485,6 +488,9 @@ public class Bridge(options: Options = Options.Builder().build()) {
 
         /** The name of the JS object the bridge injects (`window.slimbridge`), the channel the shim looks for. */
         public const val CHANNEL_NAME: String = "slimbridge"
+
+        /** The stack size of the parse thread, in bytes: that of Android's main thread. */
+        private const val PARSE_STACK_BYTES = 8L * 1024 * 1024
 
         /** The WebView features the bridge needs (android/README.md, "Required WebView features"). */
         private val REQUIRED_FEATURES = listOf(WebViewFeature.WEB_MESSAGE_LISTENER, WebViewFeature.DOCUMENT_START_SCRIPT)
