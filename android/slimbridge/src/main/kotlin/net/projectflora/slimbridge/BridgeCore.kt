@@ -267,7 +267,8 @@ internal class BridgeCore(
     /**
      * The waiting messages of subframes. They have a bound of their own, so an
      * embedded frame cannot use up the room of the page. The core does not know
-     * which page a subframe belongs to, so they are not discarded with one.
+     * which page a subframe belongs to, so they are not discarded with one:
+     * that could drop messages of the new page. They are refused in any case.
      */
     private val subframeBacklog = Backlog()
 

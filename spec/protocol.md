@@ -410,7 +410,10 @@ An error response sent in place of an oversized result:
     timeout (-32001). This applies to every message, also one from an origin
     that is allowed.
   - When a page is gone, the receiver discards the messages of that page that
-    still wait.
+    still wait. A native side that cannot tell which page a message from a
+    frame other than the main frame belongs to handles that message as usual:
+    it is refused or dropped on every page
+    ([Malformed and unexpected messages](#11-malformed-and-unexpected-messages)).
 
 ## 11. Malformed and unexpected messages
 
