@@ -101,6 +101,59 @@ internal sealed class BridgeCore
         /// delivery eligible.
         /// </summary>
         public bool ClassificationPending;
+
+        /// <summary>
+        /// Whether the transport reported the page's document as sandboxed
+        /// into an opaque origin. A message that arrived before the report and
+        /// is handled after it is judged by the opaque origin, not by the URL
+        /// it arrived with.
+        /// </summary>
+        public bool Sandboxed;
+
+        /// <summary>The messages received from the page and not handled yet (spec section 10.2).</summary>
+        public readonly Backlog Backlog = new();
+    }
+
+    /// <summary>
+    /// The messages of one page that wait to be parsed and applied (spec
+    /// section 10.2). A message counts from when it is received until it is
+    /// applied, parsed or not, so that parsed messages cannot pile up while
+    /// the web view's thread is busy.
+    /// </summary>
+    private sealed class Backlog
+    {
+        /// <summary>The number of waiting messages.</summary>
+        public int Count;
+
+        /// <summary>The total UTF-8 size of the waiting messages, in bytes.</summary>
+        public long Bytes;
+
+        /// <summary>Whether the ready signal waits for the messages received before it.</summary>
+        public bool ReadyWaiting;
+
+        /// <summary>
+        /// Whether the page is gone: its messages are neither parsed nor
+        /// applied any more. The parse worker reads it.
+        /// </summary>
+        public volatile bool Discarded;
+    }
+
+    /// <summary>What the parse worker read from one message.</summary>
+    private sealed class ParsedMessage
+    {
+        /// <summary>The message, or <c>null</c> when <see cref="Error"/> says why it could not be parsed.</summary>
+        public JsonValue? Value { get; init; }
+
+        /// <summary>Why the message could not be parsed.</summary>
+        public JsonParseException? Error { get; init; }
+
+        /// <summary>
+        /// The versions a <c>slimbridge.hello</c> offers, or <c>null</c> when
+        /// they are not valid or the message is another one. The worker reads
+        /// them: a page of any origin may send a hello, with a list as long
+        /// as the size limit allows.
+        /// </summary>
+        public HashSet<int>? OfferedVersions { get; init; }
     }
 
     /// <summary>
@@ -207,6 +260,7 @@ internal sealed class BridgeCore
     private readonly int _maxMessageSize;
     private readonly Action<Diagnostic>? _onDiagnostic;
     private readonly Action<Action> _post;
+    private readonly Action<Action> _parse;
 
     private readonly Dictionary<string, MethodHandler> _handlers = new(StringComparer.Ordinal);
 
@@ -258,7 +312,15 @@ internal sealed class BridgeCore
 
     private bool _detached;
 
-    public BridgeCore(int maxMessageSize, Action<Diagnostic>? onDiagnostic, Action<Action> post)
+    /// <summary>A core with the size limit <paramref name="maxMessageSize"/>.</summary>
+    /// <param name="maxMessageSize">The size limit, in UTF-8 bytes.</param>
+    /// <param name="onDiagnostic">Receives protocol problems.</param>
+    /// <param name="post">Runs an action on the thread that owns the web view.</param>
+    /// <param name="parse">Runs the parsing of a message, one at a time and in
+    /// order: on a worker in the bridge, and in place by default. It must
+    /// parse in place when <paramref name="post"/> cannot come back to the
+    /// thread that owns the web view.</param>
+    public BridgeCore(int maxMessageSize, Action<Diagnostic>? onDiagnostic, Action<Action> post, Action<Action>? parse = null)
     {
         if (maxMessageSize < ProtocolRules.MinimumMaxMessageSize)
             throw new ArgumentException(
@@ -266,8 +328,10 @@ internal sealed class BridgeCore
                 nameof(maxMessageSize));
         _maxMessageSize = maxMessageSize;
         QueueSizeLimit = Math.Max(ProtocolRules.QueueSizeLimit, maxMessageSize);
+        BacklogSizeLimit = QueueSizeLimit;
         _onDiagnostic = onDiagnostic;
         _post = post;
+        _parse = parse ?? (static action => action());
     }
 
     /// <summary>The size limit of this bridge, in UTF-8 bytes.</summary>
@@ -288,6 +352,19 @@ internal sealed class BridgeCore
     /// leave.
     /// </summary>
     internal long QueuedBytes => _page.QueuedBytes;
+
+    /// <summary>
+    /// The bound on the total size of the received messages that wait (spec
+    /// section 10.2): the larger of 16 MiB and <see cref="MaxMessageSize"/>.
+    /// Tests lower it; it is not a public option.
+    /// </summary>
+    internal long BacklogSizeLimit { get; set; }
+
+    /// <summary>The bound on the number of the received messages that wait (spec section 10.2). Tests lower it.</summary>
+    internal int BacklogCountLimit { get; set; } = ProtocolRules.BacklogCountLimit;
+
+    /// <summary>The total UTF-8 size of the current page's messages that wait, in bytes, for the tests.</summary>
+    internal long BacklogBytes => _page.Backlog.Bytes;
 
     /// <summary>
     /// Registers the handler for a method name (<c>module.member</c>,
@@ -583,6 +660,7 @@ internal sealed class BridgeCore
     /// </summary>
     private void SettlePageGone(PageState gone, string reason)
     {
+        gone.Backlog.Discarded = true;
         foreach (PendingCall pending in gone.Outstanding.Values)
             Settle(pending, NotConnected(reason));
         foreach (QueuedMessage message in gone.Queue)
@@ -644,8 +722,28 @@ internal sealed class BridgeCore
     /// Sends the ready signal of the current page (spec section 13.4). The
     /// native side sends it at least once in each page, as soon as it can both
     /// receive a hello from the page and send messages to it.
+    ///
+    /// The signal never overtakes the messages received before it: a page
+    /// that gets it before the result of its hello would send a second hello.
     /// </summary>
-    public void SendReady(Action<string> send) => Send(send, ProtocolRules.Event("slimbridge.ready"));
+    public void SendReady(Action<string> send)
+    {
+        Backlog backlog = _page.Backlog;
+        if (backlog.Count == 0)
+        {
+            Send(send, ProtocolRules.Event("slimbridge.ready"));
+            return;
+        }
+        // One signal is enough for the page, however often it is asked for.
+        if (backlog.ReadyWaiting) return;
+        backlog.ReadyWaiting = true;
+        _parse(() => _post(() =>
+        {
+            if (backlog.Discarded) return;
+            backlog.ReadyWaiting = false;
+            Send(send, ProtocolRules.Event("slimbridge.ready"));
+        }));
+    }
 
     // Sending (native to JS)
 
@@ -1093,7 +1191,9 @@ internal sealed class BridgeCore
     private static BridgeException NotConnected(string reason) => new(ErrorCode.NotConnected, $"Not connected: {reason}");
 
     /// <summary>
-    /// Handles one message from the page.
+    /// Handles one message from the page: checks its size here, parses it on
+    /// the parse worker, and applies it back on the thread that owns the web
+    /// view, in the order the messages arrived (spec section 10.2).
     /// </summary>
     /// <param name="text">The message, or <c>null</c> when it is not a string.</param>
     /// <param name="sourceUrl">The URL of the document that sent it, as the
@@ -1105,12 +1205,6 @@ internal sealed class BridgeCore
     public void Receive(string? text, string? sourceUrl, Action<string> send)
     {
         if (_detached) return;
-        Process(text, sourceUrl, send);
-    }
-
-    /// <summary>Applies the rows of spec section 11, in order, to one message.</summary>
-    private void Process(string? text, string? sourceUrl, Action<string> send)
-    {
         if (text == null)
         {
             Report(DiagnosticKind.InvalidMessage, "Dropped a message that is not a string");
@@ -1123,12 +1217,55 @@ internal sealed class BridgeCore
             Report(DiagnosticKind.MessageTooLarge, $"Dropped a message of {size} bytes; the limit is {_maxMessageSize}");
             return;
         }
+        Backlog backlog = _page.Backlog;
+        if (backlog.Bytes + size > BacklogSizeLimit || backlog.Count >= BacklogCountLimit)
+        {
+            Report(DiagnosticKind.ParseQueueFull,
+                $"Dropped a message of {size} bytes: {backlog.Count} messages of {backlog.Bytes} bytes already wait to be handled");
+            return;
+        }
+        backlog.Count++;
+        backlog.Bytes += size;
+        _parse(() =>
+        {
+            if (backlog.Discarded) return;
+            ParsedMessage parsed = Parse(text);
+            _post(() =>
+            {
+                // The page went away, or the bridge was detached, while the
+                // message waited: it belongs to no page any more.
+                if (backlog.Discarded) return;
+                backlog.Count--;
+                backlog.Bytes -= size;
+                Apply(parsed, sourceUrl, send);
+            });
+        });
+    }
+
+    /// <summary>Parses one message. It runs on the parse worker, so it uses no state of the core.</summary>
+    private static ParsedMessage Parse(string text)
+    {
         JsonValue value;
         try
         {
             value = JsonParser.Parse(text);
         }
         catch (JsonParseException error)
+        {
+            return new ParsedMessage { Error = error };
+        }
+        bool isHello = value is JsonObject message && message.Get("method") is JsonString { Value: HelloMethod };
+        return new ParsedMessage
+        {
+            Value = value,
+            OfferedVersions = isHello ? Versions((((JsonObject)value).Get("params") as JsonObject)?.Get("versions")) : null,
+        };
+    }
+
+    /// <summary>Applies the rows of spec section 11, in order, to one message.</summary>
+    private void Apply(ParsedMessage parsed, string? sourceUrl, Action<string> send)
+    {
+        if (parsed.Error is { } error)
         {
             switch (error.Kind)
             {
@@ -1146,7 +1283,7 @@ internal sealed class BridgeCore
             }
             return;
         }
-        if (value is not JsonObject message)
+        if (parsed.Value is not JsonObject message)
         {
             Report(DiagnosticKind.NotAnObject, "Dropped a message whose top-level value is not an object");
             return;
@@ -1156,7 +1293,7 @@ internal sealed class BridgeCore
         bool hasResponse = message.Contains("result") || message.Contains("error");
         if (message.Contains("method"))
         {
-            ProcessRequest(message, hasOtherKinds: hasEvent || hasResponse, sourceUrl, send);
+            ProcessRequest(message, hasOtherKinds: hasEvent || hasResponse, parsed.OfferedVersions, sourceUrl, send);
         }
         else if (hasEvent)
         {
@@ -1172,7 +1309,7 @@ internal sealed class BridgeCore
         }
     }
 
-    private void ProcessRequest(JsonObject message, bool hasOtherKinds, string? sourceUrl, Action<string> send)
+    private void ProcessRequest(JsonObject message, bool hasOtherKinds, HashSet<int>? offeredVersions, string? sourceUrl, Action<string> send)
     {
         string? id = message.Get("id") is JsonString idValue ? idValue.Value : null;
         if (id == null || !ProtocolRules.IsValidId(id))
@@ -1197,9 +1334,9 @@ internal sealed class BridgeCore
             SendError(send, id, new BridgeException(ErrorCode.InvalidParams, "Invalid params: params must be an object"));
             return;
         }
-        if (method == "slimbridge.hello")
+        if (method == HelloMethod)
         {
-            Hello(send, id, paramsValue as JsonObject, sourceUrl);
+            Hello(send, id, offeredVersions, sourceUrl);
             return;
         }
         if (_page.Version == null)
@@ -1220,7 +1357,7 @@ internal sealed class BridgeCore
             // #196), its messages are not authorized by their URL's origin:
             // the document's own origin is not known yet, and the previous
             // document's classification cannot authorize it either.
-            WebOrigin? origin = _page.ClassificationPending ? null : WebOrigin.FromDocumentUrl(sourceUrl);
+            WebOrigin? origin = DocumentOrigin(sourceUrl);
             if (!_allowedOrigins.TryGetValue(module, out OriginRule? rule) || !rule.Allows(origin))
             {
                 string originText = origin?.ToString() ?? "null";
@@ -1238,10 +1375,21 @@ internal sealed class BridgeCore
         Dispatch(send, id, handler, paramsValue);
     }
 
+    /// <summary>The method of the page's handshake request (spec section 13.3).</summary>
+    private const string HelloMethod = "slimbridge.hello";
+
+    /// <summary>
+    /// The origin of the current document, which sent a message with
+    /// <paramref name="sourceUrl"/>, or <c>null</c> when it is opaque or not
+    /// known (issue #196): while the document's classification is unknown,
+    /// and once it was reported as sandboxed.
+    /// </summary>
+    private WebOrigin? DocumentOrigin(string? sourceUrl) =>
+        _page.ClassificationPending || _page.Sandboxed ? null : WebOrigin.FromDocumentUrl(sourceUrl);
+
     /// <summary>Answers <c>slimbridge.hello</c> (spec sections 13.3 and 13.4).</summary>
-    private void Hello(Action<string> send, string id, JsonObject? paramsObject, string? sourceUrl)
+    private void Hello(Action<string> send, string id, HashSet<int>? offered, string? sourceUrl)
     {
-        HashSet<int>? offered = Versions(paramsObject?.Get("versions"));
         if (offered == null)
         {
             SendError(send, id, new BridgeException(
@@ -1278,7 +1426,7 @@ internal sealed class BridgeCore
         // while the document's CSP classification is unknown (issue #196):
         // the hello's source cannot authorize delivery, the origin is
         // withheld, and the classification notification records it then.
-        _page.Origin = _page.ClassificationPending ? null : WebOrigin.FromDocumentUrl(sourceUrl);
+        _page.Origin = DocumentOrigin(sourceUrl);
         // The page must be connected before it receives queued application
         // messages, or it would answer them with -32004 (spec sections 13.6,
         // 13.7): the hello result goes out first, then the queue, in order.
@@ -1342,6 +1490,7 @@ internal sealed class BridgeCore
         }
         bool wasPending = _page.ClassificationPending;
         _page.ClassificationPending = false;
+        _page.Sandboxed = sandboxed.Value;
         if (sandboxed.Value)
         {
             // Sandboxed into an opaque origin: there is no origin to deliver

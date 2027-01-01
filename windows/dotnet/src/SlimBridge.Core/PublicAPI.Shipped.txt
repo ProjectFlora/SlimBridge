@@ -32,6 +32,7 @@ ProjectFlora.SlimBridge.DiagnosticKind.MissingId = 5 -> ProjectFlora.SlimBridge.
 ProjectFlora.SlimBridge.DiagnosticKind.NotAnObject = 3 -> ProjectFlora.SlimBridge.DiagnosticKind
 ProjectFlora.SlimBridge.DiagnosticKind.OriginNotAllowed = 12 -> ProjectFlora.SlimBridge.DiagnosticKind
 ProjectFlora.SlimBridge.DiagnosticKind.ParseError = 0 -> ProjectFlora.SlimBridge.DiagnosticKind
+ProjectFlora.SlimBridge.DiagnosticKind.ParseQueueFull = 16 -> ProjectFlora.SlimBridge.DiagnosticKind
 ProjectFlora.SlimBridge.DiagnosticKind.ReceivedBeforeHandshake = 7 -> ProjectFlora.SlimBridge.DiagnosticKind
 ProjectFlora.SlimBridge.DiagnosticKind.ResponseTooLarge = 10 -> ProjectFlora.SlimBridge.DiagnosticKind
 ProjectFlora.SlimBridge.DiagnosticKind.TooDeep = 1 -> ProjectFlora.SlimBridge.DiagnosticKind

@@ -83,6 +83,14 @@ public enum DiagnosticKind
     /// way but not reported again, so the hook cannot reenter itself.
     /// </summary>
     DeliveryOriginNotAllowed,
+
+    /// <summary>
+    /// A received message was dropped, because too many messages of the page
+    /// already wait to be handled (spec section 10.2): more than 16 MiB, or
+    /// the message size limit if that is larger, or more than 65,536 messages.
+    /// No answer is sent, so a dropped call ends with its timeout in the page.
+    /// </summary>
+    ParseQueueFull,
 }
 
 /// <summary>
