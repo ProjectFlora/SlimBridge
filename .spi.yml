@@ -1,0 +1,5 @@
+# Settings for the Swift Package Index (docs/api-references.md): its page links
+# to the API reference that this project publishes, instead of building one.
+version: 1
+external_links:
+  documentation: "https://projectflora.github.io/SlimBridge/apple/"

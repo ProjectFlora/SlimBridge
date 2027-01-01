@@ -74,6 +74,7 @@ warning is expected; the workflow does not treat DocFX warnings as errors.
 | gi-docgen configuration | [linux/gi-docgen.toml](../linux/gi-docgen.toml) |
 | The Linux container script | [linux/ci/build-docs.sh](../linux/ci/build-docs.sh) |
 | The site assembler | [scripts/build-docs-site.mjs](../scripts/build-docs-site.mjs) |
+| The link from the Swift Package Index to the DocC reference | [.spi.yml](../.spi.yml) |
 
 The DocC reference needs no configuration of its own: `xcodebuild docbuild`
 reads the documentation comments of the Swift sources. The gi-docgen version
