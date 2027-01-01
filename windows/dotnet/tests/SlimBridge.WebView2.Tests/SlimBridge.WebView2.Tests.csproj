@@ -31,4 +31,9 @@
     <ProjectReference Include="../../src/SlimBridge.WebView2/SlimBridge.WebView2.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Not in the sources: the WinUI project compiles them with its own adapter's namespace. -->
+    <Using Include="ProjectFlora.SlimBridge.WebView2" />
+  </ItemGroup>
+
 </Project>

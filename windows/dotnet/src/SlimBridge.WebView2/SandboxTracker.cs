@@ -8,7 +8,11 @@
 // document (windows/README.md, "Origins and frames").
 //
 
+#if SLIMBRIDGE_WINUI
+namespace ProjectFlora.SlimBridge.WinUI;
+#else
 namespace ProjectFlora.SlimBridge.WebView2;
+#endif
 
 /// <summary>
 /// Tracks the CSP sandbox state of the top-level document (issue #196): the

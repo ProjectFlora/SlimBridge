@@ -16,7 +16,6 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using ProjectFlora.SlimBridge;
-using ProjectFlora.SlimBridge.WebView2;
 
 namespace SlimBridge.Conformance.Tests;
 

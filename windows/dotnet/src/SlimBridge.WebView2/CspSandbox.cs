@@ -6,7 +6,11 @@
 // frames").
 //
 
+#if SLIMBRIDGE_WINUI
+namespace ProjectFlora.SlimBridge.WinUI;
+#else
 namespace ProjectFlora.SlimBridge.WebView2;
+#endif
 
 /// <summary>
 /// Reads the <c>sandbox</c> directive of the enforcing

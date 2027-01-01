@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using ProjectFlora.SlimBridge;
-using ProjectFlora.SlimBridge.WebView2;
 using Xunit;
 
 namespace SlimBridge.WebView2.Tests;

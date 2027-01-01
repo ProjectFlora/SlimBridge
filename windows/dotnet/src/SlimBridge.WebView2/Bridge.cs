@@ -2,13 +2,22 @@
 // The public API of the Windows adapter: connects BridgeCore to a
 // CoreWebView2 (windows/README.md, "Hosts").
 //
+// The sources of this directory are compiled twice: here, for the
+// CoreWebView2 of the .NET SDK (WPF and WinForms), and in SlimBridge.WinUI,
+// with SLIMBRIDGE_WINUI defined, for the one of the WinRT projection
+// (WinUI 3). The two types have the same members.
+//
 
 using System.Text.Json;
 using System.Runtime.InteropServices;
 using Microsoft.Web.WebView2.Core;
 using ProjectFlora.SlimBridge;
 
+#if SLIMBRIDGE_WINUI
+namespace ProjectFlora.SlimBridge.WinUI;
+#else
 namespace ProjectFlora.SlimBridge.WebView2;
+#endif
 
 /// <summary>
 /// The native side of SlimBridge for a WebView2 <see cref="CoreWebView2"/>.
@@ -569,7 +578,7 @@ public sealed class Bridge : IDisposable
     /// <summary>
     /// Runs <paramref name="action"/> on the thread that owns the web view:
     /// through its synchronization context when there is one (the UI thread of
-    /// a WPF or WinForms app), and directly otherwise.
+    /// a WPF, WinForms, or WinUI 3 app), and directly otherwise.
     /// </summary>
     private void Post(Action action)
     {
@@ -793,7 +802,11 @@ public sealed class Bridge : IDisposable
             {
                 return !string.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString());
             }
+#if SLIMBRIDGE_WINUI
+            catch (FileNotFoundException)
+#else
             catch (WebView2RuntimeNotFoundException)
+#endif
             {
                 return false;
             }
