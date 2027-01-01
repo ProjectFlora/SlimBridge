@@ -118,6 +118,12 @@ The bridge injects the [JS shim](#js-shim), so the page needs no npm package.
 Every method must be called on the main thread; the others throw
 `IllegalStateException`.
 
+The bridge parses the page's messages on a background thread of its own, and
+then handles them, in order, on the main thread. If more wait than the limit
+allows (16 MiB in total, or `maxMessageSize` if that is larger, and 65,536
+messages), the next message is dropped and reported to `onDiagnostic`
+(`PARSE_QUEUE_FULL`, spec §10.2).
+
 - `Bridge(options)`. One bridge serves one web view, and is attached once.
   `Bridge()` uses the defaults. To change an option, build a `Bridge.Options`
   with `Bridge.Options.Builder()`, one `set` method per option (such as

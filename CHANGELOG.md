@@ -8,6 +8,25 @@ package with no section under a version has no changes in it.
 This file starts at 1.0.0. For earlier versions, see the
 [releases](https://github.com/ProjectFlora/SlimBridge/releases).
 
+## Unreleased
+
+### Native adapters: Swift, Android, .NET, and Linux
+
+- **Changed:** messages from the page are parsed on a background thread, so a
+  page that sends many large messages no longer blocks the app's UI thread for
+  the time it takes to parse them. Messages are still handled in order, and
+  handlers and callbacks run where they did
+  ([#330](https://github.com/ProjectFlora/SlimBridge/issues/330))
+- **Changed:** the messages that wait to be handled are limited, for each page,
+  to 16 MiB in total (or to the message size limit if that is larger) and to
+  65,536 messages. A message that does not fit is dropped and reported, and
+  its caller sees a timeout (-32001). This applies to the pages you allow too:
+  a page that sends more than that in one burst must wait for answers in
+  between
+- **Added:** a diagnostic kind for a message dropped this way: `parseQueueFull`
+  (Swift), `PARSE_QUEUE_FULL` (Android), `ParseQueueFull` (.NET), and
+  `SLIM_BRIDGE_DIAGNOSTIC_PARSE_QUEUE_FULL` (Linux)
+
 ## 1.0.0
 
 The first stable release. From here on, a breaking change needs a major
