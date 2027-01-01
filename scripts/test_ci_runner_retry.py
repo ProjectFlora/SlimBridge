@@ -120,9 +120,18 @@ class DecideTests(unittest.TestCase):
             with self.subTest(conclusion=conclusion):
                 self.assertFalse(decide(run(conclusion=conclusion), jobs, annotations, 100)[0])
 
+    def test_retries_a_scheduled_codeql_run(self):
+        # The weekly CodeQL full scan is the backstop for the analyses a
+        # cancelled run left outstanding (#293): losing its Swift job to
+        # runner capacity is retried like on a push.
+        jobs, annotations = stuck_codeql_run()
+        retry, reason = decide(run(event="schedule"), jobs, annotations, 100)
+        self.assertTrue(retry)
+        self.assertIn("Analyze (swift)", reason)
+
     def test_skips_other_events(self):
         jobs, annotations = stuck_apple_run()
-        for event in ("workflow_dispatch", "schedule", "pull_request_target"):
+        for event in ("workflow_dispatch", "pull_request_target"):
             with self.subTest(event=event):
                 self.assertFalse(decide(run(event=event), jobs, annotations, 100)[0])
 

@@ -1,14 +1,22 @@
 name: CodeQL
 
-# Pull requests and pushes to main analyze only the languages their changed
-# files affect (see scripts/codeql-select-languages.py); the scheduled run
-# keeps the full scan of every language. A push whose range cannot be diffed
-# (a force push, a base commit that is gone) keeps the full scan too.
+# Pull requests and pushes to main analyze only the languages whose
+# analyses are outstanding (see scripts/codeql-select-languages.py and
+# scripts/codeql-select-outstanding.py); the scheduled run keeps the full
+# scan of every language. A push selects each language from the diff since
+# that language's last completed analysis (the codeql/analyzed/<language>
+# tag the analysis jobs move), so a run cancelled by a later push does not
+# leave its changes unanalyzed. A push whose range cannot be diffed (a force
+# push, a base commit that is gone) keeps the full scan too.
 #
 # The languages are explicit jobs, not matrix entries, because a job-level
 # `if` cannot read the matrix context. A job whose `if` is false is skipped
 # without allocating a runner, so an unrelated pull request or push starts no
 # macOS runner for the Swift build.
+#
+# The concurrency group includes the event name: pushes still cancel each
+# other, but a push landing mid-scan cannot cancel the scheduled full scan
+# (#293).
 
 on:
   push:
@@ -19,7 +27,7 @@ on:
     - cron: '27 4 * * 1'
 
 concurrency:
-  group: "codeql-${{ github.event.pull_request.number || github.ref }}"
+  group: "codeql-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}"
   cancel-in-progress: true
 
 permissions:
@@ -52,29 +60,20 @@ jobs:
           # An incomplete or uncertain diff must never skip a scan, so every
           # failure selects every language.
           if [ "$EVENT_NAME" = "push" ]; then
-            # A push to main selects the languages its changed files affect,
-            # like a pull request. The range is only diffable when the base
-            # commit exists and is an ancestor of the new tip: a force push
-            # or a deleted branch breaks a guard below, and diffing an
-            # unusable range would skip languages the push does affect.
-            if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-              echo "The base commit ${BEFORE_SHA:0:7} of the push is not available; selecting every language." >&2
-              echo "languages=$(select_all)" >> "$GITHUB_OUTPUT"
-              exit 0
+            # A push to main selects the languages whose analyses are still
+            # outstanding: each language is diffed from the commit its last
+            # completed analysis covered (the codeql/analyzed/<language>
+            # tag) to the new tip, so a run cancelled by a later push does
+            # not leave its changes unanalyzed. A language whose tag is
+            # missing or unusable has no baseline, so it is selected without
+            # a diff. The script keeps the fail-safe guards: an unusable
+            # range selects every language, like the pull request path does.
+            if ! languages=$(python3 scripts/codeql-select-outstanding.py \
+              --before "$BEFORE_SHA" --after "$AFTER_SHA"); then
+              echo "The outstanding selection failed; selecting every language." >&2
+              languages=$(python3 scripts/codeql-select-languages.py --all)
             fi
-            if ! git merge-base --is-ancestor "$BEFORE_SHA" "$AFTER_SHA"; then
-              echo "The push range ${BEFORE_SHA:0:7}..${AFTER_SHA:0:7} is not a fast-forward; selecting every language." >&2
-              echo "languages=$(select_all)" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            if ! git diff --name-only -z --no-renames \
-              "$BEFORE_SHA" "$AFTER_SHA" |
-              python3 scripts/codeql-select-languages.py > languages.json; then
-              echo "The diff ${BEFORE_SHA:0:7}..${AFTER_SHA:0:7} failed; selecting every language." >&2
-              echo "languages=$(select_all)" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "languages=$(cat languages.json)" >> "$GITHUB_OUTPUT"
+            echo "languages=$languages" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -103,7 +102,7 @@ jobs:
     if: contains(fromJson(needs.changes.outputs.languages), 'actions')
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       actions: read
       security-events: write
     steps:
@@ -121,6 +120,18 @@ jobs:
         with:
           category: "/language:actions"
 
+      # The tag is the baseline for the next push's selection: it moves only
+      # when this analysis completed, so a cancelled or failed analysis leaves
+      # the language outstanding and a later push re-selects it. Pull request
+      # runs must not move it: the tag means "the last analyzed commit of
+      # main". continue-on-error: a failed tag push only leaves the language
+      # looking outstanding, which over-selects on a later push and never
+      # skips; the weekly scan refreshes it (#293).
+      - name: Record the analyzed commit
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: git push --force origin "${GITHUB_SHA}:refs/tags/codeql/analyzed/actions"
+
   # The Linux adapter is C (#48, #227), so the analysis needs a real build.
   # The build runs on the runner itself, not in the debian:trixie container
   # the Linux CI uses: CodeQL's C/C++ tracer only sees compilations on the
@@ -135,7 +146,7 @@ jobs:
     if: contains(fromJson(needs.changes.outputs.languages), 'c-cpp')
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       actions: read
       security-events: write
     steps:
@@ -171,13 +182,25 @@ jobs:
         with:
           category: "/language:c-cpp"
 
+      # The tag is the baseline for the next push's selection: it moves only
+      # when this analysis completed, so a cancelled or failed analysis leaves
+      # the language outstanding and a later push re-selects it. Pull request
+      # runs must not move it: the tag means "the last analyzed commit of
+      # main". continue-on-error: a failed tag push only leaves the language
+      # looking outstanding, which over-selects on a later push and never
+      # skips; the weekly scan refreshes it (#293).
+      - name: Record the analyzed commit
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: git push --force origin "${GITHUB_SHA}:refs/tags/codeql/analyzed/c-cpp"
+
   analyze-javascript-typescript:
     name: Analyze (javascript-typescript)
     needs: changes
     if: contains(fromJson(needs.changes.outputs.languages), 'javascript-typescript')
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       actions: read
       security-events: write
     steps:
@@ -195,13 +218,25 @@ jobs:
         with:
           category: "/language:javascript-typescript"
 
+      # The tag is the baseline for the next push's selection: it moves only
+      # when this analysis completed, so a cancelled or failed analysis leaves
+      # the language outstanding and a later push re-selects it. Pull request
+      # runs must not move it: the tag means "the last analyzed commit of
+      # main". continue-on-error: a failed tag push only leaves the language
+      # looking outstanding, which over-selects on a later push and never
+      # skips; the weekly scan refreshes it (#293).
+      - name: Record the analyzed commit
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: git push --force origin "${GITHUB_SHA}:refs/tags/codeql/analyzed/javascript-typescript"
+
   analyze-python:
     name: Analyze (python)
     needs: changes
     if: contains(fromJson(needs.changes.outputs.languages), 'python')
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       actions: read
       security-events: write
     steps:
@@ -219,13 +254,25 @@ jobs:
         with:
           category: "/language:python"
 
+      # The tag is the baseline for the next push's selection: it moves only
+      # when this analysis completed, so a cancelled or failed analysis leaves
+      # the language outstanding and a later push re-selects it. Pull request
+      # runs must not move it: the tag means "the last analyzed commit of
+      # main". continue-on-error: a failed tag push only leaves the language
+      # looking outstanding, which over-selects on a later push and never
+      # skips; the weekly scan refreshes it (#293).
+      - name: Record the analyzed commit
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: git push --force origin "${GITHUB_SHA}:refs/tags/codeql/analyzed/python"
+
   analyze-ruby:
     name: Analyze (ruby)
     needs: changes
     if: contains(fromJson(needs.changes.outputs.languages), 'ruby')
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       actions: read
       security-events: write
     steps:
@@ -243,6 +290,18 @@ jobs:
         with:
           category: "/language:ruby"
 
+      # The tag is the baseline for the next push's selection: it moves only
+      # when this analysis completed, so a cancelled or failed analysis leaves
+      # the language outstanding and a later push re-selects it. Pull request
+      # runs must not move it: the tag means "the last analyzed commit of
+      # main". continue-on-error: a failed tag push only leaves the language
+      # looking outstanding, which over-selects on a later push and never
+      # skips; the weekly scan refreshes it (#293).
+      - name: Record the analyzed commit
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: git push --force origin "${GITHUB_SHA}:refs/tags/codeql/analyzed/ruby"
+
   # Swift needs a real build. Autobuild picks the example's Xcode project and
   # builds it with `-target`, which does not produce the SwiftPM resource
   # bundle (SlimBridge_SlimBridge.bundle), so it fails. Building the scheme
@@ -253,7 +312,7 @@ jobs:
     if: contains(fromJson(needs.changes.outputs.languages), 'swift')
     runs-on: macos-latest
     permissions:
-      contents: read
+      contents: write
       actions: read
       security-events: write
     steps:
@@ -288,3 +347,15 @@ jobs:
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:swift"
+
+      # The tag is the baseline for the next push's selection: it moves only
+      # when this analysis completed, so a cancelled or failed analysis leaves
+      # the language outstanding and a later push re-selects it. Pull request
+      # runs must not move it: the tag means "the last analyzed commit of
+      # main". continue-on-error: a failed tag push only leaves the language
+      # looking outstanding, which over-selects on a later push and never
+      # skips; the weekly scan refreshes it (#293).
+      - name: Record the analyzed commit
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: git push --force origin "${GITHUB_SHA}:refs/tags/codeql/analyzed/swift"

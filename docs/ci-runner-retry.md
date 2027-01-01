@@ -41,8 +41,12 @@ anyway), and the release workflows (never re-run automatically, as below).
 
 The script retries a run only when all of these hold:
 
-- the run's conclusion is `failure` and its event is `push` or
-  `pull_request` (a scheduled CodeQL run is never retried)
+- the run's conclusion is `failure` and its event is `push`,
+  `pull_request`, or `schedule` (SlimBridge also retries the scheduled
+  CodeQL runs, #293: the weekly full scan is the backstop for the analyses
+  a cancelled run left outstanding, and it must not silently lose a job to
+  capacity either; this is the one point where the rules diverge from
+  NativeOIDC's)
 - the run is still the newest for its workflow, event, and branch: a
   superseded run is not retried
 - the attempt is within the limit of two automatic retries per run: the

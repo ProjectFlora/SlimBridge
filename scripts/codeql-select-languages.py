@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 """Select the CodeQL languages affected by a set of changed files.
 
-The CodeQL workflow (.github/workflows/codeql.yml) pipes the files changed by
-a pull request or by a push to main into this script and runs only the
-analysis jobs for the languages it selects, so an unrelated pull request or
-push allocates no runners (in particular no macOS runner for the Swift
-build). A push whose range is not comparable (a force push, a base commit
-that is gone) skips the diff: the workflow selects every language instead.
-The scheduled run always analyzes every language.
+The CodeQL workflow (.github/workflows/codeql.yml) pipes a set of changed
+files into this script and runs only the analysis jobs for the languages it
+selects, so an unrelated pull request or push allocates no runners (in
+particular no macOS runner for the Swift build). A pull request pipes the
+files it changes against the base branch. A push to main goes through
+codeql-select-outstanding.py instead: it pipes one range per language, the
+diff between the language's last completed analysis (the
+codeql/analyzed/<language> tag) and the new tip, so a run cancelled by a
+later push does not leave its languages unanalyzed (#293). A language whose
+tag is missing or unusable has no baseline and is selected without a diff.
+A range that is not comparable (a force push, a base commit that is gone)
+selects every language instead. The scheduled run always analyzes every
+language.
 
 Usage:
     git diff --name-only -z --no-renames "$BASE"...HEAD | \\
         python3 scripts/codeql-select-languages.py
-    git diff --name-only -z --no-renames "$BEFORE" "$AFTER" | \\
+    git diff --name-only -z --no-renames "$SINCE" "$AFTER" | \\
         python3 scripts/codeql-select-languages.py
     python3 scripts/codeql-select-languages.py --all
 
@@ -50,6 +56,7 @@ LANGUAGES = ["actions", "c-cpp", "javascript-typescript", "python", "ruby",
 ALWAYS_ALL_PATHS = frozenset([
     ".github/workflows/codeql.yml",
     "scripts/codeql-select-languages.py",
+    "scripts/codeql-select-outstanding.py",
 ])
 
 # Documentation never changes what CodeQL extracts. Checked before the rules.

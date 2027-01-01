@@ -6,8 +6,12 @@ minutes, with the annotation NOT_ACQUIRED below. The run then fails
 although nothing was tested. This script decides whether a completed run
 of a watched workflow failed only that way and, if so, re-runs its failed
 jobs in the same run (same commit, same required checks), at most twice
-per run. The rule, the measurements behind it, and how to read these
-failures are in docs/ci-runner-retry.md ("Runner acquisition retry").
+per run. Runs of the `push`, `pull_request`, and `schedule` events are
+considered: a scheduled CodeQL run is the weekly full-scan backstop for
+the analyses a cancelled run left outstanding (#293), so losing its job to
+a capacity failure must not go unretried either. The rule, the measurements
+behind it, and how to read these failures are in docs/ci-runner-retry.md
+("Runner acquisition retry").
 
   ci_runner_retry.py --repo OWNER/REPO --run-id ID [--dry-run]
 
@@ -35,7 +39,11 @@ AGGREGATE_JOBS = frozenset()
 # attempt 3 is beyond the limit and left alone. The workflow's `if:` stops
 # the retry job for attempt 3 as well; this check is the second guard.
 MAX_RETRIES = 2
-EVENTS = frozenset({"push", "pull_request"})
+# The events whose runs are retried. A scheduled CodeQL run is the weekly
+# full-scan backstop for the outstanding analyses (#293): a run cancelled by
+# concurrency keeps its own recovery (the scan cannot be cancelled anymore),
+# but one that loses a job to runner capacity is retried here, like a push.
+EVENTS = frozenset({"push", "pull_request", "schedule"})
 
 
 def not_acquired(job, annotations):
@@ -58,7 +66,7 @@ def decide(run, jobs, annotations, newest_run_id):
     could not establish it.
     """
     if run.get("event") not in EVENTS:
-        return False, f"event {run.get('event')!r} is not push or pull_request"
+        return False, f"event {run.get('event')!r} is not push, pull_request, or schedule"
     if run.get("conclusion") != "failure":
         return False, f"run concluded {run.get('conclusion')!r}, not 'failure'"
     attempt = run.get("run_attempt")
