@@ -27,6 +27,20 @@ This file starts at 1.0.0. For earlier versions, see the
   (Swift), `PARSE_QUEUE_FULL` (Android), `ParseQueueFull` (.NET), and
   `SLIM_BRIDGE_DIAGNOSTIC_PARSE_QUEUE_FULL` (Linux)
 
+### Windows: `SlimBridge.WinUI`
+
+- **Added:** a new package for WinUI 3 apps, with the same API as
+  `SlimBridge.WebView2`
+  ([#182](https://github.com/ProjectFlora/SlimBridge/issues/182))
+
+### Windows: `SlimBridge.WebView2`
+
+- **Fixed:** `Bridge.IsSupported` is `false` when no WebView2 Runtime is
+  installed. It threw `WebView2RuntimeNotFoundException`
+- **Fixed:** `Bridge.AttachAsync` throws `WebView2NotSupportedException` and
+  attaches nothing when the Runtime lacks an interface, also when the WebView2
+  SDK reports that with another exception than `COMException`
+
 ## 1.0.0
 
 The first stable release. From here on, a breaking change needs a major

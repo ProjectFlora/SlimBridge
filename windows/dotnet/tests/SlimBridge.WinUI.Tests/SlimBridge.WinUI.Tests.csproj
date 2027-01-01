@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The integration tests of SlimBridge.WinUI: the sources of
+    SlimBridge.WebView2.Tests, compiled against the WinRT projection of
+    CoreWebView2. The web view sits in the same hidden WinForms window, without
+    the WinUI 3 control; SlimBridge.WinUI.Conformance tests the adapter in a
+    WinUI 3 app. They need Windows and the WebView2 Runtime, so they run in CI
+    (windows-latest).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <DefineConstants>$(DefineConstants);SLIMBRIDGE_WINUI</DefineConstants>
+    <WebView2EnableCsWinRTProjection>true</WebView2EnableCsWinRTProjection>
+    <!-- The projection loads a native Microsoft.Web.WebView2.Core.dll, and the
+         WebView2 targets copy the x86 one for AnyCPU. -->
+    <PlatformTarget>x64</PlatformTarget>
+    <IsPackable>false</IsPackable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
+    <!--
+      Coverage collection for the CI coverage run (#189, docs/coverage.md):
+      the windows job's own test steps pass the XPlat Code Coverage
+      collector in LCOV format, and the reports go to Codecov with the
+      windows flag. Test-only tooling: this project is not packed
+      (IsPackable=false) and the src projects do not reference it, so
+      nothing ships to NuGet.
+    -->
+    <PackageReference Include="coverlet.collector" Version="10.1.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/SlimBridge.WinUI/SlimBridge.WinUI.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../SlimBridge.WebView2.Tests/*.cs" LinkBase="Shared" />
+    <Using Include="ProjectFlora.SlimBridge.WinUI" />
+  </ItemGroup>
+
+</Project>

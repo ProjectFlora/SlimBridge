@@ -10,6 +10,8 @@ view, which brings this package with it:
 
 - [`SlimBridge.WebView2`](https://www.nuget.org/packages/SlimBridge.WebView2):
   WebView2 in WPF and WinForms apps
+- [`SlimBridge.WinUI`](https://www.nuget.org/packages/SlimBridge.WinUI):
+  WebView2 in WinUI 3 apps
 
 The public types an app uses with an adapter live here, in the
 `ProjectFlora.SlimBridge` namespace: `MethodHandler`, `BridgeException`,

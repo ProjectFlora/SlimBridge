@@ -1,0 +1,65 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The WinUI 3 transport of the Windows adapter (windows/README.md, "Hosts"):
+    the sources of SlimBridge.WebView2, compiled against the WinRT projection
+    of CoreWebView2, the type the WinUI 3 WebView2 control uses. Publishes to
+    NuGet as SlimBridge.WinUI (windows/README.md#publishing).
+  -->
+  <PropertyGroup>
+    <!-- The projection needs a Windows SDK version; 19041 is the one for Windows 10 22H2, the minimum. -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <RootNamespace>ProjectFlora.SlimBridge.WinUI</RootNamespace>
+    <DefineConstants>$(DefineConstants);SLIMBRIDGE_WINUI</DefineConstants>
+    <!-- Microsoft.Web.WebView2 holds both CoreWebView2 types. Its targets
+         choose the WinRT one in a project that references the Windows App SDK,
+         which this one does not: the app chooses its version (#182). -->
+    <WebView2EnableCsWinRTProjection>true</WebView2EnableCsWinRTProjection>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Lets the project build on non-Windows machines (CI checkouts, code review); the tests need Windows. -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- NuGet package metadata (windows/README.md#publishing). -->
+    <PackageId>SlimBridge.WinUI</PackageId>
+    <Description>The SlimBridge WinUI 3 adapter: the protocol transport on the WinRT CoreWebView2 of the WinUI 3 WebView2 control.</Description>
+    <Authors>Project Flora</Authors>
+    <Company>Project Flora</Company>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/ProjectFlora/SlimBridge</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/ProjectFlora/SlimBridge.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>webview;bridge;webview2;winui;winui3;windowsappsdk;slimbridge</PackageTags>
+    <!-- Symbols with Source Link, so nuget.org can serve sources (#46). -->
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <!-- The readme nuget.org shows on the package page (#223). Absolute links only: nuget.org does not resolve relative ones. -->
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../SlimBridge.WebView2/*.cs" LinkBase="Shared" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <!-- Apache-2.0 Section 4(a) (#241): the root LICENSE, packed at the package root; the expression above stays. -->
+    <None Include="../../../../LICENSE" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Build-time only, not a runtime dependency (windows/README.md#publishing). -->
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.405" PrivateAssets="all" />
+    <!-- Fails the build when the public API differs from PublicAPI.Shipped.txt (docs/public-api.md). -->
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.0.0" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The minimum decided in #41 (windows/README.md, "Minimums"); an app may use a newer one. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <ProjectReference Include="../SlimBridge.Core/SlimBridge.Core.csproj" />
+    <!-- The adapter's test seam (RegisterShimForTests) is internal, like the core's. -->
+    <InternalsVisibleTo Include="SlimBridge.WinUI.Tests" />
+    <!-- The conformance harness needs the ready-hold hook, which is internal too. -->
+    <InternalsVisibleTo Include="SlimBridge.WinUI.Conformance" />
+  </ItemGroup>
+
+</Project>

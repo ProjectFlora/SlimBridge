@@ -14,19 +14,20 @@ API reference: [projectflora.github.io/SlimBridge/windows/](https://projectflora
 ## Status
 
 The C# core (#42) is implemented here: the solution `dotnet/SlimBridge.slnx`
-holds `SlimBridge.Core` (the protocol handling and the JS shim) and
+holds `SlimBridge.Core` (the protocol handling and the JS shim),
 `SlimBridge.WebView2` (the transport on `CoreWebView2`, for WPF and WinForms),
-with unit tests and WebView2-backed integration tests. The per-module origin
-allowlist (#44) is in place (see [Origins and frames](#origins-and-frames)),
-and the native-to-JS delivery (#43) is implemented here too: `Bridge.Emit` and
-`Bridge.CallAsync`, gated by the delivery allowlist (#198; see
-[Native-to-JS delivery](#native-to-js-delivery)). The
-conformance suite (#45) runs here too (see [Conformance](#conformance)), and
-the WinUI 3 adapter (#182) builds on it. The [example
-app](../examples/windows/) shows the adapter at work. The packages are on
-NuGet as [`SlimBridge.Core`](https://www.nuget.org/packages/SlimBridge.Core)
-and [`SlimBridge.WebView2`](https://www.nuget.org/packages/SlimBridge.WebView2)
-from 0.5.0 ([Publishing](#publishing)).
+and `SlimBridge.WinUI` (the same transport for WinUI 3, #182), with unit tests
+and WebView2-backed integration tests. The per-module origin allowlist (#44) is
+in place (see [Origins and frames](#origins-and-frames)), and the native-to-JS
+delivery (#43) is implemented here too: `Bridge.Emit` and `Bridge.CallAsync`,
+gated by the delivery allowlist (#198; see [Native-to-JS
+delivery](#native-to-js-delivery)). The conformance suite (#45) runs here too,
+on both transports (see [Conformance](#conformance)). The [example
+app](../examples/windows/) shows the adapter at work. The packages are on NuGet
+as [`SlimBridge.Core`](https://www.nuget.org/packages/SlimBridge.Core) and
+[`SlimBridge.WebView2`](https://www.nuget.org/packages/SlimBridge.WebView2)
+from 0.5.0, and `SlimBridge.WinUI` joins them in the first release after 1.0.0
+([Publishing](#publishing)).
 
 ## Protocol versions
 
@@ -341,6 +342,19 @@ cd windows/dotnet
 dotnet test tests/SlimBridge.Conformance.Tests
 ```
 
+[`SlimBridge.WinUI.Conformance`](dotnet/tests/SlimBridge.WinUI.Conformance/Program.cs)
+runs the same suite against `SlimBridge.WinUI`, in a WinUI 3 app on its
+`WebView2` control. It is an app instead of a test project, because WinUI 3
+needs its own process. It writes its report to the same variable's file, with
+the platform `windows-winui`, and exits with 1 when a case fails:
+
+```sh
+dotnet run --project tests/SlimBridge.WinUI.Conformance
+```
+
+Both runners share the harness, and differ in the host that creates the web
+views (`IConformanceHost`).
+
 The harness (`ConformanceHarness`) serves the runner directory through a
 WebView2 virtual host mapping, at `https://app.example`. On WebView2 the
 platform channel exists from the start, so for an `afterLoad` case it loads
@@ -364,9 +378,10 @@ the report, and fails on any failed case.
 
 | Requirement | Minimum |
 | --- | --- |
-| .NET | 10 (`net10.0-windows` for the adapter, `net10.0` for the core) |
+| .NET | 10 (`net10.0-windows` for `SlimBridge.WebView2`, `net10.0-windows10.0.19041.0` for `SlimBridge.WinUI`, `net10.0` for the core) |
 | Windows | Windows 10 22H2, Windows 11 |
 | `Microsoft.Web.WebView2` (SDK) | 1.0.4370.26 |
+| Windows App SDK (WinUI 3 only) | No fixed version: the adapter does not depend on it. CI tests with 2.7.2 |
 | WebView2 Runtime | No fixed version: the adapter checks the Runtime's features at run time and refuses to attach without them |
 
 ### .NET 10
@@ -407,7 +422,8 @@ Runtime version would not tell whether the interfaces the adapter needs are
 there, so the adapter checks the features instead:
 
 - Attaching to a Runtime that lacks an interface the adapter needs throws a
-  dedicated exception. A static `IsSupported` check lets the app decide on a
+  dedicated exception, and leaves nothing attached. A static `IsSupported`
+  check, which is `false` when no Runtime is installed, lets the app decide on a
   fallback first, like `Bridge.isSupported()` on Android. The exact list of
   interfaces is part of the core implementation (#42)
 - The adapter never falls back to a channel that does not report the sender's
@@ -446,16 +462,16 @@ dependencies.
 | --- | --- |
 | WPF | Supported (`SlimBridge.WebView2`) |
 | WinForms | Supported (`SlimBridge.WebView2`) |
-| WinUI 3 | Planned: [#182](https://github.com/ProjectFlora/SlimBridge/issues/182) |
-| Native C++ (Win32, MFC, ATL) | Not supported; to be decided in [#183](https://github.com/ProjectFlora/SlimBridge/issues/183) |
+| WinUI 3 | Supported (`SlimBridge.WinUI`, [#182](https://github.com/ProjectFlora/SlimBridge/issues/182)) |
+| Native C++ (Win32, MFC, ATL) | Planned: [#359](https://github.com/ProjectFlora/SlimBridge/issues/359) (see [Native C++](#native-c)) |
 
 The adapter works on `CoreWebView2`, not on a UI control: the app passes the
 control's `CoreWebView2` once `EnsureCoreWebView2Async` has completed. WPF and
 WinForms share the same `CoreWebView2` type from `Microsoft.Web.WebView2`, so
 one adapter serves both.
 
-WinUI 3 does not. Its `CoreWebView2` is the WinRT projection that ships with
-the Windows App SDK: a different .NET type with the same API surface (see
+WinUI 3 does not. Its `CoreWebView2` is the WinRT projection: a different .NET
+type with the same API surface (see
 [microsoft/microsoft-ui-xaml#5689](https://github.com/microsoft/microsoft-ui-xaml/issues/5689)),
 so one assembly cannot accept both. The package is therefore split:
 
@@ -464,8 +480,21 @@ so one assembly cannot accept both. The package is therefore split:
   WebView2 or on Windows, so its unit tests can also run elsewhere
 - **`SlimBridge.WebView2`** (`net10.0-windows`): the transport on the
   `Microsoft.Web.WebView2` `CoreWebView2`, for WPF and WinForms
-- A WinUI 3 adapter (#182) is a third project on the same core, using the
-  Windows App SDK's `CoreWebView2`
+- **`SlimBridge.WinUI`** (`net10.0-windows10.0.19041.0`): the transport on the
+  WinRT `CoreWebView2`, for WinUI 3
+
+`SlimBridge.WinUI` compiles the sources of `SlimBridge.WebView2`, so the two
+have the same API and the same origin checks. `SLIMBRIDGE_WINUI` marks the few
+places where the SDKs differ: the namespace, and the exception for a missing
+Runtime. The integration tests are shared in the same way
+(`SlimBridge.WinUI.Tests`).
+
+`SlimBridge.WinUI` does not depend on the Windows App SDK. The WinRT type it
+needs is in `Microsoft.Web.WebView2` too, which the Windows App SDK itself
+depends on, so the app chooses its Windows App SDK version. Rejected: a
+dependency on `Microsoft.WindowsAppSDK.WinUI`. Each release of that SDK is
+supported for about a year, so the adapter would push SDK updates on apps and
+have a minimum to keep current.
 
 The boundary between the core and an adapter stays internal: the core grants
 its adapters access with `InternalsVisibleTo`, and each adapter depends on the
@@ -485,10 +514,30 @@ Rejected:
   asset: a WPF app with a `windows10.0.x` target framework would get the
   WinUI 3 asset
 
+### Native C++
+
 Native C++ apps use the COM `ICoreWebView2` and cannot use the .NET core
-directly. Supporting them needs either C++/CLI interop with the .NET adapter
-or a separate C++ implementation; #183 decides. The layout below keeps room
-for a native implementation next to the .NET one.
+directly. They get a separate C++ implementation under `windows/cpp/`
+(decided in [#183](https://github.com/ProjectFlora/SlimBridge/issues/183),
+planned in [#359](https://github.com/ProjectFlora/SlimBridge/issues/359)).
+Until it lands, native C++ is not supported.
+
+- It works in pure native apps: they do not need the .NET runtime or `/clr`
+- The accepted cost is a second implementation of the protocol on Windows,
+  with its own JSON parsing and its own conformance runner. It must pass the
+  same conformance suite and keep the same security behavior as the .NET
+  adapter
+
+Rejected:
+
+- C++/CLI interop with the .NET adapter. The path works: in a local test, a
+  Win32 app passed its `ICoreWebView2` to a `/clr:netcore` DLL, which wrapped
+  it with `CoreWebView2.CreateFromComICoreWebView2` and attached
+  `SlimBridge.WebView2`. But every app would need the .NET 10 runtime. It
+  would also have to supply a `SynchronizationContext`, which a Win32 message
+  loop does not have and the adapter needs to return to the UI thread, and
+  C++/CLI cannot set the `init` properties of `Bridge.Options`
+- No support: native apps would have no bridge to use
 
 ## Project layout
 
@@ -500,21 +549,22 @@ windows/
     ├── src/
     │   ├── SlimBridge.Core/        # net10.0, no dependencies
     │   │   └── Resources/slimbridge.js   # the JS shim (generated), an embedded resource
-    │   └── SlimBridge.WebView2/    # net10.0-windows, WPF and WinForms
+    │   ├── SlimBridge.WebView2/    # net10.0-windows, WPF and WinForms
+    │   └── SlimBridge.WinUI/       # net10.0-windows10.0.19041.0, WinUI 3 (the sources of SlimBridge.WebView2)
     └── tests/
 ```
 
-- `windows/dotnet/` holds the .NET solution and its projects, so a native
-  implementation (#183) can sit beside it in `windows/cpp/` without
+- `windows/dotnet/` holds the .NET solution and its projects, so the native
+  implementation (#359) can sit beside it in `windows/cpp/` without
   restructuring
-- The root namespaces are `ProjectFlora.SlimBridge` (core) and
-  `ProjectFlora.SlimBridge.WebView2` (adapter), following the .NET
+- The root namespaces are `ProjectFlora.SlimBridge` (core),
+  `ProjectFlora.SlimBridge.WebView2`, and `ProjectFlora.SlimBridge.WinUI`
+  (adapters), following the .NET
   Company.Product convention
 - The NuGet package IDs are `SlimBridge.Core` and `SlimBridge.WebView2`
   (decided in
   [#46](https://github.com/ProjectFlora/SlimBridge/issues/46); see
-  [Publishing](#publishing)). The WinUI 3 adapter (#182) will add
-  `SlimBridge.WinUI` as a third package
+  [Publishing](#publishing)), and `SlimBridge.WinUI` (#182)
 - Each package lists its public API in `PublicAPI.Shipped.txt`, and
   `dotnet build` fails when the two differ
   ([docs/public-api.md](../docs/public-api.md))
@@ -531,13 +581,13 @@ The core embeds it as a resource, and the adapter injects it with
 
 ## Publishing
 
-The two projects publish to NuGet as `SlimBridge.Core` and
-`SlimBridge.WebView2` (the package IDs were decided in
+The three projects publish to NuGet as `SlimBridge.Core`,
+`SlimBridge.WebView2`, and `SlimBridge.WinUI` (the package IDs were decided in
 [#46](https://github.com/ProjectFlora/SlimBridge/issues/46)): the core
-(`net10.0`, no dependencies) and the WebView2 transport
-(`net10.0-windows`). The WinUI 3 adapter (#182) will add `SlimBridge.WinUI`
-as a third package on the same core. Both are on NuGet from 0.5.0
-(milestone M5), and every release publishes them with the repository
+(`net10.0`, no dependencies), the WebView2 transport
+(`net10.0-windows`), and the WinUI 3 transport
+(`net10.0-windows10.0.19041.0`). The first two are on NuGet from 0.5.0
+(milestone M5), the third from the first release after 1.0.0, and every release publishes them with the repository
 version, per
 [Versioning and releases](../CONTRIBUTING.md#versioning-and-releases). For
 this package:
@@ -551,20 +601,21 @@ this package:
 3. The
    [`release-nuget.yml`](../.github/workflows/release-nuget.yml) workflow
    verifies that the tag matches the recorded version, builds and tests the
-   solution, packs both projects into a `.nupkg` and a `.snupkg` symbol
+   solution, packs every project into a `.nupkg` and a `.snupkg` symbol
    package, pushes them to NuGet, and creates the GitHub Release
    `slimbridge {version} (Windows)`.
 4. The [`ci-windows.yml`](../.github/workflows/ci-windows.yml) workflow
-   dry-runs the publish on every change: it packs both projects, verifies
+   dry-runs the publish on every change: it packs every project, verifies
    the package contents, and pushes the packages to a local folder feed. No
    credentials are involved.
 
 Each package carries its own readme, which nuget.org shows on the package
-page: [`SlimBridge.Core/README.md`](dotnet/src/SlimBridge.Core/README.md) and
-[`SlimBridge.WebView2/README.md`](dotnet/src/SlimBridge.WebView2/README.md),
+page: [`SlimBridge.Core/README.md`](dotnet/src/SlimBridge.Core/README.md),
+[`SlimBridge.WebView2/README.md`](dotnet/src/SlimBridge.WebView2/README.md), and
+[`SlimBridge.WinUI/README.md`](dotnet/src/SlimBridge.WinUI/README.md),
 packed through `PackageReadmeFile`. They are written for app developers, not
 contributors, and use absolute links only, because nuget.org does not resolve
-relative ones. The dry-run checks that both packages contain their readme.
+relative ones. The dry-run checks that every package contains its readme.
 
 Each package also carries the repository's root [`LICENSE`](../LICENSE) at
 the package root, as Apache-2.0 Section 4(a) asks (#241), next to the

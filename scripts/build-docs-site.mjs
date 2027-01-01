@@ -47,7 +47,7 @@ export const PLATFORMS = [
     id: "windows",
     title: "Windows (C#)",
     description: "The Windows adapter: WebView2",
-    packages: "SlimBridge.Core, SlimBridge.WebView2",
+    packages: "SlimBridge.Core, SlimBridge.WebView2, SlimBridge.WinUI",
   },
   {
     id: "linux",

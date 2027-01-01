@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using ProjectFlora.SlimBridge;
-using ProjectFlora.SlimBridge.WebView2;
 using Xunit;
 
 namespace SlimBridge.WebView2.Tests;
@@ -341,6 +340,31 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         }, attach: false);
     }
 
+    /// <summary>
+    /// The SDKs report an interface the Runtime lacks with these exceptions:
+    /// the attach fails closed, and the bridge can be attached again.
+    /// </summary>
+    [Theory]
+    [InlineData(typeof(COMException))]
+    [InlineData(typeof(NotImplementedException))]
+    [InlineData(typeof(InvalidCastException))]
+    public async Task AnAttachWithoutANeededInterfaceAttachesNothing(Type failure)
+    {
+        using var test = new TestBridge();
+        test.Bridge.RegisterShimForTests = (_, _) => throw (Exception)Activator.CreateInstance(failure)!;
+        await _fixture.RunAsync(test.Bridge, async webView =>
+        {
+            WebView2NotSupportedException error =
+                await Assert.ThrowsAsync<WebView2NotSupportedException>(() => test.Bridge.AttachAsync(webView));
+            Assert.IsType(failure, error.InnerException);
+
+            test.Bridge.RegisterShimForTests = null;
+            await test.Bridge.AttachAsync(webView);
+            await _fixture.NavigateAsync(webView, WebView2Fixture.SecondPage);
+            Assert.Equal("\"connected\"", await _fixture.PollAsync(webView, "SlimBridge.bridge.state"));
+        }, attach: false);
+    }
+
     // Origin allowlist (#44)
 
     private const string OriginPage = "<!doctype html><html><head><title>SlimBridge origin test</title></head><body></body></html>";
@@ -476,6 +500,22 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
         Assert.True(Bridge.IsSupported, "The CI windows runner has the WebView2 Runtime");
         Assert.Equal(new[] { 1 }, Bridge.ProtocolVersions);
         Assert.Equal(1_048_576, Bridge.DefaultMaxMessageSize);
+    }
+
+    [Fact]
+    public void WithoutARuntimeTheBridgeIsNotSupported()
+    {
+        // The folder is passed to the SDK, because the CI runner's loader does
+        // not follow the WEBVIEW2_BROWSER_EXECUTABLE_FOLDER variable.
+        DirectoryInfo empty = Directory.CreateTempSubdirectory("slimbridge-no-runtime-");
+        try
+        {
+            Assert.False(Bridge.HasRuntime(empty.FullName));
+        }
+        finally
+        {
+            empty.Delete();
+        }
     }
 
     // CSP sandbox (#196): a top-level document served with a
