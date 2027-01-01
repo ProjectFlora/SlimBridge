@@ -437,7 +437,7 @@ dependencies.
 | WPF | Supported (`SlimBridge.WebView2`) |
 | WinForms | Supported (`SlimBridge.WebView2`) |
 | WinUI 3 | Planned: [#182](https://github.com/ProjectFlora/SlimBridge/issues/182) |
-| Native C++ (Win32, MFC, ATL) | Not supported; to be decided in [#183](https://github.com/ProjectFlora/SlimBridge/issues/183) |
+| Native C++ (Win32, MFC, ATL) | Planned: [#359](https://github.com/ProjectFlora/SlimBridge/issues/359) (see [Native C++](#native-c)) |
 
 The adapter works on `CoreWebView2`, not on a UI control: the app passes the
 control's `CoreWebView2` once `EnsureCoreWebView2Async` has completed. WPF and
@@ -475,10 +475,30 @@ Rejected:
   asset: a WPF app with a `windows10.0.x` target framework would get the
   WinUI 3 asset
 
+### Native C++
+
 Native C++ apps use the COM `ICoreWebView2` and cannot use the .NET core
-directly. Supporting them needs either C++/CLI interop with the .NET adapter
-or a separate C++ implementation; #183 decides. The layout below keeps room
-for a native implementation next to the .NET one.
+directly. They get a separate C++ implementation under `windows/cpp/`
+(decided in [#183](https://github.com/ProjectFlora/SlimBridge/issues/183),
+planned in [#359](https://github.com/ProjectFlora/SlimBridge/issues/359)).
+Until it lands, native C++ is not supported.
+
+- It works in pure native apps: they do not need the .NET runtime or `/clr`
+- The accepted cost is a second implementation of the protocol on Windows,
+  with its own JSON parsing and its own conformance runner. It must pass the
+  same conformance suite and keep the same security behavior as the .NET
+  adapter
+
+Rejected:
+
+- C++/CLI interop with the .NET adapter. The path works: in a local test, a
+  Win32 app passed its `ICoreWebView2` to a `/clr:netcore` DLL, which wrapped
+  it with `CoreWebView2.CreateFromComICoreWebView2` and attached
+  `SlimBridge.WebView2`. But every app would need the .NET 10 runtime. It
+  would also have to supply a `SynchronizationContext`, which a Win32 message
+  loop does not have and the adapter needs to return to the UI thread, and
+  C++/CLI cannot set the `init` properties of `Bridge.Options`
+- No support: native apps would have no bridge to use
 
 ## Project layout
 
@@ -494,8 +514,8 @@ windows/
     └── tests/
 ```
 
-- `windows/dotnet/` holds the .NET solution and its projects, so a native
-  implementation (#183) can sit beside it in `windows/cpp/` without
+- `windows/dotnet/` holds the .NET solution and its projects, so the native
+  implementation (#359) can sit beside it in `windows/cpp/` without
   restructuring
 - The root namespaces are `ProjectFlora.SlimBridge` (core) and
   `ProjectFlora.SlimBridge.WebView2` (adapter), following the .NET
