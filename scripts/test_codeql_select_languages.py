@@ -75,6 +75,7 @@ class SelectionTest(unittest.TestCase):
 
     def test_selection_script_change_selects_everything(self):
         self.assertEqual(select("scripts/codeql-select-languages.py"), ALL)
+        self.assertEqual(select("scripts/codeql-select-outstanding.py"), ALL)
 
     def test_always_all_wins_over_its_own_rules(self):
         # codeql.yml matches the actions rule too; the result is still all.
