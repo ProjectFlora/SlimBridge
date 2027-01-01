@@ -212,7 +212,7 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      # The pinned DocFX release (docs/api-references.md). Both source
+      # The pinned DocFX release (docs/api-references.md). The adapters'
       # projects carry EnableWindowsTargeting, so their metadata loads on
       # Linux too.
       - name: Install DocFX
