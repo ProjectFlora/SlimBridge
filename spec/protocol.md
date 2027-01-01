@@ -392,6 +392,25 @@ An error response sent in place of an oversized result:
   diagnostics hook. It does not answer, because it cannot read the `id`
   without parsing; a caller whose request is dropped this way sees a timeout
   (-32001).
+- A receiver MAY handle a message some time after it received it, for example
+  to parse it on another thread. It MUST then still handle the messages of a
+  page in the order they arrived, and it MUST bound the messages that wait:
+  - A message waits from when it is received until the receiver has applied it
+    (the table in
+    [Malformed and unexpected messages](#11-malformed-and-unexpected-messages))
+    or discarded it. A message that is parsed but not applied yet still waits.
+  - The bound on the total size of the waiting messages MUST NOT be lower than
+    the larger of 16 MiB (16,777,216 bytes) and the receiver's message size
+    limit, so that a message within the size limit always fits when nothing
+    waits. A receiver MAY also bound their number, at 65,536 messages or more.
+    The bounds are not configurable in v1.
+  - A message that does not fit is dropped and reported to the diagnostics
+    hook. The messages that already wait are kept. It is not answered, for the
+    same reason as a message over the size limit, and its caller sees a
+    timeout (-32001). This applies to every message, also one from an origin
+    that is allowed.
+  - When a page is gone, the receiver discards the messages of that page that
+    still wait.
 
 ## 11. Malformed and unexpected messages
 
@@ -404,8 +423,8 @@ receiver can handle (a request for a registered method, a response that
 matches an outstanding request, or an event with a listener). It continues
 through normal processing: the request is dispatched to its handler, the
 response settles its request, and the event is delivered to its listeners.
-The size limit and the depth limit ([Size limits](#10-size-limits)) apply
-before this table.
+The size limit, the depth limit, and the bound on waiting messages
+([Size limits](#10-size-limits)) apply before this table.
 Handshake messages count as a registered method or an event with a listener
 on the side that handles them ([Handshake messages](#133-handshake-messages)).
 On the native side, a request that reaches the Method not found row is first
@@ -662,7 +681,13 @@ The ready event:
 - **Native side**: the native side sends `slimbridge.ready` at least once in
   each page, as soon as it can both receive a hello from the page and send
   messages to it. It MAY send it again in the same page.
-- The native side MUST answer every hello it receives.
+- The native side MUST answer every hello it receives, except one that it
+  drops under [Receiving](#102-receiving): it has not read that message, so it
+  does not know that it is a hello. A JS side sends its hello before any
+  application message, so the hello normally finds room among the waiting
+  messages. A JS side whose hello was dropped stays `connecting` until its
+  handshake wait ends, and sends a new hello when it receives the next
+  `slimbridge.ready`.
 - The native side's handshake is **complete** once it has sent a hello result
   in the current page. A hello version mismatch, or any other error response,
   does not complete it. The JS side's handshake is complete in the
