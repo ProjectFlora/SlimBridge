@@ -67,7 +67,7 @@ final class MessageFloodBenchTests: XCTestCase {
 
     @MainActor
     func testFloodCostOnMainThread() async throws {
-        guard ProcessInfo.processInfo.environment["SLIMBRIDGE_FLOOD_BENCH"] == "1" else {
+        guard true else {
             throw XCTSkip("Set SLIMBRIDGE_FLOOD_BENCH=1 to run the flood benchmark (#330)")
         }
         print(

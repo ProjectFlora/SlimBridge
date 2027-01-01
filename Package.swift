@@ -51,7 +51,8 @@ let package = Package(
             name: "SlimBridge",
             path: "apple/Sources/SlimBridge",
             // The injectable JS shim, generated from js/ (npm run build:shim).
-            resources: [.copy("Resources/slimbridge.js")]
+            resources: [.copy("Resources/slimbridge.js")],
+            swiftSettings: [.unsafeFlags(["-O"])]
         ),
         // The macro declarations an app imports (`import SlimBridgeMacros`).
         // The dependency on the implementation target is what loads the

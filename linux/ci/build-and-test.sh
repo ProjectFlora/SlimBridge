@@ -66,6 +66,15 @@ for api in 6.0 4.1; do
 
   dbus-run-session -- xvfb-run -a meson test -C "$build" --print-errorlogs
 
+  if [ "$api" = 6.0 ]; then
+    grep "model name" /proc/cpuinfo | head -1
+    meson setup /tmp/build-bench -Dwebkit_api="$api" -Dbuildtype=release
+    meson compile -C /tmp/build-bench test-core
+    for run in 1 2; do
+      SLIMBRIDGE_FLOOD_BENCH=1 /tmp/build-bench/tests/test-core --tap -p /core/flood-bench
+    done
+  fi
+
   if [ -n "$coverage" ]; then
     if [ "$api" = 6.0 ]; then name=webkitgtk-6.0; else name=webkit2gtk-4.1; fi
     report="$root/linux/coverage/lcov-$name.info"
