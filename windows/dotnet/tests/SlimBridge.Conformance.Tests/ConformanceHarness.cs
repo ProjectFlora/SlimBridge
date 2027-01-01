@@ -6,9 +6,9 @@
 //
 // It is the WebView2 port of the Android harness
 // (android/slimbridge/src/androidTest/.../ConformanceHarness.kt), with the
-// WebView2 integration tests' host (WebView2Fixture): a dedicated STA thread
-// with a message pump, because every WebView2 and Bridge call must run on the
-// thread that owns the web view.
+// web views and their thread left to an IConformanceHost: WinFormsHost here, and
+// the WinUI 3 app in SlimBridge.WinUI.Conformance, which compiles this file
+// against its own adapter.
 //
 
 using System.Globalization;
@@ -24,13 +24,28 @@ namespace SlimBridge.Conformance.Tests;
 /// page per case group (the shared page first, then one page per `fresh`
 /// entry), and builds the report.
 /// </summary>
-internal sealed class ConformanceHarness
+internal sealed class ConformanceHarness(IConformanceHost host)
 {
-    /// <summary>The `platform` of the report.</summary>
-    public const string Platform = "windows";
+    /// <summary>The environment variable that names the file to write the report to.</summary>
+    public const string ReportPathVariable = "SLIMBRIDGE_CONFORMANCE_REPORT";
 
-    /// <summary>The `implementation` name of the report.</summary>
-    public const string ImplementationName = "SlimBridge Windows adapter";
+    /// <summary>
+    /// The browser arguments every host creates its environment with. They keep
+    /// the page's timers unthrottled. The WinForms host window is never shown,
+    /// and the WinUI 3 one may be covered, so the Runtime may treat the page as
+    /// backgrounded, and Chromium then delays its timers to about one
+    /// wake-up per second. The shared runner's timing needs those timers
+    /// to run on time — a 100 ms call timeout queued during the connect
+    /// (handshake/timeout-while-queued), a 200 ms handshake wait
+    /// (handshake/unavailable-then-attached), a 300 ms reply delay whose
+    /// place decides the settling order
+    /// (request/native-caller-out-of-order) — as they do in the browsers
+    /// the Android and Apple harnesses run in. The flags change only when
+    /// timers and background work run; what the messages carry is
+    /// unaffected.
+    /// </summary>
+    public const string BrowserArguments =
+        "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
 
     /// <summary>
     /// The runner offers neither capability: the adapter has no native event
@@ -99,12 +114,6 @@ internal sealed class ConformanceHarness
     private static readonly string RunnerDirectory = Path.Combine(RepositoryRoot, "conformance", "runner");
     private static readonly string CasesDirectory = Path.Combine(RepositoryRoot, "conformance", "cases");
 
-    private Thread _uiThread = null!;
-    private Form _form = null!;
-    private readonly TaskCompletionSource<bool> _loopRunning = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private string _userDataFolder = null!;
-    private CoreWebView2Environment? _environment;
-
     private static string FindRepositoryRoot([CallerFilePath] string sourcePath = "")
     {
         string? directoryPath = Path.GetDirectoryName(sourcePath);
@@ -117,63 +126,11 @@ internal sealed class ConformanceHarness
             ?? throw new InvalidOperationException("The repository root was not found from the source path");
     }
 
-    /// <summary>Starts the host thread and creates the run's WebView2 environment.</summary>
-    public async Task InitializeAsync()
-    {
-        _userDataFolder = Path.Combine(Path.GetTempPath(), "slimbridge-conformance-" + Guid.NewGuid().ToString("N"));
-        _uiThread = new Thread(ThreadBody) { IsBackground = true, Name = "webview2-conformance-ui" };
-        _uiThread.SetApartmentState(ApartmentState.STA);
-        _uiThread.Start();
-        await _loopRunning.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        // The environment is created on the STA thread: CreateAsync fails with
-        // RPC_E_CHANGED_MODE on a thread whose COM apartment is already MTA,
-        // like the xunit test thread.
-        //
-        // The browser arguments keep the page's timers unthrottled. The host
-        // window is never shown, so the Runtime treats the page as
-        // backgrounded, and Chromium then delays its timers to about one
-        // wake-up per second. The shared runner's timing needs those timers
-        // to run on time — a 100 ms call timeout queued during the connect
-        // (handshake/timeout-while-queued), a 200 ms handshake wait
-        // (handshake/unavailable-then-attached), a 300 ms reply delay whose
-        // place decides the settling order
-        // (request/native-caller-out-of-order) — as they do in the browsers
-        // the Android and Apple harnesses run in. The flags change only when
-        // timers and background work run; what the messages carry is
-        // unaffected.
-        var environmentOptions = new CoreWebView2EnvironmentOptions
-        {
-            AdditionalBrowserArguments =
-                "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows",
-        };
-        _environment = await RunOnUiAsync(() => CoreWebView2Environment.CreateAsync(null, _userDataFolder, environmentOptions));
-    }
-
-    private void ThreadBody()
-    {
-        // A hidden window: the controller needs a parent, and the suite never
-        // shows it. Creating the handle also gives the thread a message queue.
-        _form = new Form
-        {
-            ShowInTaskbar = false,
-            FormBorderStyle = FormBorderStyle.None,
-            Width = 1280,
-            Height = 720,
-        };
-        _ = _form.Handle;
-        // Every await on this thread resumes here, through the form's queue,
-        // whatever the thread's default synchronization context is: the
-        // WebView2 objects may only be touched on the thread that created them.
-        SynchronizationContext.SetSynchronizationContext(new UiSynchronizationContext(_form));
-        _loopRunning.TrySetResult(true);
-        Application.Run();
-    }
-
     /// <summary>Runs every case and returns the report JSON text.</summary>
     public async Task<string> RunSuiteAsync()
     {
         IReadOnlyList<CaseInfo> cases = Cases();
-        string baseQuery = $"?platform={Platform}&capabilities={string.Join(",", Capabilities)}";
+        string baseQuery = $"?platform={host.Platform}&capabilities={string.Join(",", Capabilities)}";
         string startedAt = UtcNow();
         var results = new List<string>();
 
@@ -247,25 +204,21 @@ internal sealed class ConformanceHarness
             return new Failed($"Unknown attach mode: {attach}");
         }
 
-        CoreWebView2Controller controller;
         CoreWebView2 webView;
+        Action close;
         try
         {
-            // The CoreWebView2 getter runs on the STA thread that created the
-            // controller, like WebView2Fixture.RunAsync: reading it back on the
-            // xUnit caller fails the COM cast with E_NOINTERFACE. Both objects
-            // come back from the callback; the caller only holds them, and every
-            // call on them goes back through RunOnUiAsync.
-            (controller, webView) = await RunOnUiAsync(async () =>
+            // Both values come back from the callback; the caller only holds
+            // them, and every use of them goes back through RunOnUiAsync.
+            (webView, close) = await host.RunOnUiAsync(async () =>
             {
-                CoreWebView2Controller created = await _environment!.CreateCoreWebView2ControllerAsync(_form.Handle);
-                CoreWebView2 createdView = created.CoreWebView2;
+                (CoreWebView2 createdView, Action closeView) = await host.CreateWebViewAsync();
                 // The runner page is served from the repository's own
                 // conformance/runner/ directory, at an https origin the harness
                 // allows for the conformance module.
                 createdView.SetVirtualHostNameToFolderMapping(
                     VirtualHost, RunnerDirectory, CoreWebView2HostResourceAccessKind.Allow);
-                return (created, createdView);
+                return (createdView, closeView);
             });
         }
         catch (Exception error)
@@ -278,7 +231,7 @@ internal sealed class ConformanceHarness
             var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             try
             {
-                await RunOnUiAsync(async () =>
+                await host.RunOnUiAsync(async () =>
                 {
                     if (attach is "afterLoad" or "never")
                     {
@@ -335,7 +288,7 @@ internal sealed class ConformanceHarness
                 // subscribed (conformance/README.md, "Late attachment").
                 try
                 {
-                    await RunOnUiAsync(async () =>
+                    await host.RunOnUiAsync(async () =>
                     {
                         await bridge!.AttachForConformanceAsync(webView);
                         return true;
@@ -361,7 +314,7 @@ internal sealed class ConformanceHarness
                     }
                     await Task.Delay(PollMs);
                 }
-                await RunOnUiAsync(() =>
+                await host.RunOnUiAsync(() =>
                 {
                     bridge!.SendReadyForConformance();
                     return Task.FromResult(true);
@@ -399,12 +352,12 @@ internal sealed class ConformanceHarness
         }
         finally
         {
-            await RunOnUiAsync(async () =>
+            await host.RunOnUiAsync(async () =>
             {
                 bridge?.Detach();
                 try
                 {
-                    controller.Close();
+                    close();
                 }
                 catch (Exception)
                 {
@@ -425,7 +378,7 @@ internal sealed class ConformanceHarness
         string? text;
         try
         {
-            text = await RunOnUiAsync(() => webView.ExecuteScriptAsync(ReadStateSource))
+            text = await host.RunOnUiAsync<string?>(async () => await webView.ExecuteScriptAsync(ReadStateSource))
                 .WaitAsync(TimeSpan.FromMilliseconds(EvaluateTimeoutMs));
         }
         catch (TimeoutException)
@@ -532,7 +485,7 @@ internal sealed class ConformanceHarness
                 continue;
             }
             // The platform's JSON parser, not the protocol's (see
-            // CaseFileMaxDepth). A case file that cannot be read keeps the
+            // JsonMaxDepth). A case file that cannot be read keeps the
             // default timeout, and a file without an id is not a case: the id
             // check in the test then notices whatever went missing.
             string id = "";
@@ -558,11 +511,61 @@ internal sealed class ConformanceHarness
     }
 
     /// <summary>
+    /// What is wrong with a report: a line per failed case, and per case that
+    /// does not have exactly one result (a case that went missing would
+    /// otherwise pass unnoticed, as the schema allows any subset). Empty when
+    /// the suite passed.
+    /// </summary>
+    public List<string> Problems(string report)
+    {
+        using JsonDocument document = JsonDocument.Parse(
+            report, new JsonDocumentOptions { MaxDepth = JsonMaxDepth });
+        JsonElement root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) return ["The report is not a JSON object"];
+
+        List<string> resultIds = [];
+        List<string> failures = [];
+        if (root.TryGetProperty("results", out JsonElement results) && results.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in results.EnumerateArray())
+            {
+                string id = item.TryGetProperty("id", out JsonElement idElement) && idElement.ValueKind == JsonValueKind.String
+                    ? idElement.GetString()!
+                    : "?";
+                resultIds.Add(id);
+                if (item.TryGetProperty("status", out JsonElement status)
+                    && status.ValueKind == JsonValueKind.String && status.GetString() == "fail")
+                {
+                    string message = "failed";
+                    string? step = null;
+                    if (item.TryGetProperty("failure", out JsonElement failure) && failure.ValueKind == JsonValueKind.Object)
+                    {
+                        if (failure.TryGetProperty("message", out JsonElement messageElement)
+                            && messageElement.ValueKind == JsonValueKind.String)
+                        {
+                            message = messageElement.GetString()!;
+                        }
+                        if (failure.TryGetProperty("step", out JsonElement stepElement)
+                            && stepElement.ValueKind == JsonValueKind.Number && stepElement.TryGetInt32(out int stepValue))
+                        {
+                            step = stepValue.ToString();
+                        }
+                    }
+                    string stepText = step is null ? "" : $" (step {step})";
+                    failures.Add($"{id}{stepText}: {message}");
+                }
+            }
+        }
+
+        return [.. IdProblems(resultIds, [.. Cases().Select(c => c.Id)]), .. failures];
+    }
+
+    /// <summary>
     /// What is wrong with the result ids of a report, compared with the case
     /// ids: every case must have exactly one result, and every result must
     /// belong to a case. Empty when the ids match.
     /// </summary>
-    public IReadOnlyList<string> IdProblems(IReadOnlyList<string> resultIds, IReadOnlyList<string> expected)
+    private static List<string> IdProblems(List<string> resultIds, List<string> expected)
     {
         var counts = new Dictionary<string, int>();
         foreach (string id in resultIds)
@@ -586,14 +589,14 @@ internal sealed class ConformanceHarness
     private static string FailedResultText(string id, string message, long durationMs) =>
         $"{{\"id\":{Quote(id)},\"status\":\"fail\",\"durationMs\":{durationMs},\"failure\":{{\"step\":null,\"message\":{Quote(message)}}}}}";
 
-    private static string BuildReport(string startedAt, IEnumerable<string> results)
+    private string BuildReport(string startedAt, IEnumerable<string> results)
     {
         string versions = string.Join(",", Bridge.ProtocolVersions);
         string capabilities = string.Join(",", Capabilities);
         return "{" +
             "\"format\":1," +
-            $"\"platform\":{Quote(Platform)}," +
-            $"\"implementation\":{{\"name\":{Quote(ImplementationName)}}}," +
+            $"\"platform\":{Quote(host.Platform)}," +
+            $"\"implementation\":{{\"name\":{Quote(host.ImplementationName)}}}," +
             $"\"protocolVersions\":[{versions}]," +
             $"\"capabilities\":[{capabilities}]," +
             $"\"startedAt\":{Quote(startedAt)}," +
@@ -608,73 +611,6 @@ internal sealed class ConformanceHarness
 
     private static string UtcNow() =>
         DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
-
-    /// <summary>Shuts the host down.</summary>
-    public async Task DisposeAsync()
-    {
-        if (_uiThread.IsAlive)
-        {
-            _form.BeginInvoke(Application.Exit);
-            _uiThread.Join(TimeSpan.FromSeconds(10));
-        }
-        try
-        {
-            Directory.Delete(_userDataFolder, recursive: true);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            // Best effort: the Runtime may still hold a file after the pages
-            // close — its BrowserMetrics store stays memory-mapped for a
-            // moment, so the recursive delete fails with access denied — and
-            // the temp directory cleans it up. Cleanup must never throw: the
-            // suite's report is written before this runs.
-        }
-    }
-
-    /// <summary>Runs <paramref name="action"/> on the UI thread and awaits its result.</summary>
-    private Task<T> RunOnUiAsync<T>(Func<Task<T>> action)
-    {
-        var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _form.BeginInvoke(async () =>
-        {
-            try
-            {
-                result.TrySetResult(await action());
-            }
-            catch (Exception error)
-            {
-                result.TrySetException(error);
-            }
-        });
-        return result.Task;
-    }
-
-    /// <summary>
-    /// Queues every post on the UI thread's message queue, so that an await
-    /// started there resumes there: the WebView2 objects may only be touched
-    /// on the thread that created them.
-    /// </summary>
-    private sealed class UiSynchronizationContext : SynchronizationContext
-    {
-        private readonly Control _control;
-
-        public UiSynchronizationContext(Control control) => _control = control;
-
-        public override void Post(SendOrPostCallback d, object? state) => _control.BeginInvoke(() => d(state));
-
-        public override void Send(SendOrPostCallback d, object? state)
-        {
-            if (_control.InvokeRequired)
-            {
-                _control.Invoke(d, state);
-            }
-            else
-            {
-                // Never block on the thread that would have to run it.
-                d(state);
-            }
-        }
-    }
 
     /// <summary>
     /// Reads the runner page's state as an object (or `null`); WebView2

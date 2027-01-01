@@ -6,4 +6,5 @@
   <Project Path="tests/SlimBridge.WebView2.Tests/SlimBridge.WebView2.Tests.csproj" />
   <Project Path="tests/SlimBridge.WinUI.Tests/SlimBridge.WinUI.Tests.csproj" />
   <Project Path="tests/SlimBridge.Conformance.Tests/SlimBridge.Conformance.Tests.csproj" />
+  <Project Path="tests/SlimBridge.WinUI.Conformance/SlimBridge.WinUI.Conformance.csproj" />
 </Solution>
