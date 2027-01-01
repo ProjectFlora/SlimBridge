@@ -381,7 +381,7 @@ public sealed class Bridge : IDisposable
             webView.FrameNavigationStarting += OnFrameNavigationStarting;
             webView.WebResourceResponseReceived += OnWebResourceResponseReceived;
         }
-        catch (COMException error)
+        catch (Exception error)
         {
             // Never half attached: unwind, and leave the bridge attachable
             // again, like a failed Android attach leaves it — unless a Detach
@@ -393,7 +393,8 @@ public sealed class Bridge : IDisposable
             _shimScriptId = null;
             _webView = null;
             if (_state != State.Detached) _state = State.New;
-            throw new WebView2NotSupportedException(error);
+            if (IsSdkFailure(error)) throw new WebView2NotSupportedException(error);
+            throw;
         }
         if (pageLoaded && _state == State.Attached)
         {
@@ -500,17 +501,45 @@ public sealed class Bridge : IDisposable
     /// <summary>Detaches the bridge.</summary>
     public void Dispose() => Detach();
 
+    /// <summary>
+    /// Removes every handler, each on its own: on a Runtime that lacks one of
+    /// the interfaces, removing its handler fails too, and must not keep the
+    /// others subscribed.
+    /// </summary>
     private void RemoveWebHandlers(CoreWebView2 webView)
     {
-        webView.WebMessageReceived -= OnWebMessageReceived;
-        webView.ContentLoading -= OnContentLoading;
-        webView.NavigationCompleted -= OnNavigationCompleted;
-        webView.NavigationStarting -= OnNavigationStarting;
-        webView.FrameNavigationStarting -= OnFrameNavigationStarting;
-        webView.WebResourceResponseReceived -= OnWebResourceResponseReceived;
+        IgnoreSdkFailure(() => webView.WebMessageReceived -= OnWebMessageReceived);
+        IgnoreSdkFailure(() => webView.ContentLoading -= OnContentLoading);
+        IgnoreSdkFailure(() => webView.NavigationCompleted -= OnNavigationCompleted);
+        IgnoreSdkFailure(() => webView.NavigationStarting -= OnNavigationStarting);
+        IgnoreSdkFailure(() => webView.FrameNavigationStarting -= OnFrameNavigationStarting);
+        IgnoreSdkFailure(() => webView.WebResourceResponseReceived -= OnWebResourceResponseReceived);
         // The Page domain stays enabled: the host may use it too.
-        if (_frameNavigated != null) _frameNavigated.DevToolsProtocolEventReceived -= OnFrameNavigated;
+        if (_frameNavigated is { } frameNavigated)
+            IgnoreSdkFailure(() => frameNavigated.DevToolsProtocolEventReceived -= OnFrameNavigated);
         _frameNavigated = null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="error"/> is how the WebView2 SDK reports a
+    /// failed call or an interface the Runtime lacks. A missing interface is a
+    /// <see cref="NotImplementedException"/> in the .NET SDK, and an
+    /// <see cref="InvalidCastException"/> (<c>E_NOINTERFACE</c>) in the WinRT
+    /// projection.
+    /// </summary>
+    private static bool IsSdkFailure(Exception error) =>
+        error is COMException or NotImplementedException or InvalidCastException;
+
+    private static void IgnoreSdkFailure(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception error) when (IsSdkFailure(error))
+        {
+            // The web view may be gone by now, or never had the interface.
+        }
     }
 
     /// <summary>
@@ -521,21 +550,16 @@ public sealed class Bridge : IDisposable
     /// </summary>
     internal Func<CoreWebView2, string, Task<string>>? RegisterShimForTests { get; set; }
 
-    private Task<string> RegisterShim(CoreWebView2 webView, string shim) =>
-        RegisterShimForTests?.Invoke(webView, shim) ?? webView.AddScriptToExecuteOnDocumentCreatedAsync(shim);
+    private async Task<string> RegisterShim(CoreWebView2 webView, string shim) =>
+        RegisterShimForTests is { } register
+            ? await register(webView, shim)
+            : await webView.AddScriptToExecuteOnDocumentCreatedAsync(shim);
 
     /// <summary>Removes the shim script this bridge added, if it has one.</summary>
     private void RemoveShimScript(CoreWebView2 webView)
     {
         if (_shimScriptId == null) return;
-        try
-        {
-            webView.RemoveScriptToExecuteOnDocumentCreated(_shimScriptId);
-        }
-        catch (COMException)
-        {
-            // The web view may be gone by now; there is nothing left to remove then.
-        }
+        IgnoreSdkFailure(() => webView.RemoveScriptToExecuteOnDocumentCreated(_shimScriptId));
         _shimScriptId = null;
     }
 
@@ -761,7 +785,20 @@ public sealed class Bridge : IDisposable
     /// <see cref="WebView2NotSupportedException"/> from
     /// <see cref="AttachAsync"/> instead.
     /// </summary>
-    public static bool IsSupported => CoreWebView2Environment.GetAvailableBrowserVersionString() != null;
+    public static bool IsSupported
+    {
+        get
+        {
+            try
+            {
+                return !string.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString());
+            }
+            catch (WebView2RuntimeNotFoundException)
+            {
+                return false;
+            }
+        }
+    }
 }
 
 /// <summary>
