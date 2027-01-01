@@ -63,11 +63,11 @@ jobs:
             # A push to main selects the languages whose analyses are still
             # outstanding: each language is diffed from the commit its last
             # completed analysis covered (the codeql/analyzed/<language>
-            # tag) to the new tip, falling back to the push's own range when
-            # the tag is missing or unusable, so a run cancelled by a later
-            # push does not leave its changes unanalyzed. The script keeps
-            # the fail-safe guards: an unusable range selects every language,
-            # like the pull request path does.
+            # tag) to the new tip, so a run cancelled by a later push does
+            # not leave its changes unanalyzed. A language whose tag is
+            # missing or unusable has no baseline, so it is selected without
+            # a diff. The script keeps the fail-safe guards: an unusable
+            # range selects every language, like the pull request path does.
             if ! languages=$(python3 scripts/codeql-select-outstanding.py \
               --before "$BEFORE_SHA" --after "$AFTER_SHA"); then
               echo "The outstanding selection failed; selecting every language." >&2

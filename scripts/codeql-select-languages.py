@@ -8,11 +8,12 @@ particular no macOS runner for the Swift build). A pull request pipes the
 files it changes against the base branch. A push to main goes through
 codeql-select-outstanding.py instead: it pipes one range per language, the
 diff between the language's last completed analysis (the
-codeql/analyzed/<language> tag) and the new tip, or the push's own range
-when that tag is missing or unusable, so a run cancelled by a later push
-does not leave its languages unanalyzed (#293). A range that is not
-comparable (a force push, a base commit that is gone) selects every language
-instead. The scheduled run always analyzes every language.
+codeql/analyzed/<language> tag) and the new tip, so a run cancelled by a
+later push does not leave its languages unanalyzed (#293). A language whose
+tag is missing or unusable has no baseline and is selected without a diff.
+A range that is not comparable (a force push, a base commit that is gone)
+selects every language instead. The scheduled run always analyzes every
+language.
 
 Usage:
     git diff --name-only -z --no-renames "$BASE"...HEAD | \\
