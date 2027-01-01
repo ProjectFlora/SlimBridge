@@ -131,8 +131,10 @@ WebView's own work.
 
 | Adapter | One long string | List of small objects | One object with many members |
 |---|---|---|---|
+| Apple (test build on a CI runner) | 629 → 32 ms | 4756 → 32 ms | 1716 → 30 ms |
 | Android (JVM unit test, not a device) | 1194 → 333 ms | 816 → 307 ms | 575 → 177 ms |
 | Windows (release build) | 242 → 39 ms | 3434 → 84 ms | 827 → 87 ms |
+| Linux (release build on a CI runner) | 103 → 3 ms | 744 → 3 ms | 259 → 3 ms |
 
 ### Script injection from the native side
 
