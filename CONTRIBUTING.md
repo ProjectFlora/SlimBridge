@@ -114,7 +114,7 @@ and it needs a comment like any other.
 | `slimbridge` (npm) | TypeDoc's `notDocumented` validation, with its warnings as errors: `npm run check:docs` | the js job |
 | `SlimBridge` (Swift, with its macros) | `scripts/doc_comments.py` over the package's symbol graph | the `apple` job on the latest supported Xcode |
 | `slimbridge` (Maven) | Dokka's `reportUndocumented`, with `failOnWarning` under `SLIMBRIDGE_DOKKA_STRICT` | the android job |
-| `SlimBridge.Core`, `SlimBridge.WebView2` (NuGet) | the compiler's CS1591 as an error (`GenerateDocumentationFile` with `TreatWarningsAsErrors`) | every `dotnet build` |
+| `SlimBridge.Core`, `SlimBridge.WebView2`, `SlimBridge.WinUI` (NuGet) | the compiler's CS1591 as an error (`GenerateDocumentationFile` with `TreatWarningsAsErrors`) | every `dotnet build` |
 | `slimbridge` (Linux) | `gi-docgen check` on the build's GIR, with the `check_ignore` exemptions of `linux/gi-docgen.toml` | the linux job, in `linux/ci/build-and-test.sh` |
 
 ## Pull requests
@@ -153,7 +153,7 @@ number above both.
   | `SlimBridge` (Swift) | `v{version}` | [apple/README.md](apple/README.md#releasing) |
   | `slimbridge` (npm) | `js-v{version}` | [js/README.md](js/README.md#publishing) |
   | `slimbridge`, `slimbridge-processor` (Maven) | `maven-v{version}` | [android/README.md](android/README.md#publishing) |
-  | `SlimBridge.Core`, `SlimBridge.WebView2` (NuGet) | `nuget-v{version}` | [windows/README.md](windows/README.md#publishing) |
+  | `SlimBridge.Core`, `SlimBridge.WebView2`, `SlimBridge.WinUI` (NuGet) | `nuget-v{version}` | [windows/README.md](windows/README.md#publishing) |
   | `slimbridge` (Linux) | none of its own: it ships as source in `v{version}` | No registry: build it per [linux/README.md](linux/README.md#building-and-testing) |
 
   Later packages add their own prefix on that same commit, and a row
