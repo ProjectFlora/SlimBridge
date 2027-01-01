@@ -98,14 +98,14 @@ internal sealed class ExampleForm : Form
     {
         try
         {
-            // The installed Runtime supports the bridge's interfaces? The
+            // Is a WebView2 Runtime installed? The
             // Windows counterpart of Android's Bridge.isSupported(): check it
             // before creating the web view, and show a message instead of
             // crashing when it is missing (the bridge fails closed; see
             // windows/README.md, "WebView2 Runtime: feature check, fail closed").
             if (!Bridge.IsSupported)
             {
-                Log("the WebView2 Runtime does not support the bridge");
+                Log("the WebView2 Runtime is missing");
                 MessageBox.Show(this,
                     "The WebView2 Runtime is missing, or lacks the interfaces the bridge needs. Update the WebView2 Runtime.",
                     "SlimBridge example", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -188,9 +188,8 @@ internal sealed class ExampleForm : Form
         }
         catch (WebView2RuntimeNotFoundException error)
         {
-            // No Runtime is installed: the probe above (Bridge.IsSupported
-            // calls GetAvailableBrowserVersionString) and the control's
-            // initialization both surface this as the SDK's exception. This
+            // The Runtime went away after the check above: the control's
+            // initialization surfaces this as the SDK's exception. This
             // handler is async void, so an escaped exception would crash the
             // app: show the same warning the check above shows.
             Log($"the WebView2 Runtime is missing: {error.Message}");

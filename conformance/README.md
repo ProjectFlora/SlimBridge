@@ -631,6 +631,7 @@ They run in the js CI job (`npm test`) and in the conformance job.
 | `apple-macos`, `apple-ios-simulator` | [`ConformanceTests`](../apple/Tests/SlimBridgeTests/ConformanceTests.swift) (see [apple/README.md](../apple/README.md#conformance-suite)) | none |
 | `android` | [`ConformanceTests`](../android/slimbridge/src/androidTest/kotlin/net/projectflora/slimbridge/ConformanceTests.kt) (see [android/README.md](../android/README.md#conformance)) | none |
 | `windows` | [`ConformanceTests`](../windows/dotnet/tests/SlimBridge.Conformance.Tests/ConformanceTests.cs) (see [windows/README.md](../windows/README.md#conformance)) | none |
+| `windows-winui` | [`SlimBridge.WinUI.Conformance`](../windows/dotnet/tests/SlimBridge.WinUI.Conformance/Program.cs) (see [windows/README.md](../windows/README.md#conformance)) | none |
 | `linux` | [`test-conformance.c`](../linux/tests/test-conformance.c) (see [linux/README.md](../linux/README.md#conformance-suite)) | none |
 
 The Apple harness serves this directory's `runner/` to a WKWebView through a
@@ -663,7 +664,9 @@ find the channel, and then releases the ready signal — the WebView2 analogue
 of the Apple adapter's `sendReady()` hold. The `ci-conformance` workflow runs
 it on `windows-latest`, reads the report the test writes to
 `SLIMBRIDGE_CONFORMANCE_REPORT`, validates it, uploads it as
-`conformance-report-windows.json`, and fails on any failed case.
+`conformance-report-windows.json`, and fails on any failed case. The same
+harness runs in a WinUI 3 app too, whose report is
+`conformance-report-windows-winui.json`.
 
 The Linux harness serves this directory's `runner/` to a WebKitWebView
 through a `slimbridge-test://conformance` scheme handler over the

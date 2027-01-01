@@ -16,7 +16,7 @@ wrong, fix it in a new version.
 | `SlimBridge` (Swift), and the Linux source | `v{version}` | `release-apple.yml` | [apple](../apple/README.md#releasing), [linux](../linux/README.md#building-and-testing) |
 | `slimbridge` (npm) | `js-v{version}` | `release-js.yml` | [js](../js/README.md#publishing) |
 | `slimbridge` and `slimbridge-processor` (Maven Central) | `maven-v{version}` | `release-android.yml` | [android](../android/README.md#publishing) |
-| `SlimBridge.Core` and `SlimBridge.WebView2` (NuGet) | `nuget-v{version}` | `release-nuget.yml` | [windows](../windows/README.md#publishing) |
+| `SlimBridge.Core`, `SlimBridge.WebView2`, and `SlimBridge.WinUI` (NuGet) | `nuget-v{version}` | `release-nuget.yml` | [windows](../windows/README.md#publishing) |
 
 Linux has no workflow of its own: the `v{version}` tag is its release.
 

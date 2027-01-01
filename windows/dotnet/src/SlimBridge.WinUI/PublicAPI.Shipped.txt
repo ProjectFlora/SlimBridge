@@ -1,0 +1,28 @@
+#nullable enable
+ProjectFlora.SlimBridge.WinUI.Bridge
+ProjectFlora.SlimBridge.WinUI.Bridge.AttachAsync(Microsoft.Web.WebView2.Core.CoreWebView2! webView) -> System.Threading.Tasks.Task!
+ProjectFlora.SlimBridge.WinUI.Bridge.Bridge() -> void
+ProjectFlora.SlimBridge.WinUI.Bridge.Bridge(ProjectFlora.SlimBridge.WinUI.Bridge.Options? options) -> void
+ProjectFlora.SlimBridge.WinUI.Bridge.CallAsync(string! method, ProjectFlora.SlimBridge.JsonObject? parameters = null, System.TimeSpan? timeout = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<ProjectFlora.SlimBridge.JsonValue!>!
+ProjectFlora.SlimBridge.WinUI.Bridge.Detach() -> void
+ProjectFlora.SlimBridge.WinUI.Bridge.Dispose() -> void
+ProjectFlora.SlimBridge.WinUI.Bridge.Emit(string! eventName, ProjectFlora.SlimBridge.JsonValue? data = null) -> void
+ProjectFlora.SlimBridge.WinUI.Bridge.Options
+ProjectFlora.SlimBridge.WinUI.Bridge.Options.InjectsShim.get -> bool
+ProjectFlora.SlimBridge.WinUI.Bridge.Options.InjectsShim.init -> void
+ProjectFlora.SlimBridge.WinUI.Bridge.Options.MaxMessageSize.get -> int
+ProjectFlora.SlimBridge.WinUI.Bridge.Options.MaxMessageSize.init -> void
+ProjectFlora.SlimBridge.WinUI.Bridge.Options.OnDiagnostic.get -> System.Action<ProjectFlora.SlimBridge.Diagnostic!>?
+ProjectFlora.SlimBridge.WinUI.Bridge.Options.OnDiagnostic.init -> void
+ProjectFlora.SlimBridge.WinUI.Bridge.Options.Options() -> void
+ProjectFlora.SlimBridge.WinUI.Bridge.Register(string! method, ProjectFlora.SlimBridge.MethodHandler! handler) -> void
+ProjectFlora.SlimBridge.WinUI.Bridge.Register(string! method, System.Func<System.Text.Json.JsonElement, System.Threading.Tasks.Task!>! handler) -> void
+ProjectFlora.SlimBridge.WinUI.Bridge.RemoveAllowedOrigins(string! module) -> bool
+ProjectFlora.SlimBridge.WinUI.Bridge.RemoveDeliveryAllowedOrigins() -> bool
+ProjectFlora.SlimBridge.WinUI.Bridge.SetAllowedOrigins(string! module, ProjectFlora.SlimBridge.AllowedOrigins! allowed) -> void
+ProjectFlora.SlimBridge.WinUI.Bridge.SetDeliveryAllowedOrigins(ProjectFlora.SlimBridge.AllowedOrigins! allowed) -> void
+ProjectFlora.SlimBridge.WinUI.Bridge.Unregister(string! method) -> bool
+ProjectFlora.SlimBridge.WinUI.WebView2NotSupportedException
+static ProjectFlora.SlimBridge.WinUI.Bridge.DefaultMaxMessageSize.get -> int
+static ProjectFlora.SlimBridge.WinUI.Bridge.IsSupported.get -> bool
+static ProjectFlora.SlimBridge.WinUI.Bridge.ProtocolVersions.get -> System.Collections.Generic.IReadOnlyList<int>!

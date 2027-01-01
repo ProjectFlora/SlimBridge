@@ -48,12 +48,15 @@
   <ItemGroup>
     <!-- The boundary between the core and an adapter stays internal (windows/README.md, "Hosts"). -->
     <InternalsVisibleTo Include="SlimBridge.WebView2" />
+    <InternalsVisibleTo Include="SlimBridge.WinUI" />
     <InternalsVisibleTo Include="SlimBridge.Core.Tests" />
     <InternalsVisibleTo Include="SlimBridge.Conformance.Tests" />
+    <InternalsVisibleTo Include="SlimBridge.WinUI.Conformance" />
     <!-- The adapter's integration tests inject the shim themselves, as the
          conformance harness does, to load a page before the bridge attaches
          (the late-attachment cases of issue #196). -->
     <InternalsVisibleTo Include="SlimBridge.WebView2.Tests" />
+    <InternalsVisibleTo Include="SlimBridge.WinUI.Tests" />
   </ItemGroup>
 
 </Project>

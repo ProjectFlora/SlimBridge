@@ -6,7 +6,6 @@
 using System.Text;
 using System.Text.Json;
 using ProjectFlora.SlimBridge;
-using ProjectFlora.SlimBridge.WebView2;
 
 namespace SlimBridge.Conformance.Tests;
 

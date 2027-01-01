@@ -1,6 +1,6 @@
 name: Release - nuget
 
-# Builds and tests the .NET projects at a release tag, packs the two NuGet
+# Builds and tests the .NET projects at a release tag, packs the three NuGet
 # packages, publishes them to nuget.org, then creates their GitHub Release.
 # The `nuget-` prefix separates this package's tags from the tags of the
 # other packages in this repository (`v*` for SwiftPM, `js-v*` for npm,
@@ -80,10 +80,12 @@ jobs:
           dotnet build SlimBridge.slnx --configuration Release
           dotnet test tests/SlimBridge.Core.Tests --configuration Release --no-build
           dotnet test tests/SlimBridge.WebView2.Tests --configuration Release --no-build
+          dotnet test tests/SlimBridge.WinUI.Tests --configuration Release --no-build
           dotnet pack src/SlimBridge.Core --configuration Release --no-build -o "$GITHUB_WORKSPACE/artifacts"
           dotnet pack src/SlimBridge.WebView2 --configuration Release --no-build -o "$GITHUB_WORKSPACE/artifacts"
+          dotnet pack src/SlimBridge.WinUI --configuration Release --no-build -o "$GITHUB_WORKSPACE/artifacts"
 
-      # Apache-2.0 Section 4(a) (#241): both packages carry the root LICENSE
+      # Apache-2.0 Section 4(a) (#241): the packages carry the root LICENSE
       # at the package root, byte for byte. The same check as
       # windows-publish-dry-run in ci-windows.yml, run here on the packages
       # that are uploaded. Every .nupkg is checked; .snupkg symbol packages
@@ -125,11 +127,11 @@ jobs:
             }
             $count++
           }
-          if ($count -ne 2) {
-            Write-Output "::error::Expected 2 packages in artifacts/, found $count"
+          if ($count -ne 3) {
+            Write-Output "::error::Expected 3 packages in artifacts/, found $count"
             exit 1
           }
-          Write-Output 'Both packages carry the LICENSE'
+          Write-Output 'All packages carry the LICENSE'
 
       - name: Upload the packed packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -260,5 +262,5 @@ jobs:
             *) args+=(--latest) ;;
           esac
 
-          notes="NuGet: SlimBridge.Core $version: https://www.nuget.org/packages/SlimBridge.Core/$version and SlimBridge.WebView2 $version: https://www.nuget.org/packages/SlimBridge.WebView2/$version"
+          notes="NuGet: SlimBridge.Core $version: https://www.nuget.org/packages/SlimBridge.Core/$version, SlimBridge.WebView2 $version: https://www.nuget.org/packages/SlimBridge.WebView2/$version, and SlimBridge.WinUI $version: https://www.nuget.org/packages/SlimBridge.WinUI/$version"
           gh release create "$TAG" "${args[@]}" --notes "$notes"

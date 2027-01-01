@@ -1,4 +1,3 @@
-using ProjectFlora.SlimBridge.WebView2;
 using Xunit;
 
 namespace SlimBridge.WebView2.Tests;

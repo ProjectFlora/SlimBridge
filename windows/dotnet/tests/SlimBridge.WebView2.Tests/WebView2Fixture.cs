@@ -1,5 +1,4 @@
 using Microsoft.Web.WebView2.Core;
-using ProjectFlora.SlimBridge.WebView2;
 using Xunit;
 
 namespace SlimBridge.WebView2.Tests;
@@ -48,7 +47,12 @@ public sealed class WebView2Fixture : IAsyncLifetime
         // The environment is created on the STA thread: CreateAsync fails with
         // RPC_E_CHANGED_MODE on a thread whose COM apartment is already MTA,
         // like the xunit test thread.
+#if SLIMBRIDGE_WINUI
+        Environment = await RunOnUiAsync(async () =>
+            await CoreWebView2Environment.CreateWithOptionsAsync(null, _userDataFolder, new CoreWebView2EnvironmentOptions()));
+#else
         Environment = await RunOnUiAsync(() => CoreWebView2Environment.CreateAsync(null, _userDataFolder));
+#endif
     }
 
     private void ThreadBody()
@@ -80,7 +84,12 @@ public sealed class WebView2Fixture : IAsyncLifetime
     /// </summary>
     public Task RunAsync(Bridge bridge, Func<CoreWebView2, Task> body, bool attach = true) => RunOnUiAsync(async () =>
     {
-        CoreWebView2Controller controller = await Environment.CreateCoreWebView2ControllerAsync(_form.Handle);
+#if SLIMBRIDGE_WINUI
+        var parent = CoreWebView2ControllerWindowReference.CreateFromWindowHandle((ulong)_form.Handle);
+#else
+        IntPtr parent = _form.Handle;
+#endif
+        CoreWebView2Controller controller = await Environment.CreateCoreWebView2ControllerAsync(parent);
         CoreWebView2 webView = controller.CoreWebView2;
         try
         {
@@ -155,7 +164,7 @@ public sealed class WebView2Fixture : IAsyncLifetime
 
     /// <summary>Runs a script in the page and returns its result as JSON text (or <c>"null"</c>).</summary>
     public Task<string?> EvaluateAsync(CoreWebView2 webView, string script) =>
-        RunOnUiAsync(() => webView.ExecuteScriptAsync(script));
+        RunOnUiAsync<string?>(async () => await webView.ExecuteScriptAsync(script));
 
     /// <summary>
     /// Evaluates <paramref name="script"/> until it returns something other

@@ -9,8 +9,9 @@ to the page, following
 
 This package depends on `SlimBridge.Core` (the protocol core, which has no
 dependencies) and on `Microsoft.Web.WebView2` 1.0.4370.26 or later (the
-WebView2 SDK your app already uses). The page
-side is the injected JS shim, or the
+WebView2 SDK your app already uses). For WinUI 3, use
+[`SlimBridge.WinUI`](https://www.nuget.org/packages/SlimBridge.WinUI) instead.
+The page side is the injected JS shim, or the
 [`slimbridge`](https://www.npmjs.com/package/slimbridge) npm package.
 
 ## Quick start

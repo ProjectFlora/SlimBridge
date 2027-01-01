@@ -3,7 +3,8 @@
 Connect a [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)
 control in a WPF or WinForms app to native C# code with the
 [`SlimBridge.WebView2`](../../windows/) package, and make the first call from
-the page.
+the page. WinUI 3 apps use the `SlimBridge.WinUI` package the same way: see
+[WinUI 3](#winui-3).
 
 This guide takes an existing WebView to a working call. The
 [example app](../../examples/windows/README.md) shows the same setup running,
@@ -17,7 +18,8 @@ with events and the origin allowlists.
 | .NET | 10 |
 | WebView2 Runtime | present, and passing the bridge's feature check |
 
-The adapter targets `CoreWebView2`, so WPF and WinForms share one adapter. See
+The adapter targets `CoreWebView2`, so WPF and WinForms share one adapter;
+WinUI 3 has another `CoreWebView2` type, and its own package. See
 [Minimums](../../windows/README.md#minimums) and
 [Hosts](../../windows/README.md#hosts) for the details. The package supports
 SlimBridge protocol version **1**.
@@ -80,14 +82,14 @@ internal static class Program
         form.Load += async (_, _) => {
             // Runtime presence check first, before anything is created: with no
             // Runtime installed, EnsureCoreWebView2Async() below fails before the
-            // fallback could run. The probe itself throws in that case (it calls
-            // GetAvailableBrowserVersionString()), so the catch below handles the
-            // missing Runtime, as examples/windows/Program.cs does. The bridge fails
+            // fallback could run. SlimBridge.WebView2 1.0.0 throws from the check
+            // itself in that case, so the catch below handles a missing Runtime
+            // too, as examples/windows/Program.cs does. The bridge fails
             // closed (windows/README.md, "WebView2 Runtime: feature check, fail
             // closed"); show a message instead of attaching.
             try {
                 if (!Bridge.IsSupported) {
-                    Console.WriteLine("SlimBridge: the WebView2 Runtime does not support the bridge");
+                    Console.WriteLine("SlimBridge: the WebView2 Runtime is missing");
                     return;
                 }
 
@@ -141,8 +143,8 @@ internal static class Program
                 // the app during shutdown; stop quietly, as
                 // examples/windows/Program.cs does.
             } catch (WebView2RuntimeNotFoundException error) {
-                // No Runtime is installed: the probe and the control's initialization
-                // both surface this as the SDK's exception.
+                // No Runtime is installed: the control's initialization, and the
+                // check above in 1.0.0, surface this as the SDK's exception.
                 Console.WriteLine($"SlimBridge: the WebView2 Runtime is missing: {error.Message}");
             } catch (WebView2NotSupportedException error) {
                 Console.WriteLine($"SlimBridge: cannot attach: {error.Message}");
@@ -164,10 +166,10 @@ internal static class Program
 }
 ```
 
-The two checks cover different failures: a missing Runtime surfaces as
-`WebView2RuntimeNotFoundException` from the presence probe (it calls
-`GetAvailableBrowserVersionString()`, which the SDK documents as throwing when
-no Runtime is installed), and the `catch` above handles it; `AttachAsync`
+The two checks cover different failures: without a Runtime,
+`Bridge.IsSupported` is `false` (in 1.0.0 it throws the SDK's
+`WebView2RuntimeNotFoundException` instead, which the `catch` above handles);
+`AttachAsync`
 throws `WebView2NotSupportedException` when the installed Runtime lacks an
 interface the bridge needs. Either way the bridge fails closed and nothing
 attaches ([Windows README](../../windows/README.md#webview2-runtime-feature-check-fail-closed));
@@ -199,6 +201,50 @@ does:
 
 Without the item, the build succeeds but MSBuild leaves the file in the source
 tree, and the mapped URL has no page to load.
+
+## WinUI 3
+
+`SlimBridge.WinUI` has the same `Bridge` in the namespace
+`ProjectFlora.SlimBridge.WinUI`. It is on NuGet from the first release after
+1.0.0:
+
+```sh
+dotnet add package SlimBridge.WinUI
+```
+
+The app's target framework must be `net10.0-windows10.0.19041.0` or later. The
+steps and the bridge calls are those above, on the `WebView2` control of the
+window's XAML:
+
+```csharp
+using Microsoft.UI.Xaml;
+using ProjectFlora.SlimBridge;
+using ProjectFlora.SlimBridge.WinUI;
+
+public sealed partial class MainWindow : Window
+{
+    private Bridge? _bridge;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        Closed += (_, _) => _bridge?.Detach();
+        _ = StartAsync();
+    }
+
+    private async Task StartAsync()
+    {
+        if (!Bridge.IsSupported) return; // No WebView2 Runtime: show a message here.
+
+        // WebView is the x:Name of the <WebView2> element.
+        await WebView.EnsureCoreWebView2Async();
+        _bridge = new Bridge();
+        // Register the methods and set the allowlists here, as above.
+        await _bridge.AttachAsync(WebView.CoreWebView2);
+        WebView.CoreWebView2.Navigate("https://app.example/index.html");
+    }
+}
+```
 
 ## The page
 
@@ -243,5 +289,5 @@ To send an event to the page and call a method the page registered, see
 - [Native-to-JS calls](native-to-js-calls.md) — calling page methods from C#
 - [Errors](errors.md) — error codes and handling
 - [Origin allowlist](origin-allowlist.md) — which pages may call which modules
-- [API reference](https://projectflora.github.io/SlimBridge/windows/) — the full `SlimBridge.Core` and `SlimBridge.WebView2` API
+- [API reference](https://projectflora.github.io/SlimBridge/windows/) — the full `SlimBridge.Core`, `SlimBridge.WebView2`, and `SlimBridge.WinUI` API
 - [Windows README](../../windows/README.md) — origins and frames, delivery, and more

@@ -15,7 +15,7 @@ One guide per package, from an existing WebView to the first call.
 | --- | --- | --- |
 | [Apple](getting-started-apple.md) | iOS, iPadOS, macOS (WKWebView) | [`SlimBridge`](../../apple/) (SwiftPM) |
 | [Android](getting-started-android.md) | Android (WebView) | [`slimbridge`](../../android/) (Maven Central) |
-| [Windows](getting-started-windows.md) | Windows (WebView2, WPF/WinForms) | [`SlimBridge.WebView2`](../../windows/) (NuGet) |
+| [Windows](getting-started-windows.md) | Windows (WebView2, WPF/WinForms/WinUI 3) | [`SlimBridge.WebView2`, `SlimBridge.WinUI`](../../windows/) (NuGet) |
 | [Linux](getting-started-linux.md) | Linux (WebKitGTK) | [`slimbridge`](../../linux/) (source) |
 | [Web content](getting-started-js.md) | any platform's WebView | [`slimbridge`](../../js/) (npm) |
 

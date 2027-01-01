@@ -13,6 +13,12 @@
           "files": [
             "**.csproj"
           ]
+        },
+        {
+          "src": "src/SlimBridge.WinUI",
+          "files": [
+            "**.csproj"
+          ]
         }
       ],
       "dest": "api",

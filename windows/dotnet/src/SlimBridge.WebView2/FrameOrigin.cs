@@ -5,7 +5,11 @@
 
 using System.Text.Json;
 
+#if SLIMBRIDGE_WINUI
+namespace ProjectFlora.SlimBridge.WinUI;
+#else
 namespace ProjectFlora.SlimBridge.WebView2;
+#endif
 
 /// <summary>
 /// Reads the <c>Page.frameNavigated</c> event of the DevTools Protocol, which

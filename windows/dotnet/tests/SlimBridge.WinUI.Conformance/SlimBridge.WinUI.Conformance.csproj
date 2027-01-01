@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The WinUI 3 conformance runner (#182): a WinUI 3 app that runs the
+    conformance suite (conformance/README.md) in its WebView2 control, with
+    SlimBridge.WinUI as the native side. It is an app and not a test project,
+    because a WinUI 3 window needs its own process. It is unpackaged and
+    carries the Windows App SDK, so it runs without an installed one. It needs
+    Windows and the WebView2 Runtime, so it runs in the ci-conformance
+    workflow's windows-winui job.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <DefineConstants>$(DefineConstants);SLIMBRIDGE_WINUI;DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <!-- The Windows App SDK has native code, so there is no AnyCPU build. -->
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../SlimBridge.Conformance.Tests/ConformanceHarness.cs" LinkBase="Shared" />
+    <Compile Include="../SlimBridge.Conformance.Tests/ConformanceNative.cs" LinkBase="Shared" />
+    <Compile Include="../SlimBridge.Conformance.Tests/IConformanceHost.cs" LinkBase="Shared" />
+    <Using Include="ProjectFlora.SlimBridge.WinUI" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The part of the Windows App SDK that holds WinUI 3; the app needs nothing else of it. -->
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
+    <ProjectReference Include="../../src/SlimBridge.WinUI/SlimBridge.WinUI.csproj" />
+  </ItemGroup>
+
+</Project>

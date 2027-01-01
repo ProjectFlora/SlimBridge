@@ -10,7 +10,7 @@ pull request. What may change in which version is defined in
 | --- | --- | --- | --- |
 | `slimbridge` (npm) | `js/api/slimbridge.api.txt` | `npm run check:api`, in the js job | `npm run build && npm run build:api`, in `js/` |
 | `slimbridge`, `slimbridge-processor` (Maven) | `android/*/api/*.api` | `./gradlew checkApiListing`, part of `./gradlew build` | `./gradlew updateApiListing`, in `android/` |
-| `SlimBridge.Core`, `SlimBridge.WebView2` (NuGet) | `windows/dotnet/src/*/PublicAPI.Shipped.txt` | every `dotnet build` (errors `RS0016` and `RS0017`) | Edit the file: the error message contains the line to add or remove |
+| `SlimBridge.Core`, `SlimBridge.WebView2`, `SlimBridge.WinUI` (NuGet) | `windows/dotnet/src/*/PublicAPI.Shipped.txt` | every `dotnet build` (errors `RS0016` and `RS0017`) | Edit the file: the error message contains the line to add or remove |
 | `SlimBridge` (Swift, with its macros) | `apple/api/slimbridge.api.txt` | the `apple` job on the latest supported Xcode | The CI artifact (below) |
 | `slimbridge` (Linux) | `linux/api/slimbridge.api.txt` | `linux/ci/build-and-test.sh`, for both WebKitGTK APIs | The CI artifact (below) |
 

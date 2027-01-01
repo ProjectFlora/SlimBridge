@@ -210,6 +210,77 @@ jobs:
           path: ${{ env.REPORT }}
           if-no-files-found: warn
 
+  # The WinUI 3 runner (#182): the same suite in a WinUI 3 app, on the WinRT
+  # CoreWebView2 of its WebView2 control, with SlimBridge.WinUI as the native
+  # side (windows/dotnet/tests/SlimBridge.WinUI.Conformance). The app writes
+  # the report as the Windows runner above does, and exits with an error when
+  # a case fails.
+  windows-winui:
+    name: windows-winui
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      REPORT: ${{ github.workspace }}\conformance-report-windows-winui.json
+      SLIMBRIDGE_CONFORMANCE_REPORT: ${{ github.workspace }}\conformance-report-windows-winui.json
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build the WinUI 3 app
+        working-directory: windows/dotnet
+        run: dotnet build tests/SlimBridge.WinUI.Conformance --configuration Release
+
+      - name: Run the conformance suite in the WinUI 3 app
+        working-directory: windows/dotnet
+        run: dotnet run --project tests/SlimBridge.WinUI.Conformance --configuration Release --no-build
+
+      - name: Set up Python
+        if: always()
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: conformance/tools/requirements.txt
+
+      - name: Validate the report against the result schema
+        if: always()
+        run: |
+          python -m pip install -r conformance/tools/requirements.txt
+          python conformance/tools/validate_report.py "$env:REPORT"
+
+      - name: Fail if any case failed
+        if: always()
+        shell: python
+        run: |
+          import json, os, sys
+          path = os.environ["REPORT"]
+          try:
+              with open(path) as handle:
+                  report = json.load(handle)
+          except Exception as error:
+              print(f"Could not read the report at {path}: {error}", file=sys.stderr)
+              sys.exit(1)
+          failed = [r["id"] for r in report.get("results", []) if r.get("status") == "fail"]
+          if failed:
+              print("Failed conformance cases:", file=sys.stderr)
+              for case_id in failed:
+                  print(f"  - {case_id}", file=sys.stderr)
+              sys.exit(1)
+          print(f"All {len(report.get('results', []))} cases passed or skipped.")
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conformance-report-windows-winui
+          path: ${{ env.REPORT }}
+          if-no-files-found: warn
+
   # The Linux runner (#51): the runner page in a real WebKitWebView with the
   # Linux adapter as the native side (linux/tests/test-conformance.c). The
   # suite runs in a Debian 13 container, which ships WebKitGTK 2.54 (the
