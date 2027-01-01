@@ -624,10 +624,12 @@ The `overrides` in [`package.json`](package.json) pin `glob` and `minimatch`
 to fixed versions in the coverage tool's dev-only dependency chain: `c8`
 pulls in `test-exclude@8.0.0`, which requires `glob` `^13` and `minimatch`
 `^10`, and no release within those majors carries the security fixes
-(Dependabot alerts #1–#3; issue #267). The packages never ship in the
-published package (`files: ["dist"]`). Remove the overrides once
-`test-exclude` or `c8` releases a version that requires fixed `glob` and
-`minimatch`.
+(Dependabot alerts #1–#3; issue #267). New advisories later covered the
+versions #267 chose, so the overrides were raised to `glob` `^15.0.14` and
+`minimatch` `^11.0.25` (Dependabot alerts #5, #6, and #9; issue #354).
+The packages never ship in the published package (`files: ["dist"]`).
+Remove the overrides once `test-exclude` or `c8` releases a version that
+requires fixed `glob` and `minimatch`.
 
 ## Publishing
 

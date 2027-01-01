@@ -55,8 +55,8 @@
     "check:generate": "node src/generate/bin.ts --definitions test/fixtures/method-definitions/apple --out test/fixtures/generated/apple --check --import-source ../../../../src/index.ts && node src/generate/bin.ts --definitions test/fixtures/method-definitions/android --out test/fixtures/generated/android --check --import-source ../../../../src/index.ts"
   },
   "overrides": {
-    "glob": "^14.0.6",
-    "minimatch": "^11.0.8",
+    "glob": "^15.0.14",
+    "minimatch": "^11.0.25",
     "typedoc-ts7": {
       "minimatch": "^10.2.5"
     }
