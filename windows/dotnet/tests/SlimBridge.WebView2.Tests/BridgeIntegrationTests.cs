@@ -505,20 +505,15 @@ public class BridgeIntegrationTests : IClassFixture<WebView2Fixture>
     [Fact]
     public void WithoutARuntimeTheBridgeIsNotSupported()
     {
-        // The WebView2 loader looks for the Runtime only in this folder when
-        // the variable is set. The tests of this class run one at a time, and
-        // the fixture's environment exists already.
-        const string Variable = "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER";
-        string? previous = Environment.GetEnvironmentVariable(Variable);
+        // The folder is passed to the SDK, because the CI runner's loader does
+        // not follow the WEBVIEW2_BROWSER_EXECUTABLE_FOLDER variable.
         DirectoryInfo empty = Directory.CreateTempSubdirectory("slimbridge-no-runtime-");
         try
         {
-            Environment.SetEnvironmentVariable(Variable, empty.FullName);
-            Assert.False(Bridge.IsSupported);
+            Assert.False(Bridge.HasRuntime(empty.FullName));
         }
         finally
         {
-            Environment.SetEnvironmentVariable(Variable, previous);
             empty.Delete();
         }
     }

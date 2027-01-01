@@ -794,22 +794,26 @@ public sealed class Bridge : IDisposable
     /// <see cref="WebView2NotSupportedException"/> from
     /// <see cref="AttachAsync"/> instead.
     /// </summary>
-    public static bool IsSupported
+    public static bool IsSupported => HasRuntime(null);
+
+    /// <summary>
+    /// Whether the SDK finds a WebView2 Runtime: the installed one, or the one
+    /// in <paramref name="browserExecutableFolder"/>, which a test sets to an
+    /// empty folder. Not part of the public API.
+    /// </summary>
+    internal static bool HasRuntime(string? browserExecutableFolder)
     {
-        get
+        try
         {
-            try
-            {
-                return !string.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString());
-            }
+            return !string.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString(browserExecutableFolder));
+        }
 #if SLIMBRIDGE_WINUI
-            catch (FileNotFoundException)
+        catch (FileNotFoundException)
 #else
-            catch (WebView2RuntimeNotFoundException)
+        catch (WebView2RuntimeNotFoundException)
 #endif
-            {
-                return false;
-            }
+        {
+            return false;
         }
     }
 }
