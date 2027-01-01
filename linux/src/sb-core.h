@@ -52,6 +52,19 @@ void    sb_core_unref (SbCore *core);
 guint         sb_core_get_max_message_size (SbCore *core);
 GMainContext *sb_core_get_context (SbCore *core);
 
+/*
+ * Parses the messages received from now on on a worker thread, in order,
+ * and handles them on the core's context (spec section 10.2). Without it, a
+ * message is parsed and handled before sb_core_receive() returns. Call
+ * sb_core_detach() before the last reference goes.
+ */
+void sb_core_start_worker (SbCore *core);
+
+/* Test-only seams for the bounds on the messages that wait to be handled
+ * (spec section 10.2): their total size in bytes, and their number. */
+void  sb_core_set_backlog_limits_for_tests (SbCore *core, gsize bytes, guint count);
+gsize sb_core_get_backlog_bytes_for_tests (SbCore *core);
+
 /* Test-only seams for the pre-handshake queue bound (spec section 13.6): the
  * bound is fixed in production, these let the unit tests fill a small queue
  * and check the running total. Not part of the public API. */
@@ -79,7 +92,9 @@ gint sb_core_get_version (SbCore *core);
 void sb_core_restore_version (SbCore *core,
                               gint    version);
 
-/* Sends slimbridge.ready to the current page (spec section 13.4). */
+/* Sends slimbridge.ready to the current page (spec section 13.4). The signal
+ * never overtakes the messages received before it: a page that gets it
+ * before the result of its hello would send a second hello. */
 void sb_core_send_ready (SbCore *core);
 
 /* Handles one message from the page: @text is NULL when the message was not
@@ -88,6 +103,11 @@ void sb_core_receive (SbCore     *core,
                       const char *text,
                       gsize       len,
                       const char *origin);
+
+/* The same, with the text as a GBytes, which is not copied. */
+void sb_core_receive_bytes (SbCore     *core,
+                            GBytes     *text,
+                            const char *origin);
 
 /* A message sent with @call_id (or NULL) and @generation was not delivered. */
 void sb_core_delivery_failed (SbCore     *core,

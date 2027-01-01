@@ -15,6 +15,7 @@ SLIM_BRIDGE_DIAGNOSTIC_MISSING_ID [DiagnosticKind.missing_id] = 5
 SLIM_BRIDGE_DIAGNOSTIC_NOT_AN_OBJECT [DiagnosticKind.not_an_object] = 3
 SLIM_BRIDGE_DIAGNOSTIC_ORIGIN_NOT_ALLOWED [DiagnosticKind.origin_not_allowed] = 15
 SLIM_BRIDGE_DIAGNOSTIC_PARSE_ERROR [DiagnosticKind.parse_error] = 0
+SLIM_BRIDGE_DIAGNOSTIC_PARSE_QUEUE_FULL [DiagnosticKind.parse_queue_full] = 17
 SLIM_BRIDGE_DIAGNOSTIC_RECEIVED_BEFORE_HANDSHAKE [DiagnosticKind.received_before_handshake] = 7
 SLIM_BRIDGE_DIAGNOSTIC_RESPONSE_TOO_LARGE [DiagnosticKind.response_too_large] = 10
 SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT [DiagnosticKind.stale_document] = 14

@@ -1523,9 +1523,346 @@ test_delivery_queued (Fixture      *f,
   assert_sent (f, "{\"event\":\"a.known\"}");
 }
 
+/* Tests: the messages that wait to be handled (spec section 10.2, #330) */
+
+/* A core that parses on its worker, as the bridge's does. */
+static void
+setup_worker (Fixture      *f,
+              gconstpointer data)
+{
+  setup_core (f, TRUE);
+  sb_core_start_worker (f->core);
+}
+
+/* Detaches first, as the bridge does, so that the waiting messages go. */
+static void
+teardown_worker (Fixture      *f,
+                 gconstpointer data)
+{
+  sb_core_detach (f->core);
+  teardown (f, data);
+}
+
+static void
+wait_for_sent (Fixture *f,
+               guint    count)
+{
+  while (f->sent->len < count)
+    g_main_context_iteration (NULL, TRUE);
+}
+
+static void
+wait_for_diagnostics (Fixture *f,
+                      guint    count)
+{
+  while (f->diagnostics->len < count)
+    g_main_context_iteration (NULL, TRUE);
+}
+
+/* Waits until the worker has parsed a message, without handling it: the main
+ * thread is busy. */
+static void
+wait_for_parsed (void)
+{
+  while (!g_main_context_pending (NULL))
+    g_usleep (100);
+}
+
+static void
+connect_worker (Fixture *f)
+{
+  receive (f, "{\"id\":\"js-0\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}");
+  /* Nothing is handled before the main context runs. */
+  assert_nothing_sent (f, 0);
+  wait_for_sent (f, 1);
+  assert_sent (f, "{\"id\":\"js-0\",\"result\":{\"version\":1}}");
+}
+
+static void
+receive_request (Fixture *f,
+                 guint    id)
+{
+  g_autofree char *text = g_strdup_printf ("{\"id\":\"js-%03u\",\"method\":\"math.none\"}", id);
+
+  receive (f, text);
+}
+
+static void
+assert_request_answered (Fixture *f,
+                         guint    index,
+                         guint    id)
+{
+  g_autofree char *expected = g_strdup_printf (
+      "{\"id\":\"js-%03u\",\"error\":{\"code\":-32601,\"message\":\"Method not found: math.none\"}}", id);
+
+  g_assert_cmpstr (g_ptr_array_index (f->sent, index), ==, expected);
+}
+
+static void
+test_backlog_bound (Fixture      *f,
+                    gconstpointer data)
+{
+  gsize size = strlen ("{\"id\":\"js-001\",\"method\":\"math.none\"}");
+
+  connect_worker (f);
+  sb_core_set_backlog_limits_for_tests (f->core, 2 * size, G_MAXUINT);
+  receive_request (f, 1);
+  receive_request (f, 2);
+  receive_request (f, 3);
+  g_assert_cmpuint (f->diagnostics->len, ==, 1);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_PARSE_QUEUE_FULL);
+  /* A parsed message still counts while the main thread does not handle it. */
+  wait_for_parsed ();
+  g_assert_cmpuint (sb_core_get_backlog_bytes_for_tests (f->core), ==, 2 * size);
+  receive_request (f, 4);
+  g_assert_cmpuint (f->diagnostics->len, ==, 2);
+  wait_for_sent (f, 3);
+  assert_request_answered (f, 1, 1);
+  assert_request_answered (f, 2, 2);
+  g_assert_cmpuint (sb_core_get_backlog_bytes_for_tests (f->core), ==, 0);
+  /* There is room again. */
+  receive_request (f, 5);
+  wait_for_sent (f, 4);
+  assert_request_answered (f, 3, 5);
+  g_assert_cmpuint (f->diagnostics->len, ==, 2);
+}
+
+static void
+test_backlog_count_bound (Fixture      *f,
+                          gconstpointer data)
+{
+  sb_core_set_backlog_limits_for_tests (f->core, G_MAXSIZE / 2, 2);
+  /* An empty message has no size, but takes memory while it waits. */
+  for (guint i = 0; i < 3; i++)
+    receive (f, "");
+  g_assert_cmpuint (f->diagnostics->len, ==, 1);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_PARSE_QUEUE_FULL);
+  wait_for_diagnostics (f, 3);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_PARSE_ERROR);
+}
+
+static void
+test_backlog_order (Fixture      *f,
+                    gconstpointer data)
+{
+  g_autofree char *open = g_strnfill (510, '[');
+  g_autofree char *close = g_strnfill (510, ']');
+  /* The message object is the first of the 512 levels. */
+  g_autofree char *deep = g_strdup_printf ("{\"id\":\"deep\",\"method\":\"math.none\",\"params\":{\"a\":%s%s}}", open, close);
+
+  connect_worker (f);
+  for (guint i = 1; i <= 200; i++)
+    receive_request (f, i);
+  receive (f, deep);
+  wait_for_sent (f, 202);
+  for (guint i = 1; i <= 200; i++)
+    assert_request_answered (f, i, i);
+  assert_sent (f, "{\"id\":\"deep\",\"error\":{\"code\":-32601,\"message\":\"Method not found: math.none\"}}");
+  g_assert_cmpuint (f->diagnostics->len, ==, 0);
+}
+
+static void
+test_backlog_response (Fixture      *f,
+                       gconstpointer data)
+{
+  CallOutcome outcome = { 0 };
+
+  connect_worker (f);
+  sb_core_call (f->core, "a.b", NULL, 0, NULL, on_call_done, &outcome);
+  assert_sent (f, "{\"id\":\"native-1\",\"method\":\"a.b\"}");
+  receive (f, "{\"id\":\"native-1\",\"error\":{\"code\":7,\"message\":\"no\",\"data\":[1]}}");
+  wait_for (&outcome);
+  g_assert_error (outcome.error, SLIM_BRIDGE_PROTOCOL_ERROR, 7);
+  g_assert_cmpstr (outcome.error_data, ==, "[1]");
+  outcome_clear (&outcome);
+}
+
+static void
+test_backlog_ready (Fixture      *f,
+                    gconstpointer data)
+{
+  /* The signal waits for the messages received before it, also for one that
+   * is dropped. */
+  receive (f, "{\"id\":\"js-0\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}");
+  receive (f, "{");
+  sb_core_send_ready (f->core);
+  sb_core_send_ready (f->core);
+  assert_nothing_sent (f, 0);
+  wait_for_sent (f, 2);
+  g_assert_cmpstr (g_ptr_array_index (f->sent, 0), ==, "{\"id\":\"js-0\",\"result\":{\"version\":1}}");
+  assert_sent (f, "{\"event\":\"slimbridge.ready\"}");
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_PARSE_ERROR);
+  /* Nothing waits: it goes out at once. */
+  sb_core_send_ready (f->core);
+  assert_nothing_sent (f, 3);
+}
+
+static void
+test_backlog_page_gone (Fixture      *f,
+                        gconstpointer data)
+{
+  /* Discarded before or after the worker parsed them. */
+  for (guint parsed = 0; parsed < 2; parsed++)
+    {
+      guint sent = f->sent->len;
+
+      receive_request (f, 1);
+      receive (f, "{");
+      sb_core_send_ready (f->core);
+      if (parsed)
+        wait_for_parsed ();
+      sb_core_page_started (f->core);
+      g_assert_cmpuint (sb_core_get_backlog_bytes_for_tests (f->core), ==, 0);
+      receive (f, "{\"id\":\"js-0\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}");
+      wait_for_sent (f, sent + 1);
+      assert_sent (f, "{\"id\":\"js-0\",\"result\":{\"version\":1}}");
+      assert_nothing_sent (f, sent + 1);
+      g_assert_cmpuint (sb_core_get_backlog_bytes_for_tests (f->core), ==, 0);
+      g_assert_cmpuint (f->diagnostics->len, ==, 0);
+    }
+}
+
+static void
+test_backlog_detach (Fixture      *f,
+                     gconstpointer data)
+{
+  connect_worker (f);
+  receive_request (f, 1);
+  wait_for_parsed ();
+  receive (f, "{");
+  sb_core_detach (f->core);
+  while (g_main_context_iteration (NULL, FALSE))
+    ;
+  assert_nothing_sent (f, 1);
+  g_assert_cmpuint (f->diagnostics->len, ==, 0);
+}
+
+static void
+test_backlog_fits_a_message_at_the_size_limit (Fixture      *f,
+                                               gconstpointer data)
+{
+  gsize            len = 17 * 1024 * 1024;
+  g_autofree char *text = g_strnfill (len, 'a');
+  SbCore          *big = sb_core_new (len, NULL, NULL, on_send, on_diagnostic, f);
+
+  text[0] = text[len - 1] = '"';
+  sb_core_receive (big, text, len, ORIGIN);
+  g_assert_cmpuint (f->diagnostics->len, ==, 1);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_NOT_AN_OBJECT);
+  sb_core_unref (big);
+}
+
+/* How long a flood of messages at the size limit keeps the main thread busy
+ * (#330). Set SLIMBRIDGE_FLOOD_BENCH=1 to run it. It prints the numbers, and
+ * asserts nothing about time. */
+
+typedef enum
+{
+  FLOOD_LONG_STRING,
+  FLOOD_OBJECT_LIST,
+  FLOOD_MANY_MEMBERS,
+  N_FLOOD_SHAPES,
+} FloodShape;
+
+#define FLOOD_COUNT 100
+
+static GBytes *
+flood_message (FloodShape shape,
+               guint      index)
+{
+  const gsize limit = SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE;
+  GString    *text = g_string_sized_new (limit);
+
+  g_string_printf (text, "{\"id\":\"flood-%u\",\"method\":\"math.add\",\"params\":{", index);
+  if (shape == FLOOD_LONG_STRING)
+    {
+      g_autofree char *fill = NULL;
+
+      g_string_append (text, "\"s\":\"");
+      fill = g_strnfill (limit - text->len - 3, 'a');
+      g_string_append (text, fill);
+      g_string_append (text, "\"}}");
+    }
+  else if (shape == FLOOD_OBJECT_LIST)
+    {
+      g_string_append (text, "\"items\":[");
+      for (guint i = 0; text->len < limit - 100; i++)
+        g_string_append_printf (text, "%s{\"name\":\"item-%05u\",\"value\":%u,\"active\":true}", i > 0 ? "," : "", i,
+                                100000 + i);
+      g_string_append (text, "]}}");
+    }
+  else
+    {
+      g_autofree char *value = g_strnfill (90, 'v');
+
+      for (guint i = 0; text->len < limit - 200; i++)
+        g_string_append_printf (text, "%s\"m%05u\":\"%s\"", i > 0 ? "," : "", i, value);
+      g_string_append (text, "}}");
+    }
+  g_assert_cmpuint (text->len, <=, limit);
+  return g_string_free_to_bytes (text);
+}
+
+static void
+test_flood_bench (Fixture      *f,
+                  gconstpointer data)
+{
+  const char *const shapes[] = { "one long string", "list of small objects", "one object with many members" };
+  gboolean          on_worker = GPOINTER_TO_INT (data);
+
+  if (g_strcmp0 (g_getenv ("SLIMBRIDGE_FLOOD_BENCH"), "1") != 0)
+    {
+      g_test_skip ("set SLIMBRIDGE_FLOOD_BENCH=1 to run it");
+      return;
+    }
+  receive (f, "{\"id\":\"js-0\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}");
+  wait_for_sent (f, 1);
+  /* Nothing may be dropped: the numbers compare the same work. */
+  sb_core_set_backlog_limits_for_tests (f->core, G_MAXSIZE / 2, G_MAXUINT);
+  for (guint shape = 0; shape < N_FLOOD_SHAPES; shape++)
+    {
+      GBytes *messages[FLOOD_COUNT];
+      guint   sent = f->sent->len;
+      gint64  start, busy = 0, longest = 0;
+
+      for (guint i = 0; i < FLOOD_COUNT; i++)
+        messages[i] = flood_message (shape, i);
+      start = g_get_monotonic_time ();
+      for (guint i = 0; i < FLOOD_COUNT; i++)
+        {
+          gint64 begin = g_get_monotonic_time ();
+
+          /* From an origin on no module's allowlist: answered with -32000. */
+          sb_core_receive_bytes (f->core, messages[i], OTHER_ORIGIN);
+          begin = g_get_monotonic_time () - begin;
+          busy += begin;
+          longest = MAX (longest, begin);
+        }
+      while (f->sent->len < sent + FLOOD_COUNT)
+        {
+          gint64 begin = g_get_monotonic_time ();
+
+          if (!g_main_context_iteration (NULL, FALSE))
+            {
+              g_usleep (100);
+              continue;
+            }
+          begin = g_get_monotonic_time () - begin;
+          busy += begin;
+          longest = MAX (longest, begin);
+        }
+      g_test_message ("[flood-bench] %s, %s: main thread busy %.1f ms in total, %.2f ms at most at a time; flood handled in %.1f ms",
+                      shapes[shape], on_worker ? "parsed on the worker" : "parsed in place", busy / 1000.0,
+                      longest / 1000.0, (g_get_monotonic_time () - start) / 1000.0);
+      for (guint i = 0; i < FLOOD_COUNT; i++)
+        g_bytes_unref (messages[i]);
+    }
+}
+
 #define ADD(path, func) g_test_add (path, Fixture, NULL, setup, func, teardown)
 #define ADD_DEFAULT_DELIVERY(path, func) \
   g_test_add (path, Fixture, NULL, setup_default_delivery, func, teardown)
+#define ADD_WORKER(path, func) g_test_add (path, Fixture, NULL, setup_worker, func, teardown_worker)
 
 int
 main (int    argc,
@@ -1573,5 +1910,16 @@ main (int    argc,
   ADD_DEFAULT_DELIVERY ("/core/delivery-closed-by-default", test_delivery_closed_by_default);
   ADD ("/core/delivery-allowlist", test_delivery_allowlist);
   ADD ("/core/delivery-queued", test_delivery_queued);
+  ADD_WORKER ("/core/backlog-bound", test_backlog_bound);
+  ADD_WORKER ("/core/backlog-count-bound", test_backlog_count_bound);
+  ADD_WORKER ("/core/backlog-order", test_backlog_order);
+  ADD_WORKER ("/core/backlog-response", test_backlog_response);
+  ADD_WORKER ("/core/backlog-ready", test_backlog_ready);
+  ADD_WORKER ("/core/backlog-page-gone", test_backlog_page_gone);
+  ADD_WORKER ("/core/backlog-detach", test_backlog_detach);
+  ADD ("/core/backlog-fits-a-message-at-the-size-limit", test_backlog_fits_a_message_at_the_size_limit);
+  g_test_add ("/core/flood-bench/in-place", Fixture, GINT_TO_POINTER (FALSE), setup, test_flood_bench, teardown);
+  g_test_add ("/core/flood-bench/worker", Fixture, GINT_TO_POINTER (TRUE), setup_worker, test_flood_bench,
+              teardown_worker);
   return g_test_run ();
 }

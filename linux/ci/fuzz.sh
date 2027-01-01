@@ -150,6 +150,7 @@ clang "${cflags[@]}" $glib_cflags \
   "$root/linux/src/sb-protocol.c" \
   "$root/linux/src/sb-origin.c" \
   "$root/linux/src/sb-core.c" \
+  "$root/linux/src/sb-worker.c" \
   "$root/linux/src/slimbridge-invocation.c" \
   "$root/linux/src/slimbridge-types.c" \
   -o "$build/fuzz-receive" $glib_libs
