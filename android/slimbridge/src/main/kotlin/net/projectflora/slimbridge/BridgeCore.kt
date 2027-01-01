@@ -42,12 +42,17 @@ internal fun interface ScheduledCall {
  *
  * @param mainExecutor runs completions on the thread that calls [receive].
  * @param callTimer schedules the timeout of a native call.
+ * @param parseExecutor runs the parsing of the received messages, one at a time
+ *   and in order: on a worker thread in [Bridge]. `null` (the default, for the
+ *   tests) parses in place, and [receive] then applies the message before it
+ *   returns.
  */
 internal class BridgeCore(
     private val maxMessageSize: Int,
     private val onDiagnostic: ((Diagnostic) -> Unit)?,
     private val mainExecutor: Executor,
     private val callTimer: CallTimer,
+    private val parseExecutor: Executor? = null,
 ) {
     /** Where a response or event for one page goes. */
     fun interface Reply {
@@ -91,7 +96,47 @@ internal class BridgeCore(
 
         /** Whether [flushQueue] is draining the queue, so messages made during it queue instead. */
         var flushing = false
+
+        /** The messages received from the page and not handled yet (spec section 10.2). */
+        val backlog = Backlog()
     }
+
+    /**
+     * The messages that wait to be parsed and applied (spec section 10.2): one
+     * backlog for each page, and one for all subframes. A message counts from
+     * when it is received until it is applied, parsed or not, so that parsed
+     * messages cannot pile up while the main thread is busy.
+     */
+    private class Backlog {
+        /** The number of waiting messages. */
+        var count = 0
+
+        /** The total UTF-8 size of the waiting messages, in bytes. */
+        var bytes = 0L
+
+        /**
+         * Whether the page is gone: its messages are neither parsed nor applied
+         * any more. The parse thread reads it.
+         */
+        @Volatile
+        var discarded = false
+    }
+
+    /**
+     * What the parse thread read from one message.
+     *
+     * @property value the message, or `null` when [error] says why it could not
+     *   be parsed.
+     * @property offeredVersions the versions a `slimbridge.hello` offers, or
+     *   `null` when they are not valid or the message is another one. They are
+     *   read off the main thread: a page of any origin may send a hello, with a
+     *   list as long as the size limit allows.
+     */
+    private class ParsedMessage(
+        val value: JsonValue?,
+        val error: JsonParseException?,
+        val offeredVersions: Set<Int>?,
+    )
 
     /**
      * One message waiting in a page's queue (spec section 13.6).
@@ -205,6 +250,26 @@ internal class BridgeCore(
      * public option.
      */
     var queueSizeLimit: Long = maxMessageSize.toLong().coerceAtLeast(ProtocolRules.QUEUE_SIZE_LIMIT)
+
+    /**
+     * The bound on the total size of the received messages that wait (spec
+     * section 10.2): the larger of 16 MiB and [maxMessageSize]. Tests lower it;
+     * it is not a public option.
+     */
+    var backlogSizeLimit: Long = queueSizeLimit
+
+    /** The bound on the number of the received messages that wait (spec section 10.2). Tests lower it. */
+    var backlogCountLimit: Int = ProtocolRules.BACKLOG_COUNT_LIMIT
+
+    /** The total UTF-8 size of the current page's messages that wait, in bytes, for the tests. */
+    val backlogByteCount: Long get() = currentPage.backlog.bytes
+
+    /**
+     * The waiting messages of subframes. They have a bound of their own, so an
+     * embedded frame cannot use up the room of the page. The core does not know
+     * which page a subframe belongs to, so they are not discarded with one.
+     */
+    private val subframeBacklog = Backlog()
 
     /**
      * Whether a queue-overflow drop is being reported (spec section 13.6). A
@@ -325,6 +390,7 @@ internal class BridgeCore(
      */
     fun detach() {
         detached = true
+        subframeBacklog.discarded = true
         pages.clear()
         val gone = currentPage
         currentPage = PageState()
@@ -369,6 +435,10 @@ internal class BridgeCore(
      * call and the hook's page has not posted yet), it retires the previous
      * page. A no-op after a detach, like every other entry point.
      *
+     * The received messages that still wait (spec section 10.2) follow their
+     * page: those of a page that is retired are discarded, and those of a page
+     * that stays, such as the hello of the announced page, are kept.
+     *
      * @param url the web view's URL at the hook, which [Bridge.pageStarted]
      *   reads from the web view, or `null` when there is no page yet.
      */
@@ -397,7 +467,9 @@ internal class BridgeCore(
     }
 
     /**
-     * Handles one message from the page.
+     * Handles one message from the page: adopts its page and checks its size
+     * here, parses it on [parseExecutor], and applies it back on the main
+     * thread, in the order the messages arrived (spec section 10.2).
      *
      * @param text the message, or `null` when it is not a string.
      * @param isMainFrame whether it came from the main frame.
@@ -462,12 +534,87 @@ internal class BridgeCore(
         // and the origin it came with is the one delivery is checked against.
         state?.reply = reply
         state?.origin = senderOrigin
-        process(text, state, senderOrigin, reply)
-        // The native side can reach a page only once it has posted to the
-        // native side, so the ready signal (spec section 13.4) goes out right
-        // after the page's first message. A page whose first message was its
-        // hello is already connected and ignores it.
-        if (isNewPage) send(reply, ProtocolRules.event("slimbridge.ready"))
+        val backlog = state?.backlog ?: subframeBacklog
+        val size = acceptedSize(text, backlog)
+        if (text != null && size != null) {
+            backlog.count++
+            backlog.bytes += size
+            parse(text, backlog) { parsed ->
+                backlog.count--
+                backlog.bytes -= size
+                apply(parsed, state, senderOrigin, reply)
+                if (isNewPage) sendFirstReady(reply, backlog)
+            }
+        } else if (isNewPage) {
+            // Dropped, and nothing of this new page waits before it.
+            sendFirstReady(reply, backlog)
+        }
+    }
+
+    /**
+     * Sends the ready signal of a new page. The native side can reach a page
+     * only once it has posted to the native side, so the signal (spec section
+     * 13.4) goes out right after the page's first message was applied or
+     * dropped: a page whose first message was its hello is already connected
+     * and ignores it, and one that got it earlier would send a second hello.
+     */
+    private fun sendFirstReady(reply: Reply, backlog: Backlog) {
+        // A diagnostic callback may have retired the page meanwhile.
+        if (!backlog.discarded) send(reply, ProtocolRules.event("slimbridge.ready"))
+    }
+
+    /**
+     * The size of [text] in bytes when it may join [backlog], or `null` when it
+     * is dropped and reported: a message that is not a string, one over the
+     * size limit, and one that does not fit (spec section 10.2).
+     */
+    private fun acceptedSize(text: String?, backlog: Backlog): Long? {
+        if (text == null) {
+            report(Diagnostic.Kind.INVALID_MESSAGE, "Dropped a message that is not a string")
+            return null
+        }
+        val size = ProtocolRules.utf8Size(text)
+        if (size > maxMessageSize) {
+            report(Diagnostic.Kind.MESSAGE_TOO_LARGE, "Dropped a message of $size bytes; the limit is $maxMessageSize")
+            return null
+        }
+        if (backlog.bytes + size > backlogSizeLimit || backlog.count >= backlogCountLimit) {
+            report(
+                Diagnostic.Kind.PARSE_QUEUE_FULL,
+                "Dropped a message of $size bytes: ${backlog.count} messages of ${backlog.bytes} bytes already wait to be handled",
+            )
+            return null
+        }
+        return size
+    }
+
+    /**
+     * Parses [text] on [parseExecutor] and hands the result to [apply] on the
+     * main thread, unless [backlog] is discarded meanwhile.
+     */
+    private fun parse(text: String, backlog: Backlog, apply: (ParsedMessage) -> Unit) {
+        if (parseExecutor == null) {
+            apply(parseMessage(text))
+            return
+        }
+        parseExecutor.execute {
+            if (!backlog.discarded) {
+                val parsed = parseMessage(text)
+                mainExecutor.execute { if (!backlog.discarded) apply(parsed) }
+            }
+        }
+    }
+
+    /** Parses one message. It runs on the parse thread, so it uses no state of the core. */
+    private fun parseMessage(text: String): ParsedMessage {
+        val value = try {
+            JsonParser.parse(text)
+        } catch (error: JsonParseException) {
+            return ParsedMessage(null, error, null)
+        }
+        val isHello = value is JsonObject && (value["method"] as? JsonString)?.value == HELLO_METHOD
+        val offered = if (isHello) versions(((value as JsonObject)["params"] as? JsonObject)?.get("versions")) else null
+        return ParsedMessage(value, null, offered)
     }
 
     /**
@@ -506,20 +653,9 @@ internal class BridgeCore(
     }
 
     /** Applies the rows of spec section 11, in order, to one message. */
-    private fun process(text: String?, page: PageState?, origin: WebOrigin?, reply: Reply) {
-        if (text == null) {
-            report(Diagnostic.Kind.INVALID_MESSAGE, "Dropped a message that is not a string")
-            return
-        }
-        // Size limit before parsing (spec section 10.2).
-        val size = ProtocolRules.utf8Size(text)
-        if (size > maxMessageSize) {
-            report(Diagnostic.Kind.MESSAGE_TOO_LARGE, "Dropped a message of $size bytes; the limit is $maxMessageSize")
-            return
-        }
-        val value = try {
-            JsonParser.parse(text)
-        } catch (error: JsonParseException) {
+    private fun apply(parsed: ParsedMessage, page: PageState?, origin: WebOrigin?, reply: Reply) {
+        val error = parsed.error
+        if (error != null) {
             when (error.reason) {
                 JsonParseException.Reason.SYNTAX ->
                     report(Diagnostic.Kind.PARSE_ERROR, "Dropped a message that is not valid JSON (-32700)", error)
@@ -536,6 +672,7 @@ internal class BridgeCore(
             }
             return
         }
+        val value = parsed.value
         if (value !is JsonObject) {
             report(Diagnostic.Kind.NOT_AN_OBJECT, "Dropped a message whose top-level value is not an object")
             return
@@ -544,7 +681,8 @@ internal class BridgeCore(
         val hasEvent = "event" in value
         val hasResponse = "result" in value || "error" in value
         when {
-            "method" in value -> processRequest(value, hasOtherKinds = hasEvent || hasResponse, page, origin, reply)
+            "method" in value ->
+                processRequest(value, hasOtherKinds = hasEvent || hasResponse, parsed.offeredVersions, page, origin, reply)
             page == null -> report(Diagnostic.Kind.NOT_MAIN_FRAME, "Dropped a message from a frame other than the main frame")
             hasEvent -> processEvent(value, hasOtherKinds = hasResponse, page)
             hasResponse -> processResponse(value, page)
@@ -552,7 +690,14 @@ internal class BridgeCore(
         }
     }
 
-    private fun processRequest(message: JsonObject, hasOtherKinds: Boolean, page: PageState?, origin: WebOrigin?, reply: Reply) {
+    private fun processRequest(
+        message: JsonObject,
+        hasOtherKinds: Boolean,
+        offeredVersions: Set<Int>?,
+        page: PageState?,
+        origin: WebOrigin?,
+        reply: Reply,
+    ) {
         val id = (message["id"] as? JsonString)?.value
         if (id == null || !ProtocolRules.isValidId(id)) {
             report(Diagnostic.Kind.MISSING_ID, "Dropped a request without a valid id")
@@ -587,8 +732,8 @@ internal class BridgeCore(
             )
             return
         }
-        if (method == "slimbridge.hello") {
-            hello(reply, id, params, page)
+        if (method == HELLO_METHOD) {
+            hello(reply, id, offeredVersions, page)
             return
         }
         if (page.version == null) {
@@ -619,8 +764,7 @@ internal class BridgeCore(
     }
 
     /** Answers `slimbridge.hello` (spec sections 13.3 and 13.4). */
-    private fun hello(reply: Reply, id: String, params: JsonObject?, page: PageState) {
-        val offered = versions(params?.get("versions"))
+    private fun hello(reply: Reply, id: String, offered: Set<Int>?, page: PageState) {
         if (offered == null) {
             sendError(
                 reply,
@@ -1115,6 +1259,7 @@ internal class BridgeCore(
      * answer them, and its queued events are dropped and reported.
      */
     private fun leavePage(gone: PageState, reason: String) {
+        gone.backlog.discarded = true
         val notConnected = BridgeError(ErrorCode.NOT_CONNECTED, "Not connected: $reason")
         for (pending in gone.outstanding.values.toList()) {
             settle(pending, notConnected)
@@ -1166,5 +1311,10 @@ internal class BridgeCore(
         require(!timeout.isNegative) { "Timeout must not be negative" }
         if (timeout.isZero) return 0L
         return maxOf(1L, timeout.toMillis())
+    }
+
+    private companion object {
+        /** The method of the page's handshake request (spec section 13.3). */
+        const val HELLO_METHOD = "slimbridge.hello"
     }
 }

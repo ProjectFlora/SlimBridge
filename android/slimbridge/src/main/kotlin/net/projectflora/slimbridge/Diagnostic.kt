@@ -94,6 +94,15 @@ public class Diagnostic(
          * reported again.
          */
         DELIVERY_ORIGIN_NOT_ALLOWED,
+
+        /**
+         * A received message was dropped, because too many messages already
+         * wait to be handled (spec section 10.2): more than 16 MiB, or the
+         * message size limit if that is larger, or more than 65,536 messages.
+         * No answer is sent, so a dropped call ends with its timeout in the
+         * page.
+         */
+        PARSE_QUEUE_FULL,
     }
 
     /** The kind and the message, for logs. */

@@ -119,6 +119,13 @@ internal object ProtocolRules {
     /** The default pre-handshake queue size bound (spec section 13.6): 16 MiB. The effective bound is the larger of this and the message size limit. */
     const val QUEUE_SIZE_LIMIT: Long = 16L * 1_048_576
 
+    /**
+     * How many received messages of a page may wait to be handled (spec
+     * section 10.2). Their total size has a bound too, but small messages take
+     * more memory than their size says.
+     */
+    const val BACKLOG_COUNT_LIMIT: Int = 65_536
+
     /** The reserved module prefix (spec section 8). */
     const val RESERVED_PREFIX = "slimbridge."
 

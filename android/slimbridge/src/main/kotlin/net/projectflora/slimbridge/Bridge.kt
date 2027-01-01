@@ -15,6 +15,9 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.time.Duration
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * The native side of SlimBridge for an Android [WebView].
@@ -133,7 +136,20 @@ public class Bridge(options: Options = Options.Builder().build()) {
         mainHandler.postDelayed(task, delayMillis)
         ScheduledCall { mainHandler.removeCallbacks(task) }
     }
-    private val core = BridgeCore(options.maxMessageSize, options.onDiagnostic, { mainHandler.post(it) }, callTimer)
+
+    // The page's messages are parsed on one thread of their own, in order, so
+    // that a page cannot keep the main thread busy with parsing (spec section
+    // 10.2). The thread ends when it has been idle for a while.
+    private val parseExecutor = ThreadPoolExecutor(1, 1, 10, TimeUnit.SECONDS, LinkedBlockingQueue()) { task ->
+        Thread(task, "slimbridge-parse")
+    }.apply { allowCoreThreadTimeOut(true) }
+    private val core = BridgeCore(
+        options.maxMessageSize,
+        options.onDiagnostic,
+        { mainHandler.post(it) },
+        callTimer,
+        parseExecutor,
+    )
     private var state = State.NEW
     private var webView: WebView? = null
     private var scriptHandler: ScriptHandler? = null
