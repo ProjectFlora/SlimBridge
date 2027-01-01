@@ -16,16 +16,16 @@ API reference: [projectflora.github.io/SlimBridge/windows/](https://projectflora
 The C# core (#42) is implemented here: the solution `dotnet/SlimBridge.slnx`
 holds `SlimBridge.Core` (the protocol handling and the JS shim),
 `SlimBridge.WebView2` (the transport on `CoreWebView2`, for WPF and WinForms),
-and `SlimBridge.WinUI` (the same transport for WinUI 3, #182), with unit tests and WebView2-backed integration tests. The per-module origin
-allowlist (#44) is in place (see [Origins and frames](#origins-and-frames)),
-and the native-to-JS delivery (#43) is implemented here too: `Bridge.Emit` and
-`Bridge.CallAsync`, gated by the delivery allowlist (#198; see
-[Native-to-JS delivery](#native-to-js-delivery)). The
-conformance suite (#45) runs here too, on both transports (see
-[Conformance](#conformance)). The [example
-app](../examples/windows/) shows the adapter at work. The packages are on
-NuGet as [`SlimBridge.Core`](https://www.nuget.org/packages/SlimBridge.Core)
-and [`SlimBridge.WebView2`](https://www.nuget.org/packages/SlimBridge.WebView2)
+and `SlimBridge.WinUI` (the same transport for WinUI 3, #182), with unit tests
+and WebView2-backed integration tests. The per-module origin allowlist (#44) is
+in place (see [Origins and frames](#origins-and-frames)), and the native-to-JS
+delivery (#43) is implemented here too: `Bridge.Emit` and `Bridge.CallAsync`,
+gated by the delivery allowlist (#198; see [Native-to-JS
+delivery](#native-to-js-delivery)). The conformance suite (#45) runs here too,
+on both transports (see [Conformance](#conformance)). The [example
+app](../examples/windows/) shows the adapter at work. The packages are on NuGet
+as [`SlimBridge.Core`](https://www.nuget.org/packages/SlimBridge.Core) and
+[`SlimBridge.WebView2`](https://www.nuget.org/packages/SlimBridge.WebView2)
 from 0.5.0, and `SlimBridge.WinUI` joins them in the first release after 1.0.0
 ([Publishing](#publishing)).
 
@@ -460,7 +460,8 @@ control's `CoreWebView2` once `EnsureCoreWebView2Async` has completed. WPF and
 WinForms share the same `CoreWebView2` type from `Microsoft.Web.WebView2`, so
 one adapter serves both.
 
-WinUI 3 does not. Its `CoreWebView2` is the WinRT projection: a different .NET type with the same API surface (see
+WinUI 3 does not. Its `CoreWebView2` is the WinRT projection: a different .NET
+type with the same API surface (see
 [microsoft/microsoft-ui-xaml#5689](https://github.com/microsoft/microsoft-ui-xaml/issues/5689)),
 so one assembly cannot accept both. The package is therefore split:
 
@@ -475,7 +476,7 @@ so one assembly cannot accept both. The package is therefore split:
 `SlimBridge.WinUI` compiles the sources of `SlimBridge.WebView2`, so the two
 have the same API and the same origin checks. `SLIMBRIDGE_WINUI` marks the few
 places where the SDKs differ: the namespace, and the exception for a missing
-Runtime. The integration tests are shared the same way
+Runtime. The integration tests are shared in the same way
 (`SlimBridge.WinUI.Tests`).
 
 `SlimBridge.WinUI` does not depend on the Windows App SDK. The WinRT type it
