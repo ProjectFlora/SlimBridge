@@ -92,6 +92,12 @@ typedef struct
   /* Atomic: the page is gone, and its messages are neither parsed nor
    * handled any more. The worker reads it. */
   gint discarded;
+  /* The sources that hand the parsed messages back to the main context:
+   * GSource *, one reference each, in order. Destroyed when the page is gone,
+   * so that their jobs go even when nothing runs the context any more. The
+   * mutex guards the list, and that none is attached after that. */
+  GMutex mutex;
+  GQueue sources;
 } Backlog;
 
 /* One waiting message, or a ready signal that waits for the messages before
@@ -431,14 +437,39 @@ page_state_new (void)
   page->queue = g_queue_new ();
   page->backlog = g_new0 (Backlog, 1);
   g_atomic_ref_count_init (&page->backlog->ref_count);
+  g_mutex_init (&page->backlog->mutex);
+  g_queue_init (&page->backlog->sources);
   return page;
 }
 
 static void
 backlog_unref (Backlog *backlog)
 {
-  if (g_atomic_ref_count_dec (&backlog->ref_count))
-    g_free (backlog);
+  if (!g_atomic_ref_count_dec (&backlog->ref_count))
+    return;
+  g_mutex_clear (&backlog->mutex);
+  g_free (backlog);
+}
+
+/* The page is gone, or the bridge was detached: nothing that waits is
+ * handled any more. */
+static void
+backlog_discard (Backlog *backlog)
+{
+  GQueue   sources;
+  GSource *source;
+
+  g_mutex_lock (&backlog->mutex);
+  g_atomic_int_set (&backlog->discarded, TRUE);
+  sources = backlog->sources;
+  g_queue_init (&backlog->sources);
+  g_mutex_unlock (&backlog->mutex);
+  while ((source = g_queue_pop_head (&sources)) != NULL)
+    {
+      /* Releases the job: see on_job_done(). */
+      g_source_destroy (source);
+      g_source_unref (source);
+    }
 }
 
 /* Settles what a page left behind: its calls are rejected with -32004 and
@@ -452,7 +483,7 @@ settle_page_gone (SbCore     *core,
   gpointer       value;
   Queued        *queued;
 
-  g_atomic_int_set (&page->backlog->discarded, TRUE);
+  backlog_discard (page->backlog);
   g_hash_table_iter_init (&iter, page->outstanding);
   while (g_hash_table_iter_next (&iter, NULL, &value))
     {
@@ -1509,16 +1540,34 @@ handle_job (Job *job)
 static gboolean
 on_job_parsed (gpointer data)
 {
+  Job     *job = data;
+  Backlog *backlog = job->backlog;
+  GSource *source = g_main_current_source ();
+  gboolean listed;
+
+  g_mutex_lock (&backlog->mutex);
+  listed = g_queue_remove (&backlog->sources, source);
+  g_mutex_unlock (&backlog->mutex);
+  /* The context still holds the source while it runs. */
+  if (listed)
+    g_source_unref (source);
+  handle_job (job);
+  return G_SOURCE_REMOVE;
+}
+
+/* The source of @data is gone, after it ran or without. It runs on the
+ * context's thread, once for each job that got a source. */
+static void
+on_job_done (gpointer data)
+{
   Job *job = data;
 
-  handle_job (job);
   /* A parsed message can take a while to free, so the worker does it. */
   job->handled = TRUE;
   if (job->core->worker != NULL)
     sb_worker_push (job->core->worker, job);
   else
     job_free (job);
-  return G_SOURCE_REMOVE;
 }
 
 /* Runs on the worker. */
@@ -1527,9 +1576,10 @@ work_on_job (gpointer data,
              gpointer user_data)
 {
   Job     *job = data;
+  Backlog *backlog = job->backlog;
   GSource *source;
 
-  if (job->handled || g_atomic_int_get (&job->backlog->discarded))
+  if (job->handled || g_atomic_int_get (&backlog->discarded))
     {
       job_free (job);
       return;
@@ -1538,11 +1588,19 @@ work_on_job (gpointer data,
     parse_job (job);
   /* The context runs sources of one priority in the order they were
    * attached, which keeps the messages in order. */
+  g_mutex_lock (&backlog->mutex);
+  if (g_atomic_int_get (&backlog->discarded))
+    {
+      g_mutex_unlock (&backlog->mutex);
+      job_free (job);
+      return;
+    }
   source = g_idle_source_new ();
   g_source_set_priority (source, G_PRIORITY_DEFAULT);
-  g_source_set_callback (source, on_job_parsed, job, NULL);
+  g_source_set_callback (source, on_job_parsed, job, on_job_done);
+  g_queue_push_tail (&backlog->sources, source);
   g_source_attach (source, job->core->context);
-  g_source_unref (source);
+  g_mutex_unlock (&backlog->mutex);
 }
 
 void

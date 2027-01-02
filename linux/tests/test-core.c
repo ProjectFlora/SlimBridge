@@ -1767,6 +1767,45 @@ test_backlog_detach (Fixture      *f,
 }
 
 static void
+on_text_freed (gpointer data)
+{
+  g_atomic_int_set ((gint *) data, TRUE);
+}
+
+/* The waiting messages go with the bridge, also when nothing runs its main
+ * context any more. */
+static void
+test_backlog_released_without_loop (void)
+{
+  static const char text[] = "{\"id\":\"js-1\",\"method\":\"math.none\"}";
+
+  /* Detached before or after the worker parsed the message. */
+  for (guint parsed = 0; parsed < 2; parsed++)
+    {
+      GMainContext *context = g_main_context_new ();
+      SbCore       *core = sb_core_new (SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE, NULL, context, NULL, NULL, NULL);
+      gint          freed = FALSE;
+      GBytes       *bytes = g_bytes_new_with_free_func (text, sizeof text - 1, on_text_freed, &freed);
+      gint64        end = g_get_monotonic_time () + 10 * G_TIME_SPAN_SECOND;
+
+      sb_core_start_worker (core);
+      sb_core_receive_bytes (core, bytes, ORIGIN);
+      g_bytes_unref (bytes);
+      if (parsed)
+        {
+          while (!g_main_context_pending (context))
+            g_usleep (100);
+        }
+      sb_core_detach (core);
+      sb_core_unref (core);
+      g_main_context_unref (context);
+      while (!g_atomic_int_get (&freed) && g_get_monotonic_time () < end)
+        g_usleep (100);
+      g_assert_true (g_atomic_int_get (&freed));
+    }
+}
+
+static void
 test_backlog_fits_a_message_at_the_size_limit (Fixture      *f,
                                                gconstpointer data)
 {
@@ -1947,6 +1986,7 @@ main (int    argc,
   ADD_WORKER ("/core/backlog-ready", test_backlog_ready);
   ADD_WORKER ("/core/backlog-page-gone", test_backlog_page_gone);
   ADD_WORKER ("/core/backlog-detach", test_backlog_detach);
+  g_test_add_func ("/core/backlog-released-without-loop", test_backlog_released_without_loop);
   ADD ("/core/backlog-fits-a-message-at-the-size-limit", test_backlog_fits_a_message_at_the_size_limit);
   g_test_add ("/core/flood-bench/in-place", Fixture, GINT_TO_POINTER (FALSE), setup, test_flood_bench, teardown);
   g_test_add ("/core/flood-bench/worker", Fixture, GINT_TO_POINTER (TRUE), setup_worker, test_flood_bench,
