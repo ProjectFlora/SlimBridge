@@ -69,8 +69,9 @@ public enum DiagnosticKind
     EventTooLarge,
 
     /// <summary>
-    /// A queued event was dropped: its page went away, or the bridge was
-    /// detached, before the event could be sent (spec section 13.6).
+    /// An event was dropped: its page went away, or the bridge was detached,
+    /// before the event could be sent, or the queue was full (spec section
+    /// 13.6), or the page did not turn out to be connected (spec section 13.4).
     /// </summary>
     EventDropped,
 

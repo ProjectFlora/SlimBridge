@@ -86,6 +86,9 @@ The web view moves to another origin, by a link, a script, or a redirect.
   `attach` decide this
 - A new document starts a new handshake. Calls that wait for the old one are
   rejected, and its queued events are dropped
+- The app's events and calls go out only once the page has shown that it is
+  connected (spec section 13.4). This is not an authorization: any page can
+  show it, and the delivery allowlist still decides what is delivered
 
 Known limits:
 
@@ -119,8 +122,11 @@ A page sends many or large messages to slow the app down or use its memory.
   their own, which they share. A message that does not fit is dropped without
   an answer and reported as `parseQueueFull` (spec section 10.2). This also
   applies to an allowed page that posts faster than the app handles
-- The messages the app queues for a page before its handshake are bounded too
-  ([#315](https://github.com/ProjectFlora/SlimBridge/issues/315))
+- The messages the app queues for a page until it is known to be connected are
+  bounded too ([#315](https://github.com/ProjectFlora/SlimBridge/issues/315)).
+  A page that never answers the connection check keeps them waiting until it
+  goes away, and one that answers that it is not connected is asked again at
+  most 3 times
 - What is left on the UI thread is small for each message, but not nothing:
   the WebView delivers the message there, and the adapter measures it, checks
   it, and answers it. A page that never stops posting still costs the app CPU

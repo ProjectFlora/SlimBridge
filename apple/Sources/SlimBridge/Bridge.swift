@@ -263,8 +263,8 @@ public final class Bridge {
     ///
     /// The event is fire and forget: this returns when the event is queued or
     /// handed to the transport, not when the page received it. Events made
-    /// before the page's handshake completes wait in the queue and are sent,
-    /// in order, right after the hello result (spec §13.6, §13.7).
+    /// before the page is known to be connected wait in the queue and are sent,
+    /// in order, once it is (spec §13.4, §13.6).
     ///
     /// The event is delivered only while the page's main-frame origin is on
     /// the delivery allowlist (``setDeliveryAllowedOrigins(_:)``, spec
@@ -294,9 +294,9 @@ public final class Bridge {
     /// Runs a method the page registered (with `SlimBridge.bridge.handle`),
     /// and returns its result (spec §4, §9.3).
     ///
-    /// The request is sent when the page's handshake is complete; calls made
-    /// before that wait in the queue and are sent, in order, right after the
-    /// hello result (spec §13.6, §13.7).
+    /// The request is sent when the page is known to be connected; calls made
+    /// before that wait in the queue and are sent, in order, once it is (spec
+    /// §13.4, §13.6).
     ///
     /// - Parameters:
     ///   - method: a valid, non-reserved method name (spec §8).

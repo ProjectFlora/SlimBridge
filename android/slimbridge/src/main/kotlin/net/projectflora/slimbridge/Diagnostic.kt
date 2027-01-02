@@ -75,9 +75,10 @@ public class Diagnostic(
         EVENT_TOO_LARGE,
 
         /**
-         * An event that was queued for the page was dropped because the page
-         * went away (spec section 13.6). Events never carry a reply, so the
-         * drop is only visible here.
+         * An event was dropped because the page went away (spec section 13.6)
+         * or did not turn out to be connected (spec section 13.4), or because
+         * the queue was full. Events never carry a reply, so the drop is only
+         * visible here.
          */
         EVENT_DROPPED,
 

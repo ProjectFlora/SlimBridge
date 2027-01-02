@@ -163,8 +163,9 @@ messages), the next message is dropped and reported to `onDiagnostic`
 - `unregister(method)`: removes a handler. Later requests get -32601.
 - `emit(event, data)`: sends an event to the page (spec §6). Fire and forget:
   it returns when the event is queued or handed to the page, not when the page
-  received it. An event made before the page's handshake completes waits in the
-  queue and is sent, in order, right after the hello result (spec §13.6). Omit
+  received it. An event made before the page is known to be connected waits in
+  the queue and is sent, in order, once it is (see
+  [How it works](#how-it-works)). Omit
   `data` for no `data` member, or pass `JsonNull` for an explicit `null`. It
   throws `IllegalArgumentException` for an invalid or reserved event name, and
   `BridgeError` -32003 when the event is over the size or depth limit (it is
@@ -174,9 +175,9 @@ messages), the next message is dropped and reported to `onDiagnostic`
   (`DELIVERY_ORIGIN_NOT_ALLOWED`).
 - `call(method, params, timeout)`: runs a method the page registered (with
   `SlimBridge.bridge.handle`) and returns its result (spec §9.3). It is
-  `suspend`. The request is sent when the page's handshake is complete; a call
-  made before that waits in the queue and is sent, in order, right after the
-  hello result. The timeout runs from when the call was made, even while it is
+  `suspend`. The request is sent when the page is known to be connected; a call
+  made before that waits in the queue and is sent, in order, once it is (see
+  [How it works](#how-it-works)). The timeout runs from when the call was made, even while it is
   queued: `null` is the 30 second default, `Duration.ZERO` disables it. It is
   settled by the page's response, by the timeout (-32001), or with -32004 when
   the page goes away, the bridge detaches, or the page's origin is not on the
@@ -339,9 +340,8 @@ connects, and can listen for events and register handlers.
   (`Not connected`), and its request is never sent. Both are reported to
   `onDiagnostic` (`DELIVERY_ORIGIN_NOT_ALLOWED`). A message that `onDiagnostic`
   sends while it handles that report is refused without another report.
-- The check runs when a message is sent. A message queued before the handshake
-  is checked when the queue is sent, so a change of the allowlist applies to
-  it too.
+- The check runs when a message is sent. A queued message is checked when the
+  queue is sent, so a change of the allowlist applies to it too.
 - The handshake and the responses to the page's requests are not restricted.
 - The `attach` rules stay the outer limit: a page outside them has no channel,
   so nothing reaches it, even with `AnyOrigin`.
@@ -389,8 +389,16 @@ recommended); `ErrorCode` lists the reserved ones.
   passed as data, never as script source. Events and calls the app starts
   (`Bridge.emit`, `Bridge.call`) reach the page the same way: the bridge
   keeps the current main-frame page's reply proxy and posts to it. A message
-  made before the page's handshake completes waits in a queue and is sent,
-  in order, right after the hello result (spec §13.6).
+  made before the page is known to be connected waits in a queue and is sent,
+  in order, once it is (spec §13.6).
+- The connection check (spec §13.4): after every hello result, the bridge
+  sends the page a `slimbridge.ping` request. The page is known to be
+  connected when it answers with anything but -32004 (the page's bridge
+  answers -32601), or sends a request or an event of its own from the main
+  frame. After a -32004 answer, the bridge asks the page to start its
+  handshake again, at most 3 times; then queued and new calls fail with
+  -32004, and events are dropped and reported (`EVENT_DROPPED`), until the
+  page shows that it is connected.
 - Calls the app makes (`Bridge.call`) are settled by the page's response, by
   their timeout (30 seconds by default, spec §9.3), or with -32004 (Not
   connected) when the page goes away or the bridge detaches. Cancelling the

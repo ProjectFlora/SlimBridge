@@ -273,10 +273,10 @@ support; the minimum Xcode this package builds with (26) has it.
   and a `BridgeError` with -32003 (`Message too large`) when the event
   exceeds `maxMessageSize`. It returns when the event is queued or handed to
   the transport, not when the page received it. Events made before the
-  page's handshake completes wait in the queue and go out, in order, right
-  after the hello result (see [How it works](#how-it-works)); a queued event
-  whose page goes away is dropped and reported to `onDiagnostic`
-  (`eventDropped`). The event is delivered only while the page's origin is on
+  page is known to be connected wait in the queue and go out, in order, once
+  it is (see [How it works](#how-it-works)); a queued event whose page goes
+  away, or does not turn out to be connected, is dropped and reported to
+  `onDiagnostic` (`eventDropped`). The event is delivered only while the page's origin is on
   the delivery allowlist (see
   [Origins and frames](#origins-and-frames)): a refused event is dropped and
   reported (`deliveryOriginNotAllowed`).
@@ -290,9 +290,9 @@ support; the minimum Xcode this package builds with (26) has it.
   - `timeout` is a `Duration?`: `nil` uses the 30 second default, `.zero`
     disables the timeout. It runs from when the call was made, even while
     the request is still queued.
-  - Calls made before the page's handshake completes wait in the queue and
-    are sent, in order, right after the hello result, so the connected page
-    answers them instead of -32004 (see [How it works](#how-it-works)).
+  - Calls made before the page is known to be connected wait in the queue and
+    are sent, in order, once it is (see [How it works](#how-it-works)). If the
+    page does not turn out to be connected, they fail with -32004.
   - Cancelling the calling task ends the call with -32002 (`Cancelled`), the
     Swift counterpart of the page's `AbortSignal`.
   - It throws a `BridgeValidationError` before anything is sent for an
@@ -403,9 +403,8 @@ not control:
 - A refused `emit` is dropped: the event never reaches the page.
 - Both are reported to `onDiagnostic` (`deliveryOriginNotAllowed`).
 
-The check applies where a message is sent: a message queued before the page's
-handshake completes is checked when the queue flushes, so an allowlist set
-later still covers it, and changing the allowlist applies to the next message
+The check applies where a message is sent: a queued message is checked when
+the queue flushes, so an allowlist set later still covers it, and changing the allowlist applies to the next message
 sent. A navigation gives the page a new origin: the messages queued for the
 old page settle or drop as it goes away, and delivery to the new page follows
 its own origin.
@@ -479,22 +478,25 @@ reaches the page for it.
   source. WebKit runs these jobs in the order they are issued, which keeps
   messages in order on the page.
 - The queue (spec §13.6): the bridge has one FIFO queue of calls and events
-  per page. Messages made while the page's handshake is incomplete wait in
-  it, and when the handshake completes the queue is flushed in order, right
-  after the hello result, so the page receives them once it is connected
-  instead of answering them with -32004. A message made while the queue is
-  being sent joins it, keeping its place.
-- The hello result, once (spec §4): the hello result that completes the
-  page's handshake is sent through the delivery channel, ahead of the queued
-  messages, which is what makes them reach the page only after it is
-  connected. The adapter waits for that delivery, then answers the page's
+  per page. Messages wait in it until the page is known to be connected, and
+  are then sent in order. A message made while the queue is being sent joins
+  it, keeping its place.
+- The connection check (spec §13.4): after every hello result, the adapter
+  sends the page a `slimbridge.ping` request. The page is known to be
+  connected when it answers with anything but -32004 (the page's bridge
+  answers -32601), or sends a request or an event of its own. After a -32004
+  answer, the adapter asks the page to start its handshake again, at most 3
+  times; then queued and new calls fail with -32004, and events are dropped
+  and reported (`eventDropped`), until the page shows that it is connected.
+- The hello result, once (spec §4): a hello result is sent through the
+  delivery channel, ahead of the ping, which keeps the two in order. The
+  adapter waits for that delivery, then answers the page's
   `postMessage` promise with no reply, which the page's bridge treats as no
   reply. Only when the delivery does not reach the page (no receive
   function, or a failed delivery, reported as `deliveryError`) does the
   result go back as the reply instead. If the page is left (a new page, a
   restore, or `detach()`) before that delivery finishes, the wait ends with
-  no reply, since no reply can reach that page. A later hello on the same
-  page, whose version is already fixed, is answered with the reply.
+  no reply, since no reply can reach that page.
 - Pages: a script injected at document start, before the shim, makes a
   random token for the page and posts it to the `__slimbridgePage` handler.
   The adapter then starts the page's handshake state and sends
@@ -511,7 +513,8 @@ reaches the page for it.
   and the request-ID counter, for the 32 most recent pages), and the restored
   page gets its own state back: it stays connected with the version it
   already uses, without a new hello (spec §13.4), and its request IDs
-  continue. A page that was already loaded when the bridge attached to its
+  continue. A page that was not yet known to be connected when it was left is
+  checked again. A page that was already loaded when the bridge attached to its
   web view gets a token too.
 - Lifecycle: the script message handlers hold the bridge weakly, so a
   configuration that outlives the bridge does not keep it alive; the app

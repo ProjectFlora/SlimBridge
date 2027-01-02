@@ -1101,8 +1101,8 @@ slim_bridge_bridge_remove_delivery_allowed_origins (SlimBridgeBridge *bridge)
  *
  * Sends an event to the page. It is fire and forget: this returns when the
  * event is queued or handed to the web view. Events emitted before the
- * page's handshake completes wait, and are sent in order right after it
- * (spec section 13.6). Events emitted after a detach are dropped.
+ * page is known to be connected wait, and are sent in order once it is (spec
+ * sections 13.4 and 13.6). Events emitted after a detach are dropped.
  *
  * Returns: %FALSE with %SLIM_BRIDGE_ERROR_INVALID_NAME,
  *   %SLIM_BRIDGE_ERROR_RESERVED_NAME, %SLIM_BRIDGE_ERROR_INVALID_JSON, or
@@ -1132,7 +1132,8 @@ slim_bridge_bridge_emit (SlimBridgeBridge *bridge,
  * @user_data: data for @callback
  *
  * Runs a method the page registered (spec sections 4 and 9.3). The request
- * is sent once the page's handshake is complete; its timeout runs from now.
+ * is sent once the page is known to be connected (spec section 13.4); its
+ * timeout runs from now.
  */
 void
 slim_bridge_bridge_call (SlimBridgeBridge   *bridge,

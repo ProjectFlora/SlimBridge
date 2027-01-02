@@ -49,9 +49,11 @@ receive.
 
 ## Queuing and delivery
 
-- An event made before the page's handshake completes waits in a queue and is
-  sent, in order, right after the hello result (spec §13.6). A queued event
-  whose page goes away is dropped and reported to the diagnostics hook.
+- An event made before the page is known to be connected waits in a queue and
+  is sent, in order, once it is: after the handshake, the app's side sends a
+  `slimbridge.ping` request and waits for its answer (spec §13.4). A queued
+  event whose page goes away, or does not turn out to be connected, is dropped
+  and reported to the diagnostics hook.
 - `emit` and the app's calls reach the page only while the page's origin is on
   the [delivery allowlist](origin-allowlist.md); a refused event is dropped and
   reported. The handshake itself is not gated.

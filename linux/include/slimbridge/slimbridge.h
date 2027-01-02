@@ -128,8 +128,9 @@ typedef enum
  *   delivered.
  * @SLIM_BRIDGE_DIAGNOSTIC_EVENT_TOO_LARGE: An event the application emitted
  *   was over the size or depth limit and was not sent.
- * @SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED: A queued event was dropped because
- *   its page went away or the bridge was detached.
+ * @SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED: An event was dropped because its
+ *   page went away or did not turn out to be connected, the bridge was
+ *   detached, or the queue was full.
  * @SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT: A message came from a document
  *   other than the page's current one, and was dropped.
  * @SLIM_BRIDGE_DIAGNOSTIC_ORIGIN_NOT_ALLOWED: A request came from an origin
