@@ -44,8 +44,9 @@ typedef enum
 
 typedef struct
 {
-  char *token;
-  gint  version;
+  char    *token;
+  gint     version;
+  gboolean confirmed; /* known to be connected */
 } SuspendedPage;
 
 struct _SlimBridgeBridge
@@ -286,6 +287,7 @@ suspend_page (SlimBridgeBridge *self)
 
       page->token = g_steal_pointer (&self->token);
       page->version = version;
+      page->confirmed = sb_core_is_page_confirmed (self->core);
       g_queue_push_head (&self->suspended, page);
       while (g_queue_get_length (&self->suspended) > SB_MAX_SUSPENDED)
         suspended_page_free (g_queue_pop_tail (&self->suspended));
@@ -319,11 +321,12 @@ adopt_token (SlimBridgeBridge *self,
 
       if (strcmp (page->token, token) == 0)
         {
-          gint version = page->version;
+          gint     version = page->version;
+          gboolean confirmed = page->confirmed;
 
           g_queue_delete_link (&self->suspended, link);
           suspended_page_free (page);
-          sb_core_restore_version (self->core, version);
+          sb_core_restore_version (self->core, version, confirmed);
           break;
         }
     }

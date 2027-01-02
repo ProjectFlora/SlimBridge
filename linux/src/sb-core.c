@@ -36,6 +36,24 @@
 /* The method of the page's handshake request (spec section 13.3). */
 #define HELLO_METHOD "slimbridge.hello"
 
+/* The ids of the pings of the connection check (spec section 13.4). */
+#define PING_ID_PREFIX "native-ping-"
+
+/* How often a page that answers a ping with -32004 is asked to start its
+ * handshake again (spec section 13.4). */
+#define MAX_CHECK_RETRIES 3
+
+/* Whether a page is known to be connected (spec section 13.4, "Connection
+ * check"). It decides only whether application messages go out: how the
+ * page's requests are answered depends on the handshake alone. */
+typedef enum
+{
+  CONNECTION_UNCHECKED, /* no hello result was sent in this page yet */
+  CONNECTION_CHECKING,  /* the answer to a ping is awaited, or the retry step waits */
+  CONNECTION_CONFIRMED, /* the page showed that it is connected */
+  CONNECTION_FAILED,    /* the check ended without a confirmation */
+} Connection;
+
 typedef struct
 {
   SlimBridgeMethodHandler func;
@@ -89,6 +107,9 @@ typedef struct
   guint           count;
   gsize           bytes;
   gboolean        ready_waiting; /* a ready signal waits among them */
+  /* A message was dropped unread since the latest ping: it could have been
+   * the answer. */
+  gboolean dropped_message;
   /* Atomic: the page is gone, and its messages are neither parsed nor
    * handled any more. The worker reads it. */
   gint discarded;
@@ -100,14 +121,16 @@ typedef struct
   GQueue sources;
 } Backlog;
 
-/* One waiting message, or a ready signal that waits for the messages before
- * it. It belongs to one thread at a time: the main one, the worker, the main
- * one again, and the worker to free it. */
+/* One waiting message, or a ready signal or a retry step of the connection
+ * check that waits for the messages before it. It belongs to one thread at a
+ * time: the main one, the worker, the main one again, and the worker to free
+ * it. */
 typedef struct
 {
   SbCore  *core;
   Backlog *backlog;
-  GBytes  *text; /* NULL for the ready signal */
+  GBytes  *text;       /* NULL for the ready signal and a retry step */
+  guint    retry_step; /* the number of a retry step, or 0 */
   char    *origin;
   gboolean handled;
   /* What the worker read from the text. */
@@ -119,9 +142,13 @@ typedef struct
 
 typedef struct
 {
-  gint        version;     /* 0 until the handshake completes */
-  GHashTable *outstanding; /* id -> PendingCall *, owned */
-  GQueue     *queue;       /* Queued *, owned */
+  gint        version; /* 0 until the handshake completes */
+  Connection  connection;
+  guint64     ping;          /* the number of the latest ping while its answer is awaited, or 0 */
+  guint       check_retries; /* until the page is confirmed: a hello does not reset them */
+  guint       retry_step;    /* the number of the latest retry step: an earlier one does nothing */
+  GHashTable *outstanding;   /* id -> PendingCall *, owned */
+  GQueue     *queue;         /* Queued *, owned */
   gboolean    flushing;
   /* The total UTF-8 size of the messages in queue, in bytes, counted against
    * the queue bound (spec section 13.6). */
@@ -167,7 +194,10 @@ struct _SbCore
    * page restored from the back/forward cache is the same JavaScript
    * context, which may still answer requests sent before it left, so an id
    * must stay unique across pages (spec section 7). */
-  guint64  next_request;
+  guint64 next_request;
+  /* The number of the latest ping. It is never reset either, so that a late
+   * answer from an earlier page cannot match a ping to this one. */
+  guint64  last_ping;
   gboolean detached;
   /* Set while a queue-overflow drop report runs (spec section 13.6). A
    * diagnostics hook that forwards every diagnostic to the page as an event
@@ -176,9 +206,15 @@ struct _SbCore
    * refusal on the other adapters, the drop made while an overflow report runs
    * is not reported again. */
   gboolean reporting_queue_overflow;
+  /* The same for an event dropped because the page is not connected. */
+  gboolean reporting_unconnected_drop;
 };
 
 static const gint supported_versions[] = { 1 };
+
+static Job *job_new (SbCore     *core,
+                     GBytes     *text,
+                     const char *origin);
 
 /* Diagnostics and errors */
 
@@ -211,6 +247,21 @@ protocol_error (gint        code,
                 const char *message)
 {
   return g_error_new_literal (SLIM_BRIDGE_PROTOCOL_ERROR, code, message);
+}
+
+/* Reports the drop of an event because the page did not turn out to be
+ * connected (spec section 13.4). The drop of an event that the diagnostics
+ * hook emits while this report runs is not reported, for the same reason as
+ * a queue overflow's. */
+static void
+report_unconnected_drop (SbCore     *core,
+                         const char *event)
+{
+  if (core->reporting_unconnected_drop)
+    return;
+  core->reporting_unconnected_drop = TRUE;
+  report (core, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED, "Dropped the event %s: the page is not connected", event);
+  core->reporting_unconnected_drop = FALSE;
 }
 
 static GError *
@@ -679,6 +730,28 @@ sb_core_get_version (SbCore *core)
   return core->page->version;
 }
 
+gboolean
+sb_core_is_page_confirmed (SbCore *core)
+{
+  return core->page->connection == CONNECTION_CONFIRMED;
+}
+
+gboolean
+sb_core_has_check_failed_for_tests (SbCore *core)
+{
+  return core->page->connection == CONNECTION_FAILED;
+}
+
+/* Whether the page of @generation is still there. A diagnostic callback may
+ * have detached the bridge or started a new page, and the page's state is
+ * freed then. */
+static gboolean
+page_is_current (SbCore *core,
+                 guint   generation)
+{
+  return !core->detached && core->generation == generation;
+}
+
 /* Sending */
 
 /* Hands one message to the transport. A failed delivery comes back through
@@ -737,14 +810,27 @@ refuse_call (SbCore      *core,
   settle_error (call, not_connected ("the page's origin is not allowed for delivery"), NULL);
 }
 
-/* Sends the whole queue, in order (spec section 13.6). */
+/* Whether an application message goes out now, instead of joining the queue
+ * (spec section 13.6). */
+static gboolean
+sends_immediately (SbCore *core)
+{
+  return core->page->connection == CONNECTION_CONFIRMED && !core->page->flushing;
+}
+
+/* Sends the whole queue of a confirmed page, in order (spec section 13.6).
+ * A message made meanwhile joins the queue instead of overtaking it. What is
+ * left stays in the queue when a hello starts a new check meanwhile, which a
+ * diagnostic callback with a nested loop can let in. */
 static void
 flush_queue (SbCore *core)
 {
   PageState *page = core->page;
+  guint      generation = core->generation;
   Queued    *queued;
 
-  while (!core->detached && page == core->page && (queued = g_queue_pop_head (page->queue)) != NULL)
+  page->flushing = TRUE;
+  while (page_is_current (core, generation) && page->connection == CONNECTION_CONFIRMED && (queued = g_queue_pop_head (page->queue)) != NULL)
     {
       PendingCall *call = queued->call;
 
@@ -763,7 +849,7 @@ flush_queue (SbCore *core)
       queued->call = NULL;
       /* A queued call is rechecked before it is sent (spec section 9.3): the
        * caller may have cancelled it, or its deadline may have passed, while
-       * it waited for the handshake. */
+       * it waited in the queue. */
       if (cancelled (call))
         {
           queued_free (queued);
@@ -786,19 +872,8 @@ flush_queue (SbCore *core)
       g_hash_table_insert (page->outstanding, call->id, call);
       send_text (core, call->text, call->len, call->id);
     }
-}
-
-void
-sb_core_restore_version (SbCore *core,
-                         gint    version)
-{
-  if (core->detached || core->page->version != 0 || version <= 0)
-    return;
-  core->page->version = version;
-  core->page->flushing = TRUE;
-  flush_queue (core);
-  if (!core->detached)
-    core->page->flushing = FALSE;
+  if (page_is_current (core, generation))
+    page->flushing = FALSE;
 }
 
 static void
@@ -807,6 +882,175 @@ send_ready_now (SbCore *core)
   static const char ready[] = "{\"event\":\"slimbridge.ready\"}";
 
   send_text (core, ready, sizeof ready - 1, NULL);
+}
+
+/* The connection check (spec section 13.4) */
+
+/* Sends a ping to the page. From now on, only the answer to this one counts.
+ * The transport reports a failed delivery through sb_core_delivery_failed(),
+ * as a call's. */
+static void
+send_ping (SbCore *core)
+{
+  PageState       *page = core->page;
+  g_autofree char *id = NULL;
+  g_autofree char *text = NULL;
+
+  /* Recorded before the ping is sent: the delivery can fail at once. */
+  page->connection = CONNECTION_CHECKING;
+  page->ping = ++core->last_ping;
+  page->backlog->dropped_message = FALSE;
+  id = g_strdup_printf (PING_ID_PREFIX "%" G_GUINT64_FORMAT, page->ping);
+  text = g_strdup_printf ("{\"id\":\"%s\",\"method\":\"slimbridge.ping\"}", id);
+  send_text (core, text, strlen (text), id);
+}
+
+/* Whether @id is the id of the ping whose answer is awaited. */
+static gboolean
+is_awaited_ping (SbCore     *core,
+                 const char *id)
+{
+  g_autofree char *awaited = NULL;
+
+  if (core->page->ping == 0)
+    return FALSE;
+  awaited = g_strdup_printf (PING_ID_PREFIX "%" G_GUINT64_FORMAT, core->page->ping);
+  return strcmp (id, awaited) == 0;
+}
+
+/* The page showed that it is connected: its queue goes out first, in order. */
+static void
+confirm (SbCore *core)
+{
+  PageState *page = core->page;
+
+  if (page->connection != CONNECTION_CHECKING && page->connection != CONNECTION_FAILED)
+    return;
+  page->connection = CONNECTION_CONFIRMED;
+  page->ping = 0;
+  page->check_retries = 0;
+  /* A flush that is running goes on with what is left. */
+  if (!page->flushing)
+    flush_queue (core);
+}
+
+/* The page is not connected, or cannot be reached: nothing waits for it any
+ * more. */
+static void
+fail_check (SbCore *core)
+{
+  PageState *page = core->page;
+  GQueue    *queue = page->queue;
+  Queued    *queued;
+
+  page->connection = CONNECTION_FAILED;
+  page->ping = 0;
+  /* The page's state can go while the drops are reported. */
+  page->queue = g_queue_new ();
+  page->queued_bytes = 0;
+  while ((queued = g_queue_pop_head (queue)) != NULL)
+    {
+      if (queued->call != NULL)
+        {
+          PendingCall *call = queued->call;
+
+          queued->call = NULL;
+          if (cancelled (call))
+            settle_error (call, cancelled_error (), NULL);
+          else if (expired (call))
+            settle_error (call, timeout_error (call), NULL);
+          else
+            settle_error (call, not_connected ("the page is not connected"), NULL);
+        }
+      else
+        {
+          report_unconnected_drop (core, queued->event);
+        }
+      queued_free (queued);
+    }
+  g_queue_free (queue);
+}
+
+/* Asks the page to start its handshake again, and checks it again. Nothing
+ * is sent when the page is confirmed by now, or when a newer check has
+ * started. */
+static void
+retry_check (SbCore *core,
+             guint   step)
+{
+  guint generation = core->generation;
+
+  if (core->detached || step != core->page->retry_step || core->page->connection != CONNECTION_CHECKING || core->page->ping != 0)
+    return;
+  send_ready_now (core);
+  if (page_is_current (core, generation) && core->page->connection == CONNECTION_CHECKING && core->page->ping == 0)
+    send_ping (core);
+}
+
+/* Handles the answer to the latest ping: the @code of its error, or 0 for a
+ * result. */
+static void
+ping_answered (SbCore *core,
+               gint32  code)
+{
+  PageState *page = core->page;
+  Job       *job;
+
+  page->ping = 0;
+  /* Only -32004 says that the page is not connected. A connected page
+   * answers with another error, or a later version with a result. */
+  if (code != SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED)
+    {
+      confirm (core);
+      return;
+    }
+  if (page->check_retries >= MAX_CHECK_RETRIES)
+    {
+      fail_check (core);
+      return;
+    }
+  page->check_retries++;
+  page->retry_step++;
+  /* The messages received before now are handled first: a hello among them
+   * starts a newer check. */
+  if (core->worker == NULL)
+    {
+      retry_check (core, page->retry_step);
+      return;
+    }
+  job = job_new (core, NULL, NULL);
+  job->retry_step = page->retry_step;
+  sb_worker_push (core->worker, job);
+}
+
+/* Sends a new ping when a message of the page was dropped unread while the
+ * answer to the latest one was awaited, and none waits any more: the dropped
+ * one could have been that answer. */
+static void
+check_again_after_drop (SbCore  *core,
+                        Backlog *backlog)
+{
+  if (!backlog->dropped_message || backlog->count > 0 || g_atomic_int_get (&backlog->discarded))
+    return;
+  backlog->dropped_message = FALSE;
+  /* Without a ping that is awaited, the retry step sends one anyway. */
+  if (core->page->connection == CONNECTION_CHECKING && core->page->ping != 0)
+    send_ping (core);
+}
+
+void
+sb_core_restore_version (SbCore  *core,
+                         gint     version,
+                         gboolean confirmed)
+{
+  if (core->detached || core->page->version != 0 || version <= 0)
+    return;
+  core->page->version = version;
+  core->page->connection = CONNECTION_CHECKING;
+  if (confirmed)
+    confirm (core);
+  else
+    send_ping (core);
 }
 
 void
@@ -819,7 +1063,14 @@ sb_core_delivery_failed (SbCore     *core,
     return;
   report (core, SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ERROR, "A message to the page could not be delivered: %s",
           reason != NULL ? reason : "unknown reason");
-  if (call_id != NULL)
+  if (call_id == NULL)
+    return;
+  if (g_str_has_prefix (call_id, PING_ID_PREFIX))
+    {
+      if (page_is_current (core, generation) && is_awaited_ping (core, call_id))
+        fail_check (core);
+    }
+  else
     settle_call (core, call_id, generation, not_connected ("the message was not delivered to the page"));
 }
 
@@ -1132,6 +1383,24 @@ reparse (const SbJsonNode *node,
   return sb_json_parse (text + node->start, node->end - node->start, SB_JSON_MAX_DEPTH, levels, NULL, NULL);
 }
 
+/* Answers a hello with a hello result, and checks the connection (spec
+ * section 13.4). */
+static void
+accept_hello (SbCore     *core,
+              const char *id,
+              gint        version)
+{
+  guint generation = core->generation;
+
+  /* The check starts before the result is sent: a message that a diagnostic
+   * callback makes meanwhile joins the queue. */
+  core->page->connection = CONNECTION_CHECKING;
+  core->page->ping = 0;
+  send_hello_result (core, id, version);
+  if (page_is_current (core, generation) && core->page->connection == CONNECTION_CHECKING && core->page->ping == 0)
+    send_ping (core);
+}
+
 /* Answers slimbridge.hello (spec sections 13.3 and 13.4). @offered: the
  * versions in it, or NULL when they are not valid. */
 static void
@@ -1152,7 +1421,7 @@ hello (SbCore     *core,
       gint fixed = core->page->version;
 
       if (offers_version (offered, fixed))
-        send_hello_result (core, id, fixed);
+        accept_hello (core, id, fixed);
       else
         send_version_mismatch (core, id, &fixed, 1);
       return;
@@ -1168,15 +1437,7 @@ hello (SbCore     *core,
       return;
     }
   core->page->version = version;
-  /* The page must be connected before it receives queued application
-   * messages: the hello result goes out first, then the queue, in order.
-   * The flush is marked first, so a message made meanwhile joins the queue
-   * instead of overtaking it. */
-  core->page->flushing = TRUE;
-  send_hello_result (core, id, version);
-  flush_queue (core);
-  if (!core->detached)
-    core->page->flushing = FALSE;
+  accept_hello (core, id, version);
 }
 
 static void
@@ -1258,7 +1519,13 @@ process_request (SbCore           *core,
     {
       g_autofree char *module = g_strndup (method, strcspn (method, "."));
       g_autofree char *normal = sb_origin_normalize (origin);
+      guint            generation = core->generation;
 
+      /* A page sends application requests only once it is connected, so this
+       * one confirms it, even when it is refused below (spec section 13.4). */
+      confirm (core);
+      if (!page_is_current (core, generation))
+        return;
       if (!sb_origin_rule_allows (g_hash_table_lookup (core->allowed_origins, module), normal))
         {
           const char      *origin_text = normal != NULL ? normal : "null";
@@ -1305,6 +1572,9 @@ process_event (SbCore           *core,
               "Dropped the event %s: the handshake is not complete", name->string);
       return;
     }
+  /* As with a request: it confirms the page (spec section 13.4). */
+  if (!sb_is_reserved_name (name->string))
+    confirm (core);
   /* There are no native event listeners: dropped silently (spec section 6). */
 }
 
@@ -1345,6 +1615,14 @@ process_response (SbCore           *core,
           report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped a response with an invalid error object");
           return;
         }
+    }
+  /* The answer to a ping. Only the latest one counts: an older answer, or
+   * one from before the page was confirmed, is dropped silently. */
+  if (g_str_has_prefix (id_node->string, PING_ID_PREFIX))
+    {
+      if (is_awaited_ping (core, id_node->string))
+        ping_answered (core, code);
+      return;
     }
   call = g_hash_table_lookup (core->page->outstanding, id_node->string);
   if (call == NULL)
@@ -1521,7 +1799,11 @@ handle_job (Job *job)
     return;
   /* A handler may release the bridge while it runs. */
   owner = core->owner != NULL ? g_object_ref (core->owner) : NULL;
-  if (job->text == NULL)
+  if (job->retry_step != 0)
+    {
+      retry_check (core, job->retry_step);
+    }
+  else if (job->text == NULL)
     {
       backlog->ready_waiting = FALSE;
       send_ready_now (core);
@@ -1533,6 +1815,7 @@ handle_job (Job *job)
       handle_message (core, job);
       backlog->count--;
       backlog->bytes -= g_bytes_get_size (job->text);
+      check_again_after_drop (core, backlog);
     }
   g_clear_object (&owner);
 }
@@ -1654,6 +1937,7 @@ sb_core_receive_bytes (SbCore     *core,
     }
   if (backlog->bytes + len > core->backlog_size_limit || backlog->count >= core->backlog_count_limit)
     {
+      backlog->dropped_message = TRUE;
       report (core, SLIM_BRIDGE_DIAGNOSTIC_PARSE_QUEUE_FULL,
               "Dropped a message of %" G_GSIZE_FORMAT " bytes: %u messages of %" G_GSIZE_FORMAT " bytes already wait to be handled",
               len, backlog->count, backlog->bytes);
@@ -1922,7 +2206,12 @@ sb_core_emit (SbCore     *core,
       g_string_free (out, TRUE);
       return FALSE;
     }
-  if (core->page->version != 0 && !core->page->flushing)
+  if (core->page->connection == CONNECTION_FAILED)
+    {
+      report_unconnected_drop (core, event);
+      g_string_free (out, TRUE);
+    }
+  else if (sends_immediately (core))
     {
       if (delivery_allowed (core))
         send_string (core, out);
@@ -2019,12 +2308,21 @@ sb_core_call (SbCore             *core,
   call->text = g_string_free (out, FALSE);
   call->generation = core->generation;
   call->timeout_ms = effective;
+  /* Nothing waits for a page that did not turn out to be connected. */
+  if (core->page->connection == CONNECTION_FAILED)
+    {
+      if (cancellable != NULL && g_cancellable_is_cancelled (cancellable))
+        settle_error (call, cancelled_error (), NULL);
+      else
+        settle_error (call, not_connected ("the page is not connected"), NULL);
+      return;
+    }
   /* The queue bound (spec section 13.6): a call that would join the queue but
    * does not fit is rejected with -32004, before any timeout task or queue
    * entry is created for it. A call the caller already cancelled fails with
    * -32002 instead, as the check below gives it: the bound must not turn the
    * caller's own cancellation into a connection failure (spec section 9.3). */
-  if ((core->page->version == 0 || core->page->flushing) && core->page->queued_bytes + call->len > core->queue_size_limit)
+  if (!sends_immediately (core) && core->page->queued_bytes + call->len > core->queue_size_limit)
     {
       if (cancellable != NULL && g_cancellable_is_cancelled (cancellable))
         {
@@ -2054,7 +2352,7 @@ sb_core_call (SbCore             *core,
                                                     call_ref_new (core, call), call_ref_free);
     }
 
-  if (core->page->version != 0 && !core->page->flushing)
+  if (sends_immediately (core))
     {
       if (!delivery_allowed (core))
         {
