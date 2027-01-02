@@ -23,7 +23,7 @@
  * params, result, or data is never turned into nodes. */
 #define MESSAGE_LEVELS 2
 
-/* The default pre-handshake queue size bound (spec section 13.6): 16 MiB. The
+/* The default queue size bound (spec section 13.6): 16 MiB. The
  * effective bound is the larger of this and the message size limit, so a
  * message within the size limit always fits in an empty queue. */
 #define SLIM_BRIDGE_QUEUE_SIZE_LIMIT ((gsize) (16 * 1024 * 1024))
@@ -165,7 +165,7 @@ struct _SbCore
 {
   gatomicrefcount ref_count;
   guint           max_message_size;
-  /* The pre-handshake queue size bound (spec section 13.6): the larger of
+  /* The queue size bound (spec section 13.6): the larger of
    * SLIM_BRIDGE_QUEUE_SIZE_LIMIT and max_message_size. Fixed in v1; the
    * tests lower it to fill a small queue. */
   gsize queue_size_limit;
@@ -652,7 +652,7 @@ sb_core_get_backlog_bytes_for_tests (SbCore *core)
   return core->page->backlog->bytes;
 }
 
-/* Test-only seams for the pre-handshake queue bound (spec section 13.6). The
+/* Test-only seams for the queue bound (spec section 13.6). The
  * bound is fixed in production (sb_core_new() sets it); these let the unit
  * tests fill a small queue and check the running total. They are internal to
  * sb-core.h and are not part of the public API. */
@@ -2257,7 +2257,7 @@ sb_core_emit (SbCore     *core,
             {
               core->reporting_queue_overflow = TRUE;
               report (core, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED,
-                      "Dropped the event %s: the pre-handshake queue is full", event);
+                      "Dropped the event %s: the queue is full", event);
               core->reporting_queue_overflow = FALSE;
             }
           g_string_free (out, TRUE);
@@ -2359,7 +2359,7 @@ sb_core_call (SbCore             *core,
           settle_error (call, cancelled_error (), NULL);
           return;
         }
-      settle_error (call, not_connected ("the pre-handshake queue is full"), NULL);
+      settle_error (call, not_connected ("the queue is full"), NULL);
       return;
     }
   if (effective > 0)

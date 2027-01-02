@@ -134,7 +134,7 @@ internal static class ProtocolRules
     public const int MinimumMaxMessageSize = 1_048_576;
 
     /// <summary>
-    /// The default pre-handshake queue size bound (spec section 13.6): 16 MiB.
+    /// The default queue size bound (spec section 13.6): 16 MiB.
     /// The effective bound is the larger of this and the message size limit, so
     /// a message within the size limit always fits in an empty queue.
     /// </summary>

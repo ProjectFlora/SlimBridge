@@ -282,7 +282,7 @@ internal class BridgeCore(
     }
 
     /**
-     * The pre-handshake queue size bound (spec section 13.6): the larger of
+     * The queue size bound (spec section 13.6): the larger of
      * 16 MiB and [maxMessageSize], so a message within the size limit always
      * fits in an empty queue. Tests lower it to fill a small queue; it is not a
      * public option.
@@ -1182,7 +1182,7 @@ internal class BridgeCore(
     }
 
     /**
-     * Reports the drop of [event] because the pre-handshake queue is full (spec
+     * Reports the drop of [event] because the queue is full (spec
      * section 13.6). The drop of a message the diagnostics hook made while an
      * overflow report runs is not reported: the hook's event meets the same full
      * queue, and reporting its drop too would reenter without end, as with the
@@ -1194,7 +1194,7 @@ internal class BridgeCore(
         try {
             report(
                 Diagnostic.Kind.EVENT_DROPPED,
-                "Dropped the event $event: the pre-handshake queue is full",
+                "Dropped the event $event: the queue is full",
             )
         } finally {
             reportingQueueOverflow = false
@@ -1331,7 +1331,7 @@ internal class BridgeCore(
                 if (page.queuedBytes + queuedSize > queueSizeLimit) {
                     continuation.resumeWith(
                         Result.failure(
-                            BridgeError(ErrorCode.NOT_CONNECTED, "Not connected: the pre-handshake queue is full"),
+                            BridgeError(ErrorCode.NOT_CONNECTED, "Not connected: the queue is full"),
                         ),
                     )
                     return@suspendCoroutine

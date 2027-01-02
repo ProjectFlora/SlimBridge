@@ -66,7 +66,7 @@ void sb_core_start_worker (SbCore *core);
 void  sb_core_set_backlog_limits_for_tests (SbCore *core, gsize bytes, guint count);
 gsize sb_core_get_backlog_bytes_for_tests (SbCore *core);
 
-/* Test-only seams for the pre-handshake queue bound (spec section 13.6): the
+/* Test-only seams for the queue bound (spec section 13.6): the
  * bound is fixed in production, these let the unit tests fill a small queue
  * and check the running total. Not part of the public API. */
 void  sb_core_set_queue_size_limit_for_tests (SbCore *core, gsize limit);

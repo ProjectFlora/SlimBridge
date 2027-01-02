@@ -304,7 +304,7 @@ final class BridgeCore {
     }
 
     let maxMessageSize: Int
-    /// The pre-handshake queue size bound (spec §13.6): the larger of
+    /// The queue size bound (spec §13.6): the larger of
     /// ``ProtocolRules/defaultQueueSizeLimit`` and `maxMessageSize`, so a
     /// message within the size limit always fits in an empty queue. Tests lower
     /// it to fill a small queue; it is not a public option.
@@ -734,7 +734,7 @@ final class BridgeCore {
             guard page.queuedBytes + text.utf8.count <= queueSizeLimit else {
                 continuation.resume(throwing: BridgeError(
                     code: ErrorCode.notConnected,
-                    message: "Not connected: the pre-handshake queue is full"))
+                    message: "Not connected: the queue is full"))
                 return
             }
         }
@@ -1631,7 +1631,7 @@ final class BridgeCore {
         onDiagnostic?(Diagnostic(kind: kind, message: message, error: error))
     }
 
-    /// Reports the drop of `event` because the pre-handshake queue is full
+    /// Reports the drop of `event` because the queue is full
     /// (spec §13.6). The drop of a message the diagnostics hook made while an
     /// overflow report runs is not reported: the hook's event meets the same full
     /// queue, and reporting its drop too would reenter without end, as with the
@@ -1640,7 +1640,7 @@ final class BridgeCore {
         guard !reportingQueueOverflow else { return }
         reportingQueueOverflow = true
         defer { reportingQueueOverflow = false }
-        report(.eventDropped, "Dropped the event \(event): the pre-handshake queue is full")
+        report(.eventDropped, "Dropped the event \(event): the queue is full")
     }
 
     /// Reports the drop of `event` because the page did not turn out to be

@@ -116,7 +116,7 @@ internal object ProtocolRules {
     /** The minimum size limit every implementation accepts (spec section 10). */
     const val MINIMUM_MAX_MESSAGE_SIZE = 1_048_576
 
-    /** The default pre-handshake queue size bound (spec section 13.6): 16 MiB. The effective bound is the larger of this and the message size limit. */
+    /** The default queue size bound (spec section 13.6): 16 MiB. The effective bound is the larger of this and the message size limit. */
     const val QUEUE_SIZE_LIMIT: Long = 16L * 1_048_576
 
     /**

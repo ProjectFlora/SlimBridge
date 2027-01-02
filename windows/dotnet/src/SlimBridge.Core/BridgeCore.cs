@@ -389,7 +389,7 @@ internal sealed class BridgeCore
     public int MaxMessageSize => _maxMessageSize;
 
     /// <summary>
-    /// The pre-handshake queue size bound (spec section 13.6): the larger of
+    /// The queue size bound (spec section 13.6): the larger of
     /// 16 MiB and <see cref="MaxMessageSize"/>, so a message within the size
     /// limit always fits in an empty queue. Tests lower it to fill a small
     /// queue; it is not a public option.
@@ -648,7 +648,7 @@ internal sealed class BridgeCore
 
     /// <summary>
     /// Reports the drop of <paramref name="eventName"/> because the
-    /// pre-handshake queue is full (spec section 13.6). The drop of a message
+    /// queue is full (spec section 13.6). The drop of a message
     /// the diagnostics hook made while an overflow report runs is not reported:
     /// the hook's event meets the same full queue, and reporting its drop too
     /// would reenter without end, as with the delivery refusal.
@@ -659,7 +659,7 @@ internal sealed class BridgeCore
         _reportingQueueOverflow = true;
         try
         {
-            Report(DiagnosticKind.EventDropped, $"Dropped the event {eventName}: the pre-handshake queue is full");
+            Report(DiagnosticKind.EventDropped, $"Dropped the event {eventName}: the queue is full");
         }
         finally
         {
@@ -1080,7 +1080,7 @@ internal sealed class BridgeCore
             if (_page.QueuedBytes + bytes > QueueSizeLimit)
             {
                 if (cancellationToken.IsCancellationRequested) throw CancelledError();
-                throw NotConnected("the pre-handshake queue is full");
+                throw NotConnected("the queue is full");
             }
         }
 
