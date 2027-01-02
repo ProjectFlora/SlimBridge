@@ -293,9 +293,11 @@
     var helloIds = Object.create(null);
     var sentIds = Object.create(null);
     var pingIds = Object.create(null);
-    /** Whether the native side owes a ready signal for a -32004 answer to its latest ping. */
+    /** The latest ping: only its answer counts. */
+    var latestPingId;
+    /** Whether the native side owes a ready signal for a -32004 answer to it. */
     var checkReadyDue = false;
-    /** The retries since the page last answered otherwise (at most 3, spec §13.4). */
+    /** The retries since the page was last confirmed (at most 3, spec §13.4). */
     var checkRetries = 0;
     /** Whether the bridge is handling the ready signal of a check now. */
     var checkAsksForHello = false;
@@ -303,6 +305,19 @@
     var checkHelloIds = Object.create(null);
     var log = { toNative: [], toJs: [] };
     var all = { toNative: [], toJs: [] };
+
+    /** The page showed that it is connected, so no retry follows. */
+    function pageConfirmed() {
+      latestPingId = undefined;
+      checkReadyDue = false;
+      checkRetries = 0;
+    }
+
+    /** Whether `value` is a request or an event of the application, which confirms the page too. */
+    function isAppMessage(value) {
+      var name = typeof value.id === 'string' ? value.method : value.event;
+      return typeof name === 'string' && name.indexOf('slimbridge.') !== 0;
+    }
 
     function record(direction, text) {
       var entry = { text: text, json: false, value: undefined, consumed: false };
@@ -332,18 +347,22 @@
             }
           } else if (isResponse(value) && pingIds[value.id]) {
             check = true;
-            if (isObject(value.error) && value.error.code === -32004) {
+            if (value.id !== latestPingId) {
+              // A newer check has replaced the one it answers.
+            } else if (isObject(value.error) && value.error.code === -32004) {
               // The native side gives up after the last retry.
               checkReadyDue = checkRetries < 3;
               if (checkReadyDue) checkRetries++;
             } else {
-              checkReadyDue = false;
-              checkRetries = 0;
+              pageConfirmed();
             }
+          } else if (isAppMessage(value)) {
+            pageConfirmed();
           }
         } else if (value.method === 'slimbridge.ping' && typeof value.id === 'string') {
           check = true;
           pingIds[value.id] = true;
+          latestPingId = value.id;
           // A newer check: a retry that did not happen by now is off.
           checkReadyDue = false;
         } else if (value.event === 'slimbridge.ready' && !hasOwn(value, 'id')) {

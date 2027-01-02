@@ -182,8 +182,9 @@ parsed value.
   are left out of the queues unless `setup.wire.includeChecks` is true: a
   `toJs` `slimbridge.ping` request, the `toNative` response with its `id`, and
   the `toJs` `slimbridge.ready` of the retry that follows a response whose
-  error code is -32004. No such signal is expected any more once a newer ping
-  arrives, or after the third retry. Any other `slimbridge.ready` is a
+  error code is -32004. No such signal is expected any more once the page
+  sends a request or an event of the application, once a newer ping arrives,
+  or after the third retry. Any other `slimbridge.ready` is a
   handshake message. When a check
   ends depends on timing, so most cases leave these messages out.
 - **A response to no request of the case** is left out of the queues as well:

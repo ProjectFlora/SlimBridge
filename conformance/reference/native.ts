@@ -157,8 +157,8 @@ export class ReferenceNative {
   /** Never reset, so that an old answer cannot match a later ping. */
   #nextPing = 1;
   #checkRetries = 0;
-  /** Requests and events waiting until the page is confirmed (spec §13.6). */
-  readonly #queue: { text: string; callId?: string }[] = [];
+  /** Events waiting until the page is confirmed (spec §13.6). */
+  readonly #queue: string[] = [];
   /** Native → JS requests waiting for their responses. */
   readonly #outstanding = new Map<string, { settle: (outcome: JsonObject) => void; timer: NodeJS.Timeout }>();
   readonly #timers = new Set<NodeJS.Timeout>();
@@ -298,12 +298,6 @@ export class ReferenceNative {
     return !exceedsUtf8Limit(text, MAX_MESSAGE_SIZE) && !exceedsNestingDepth(text, MAX_NESTING_DEPTH);
   }
 
-  /** Sends a request or an event, or queues it until the page is confirmed (spec §13.6). */
-  #sendOrQueue(text: string, callId?: string): void {
-    if (this.#connection === 'confirmed') this.#write(text);
-    else this.#queue.push(callId === undefined ? { text } : { text, callId });
-  }
-
   /** Starts a connection check: only the answer to this ping counts from now on (spec §13.4). */
   #check(): void {
     this.#connection = 'checking';
@@ -327,24 +321,12 @@ export class ReferenceNative {
     this.#connection = 'confirmed';
     this.#pingId = undefined;
     this.#checkRetries = 0;
-    for (const { text } of this.#queue.splice(0)) this.#write(text);
+    for (const text of this.#queue.splice(0)) this.#write(text);
   }
 
   #failCheck(): void {
     this.#connection = 'failed';
-    for (const { callId } of this.#queue.splice(0)) {
-      if (callId === undefined) this.#diagnose('event dropped: the page is not connected');
-      else this.#settleNotConnected(callId);
-    }
-  }
-
-  #settleNotConnected(callId: string): void {
-    const call = this.#outstanding.get(callId);
-    if (call === undefined) return;
-    this.#outstanding.delete(callId);
-    clearTimeout(call.timer);
-    this.#timers.delete(call.timer);
-    call.settle({ error: { code: ErrorCode.NotConnected, message: 'Not connected: the page is not connected' } });
+    for (const _ of this.#queue.splice(0)) this.#diagnose('event dropped: the page is not connected');
   }
 
   #handleRequest(id: string, method: string, params: JsonObject): void {
@@ -410,15 +392,21 @@ export class ReferenceNative {
     this.#confirm();
   }
 
-  /** Sends an event to the page. */
+  /** Sends an event to the page, or queues it until the page is confirmed (spec §13.6). */
   #emit(event: string, data: unknown, hasData: boolean): void {
     const text = JSON.stringify(hasData ? { event, data } : { event });
     if (!this.#fits(text)) return;
     if (this.#connection === 'failed') return this.#diagnose('event dropped: the page is not connected');
-    this.#sendOrQueue(text);
+    if (this.#connection === 'confirmed') this.#write(text);
+    else this.#queue.push(text);
   }
 
-  /** Calls a JS method, and settles with `{ result }` or `{ error }`. */
+  /**
+   * Calls a JS method, and settles with `{ result }` or `{ error }`.
+   *
+   * Never queued: only a request of the page makes a call, and that request
+   * has confirmed the page (spec §13.4).
+   */
   #callJs(method: string, params: JsonObject | undefined, timeoutMs: number, settle: (outcome: JsonObject) => void): void {
     const reused = this.#timedOutId;
     this.#timedOutId = undefined;
@@ -428,18 +416,11 @@ export class ReferenceNative {
       settle({ error: { code: ErrorCode.MessageTooLarge, message: 'Message too large: the request exceeds the limit' } });
       return;
     }
-    if (this.#connection === 'failed') {
-      settle({ error: { code: ErrorCode.NotConnected, message: 'Not connected: the page is not connected' } });
-      return;
-    }
-    this.#sendOrQueue(text, id);
+    this.#write(text);
     const timer = setTimeout(() => {
       this.#timers.delete(timer);
       this.#outstanding.delete(id);
       if (this.#faults.has('reusesTimedOutId')) this.#timedOutId = id;
-      // A call that times out while queued is never sent (spec §13.6).
-      const queued = this.#queue.findIndex((message) => message.callId === id);
-      if (queued >= 0) this.#queue.splice(queued, 1);
       settle({ error: { code: ErrorCode.Timeout, message: `Timeout: ${method} did not answer within ${timeoutMs} ms` } });
     }, timeoutMs);
     this.#timers.add(timer);
