@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdio>
 #include <exception>
 #include <vector>
@@ -27,9 +28,10 @@ inline std::vector<Test> &AllTests()
     return tests;
 }
 
-inline int &Failures()
+// Atomic, because CHECK also runs on the threads of a test.
+inline std::atomic<int> &Failures()
 {
-    static int failures = 0;
+    static std::atomic<int> failures = 0;
     return failures;
 }
 
@@ -64,7 +66,7 @@ inline int RunAll()
         std::printf("%s %s\n", Failures() == before ? "ok    " : "FAILED", test.name);
         std::fflush(stdout);
     }
-    std::printf("%zu tests, %d failures\n", AllTests().size(), Failures());
+    std::printf("%zu tests, %d failures\n", AllTests().size(), Failures().load());
     return Failures() == 0 && !AllTests().empty() ? 0 : 1;
 }
 

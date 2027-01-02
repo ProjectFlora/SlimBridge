@@ -323,6 +323,22 @@ TEST(ValuesCompareByContent)
     CHECK(JsonObject({{L"a", 1}}) == parse(L"{\"a\":1}").AsObject());
 }
 
+TEST(ComparesSharedPartsOnce)
+{
+    // Small in memory, 2^60 leaves when every path is followed.
+    const auto build = [](int leaf) {
+        JsonValue value = leaf;
+        for (int i = 0; i < 30; i++)
+        {
+            value = JsonArray{value, value};
+            value = JsonObject{{L"a", value}, {L"b", value}};
+        }
+        return value;
+    };
+    CHECK(build(1) == build(1));
+    CHECK(build(1) != build(2));
+}
+
 TEST(ReadingAnotherTypeThrows)
 {
     const JsonValue value;

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <limits>
 #include <new>
+#include <set>
 #include <utility>
 
 namespace SlimBridge
@@ -339,6 +340,14 @@ bool operator==(const JsonValue &left, const JsonValue &right)
 {
     // A list instead of recursion, as in the destructor.
     std::vector<std::pair<const JsonValue *, const JsonValue *>> pending{{&left, &right}};
+    // The pairs of shared containers already compared, or about to be. Without
+    // it, a small value that shares its parts on many levels would take
+    // exponential time. Only a pair shared on both sides can come up twice
+    // within one pair of parents.
+    std::set<std::pair<const void *, const void *>> seen;
+    const auto isNew = [&seen](const auto &x, const auto &y) {
+        return x.use_count() == 1 || y.use_count() == 1 || seen.emplace(x.get(), y.get()).second;
+    };
     while (!pending.empty())
     {
         const auto [a, b] = pending.back();
@@ -364,7 +373,8 @@ bool operator==(const JsonValue &left, const JsonValue &right)
         case JsonType::Array: {
             const JsonArray &x = a->AsArray();
             const JsonArray &y = b->AsArray();
-            if (&x == &y)
+            if (&x == &y || !isNew(std::get<std::shared_ptr<JsonArray>>(a->storage_),
+                                   std::get<std::shared_ptr<JsonArray>>(b->storage_)))
                 break;
             if (x.size() != y.size())
                 return false;
@@ -375,7 +385,8 @@ bool operator==(const JsonValue &left, const JsonValue &right)
         case JsonType::Object: {
             const JsonObject &x = a->AsObject();
             const JsonObject &y = b->AsObject();
-            if (&x == &y)
+            if (&x == &y || !isNew(std::get<std::shared_ptr<JsonObject>>(a->storage_),
+                                   std::get<std::shared_ptr<JsonObject>>(b->storage_)))
                 break;
             if (x.Size() != y.Size())
                 return false;
