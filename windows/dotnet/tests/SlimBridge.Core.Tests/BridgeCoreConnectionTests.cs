@@ -282,6 +282,17 @@ public class BridgeCoreConnectionTests
         harness.Receive(Hello("js-2"));
         harness.Run();
         Assert.Equal(new[] { HelloResult("js-2"), Ping(2) }, harness.TakeWire());
+        // The retry that was off does not count: the new check has all three.
+        for (int number = 2; number <= 4; number++)
+        {
+            harness.Receive(Answer(number, -32004));
+            harness.Run();
+            Assert.Equal(new[] { Ready, Ping(number + 1) }, harness.TakeWire());
+        }
+        harness.Receive(Answer(5, -32004));
+        harness.Run();
+        Assert.Empty(harness.TakeWire());
+        Assert.True(harness.Core.HasCheckFailed);
     }
 
     [Theory]

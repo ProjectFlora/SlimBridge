@@ -259,6 +259,16 @@ class BridgeCoreConnectionTest {
         harness.receive(hello("js-2"))
         harness.run()
         assertEquals(listOf(helloResult("js-2"), ping(2)), harness.takeWire())
+        // The retry that was off does not count: the new check has all three.
+        for (number in 2..4) {
+            harness.receive(answer(number, -32004))
+            harness.run()
+            assertEquals(listOf(READY, ping(number + 1)), harness.takeWire())
+        }
+        harness.receive(answer(5, -32004))
+        harness.run()
+        assertEquals(emptyList<String>(), harness.takeWire())
+        assertTrue(harness.core.hasCheckFailed)
     }
 
     @Test

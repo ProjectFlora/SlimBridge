@@ -68,7 +68,7 @@ internal sealed class BridgeCore
         /// </summary>
         public string? PingId;
 
-        /// <summary>The retries after a -32004 answer, until the page is confirmed: a hello does not reset them.</summary>
+        /// <summary>The retries sent after a -32004 answer, until the page is confirmed: a hello does not reset them.</summary>
         public int CheckRetries;
 
         /// <summary>
@@ -845,7 +845,10 @@ internal sealed class BridgeCore
             // A retry is due when no ping is awaited. A message that was
             // applied meanwhile can have confirmed the page or, with a hello,
             // started a newer check: the retry is off then.
-            if (!sendsReady && !RetryIsDue(page)) return;
+            bool retries = RetryIsDue(page);
+            if (!sendsReady && !retries) return;
+            // Counted here: a retry that is off was never made.
+            if (retries) page.CheckRetries++;
             Send(send, ProtocolRules.Event("slimbridge.ready"));
             // The report of a failed delivery can have retired the page, or
             // let a hello in.
@@ -1638,7 +1641,6 @@ internal sealed class BridgeCore
             FailCheck(page);
             return;
         }
-        page.CheckRetries++;
         // The page is asked to start its handshake again, and checked again.
         // The messages received before now are applied first: a hello among
         // them starts a newer check.

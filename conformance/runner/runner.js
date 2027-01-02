@@ -386,7 +386,6 @@
               latestPingId = undefined;
               // The native side gives up after the last retry.
               checkReadyDue = checkRetries < 3;
-              if (checkReadyDue) checkRetries++;
             } else {
               pageConfirmed();
             }
@@ -402,6 +401,7 @@
         } else if (value.event === 'slimbridge.ready' && !hasOwn(value, 'id')) {
           if (checkReadyDue) {
             checkReadyDue = false;
+            checkRetries++;
             checkAsksForHello = true;
             check = true;
           } else {

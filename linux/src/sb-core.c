@@ -148,7 +148,7 @@ typedef struct
   gint        version; /* 0 until the handshake completes */
   Connection  connection;
   guint64     ping;          /* the number of the latest ping while its answer is awaited, or 0 */
-  guint       check_retries; /* until the page is confirmed: a hello does not reset them */
+  guint       check_retries; /* the retries sent, until the page is confirmed: a hello does not reset them */
   GHashTable *outstanding;   /* id -> PendingCall *, owned */
   GQueue     *queue;         /* Queued *, owned */
   gboolean    flushing;
@@ -987,6 +987,7 @@ run_waiting_step (SbCore *core,
   Backlog *backlog = core->page->backlog;
   guint    generation = core->generation;
   gboolean sends_ready;
+  gboolean retries;
 
   if (backlog->waiting_step != step)
     return;
@@ -996,8 +997,12 @@ run_waiting_step (SbCore *core,
   /* A retry is due when no ping is awaited. A message that was handled
    * meanwhile can have confirmed the page or, with a hello, started a newer
    * check: the retry is off then. */
-  if (!sends_ready && !retry_is_due (core))
+  retries = retry_is_due (core);
+  if (!sends_ready && !retries)
     return;
+  /* Counted here: a retry that is off was never made. */
+  if (retries)
+    core->page->check_retries++;
   send_ready_now (core);
   if (page_is_current (core, generation) && retry_is_due (core))
     send_ping (core);
@@ -1024,7 +1029,6 @@ ping_answered (SbCore *core,
       fail_check (core);
       return;
     }
-  page->check_retries++;
   /* The page is asked to start its handshake again, and checked again. The
    * messages received before now are handled first: a hello among them starts
    * a newer check. */

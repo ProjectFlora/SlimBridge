@@ -2407,6 +2407,8 @@ static void
 test_check_hello_cancels_retry (Fixture      *f,
                                 gconstpointer data)
 {
+  gint64 end = g_get_monotonic_time () + 10 * G_TIME_SPAN_SECOND;
+
   receive (f, HELLO ("js-1"));
   run_worker (f, 2);
   assert_wire (f, HELLO_RESULT ("js-1"), PING ("1"), NULL);
@@ -2414,6 +2416,21 @@ test_check_hello_cancels_retry (Fixture      *f,
   receive (f, HELLO ("js-2"));
   run_worker (f, 2);
   assert_wire (f, HELLO_RESULT ("js-2"), PING ("2"), NULL);
+  /* The retry that was off does not count: the new check has all three. */
+  receive (f, ANSWER ("2", "-32004"));
+  run_worker (f, 2);
+  assert_wire (f, READY, PING ("3"), NULL);
+  receive (f, ANSWER ("3", "-32004"));
+  run_worker (f, 2);
+  assert_wire (f, READY, PING ("4"), NULL);
+  receive (f, ANSWER ("4", "-32004"));
+  run_worker (f, 2);
+  assert_wire (f, READY, PING ("5"), NULL);
+  receive (f, ANSWER ("5", "-32004"));
+  while (!sb_core_has_check_failed_for_tests (f->core) && g_get_monotonic_time () < end)
+    g_main_context_iteration (NULL, FALSE);
+  g_assert_true (sb_core_has_check_failed_for_tests (f->core));
+  assert_wire (f, NULL);
 }
 
 static void

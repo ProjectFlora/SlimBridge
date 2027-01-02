@@ -110,7 +110,7 @@ internal class BridgeCore(
         /** The id of the latest ping while its answer is awaited. An answer to any other ping counts for nothing. */
         var pingId: String? = null
 
-        /** The retries after a -32004 answer, until the page is confirmed: a hello does not reset them. */
+        /** The retries sent after a -32004 answer, until the page is confirmed: a hello does not reset them. */
         var checkRetries = 0
 
         /** The number of the latest retry step: an earlier one that still waits does nothing. */
@@ -905,7 +905,6 @@ internal class BridgeCore(
             failCheck(page)
             return
         }
-        page.checkRetries++
         val step = ++page.retryStep
         // The messages received before now are applied first: a hello among
         // them starts a newer check.
@@ -924,6 +923,8 @@ internal class BridgeCore(
     private fun retryCheck(page: PageState, step: Int) {
         if (page.backlog.discarded || step != page.retryStep) return
         if (page.connection != Connection.CHECKING || page.pingId != null) return
+        // Counted here: a retry that is off was never made.
+        page.checkRetries++
         page.reply?.let { send(it, ProtocolRules.event("slimbridge.ready")) }
         // The report of a failed delivery can have retired the page, or let a
         // hello in.

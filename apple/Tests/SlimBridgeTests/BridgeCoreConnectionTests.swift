@@ -317,6 +317,16 @@ final class BridgeCoreConnectionTests: XCTestCase {
         await harness.receive(Self.hello("js-2"))
         harness.run()
         XCTAssertEqual(harness.takeWire(), [Self.helloResult("js-2"), Self.ping(2)])
+        // The retry that was off does not count: the new check has all three.
+        for number in 2...4 {
+            await harness.receive(Self.answer(number, -32004))
+            harness.run()
+            XCTAssertEqual(harness.takeWire(), [Self.ready, Self.ping(number + 1)])
+        }
+        await harness.receive(Self.answer(5, -32004))
+        harness.run()
+        XCTAssertEqual(harness.takeWire(), [])
+        XCTAssertTrue(harness.core.hasCheckFailed)
     }
 
     @MainActor

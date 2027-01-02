@@ -85,7 +85,7 @@ final class BridgeCore {
         /// The ID of the latest ping while its answer is awaited. An answer
         /// to any other ping counts for nothing.
         var pingId: String?
-        /// The retries after a -32004 answer, counted until the page is
+        /// The retries sent after a -32004 answer, counted until the page is
         /// confirmed: a hello does not reset them.
         var checkRetries = 0
         /// The application requests and events made before the page was
@@ -854,6 +854,8 @@ final class BridgeCore {
                 // hello, started a newer check: the retry is off then.
                 let retries = self.page.connection == .checking && self.page.pingId == nil
                 guard sendsReady || retries else { return }
+                // Counted here: a retry that is off was never made.
+                if retries { self.page.checkRetries += 1 }
                 let generation = self.pageGeneration
                 self.deliverReady()
                 // The ready signal can fail at once, and the report of that
@@ -910,7 +912,6 @@ final class BridgeCore {
             failCheck()
             return
         }
-        page.checkRetries += 1
         // Not sent from here: this answer still counts as a waiting message,
         // and a hello may wait behind it.
         afterWaitingMessages()
