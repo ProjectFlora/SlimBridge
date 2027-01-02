@@ -397,6 +397,41 @@ final class BridgeCoreConnectionTests: XCTestCase {
     }
 
     @MainActor
+    func testACallCancelledDuringAnInterruptedFlushDoesNotGoBackToTheQueue() async throws {
+        let harness = try Harness(onWorker: true)
+        let core = harness.core
+        let log = harness.log
+        let main = harness.main
+        try core.emit("page.first", data: nil)
+        await harness.receive(Self.hello("js-1"))
+        harness.run()
+        let call = await harness.call()
+        try core.emit("page.second", data: nil)
+        // The report of the failed event cancels the call and lets a hello in,
+        // as a nested loop can, while the queue is sent.
+        log.fails = "page.first"
+        log.onDiagnostic = {
+            log.onDiagnostic = nil
+            call.cancel()
+            main.runAll()
+        }
+        await harness.receive(Self.answer(1, -32601))
+        await harness.receive(Self.hello("js-2"))
+        harness.run()
+        // Checked in the same turn: the settlement that the cancellation
+        // schedules has not run yet, and only the event is left.
+        XCTAssertFalse(core.isPageConfirmed)
+        XCTAssertEqual(core.queuedMessageCount, 1)
+        XCTAssertEqual(core.queuedByteCount, Self.event("page.second").utf8.count)
+        do {
+            let result = try await awaitSettled(call, "the cancelled call")
+            XCTFail("The call settled with \(result)")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.cancelled)
+        }
+    }
+
+    @MainActor
     func testARequestOfAPageThatGoesAwayDuringTheFlushIsNotHandled() async throws {
         let harness = try Harness()
         try harness.core.emit("page.first", data: nil)

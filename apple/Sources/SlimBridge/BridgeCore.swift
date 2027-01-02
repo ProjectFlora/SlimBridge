@@ -1098,7 +1098,18 @@ final class BridgeCore {
                     return
                 }
                 guard isPageConfirmed else {
-                    page.queue.insert(contentsOf: batch[index...], at: 0)
+                    // A cancellation or a timeout that ran meanwhile did not
+                    // find its call, which was in the batch only, and does not
+                    // run again: such a call must not go back to the queue.
+                    var rest: [QueuedMessage] = []
+                    for message in batch[index...] {
+                        if case .call(_, let pending) = message, settleIfCancelledOrExpired(pending) {
+                            page.queuedBytes -= pending.text.utf8.count
+                        } else {
+                            rest.append(message)
+                        }
+                    }
+                    page.queue.insert(contentsOf: rest, at: 0)
                     if hasCheckFailed { dropQueue() }
                     return
                 }
