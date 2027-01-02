@@ -37,6 +37,8 @@ final class BridgeCoreBacklogTests: XCTestCase {
     @MainActor
     private final class Log {
         var sent: [String] = []
+        /// The pings of the connection check, kept apart from `sent`.
+        var pings: [String] = []
         var kinds: [Diagnostic.Kind] = []
     }
 
@@ -65,7 +67,7 @@ final class BridgeCoreBacklogTests: XCTestCase {
                     parse: { worker.add($0) },
                     post: { action in main.add { MainActor.assumeIsolated { action() } } }))
             core.deliver = { text, _, _, completion in
-                log.sent.append(text)
+                if text.contains("slimbridge.ping") { log.pings.append(text) } else { log.sent.append(text) }
                 completion(true, nil)
             }
             try core.setAllowedOrigins(.origins(["https://app.example"]), forModule: "device")
@@ -100,6 +102,10 @@ final class BridgeCoreBacklogTests: XCTestCase {
             let text = try await awaitSettled(reply, "the hello")
             XCTAssertNil(text)
             XCTAssertEqual(sent, [BridgeCoreBacklogTests.helloResult])
+            XCTAssertEqual(log.pings, [#"{"id":"native-ping-1","method":"slimbridge.ping"}"#])
+            _ = await receive(#"{"id":"native-ping-1","error":{"code":-32601,"message":"Method not found"}}"#)
+            run()
+            XCTAssertTrue(core.isPageConfirmed)
             log.sent.removeAll()
         }
     }

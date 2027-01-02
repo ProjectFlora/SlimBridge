@@ -33,10 +33,10 @@ final class BridgeCore {
     /// `Bridge` sets it in `install()`, backed by
     /// `WKWebView.callAsyncJavaScript`; the tests set it to a stub.
     /// `callId` is the ID of the request the message carries, or `nil` for
-    /// events and `slimbridge.ready`.
+    /// events, `slimbridge.ready`, and `slimbridge.ping`.
     /// `failOnMissingReceiver` tells the delivery script to report a failed
     /// delivery when the page has no receive function. It is `true` for calls,
-    /// application events, and the hello result: a connected page that lost
+    /// application events, pings, and the hello result: a connected page that lost
     /// its receiver must not make a request wait for its timeout, or forever,
     /// instead of settling with -32004, and a hello result that did not reach
     /// the page goes back as the reply instead. It is `false` for
@@ -46,6 +46,22 @@ final class BridgeCore {
     /// `completion` runs on the main actor when the delivery finishes, with
     /// `false` and the error when the page did not receive the message.
     var deliver: (@MainActor (String, String?, Bool, @escaping @MainActor (Bool, (any Error)?) -> Void) -> Void)?
+
+    /// Whether the page is known to be connected (spec §13.4, "Connection
+    /// check").
+    ///
+    /// It decides only whether application messages go out. How the page's
+    /// requests are answered depends on the handshake alone.
+    private enum Connection {
+        /// No hello result was sent in this page yet.
+        case unchecked
+        /// The answer to a ping is awaited, or the retry step waits.
+        case checking
+        /// The page showed that it is connected.
+        case confirmed
+        /// The check ended without a confirmation.
+        case failed
+    }
 
     /// The state of the current page (spec §13.4).
     private struct PageState {
@@ -64,8 +80,16 @@ final class BridgeCore {
         /// The next native request ID (spec §7): a per-page counter that is
         /// never reused within a page and starts over with each new page.
         var nextRequestNumber = 0
-        /// The application requests and events made before the handshake
-        /// completed, in the order they were made (spec §13.6).
+        /// Whether the page is known to be connected.
+        var connection = Connection.unchecked
+        /// The ID of the latest ping while its answer is awaited. An answer
+        /// to any other ping counts for nothing.
+        var pingId: String?
+        /// The retries after a -32004 answer, counted until the page is
+        /// confirmed: a hello does not reset them.
+        var checkRetries = 0
+        /// The application requests and events made before the page was
+        /// confirmed, in the order they were made (spec §13.6).
         var queue: [QueuedMessage] = []
         /// The total UTF-8 size of the messages in `queue`, in bytes, counted
         /// against the queue bound (spec §13.6).
@@ -78,10 +102,11 @@ final class BridgeCore {
         /// are delivered after the messages that were already queued (the
         /// FIFO order of spec §13.6 is preserved).
         var flushing = false
-        /// The delivery of the hello result that completed this page's
-        /// handshake, while `receive` may still wait for it: `true` when the
-        /// result reached the page. Leaving the page ends that wait.
-        var helloDelivery: OneShot<Bool>?
+        /// The deliveries of this page's hello results that `receive` still
+        /// waits for, by a number of their own: `true` when the result reached
+        /// the page. Leaving the page ends these waits.
+        var helloDeliveries: [Int: OneShot<Bool>] = [:]
+        var nextHelloNumber = 0
         /// The messages received from the main frame and not handled yet
         /// (spec §10.2).
         let backlog = Backlog()
@@ -134,6 +159,7 @@ final class BridgeCore {
     /// the page is left, as for any page that went away (spec §13.6).
     private struct SavedPage {
         var version: Int?
+        var isConfirmed: Bool
         var nextRequestNumber: Int
     }
 
@@ -148,7 +174,7 @@ final class BridgeCore {
         case drop
         case reply(String)
         case dispatch(id: String, handler: Handler, params: JSONValue?)
-        /// The hello result that completed the handshake, sent over the
+        /// A hello result, sent over the
         /// delivery channel: the reply is `nil` when that delivery reached
         /// the page, and the result otherwise (spec §4, §13.6).
         case helloDelivered(OneShot<Bool>, result: String)
@@ -199,8 +225,15 @@ final class BridgeCore {
         /// The outcomes that `receive` waits for, by the number of the message.
         private var waiting: [Int: OneShot<Outcome>] = [:]
         private var nextNumber = 0
-        /// Whether the ready signal waits for the messages received before it.
+        /// The number of the latest step that waits for the messages received
+        /// before it, or `nil` when none waits (`afterWaitingMessages()`).
+        var waitingStep: Int?
+        var nextStep = 0
+        /// Whether the waiting step sends the ready signal in any case.
         var readyWaiting = false
+        /// Whether a message was dropped unread since the latest ping: it
+        /// could have been the answer.
+        var droppedMessage = false
         /// Whether the page is gone: its messages are neither parsed nor
         /// applied any more. The parse worker reads it.
         private nonisolated let discarded = OSAllocatedUnfairLock(initialState: false)
@@ -301,6 +334,14 @@ final class BridgeCore {
     /// process cannot survive. As with the delivery refusal on the other adapters,
     /// the drop made while an overflow report runs is not reported again.
     private var reportingQueueOverflow = false
+    /// The same for an event dropped because the page is not connected.
+    private var reportingUnconnectedDrop = false
+    /// The number of the next ping. It is never reset, so that a late answer
+    /// from an earlier page cannot match a ping to this one.
+    private var nextPingNumber = 0
+    /// How often a page that answers a ping with -32004 is asked to start its
+    /// handshake again (spec §13.4).
+    static let maxCheckRetries = 3
     /// The generation of the current page: zero at start, and one more after
     /// every page change, `startPage(token:)` or `restorePage(token:)` (spec §13.4).
     ///
@@ -339,12 +380,23 @@ final class BridgeCore {
     /// Whether the current page's handshake is complete.
     var isHandshakeComplete: Bool { page.version != nil }
 
+    /// Whether the current page is known to be connected (spec §13.4), so
+    /// that application messages are sent instead of queued.
+    var isPageConfirmed: Bool { page.connection == .confirmed }
+
+    /// Whether the connection check of the current page failed.
+    var hasCheckFailed: Bool { page.connection == .failed }
+
+    /// Whether an application message goes out now, instead of joining the
+    /// queue (spec §13.6).
+    private var sendsImmediately: Bool { isPageConfirmed && !page.flushing }
+
     /// The protocol version fixed for the current page, if any.
     var pageVersion: Int? { page.version }
 
     /// The number of messages waiting in the current page's queue (spec §13.6).
     ///
-    /// A call made before the handshake is complete registers in the queue
+    /// A call made before the page is confirmed registers in the queue
     /// when it is made, before it suspends: the tests read this to observe
     /// that registration explicitly, instead of assuming it after a yield.
     var queuedMessageCount: Int { page.queue.count }
@@ -403,7 +455,7 @@ final class BridgeCore {
     /// Replaces the origin allowlist for native → JS delivery (spec §12.1).
     ///
     /// The check applies where a message is sent: a message queued before the
-    /// page's handshake completes is checked when the queue flushes, so an
+    /// page is confirmed is checked when the queue flushes, so an
     /// allowlist set later still covers it.
     ///
     /// - Throws: ``BridgeRegistrationError/invalidOrigin(_:)`` when an origin
@@ -438,7 +490,8 @@ final class BridgeCore {
     /// Starts a new page: its handshake is not complete (spec §13.4).
     ///
     /// The page that is left keeps only its handshake state (the fixed
-    /// version and the request ID counter), under its token, for a restore
+    /// version, whether it was confirmed, and the request ID counter), under
+    /// its token, for a restore
     /// from the back/forward cache: its queued and outstanding calls are
     /// rejected with Not connected (-32004) and its queued events are dropped
     /// (spec §13.6). The new page's request ID counter starts over (spec §7).
@@ -458,7 +511,9 @@ final class BridgeCore {
     ///
     /// The page that is left is handled as in ``startPage(token:)``. The
     /// restored page continues its request ID counter, so an ID is never
-    /// reused within it (spec §7).
+    /// reused within it (spec §7). A page that was confirmed stays confirmed;
+    /// any other page whose handshake was complete is checked again, with a
+    /// new retry count.
     ///
     /// - Returns: `false` when no state is kept for `token` (it was never
     ///   seen, or it is the current page's): the restored page then starts a
@@ -479,8 +534,12 @@ final class BridgeCore {
         leavePage(
             next: PageState(
                 token: token, version: saved.version, origin: origin,
-                nextRequestNumber: saved.nextRequestNumber),
+                nextRequestNumber: saved.nextRequestNumber,
+                connection: saved.isConfirmed ? .confirmed : saved.version != nil ? .checking : .unchecked),
             reason: "the page went away")
+        // A callback that ran while the left page was settled can have started
+        // another page already, or detached the bridge.
+        if page.token == token, page.connection == .checking, page.pingId == nil { sendPing() }
         return true
     }
 
@@ -528,7 +587,9 @@ final class BridgeCore {
         goneState.backlog.discard()
         goneState.subframeBacklog.discard()
         if savesLeftPage, let token = goneState.token {
-            savePage(token: token, SavedPage(version: goneState.version, nextRequestNumber: goneState.nextRequestNumber))
+            savePage(token: token, SavedPage(
+                version: goneState.version, isConfirmed: goneState.connection == .confirmed,
+                nextRequestNumber: goneState.nextRequestNumber))
         }
         for pending in goneState.outstanding.values {
             settle(pending, with: .failure(gone))
@@ -545,7 +606,7 @@ final class BridgeCore {
         // stalls, such as in an unresponsive web content process, may never
         // call its completion, and the waiting message-handler task, with the
         // bridge it retains, would otherwise stay pending.
-        goneState.helloDelivery?.finish(true)
+        for delivery in goneState.helloDeliveries.values { delivery.finish(true) }
     }
 
     private func savePage(token: String, _ saved: SavedPage) {
@@ -565,9 +626,9 @@ final class BridgeCore {
 
     /// Runs a method the page registered (spec §4, §9.3).
     ///
-    /// The request is sent when the page's handshake is complete; calls made
-    /// before that wait in the queue and are sent, in order, right after the
-    /// hello result (spec §13.6).
+    /// The request is sent when the page is confirmed to be connected; calls
+    /// made before that wait in the queue and are sent, in order, once it is
+    /// (spec §13.4, §13.6).
     ///
     /// - Parameters:
     ///   - method: a valid, non-reserved method name (spec §8).
@@ -612,7 +673,7 @@ final class BridgeCore {
         let generation = pageGeneration
         // The signal the `onCancel` handler sets synchronously: the
         // settlement it schedules runs later, and a call that is still queued
-        // when the handshake completes must not be sent for a cancelled
+        // when the page is confirmed must not be sent for a cancelled
         // caller (spec §9.3, §13.6).
         let signal = CancelSignal()
 
@@ -646,11 +707,17 @@ final class BridgeCore {
     /// suspending: no response or other message can arrive in between, so
     /// nothing is lost.
     private func adopt(id: String, text: String, timeout: Duration?, continuation: CheckedContinuation<JSONValue, any Error>, signal: CancelSignal) {
+        // The page did not turn out to be connected (spec §13.4): nothing is
+        // sent to it, and nothing waits for it.
+        guard page.connection != .failed else {
+            continuation.resume(throwing: Self.pageNotConnected)
+            return
+        }
         // The immediate-send path refuses a delivery the page's origin does
         // not allow (spec §12.1), before the call is registered: no timeout
         // task starts for a request that is never sent. A call queued before
-        // the handshake completes is checked when the queue flushes instead.
-        if isHandshakeComplete && !page.flushing, !deliveryAllows(page.origin) {
+        // the page is confirmed is checked when the queue flushes instead.
+        if sendsImmediately, !deliveryAllows(page.origin) {
             report(.deliveryOriginNotAllowed, "Did not deliver the request \(id) to the page: its origin (\(pageOriginText)) is not allowed for delivery")
             continuation.resume(throwing: BridgeError(
                 code: ErrorCode.notConnected,
@@ -660,7 +727,7 @@ final class BridgeCore {
         // The queue bound (spec §13.6): a call that would join the queue but
         // does not fit rejects locally with -32004, before any timeout task or
         // queue entry is created for it.
-        if !(isHandshakeComplete && !page.flushing) {
+        if !sendsImmediately {
             guard page.queuedBytes + text.utf8.count <= queueSizeLimit else {
                 continuation.resume(throwing: BridgeError(
                     code: ErrorCode.notConnected,
@@ -677,7 +744,7 @@ final class BridgeCore {
         let deadline = effective > .zero ? clock.now.advanced(by: effective) : nil
         let timer = deadline.map { startTimeout(id: id, duration: effective, deadline: $0, generation: pageGeneration) }
         let pending = PendingCall(text: text, continuation: continuation, timer: timer, deadline: deadline, timeout: effective, signal: signal)
-        if isHandshakeComplete && !page.flushing {
+        if sendsImmediately {
             page.outstanding[id] = pending
             send(pending.text, callId: id, failOnMissingReceiver: true)
         } else {
@@ -690,8 +757,8 @@ final class BridgeCore {
     ///
     /// The event is fire and forget: it is never answered, so this returns
     /// when the event is queued or handed to the transport, not when the page
-    /// received it. Events made before the handshake completes wait in the
-    /// queue and are sent, in order, right after the hello result (spec
+    /// received it. Events made before the page is confirmed to be connected
+    /// wait in the queue and are sent, in order, once it is (spec §13.4,
     /// §13.6).
     ///
     /// - Parameters:
@@ -718,7 +785,11 @@ final class BridgeCore {
                 code: ErrorCode.messageTooLarge,
                 message: "Message too large: the event nests deeper than \(JSONParser.maxDepth) levels")
         }
-        if isHandshakeComplete && !page.flushing {
+        guard page.connection != .failed else {
+            reportUnconnectedDrop(event)
+            return
+        }
+        if sendsImmediately {
             // The delivery gate of spec §12.1: a refused event is dropped and
             // reported, never sent to a page whose origin is not allowed. A
             // queued event is checked when the queue flushes instead.
@@ -745,18 +816,47 @@ final class BridgeCore {
     /// that gets it before the result of its hello would send a second hello.
     func sendReady() {
         let backlog = page.backlog
+        // One signal is enough for the page, however often it is asked for.
+        if backlog.waitingStep != nil {
+            backlog.readyWaiting = true
+            return
+        }
         guard backlogCount > 0 else {
             deliverReady()
             return
         }
-        // One signal is enough for the page, however often it is asked for.
-        guard !backlog.readyWaiting else { return }
         backlog.readyWaiting = true
+        afterWaitingMessages()
+    }
+
+    /// Runs the waiting step once the messages received so far are applied:
+    /// the ready signal that was asked for, and the retry of the connection
+    /// check (spec §13.4).
+    ///
+    /// A newer step replaces one that still waits, so that the page gets one
+    /// ready signal, behind everything that either of them waits for.
+    private func afterWaitingMessages() {
+        let backlog = page.backlog
+        backlog.nextStep += 1
+        let step = backlog.nextStep
+        backlog.waitingStep = step
         scheduler.parse { [weak self, scheduler] in
             scheduler.post { [weak self] in
-                guard let self, !backlog.isDiscarded else { return }
+                guard let self, !backlog.isDiscarded, backlog.waitingStep == step else { return }
+                backlog.waitingStep = nil
+                let sendsReady = backlog.readyWaiting
                 backlog.readyWaiting = false
+                // A retry is due when no ping is awaited. A message that was
+                // applied meanwhile can have confirmed the page or, with a
+                // hello, started a newer check: the retry is off then.
+                let retries = self.page.connection == .checking && self.page.pingId == nil
+                guard sendsReady || retries else { return }
+                let generation = self.pageGeneration
                 self.deliverReady()
+                // The ready signal can fail at once, and the report of that
+                // can end the page.
+                guard retries, generation == self.pageGeneration else { return }
+                self.sendPing()
             }
         }
     }
@@ -768,6 +868,107 @@ final class BridgeCore {
         // delivery for ready.
         send(ProtocolRules.event("slimbridge.ready", data: nil), callId: nil, failOnMissingReceiver: false)
     }
+
+    // MARK: - Connection check (spec §13.4)
+
+    /// Sends a ping to a page that is being checked. From now on, only the
+    /// answer to this one counts.
+    private func sendPing() {
+        nextPingNumber += 1
+        let id = Self.pingIdPrefix + String(nextPingNumber)
+        // Recorded before the ping is sent: a delivery can fail at once.
+        page.connection = .checking
+        page.pingId = id
+        page.backlog.droppedMessage = false
+        // A missing receiver is a failed delivery: the page sent a hello, so
+        // it had one.
+        send(
+            ProtocolRules.request(id: id, method: "slimbridge.ping", params: nil),
+            callId: nil, failOnMissingReceiver: true
+        ) { [weak self] delivered in
+            // IDs of pings are never reused, so this is still the same page.
+            guard let self, !delivered, self.page.pingId == id else { return }
+            self.failCheck()
+        }
+    }
+
+    /// Handles the answer to the latest ping. `code` is the code of its error,
+    /// or `nil` for a result.
+    private func pingAnswered(code: Int32?) {
+        page.pingId = nil
+        // Only -32004 says that the page is not connected. A connected page
+        // answers with another error, or a later version with a result.
+        guard code == ErrorCode.notConnected else {
+            confirmPage()
+            return
+        }
+        guard page.checkRetries < Self.maxCheckRetries else {
+            failCheck()
+            return
+        }
+        page.checkRetries += 1
+        // Not sent from here: this answer still counts as a waiting message,
+        // and a hello may wait behind it.
+        afterWaitingMessages()
+    }
+
+    /// The page showed that it is connected: sends the queue first, in order.
+    private func confirmPage() {
+        guard page.connection == .checking || page.connection == .failed else { return }
+        page.connection = .confirmed
+        page.pingId = nil
+        page.checkRetries = 0
+        // A flush that is running goes on with what is left.
+        guard !page.flushing else { return }
+        let generation = pageGeneration
+        page.flushing = true
+        flushQueue()
+        if generation == pageGeneration { page.flushing = false }
+    }
+
+    /// The page is not connected, or cannot be reached: nothing waits for it
+    /// any more.
+    private func failCheck() {
+        page.connection = .failed
+        page.pingId = nil
+        dropQueue()
+    }
+
+    /// Settles what is queued for a page whose check failed.
+    private func dropQueue() {
+        let queue = page.queue
+        page.queue.removeAll()
+        for message in queue {
+            switch message {
+            case .call(_, let pending): page.queuedBytes -= pending.text.utf8.count
+            case .event(_, let text): page.queuedBytes -= text.utf8.count
+            }
+        }
+        for message in queue {
+            switch message {
+            case .call(_, let pending):
+                settle(pending, with: .failure(Self.pageNotConnected))
+            case .event(let name, _):
+                reportUnconnectedDrop(name)
+            }
+        }
+    }
+
+    /// Sends a new ping when a message of the page was dropped unread while it
+    /// was being checked, and none waits any more: the dropped one could have
+    /// been the answer.
+    private func checkAgainAfterDrop() {
+        guard page.backlog.droppedMessage, page.backlog.count == 0 else { return }
+        page.backlog.droppedMessage = false
+        // Without a ping that is awaited, the retry step sends one anyway.
+        guard page.connection == .checking, page.pingId != nil else { return }
+        sendPing()
+    }
+
+    private nonisolated static let pingIdPrefix = "native-ping-"
+
+    private static let pageNotConnected = BridgeError(
+        code: ErrorCode.notConnected, message: "Not connected: the page is not connected")
 
     // MARK: - Delivery
 
@@ -849,6 +1050,9 @@ final class BridgeCore {
     /// Each queued message is checked against the delivery allowlist when it
     /// leaves the queue (spec §12.1): a refused call is settled with Not
     /// connected (-32004), a refused event is dropped, and both are reported.
+    ///
+    /// A callback that runs a nested run loop can let a hello in, which starts
+    /// a new connection check: what is left goes back to the queue then.
     private func flushQueue() {
         let generation = pageGeneration
         while generation == pageGeneration, !page.queue.isEmpty {
@@ -868,6 +1072,11 @@ final class BridgeCore {
                 // alone.
                 guard generation == pageGeneration else {
                     settleUnsentTail(batch[index...])
+                    return
+                }
+                guard isPageConfirmed else {
+                    page.queue.insert(contentsOf: batch[index...], at: 0)
+                    if hasCheckFailed { dropQueue() }
                     return
                 }
                 let message = batch[index]
@@ -1065,6 +1274,7 @@ final class BridgeCore {
         }
         let backlog = isMainFrame ? page.backlog : page.subframeBacklog
         guard backlog.bytes + size <= backlogSizeLimit, backlog.count < backlogCountLimit else {
+            if isMainFrame, page.connection == .checking { backlog.droppedMessage = true }
             report(.parseQueueFull, "Dropped a message of \(size) bytes: \(backlog.count) messages of \(backlog.bytes) bytes already wait to be handled")
             return nil
         }
@@ -1082,7 +1292,10 @@ final class BridgeCore {
                     // nested run loop can let more messages in meanwhile.
                     // When a callback ended the page, the backlog is empty and
                     // the wait is over already.
-                    if !backlog.isDiscarded { backlog.remove(number, size: size) }
+                    if !backlog.isDiscarded {
+                        backlog.remove(number, size: size)
+                        if isMainFrame { self.checkAgainAfterDrop() }
+                    }
                     outcome.finish(result)
                 }
                 scheduler.parse { parsed.release() }
@@ -1178,6 +1391,9 @@ final class BridgeCore {
                 code: ErrorCode.notConnected, message: "Not connected: the handshake is not complete")))
         }
         let isReserved = method.hasPrefix(ProtocolRules.reservedPrefix)
+        // A page sends application requests only once it is connected, so this
+        // one confirms it, even when it is refused below (spec §13.4).
+        if !isReserved { confirmPage() }
         let module = String(ProtocolRules.module(of: method))
         // The origin check comes before the method lookup (spec §9.2, §11),
         // so that a disallowed origin cannot learn which methods exist.
@@ -1208,35 +1424,45 @@ final class BridgeCore {
             guard offered.contains(fixed) else {
                 return .reply(errorResponse(id: id, Self.versionMismatch([fixed])))
             }
-            return .reply(ProtocolRules.successResponse(id: id, resultText: #"{"version":\#(fixed)}"#))
+            return accept(id: id, version: fixed)
         }
         guard let version = ProtocolRules.supportedVersions.filter({ offered.contains($0) }).max() else {
             return .reply(errorResponse(id: id, Self.versionMismatch(ProtocolRules.supportedVersions)))
         }
         page.version = version
+        return accept(id: id, version: version)
+    }
+
+    /// Answers a hello with a hello result, and checks the connection
+    /// (spec §13.4).
+    private func accept(id: String, version: Int) -> Outcome {
         let result = ProtocolRules.successResponse(id: id, resultText: #"{"version":\#(version)}"#)
-        // The page must be connected before it receives queued application
-        // messages, or it would answer them with -32004 (spec §13.6, §13.7):
-        // the hello result goes over the delivery channel, ahead of the
-        // queue. WebKit runs `callAsyncJavaScript` jobs in issue order.
+        // The page must handle its hello result before the ping, or it would
+        // answer that it is not connected: both go over the delivery channel,
+        // and WebKit runs `callAsyncJavaScript` jobs in issue order.
         // It is the hello's only response (spec §4): `receive` waits for the
         // delivery, and replies with the result only when the delivery did
         // not reach the page (no receive function, or a failed delivery,
         // which is reported like any other).
         //
-        // The flush is marked pending before the hello result is delivered:
-        // a synchronous delivery failure reports a diagnostic, and a message
+        // The check starts before the hello result is delivered: a
+        // synchronous delivery failure reports a diagnostic, and a message
         // made by the diagnostic callback joins the queue instead of being
-        // sent ahead of the queued messages, so the FIFO order of spec §13.6
-        // is kept.
+        // sent to a page that may not be connected.
+        let generation = pageGeneration
+        page.connection = .checking
+        page.pingId = nil
         let delivery = OneShot<Bool>()
-        page.helloDelivery = delivery
-        page.flushing = true
-        send(result, callId: nil, failOnMissingReceiver: true) { delivered in
+        page.nextHelloNumber += 1
+        let number = page.nextHelloNumber
+        page.helloDeliveries[number] = delivery
+        send(result, callId: nil, failOnMissingReceiver: true) { [weak self] delivered in
             delivery.finish(delivered)
+            guard let self, generation == self.pageGeneration else { return }
+            self.page.helloDeliveries[number] = nil
         }
-        flushQueue()
-        page.flushing = false
+        // That report can have ended the page, or let a newer hello in.
+        if generation == pageGeneration, page.connection == .checking, page.pingId == nil { sendPing() }
         return .helloDelivered(delivery, result: result)
     }
 
@@ -1273,6 +1499,8 @@ final class BridgeCore {
             report(.receivedBeforeHandshake, "Dropped the event \(name): the handshake is not complete")
             return
         }
+        // As with a request: it confirms the page (spec §13.4).
+        if !name.hasPrefix(ProtocolRules.reservedPrefix) { confirmPage() }
         // No native event listeners exist yet, and `slimbridge.*` events never
         // reach the application: dropped silently (spec §6).
     }
@@ -1293,6 +1521,17 @@ final class BridgeCore {
                 report(.invalidMessage, "Dropped a response with an invalid error object")
                 return
             }
+        }
+        // The answer to a ping. Only the latest one counts: an older answer,
+        // or one from before the page was confirmed, is dropped silently.
+        if id.hasPrefix(Self.pingIdPrefix) {
+            guard id == page.pingId else { return }
+            if case .object(let object)? = message["error"], case .number(let code)? = object["code"] {
+                pingAnswered(code: JSONValue.exactInt32(code))
+            } else {
+                pingAnswered(code: nil)
+            }
+            return
         }
         // A response to one of the requests this side sent settles the call
         // (spec §5). A response to a request that is still queued cannot be
@@ -1370,5 +1609,16 @@ final class BridgeCore {
         reportingQueueOverflow = true
         defer { reportingQueueOverflow = false }
         report(.eventDropped, "Dropped the event \(event): the pre-handshake queue is full")
+    }
+
+    /// Reports the drop of `event` because the page did not turn out to be
+    /// connected (spec §13.4). The drop of an event that the diagnostics hook
+    /// made while this report runs is not reported, for the same reason as in
+    /// `reportQueueOverflow(_:)`.
+    private func reportUnconnectedDrop(_ event: String) {
+        guard !reportingUnconnectedDrop else { return }
+        reportingUnconnectedDrop = true
+        defer { reportingUnconnectedDrop = false }
+        report(.eventDropped, "Dropped the event \(event): the page is not connected")
     }
 }

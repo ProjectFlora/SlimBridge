@@ -134,6 +134,9 @@ final class BridgeCoreSendTests: XCTestCase {
         /// `delivered` but not here.
         private(set) var received: [JSONValue] = []
         private(set) var callIds: [String?] = []
+        /// The IDs of the pings of the connection check (spec §13.4). They are
+        /// kept apart from `delivered`: `connect()` answers them.
+        private(set) var pings: [String] = []
         /// Whether the page still has a receive function.
         var missingReceiver = false
         private(set) var failOnMissingReceivers: [Bool] = []
@@ -149,6 +152,16 @@ final class BridgeCoreSendTests: XCTestCase {
             core.deliver = { [weak self] text, callId, failOnMissingReceiver, completion in
                 guard let self else { return }
                 let message = (try? JSONParser.parse(text)) ?? .null
+                if case .object(let members) = message, members["method"] == "slimbridge.ping",
+                   case .string(let id)? = members["id"] {
+                    if self.missingReceiver {
+                        completion(false, DeliveryFailure())
+                    } else {
+                        self.pings.append(id)
+                        completion(true, nil)
+                    }
+                    return
+                }
                 self.delivered.append(message)
                 self.callIds.append(callId)
                 self.failOnMissingReceivers.append(failOnMissingReceiver)
@@ -253,7 +266,12 @@ final class BridgeCoreSendTests: XCTestCase {
         /// The result of `hello`.
         static let helloResult: JSONValue = ["id": "js-1", "result": ["version": 1]]
 
-        /// Completes the page's handshake, like the page does, and checks that
+        /// Runs in the turn in which the answer to the ping flushes the
+        /// queue, right before it.
+        var beforePingAnswer: (@MainActor () -> Void)?
+
+        /// Completes the page's handshake, like the page does, answers the
+        /// ping that follows the hello result, and checks that
         /// the page got exactly one response to its hello (spec §4): over the
         /// delivery channel, or, when that did not reach the page, as the
         /// reply.
@@ -262,6 +280,7 @@ final class BridgeCoreSendTests: XCTestCase {
         @discardableResult
         func connect(file: StaticString = #filePath, line: UInt = #line) async throws -> String? {
             let receivedBefore = transport.received.count
+            let pingsBefore = transport.pings.count
             let reply = await core.receive(Self.hello, isMainFrame: true, origin: nil)
             let replied = try reply.map { try JSONParser.parse($0) }
             if let replied {
@@ -270,6 +289,15 @@ final class BridgeCoreSendTests: XCTestCase {
             let responses = transport.received.dropFirst(receivedBefore).filter { $0 == Self.helloResult }.count
                 + (replied == nil ? 0 : 1)
             XCTAssertEqual(responses, 1, "The page got \(responses) responses to its hello", file: file, line: line)
+            if let ping = transport.pings.dropFirst(pingsBefore).last {
+                // `receive` does not suspend before the message is applied.
+                beforePingAnswer?()
+                let answer = await core.receive(
+                    ProtocolRules.errorResponse(id: ping, error: BridgeError(
+                        code: ErrorCode.methodNotFound, message: "Method not found: slimbridge.ping")),
+                    isMainFrame: true, origin: nil)
+                XCTAssertNil(answer, file: file, line: line)
+            }
             return reply
         }
 
@@ -398,7 +426,9 @@ final class BridgeCoreSendTests: XCTestCase {
         let reply = try await harness.connect()
         XCTAssertNotNil(reply)
         XCTAssertEqual(harness.transport.received, [])
-        XCTAssertEqual(harness.kinds, [.deliveryError])
+        // The hello result, and the ping after it.
+        XCTAssertEqual(harness.kinds, [.deliveryError, .deliveryError])
+        XCTAssertTrue(harness.core.hasCheckFailed)
         XCTAssertTrue(harness.core.isHandshakeComplete)
     }
 
@@ -474,14 +504,15 @@ final class BridgeCoreSendTests: XCTestCase {
     }
 
     @MainActor
-    func testALaterHelloOnAConnectedPageIsAnsweredWithTheReplyOnly() async throws {
+    func testTheResultOfALaterHelloGoesOnTheDeliveryChannelToo() async throws {
         let harness = Harness()
         try await harness.connect()
-        // The version is fixed: the hello is answered with the reply, and
-        // nothing more goes over the delivery channel.
+        // Like the first one: a reply could arrive after the ping that
+        // follows the result.
         let reply = try await harness.connect()
-        XCTAssertNotNil(reply)
-        XCTAssertEqual(harness.transport.delivered.count, 1)
+        XCTAssertNil(reply)
+        XCTAssertEqual(harness.transport.delivered, [Harness.helloResult, Harness.helloResult])
+        XCTAssertEqual(harness.transport.pings, ["native-ping-1", "native-ping-2"])
     }
 
     // MARK: - Queue and flush
@@ -532,9 +563,8 @@ final class BridgeCoreSendTests: XCTestCase {
         try harness.core.emit("event.first", data: nil)
         try harness.core.emit("event.third", data: nil)
         // The hello result's delivery fails synchronously, which reports a
-        // diagnostic; the callback makes another event while the flush is
-        // pending. Without the flush being marked pending, that event would see
-        // the completed handshake and be sent ahead of the queued events.
+        // diagnostic; the callback makes another event while the page is not
+        // confirmed yet, although its handshake is complete.
         harness.transport.failsNext = true
         harness.onDiagnosticItem = { [weak harness] diagnostic in
             guard diagnostic.kind == .deliveryError else { return }
@@ -827,12 +857,11 @@ final class BridgeCoreSendTests: XCTestCase {
         // handshake is not complete, so the request was not sent.
         await waitForQueued(harness, 1)
         XCTAssertEqual(harness.transport.delivered.count, 0)
-        // The hello result goes over the delivery channel, and the stub's
-        // callback runs synchronously with the delivery, before
-        // `flushQueue()`, in the same turn: advancing the clock there makes
-        // the deadline elapse before the flush, without yielding to the
-        // timeout's settlement job, which can only run after the turn.
-        harness.transport.onMessage = { [clock = harness.testClock] _ in
+        // The answer to the ping flushes the queue in the turn it arrives in:
+        // advancing the clock right before it makes the deadline elapse
+        // before the flush, without yielding to the timeout's settlement job,
+        // which can only run after the turn.
+        harness.beforePingAnswer = { [clock = harness.testClock] in
             clock.advance(by: .milliseconds(10))
         }
         try await harness.connect()
@@ -943,12 +972,11 @@ final class BridgeCoreSendTests: XCTestCase {
         // complete, so the request was not sent.
         await waitForQueued(harness, 1)
         XCTAssertEqual(harness.transport.delivered.count, 0)
-        // The hello result goes over the delivery channel, and the stub's
-        // callback runs synchronously with the delivery, before
-        // `flushQueue()`, in the same turn: cancelling there sets the signal
-        // before the flush, without yielding to the settlement job, which can
-        // only run after the turn.
-        harness.transport.onMessage = { [call] _ in
+        // The answer to the ping flushes the queue in the turn it arrives in:
+        // cancelling right before it sets the signal before the flush,
+        // without yielding to the settlement job, which can only run after
+        // the turn.
+        harness.beforePingAnswer = { [call] in
             call.cancel()
         }
         try await harness.connect()
