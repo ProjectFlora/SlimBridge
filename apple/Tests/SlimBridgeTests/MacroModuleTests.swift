@@ -442,6 +442,9 @@ final class MacroModuleTests: XCTestCase {
             #"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#,
             isMainFrame: true, origin: Self.origin)
         XCTAssertEqual(reply, #"{"id":"js-0","result":{"version":1}}"#)
+        // There is no page to answer the ping of the connection check, but
+        // an event from the page confirms it too (spec §13.4).
+        _ = await bridge.core.receive(#"{"event":"page.opened"}"#, isMainFrame: true, origin: Self.origin)
         return bridge
     }
 

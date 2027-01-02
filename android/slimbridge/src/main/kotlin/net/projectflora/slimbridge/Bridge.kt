@@ -8,6 +8,7 @@ import android.annotation.SuppressLint
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
@@ -133,8 +134,13 @@ public class Bridge(options: Options = Options.Builder().build()) {
     // action, so a timeout settles the call on the thread that owns the core.
     private val callTimer = CallTimer { delayMillis, onTimeout ->
         val task = Runnable { onTimeout() }
+        // The clock that the handler uses.
+        val deadline = SystemClock.uptimeMillis() + delayMillis
         mainHandler.postDelayed(task, delayMillis)
-        ScheduledCall { mainHandler.removeCallbacks(task) }
+        object : ScheduledCall {
+            override fun cancel() = mainHandler.removeCallbacks(task)
+            override fun isDue() = SystemClock.uptimeMillis() >= deadline
+        }
     }
 
     // The page's messages are parsed on one thread of their own, in order, so
@@ -188,8 +194,8 @@ public class Bridge(options: Options = Options.Builder().build()) {
      *
      * Fire and forget: this returns when the event is queued or handed to the
      * page's reply proxy, not when the page received it. An event made before
-     * the page's handshake completes waits in the queue and is sent, in order,
-     * right after the hello result (spec section 13.6). An event emitted after
+     * the page is known to be connected waits in the queue and is sent, in
+     * order, once it is (spec sections 13.4 and 13.6). An event emitted after
      * [detach] is dropped silently: an intentional detach is not a protocol
      * problem.
      *
@@ -218,9 +224,9 @@ public class Bridge(options: Options = Options.Builder().build()) {
      * Runs a method the page registered (with `SlimBridge.bridge.handle`), and
      * returns its result (spec sections 4, 9.3, and 12).
      *
-     * The request is sent when the page's handshake is complete; a call made
-     * before that waits in the queue and is sent, in order, right after the
-     * hello result (spec section 13.6). Its timeout runs from when the call was
+     * The request is sent when the page is known to be connected; a call made
+     * before that waits in the queue and is sent, in order, once it is (spec
+     * sections 13.4 and 13.6). Its timeout runs from when the call was
      * made, even while the request is still queued (spec section 9.3).
      *
      * @param method a valid, non-reserved method name (spec section 8).
@@ -233,8 +239,9 @@ public class Bridge(options: Options = Options.Builder().build()) {
      * @throws BridgeError with -32003 (Message too large) when the request is
      *   over the size limit or nests too deep, with -32001 (Timeout) when the
      *   timeout ends, with the page's error object when it answers with one,
-     *   and with -32004 (Not connected) when the page goes away, the request
-     *   was not delivered, the page's origin is not on the delivery allowlist
+     *   and with -32004 (Not connected) when the page goes away or does not
+     *   turn out to be connected, the request was not delivered, the page's
+     *   origin is not on the delivery allowlist
      *   ([setDeliveryAllowedOrigins], closed by default), or the bridge is
      *   detached. A call the allowlist refuses is never sent, and is reported
      *   to [Options.onDiagnostic] as

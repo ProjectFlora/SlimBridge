@@ -56,9 +56,9 @@ public struct Diagnostic: Sendable {
         /// limit, and was not sent.
         /// ``Bridge/emit`` also returns -32003 for it.
         case eventTooLarge
-        /// An event that was queued for the page was dropped because the page
-        /// went away (spec §13.6). Events never carry a reply, so the drop is
-        /// only visible here.
+        /// An event was dropped because the page went away (spec §13.6) or did
+        /// not turn out to be connected (spec §13.4), or because the queue was
+        /// full. Events never carry a reply, so the drop is only visible here.
         case eventDropped
         /// An application-level message was not delivered to the page because
         /// the page's origin is not on the delivery allowlist

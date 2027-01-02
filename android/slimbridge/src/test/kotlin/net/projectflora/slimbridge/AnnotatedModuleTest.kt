@@ -50,7 +50,8 @@ class AnnotatedModuleTest {
         core.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf(TEST_ORIGIN)))
         core.setChannelOriginRules(setOf(TEST_ORIGIN))
         receive(core, page, HELLO)
-        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), page.sent)
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", PING, READY), page.sent)
+        receive(core, page, PING_ANSWER)
         page.sent.clear()
     }
 
@@ -433,5 +434,7 @@ class AnnotatedModuleTest {
         const val TEST_ORIGIN = "https://app.example"
         const val HELLO = """{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}"""
         const val READY = """{"event":"slimbridge.ready"}"""
+        const val PING = """{"id":"native-ping-1","method":"slimbridge.ping"}"""
+        const val PING_ANSWER = """{"id":"native-ping-1","error":{"code":-32601,"message":"Method not found"}}"""
     }
 }

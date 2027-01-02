@@ -14,6 +14,8 @@ public class BridgeCoreTests
     private sealed class Harness
     {
         public BridgeCore Core { get; }
+
+        /// <summary>Everything except the pings of the connection check.</summary>
         public List<string> Sent { get; } = new();
         public List<Diagnostic> Diagnostics { get; } = new();
 
@@ -32,9 +34,14 @@ public class BridgeCoreTests
             Core.SetAllowedOrigins("camera", AllowedOrigins.Origins("https://app.example"));
         }
 
-        public void Receive(string? text) => Core.Receive(text, PageUrl, Sent.Add);
+        public void Receive(string? text) => Receive(text, PageUrl);
 
-        public void Receive(string? text, string? sourceUrl) => Core.Receive(text, sourceUrl, Sent.Add);
+        public void Receive(string? text, string? sourceUrl) => Core.Receive(text, sourceUrl, Send);
+
+        private void Send(string text)
+        {
+            if (!text.Contains("slimbridge.ping", StringComparison.Ordinal)) Sent.Add(text);
+        }
 
         /// <summary>Runs the hello handshake and answers, so requests are served.</summary>
         public void Connect() => Receive("{\"id\":\"js-hello\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}");
@@ -353,7 +360,9 @@ public class BridgeCoreTests
         var sent = new List<string>();
         core.Receive("not json", Harness.PageUrl, sent.Add);
         core.Receive("{\"id\":\"js-1\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}", Harness.PageUrl, sent.Add);
-        Assert.Equal("{\"id\":\"js-1\",\"result\":{\"version\":1}}", Assert.Single(sent));
+        Assert.Equal(
+            new[] { "{\"id\":\"js-1\",\"result\":{\"version\":1}}", "{\"id\":\"native-ping-1\",\"method\":\"slimbridge.ping\"}" },
+            sent);
     }
 
     // Size limits (spec section 10)

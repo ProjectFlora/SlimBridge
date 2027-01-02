@@ -217,9 +217,17 @@ core's `JsonValue`, the counterpart of the `JSONValue` the Apple and Android
 adapters use: `null` omits an event's `data` member, and `JsonNull.Instance`
 sends an explicit `null` (spec section 6).
 
-Calls and events made before the page's handshake completes wait in one queue
-and are sent, in order, right after the hello result (spec section 13.6). A
-call's timeout runs from when the call was made, even while the request is
+Calls and events made before the page is known to be connected wait in one
+queue and are sent, in order, once it is (spec section 13.6). After every
+hello result, the bridge sends the page a `slimbridge.ping` request (spec
+section 13.4). The page is known to be connected when it answers with anything
+but -32004 (the page's bridge answers -32601), or sends a request or an event
+of its own. After a -32004 answer, the bridge asks the page to start its
+handshake again, at most 3 times; then queued and new calls fail with -32004,
+and events are dropped and reported (`EventDropped`), until the page shows
+that it is connected.
+
+A call's timeout runs from when the call was made, even while the request is
 still queued (spec section 9.3): it fails with -32001 (Timeout) at the
 deadline (30 seconds by default, `TimeSpan.Zero` disables it, and the maximum
 is 4,294,967,294 milliseconds - about 49.7 days, the limit of the timer the
@@ -286,7 +294,7 @@ nothing.
 `AllowedOrigins.AnyOrigin` allows the withheld origin, so delivery does not wait for
 a classification that may never arrive: the document is delivered to as an
 opaque origin's for its whole life, like a classified sandboxed one's — the
-hello flushes the queue, and later messages pass the gate as any message's —
+queue is flushed once the page is known to be connected, and later messages pass the gate as any message's —
 and one that arrives late changes nothing about what the page already
 received. Switching the allowlist to one that decides delivery without the
 withheld origin — one that allows an opaque origin, or an explicitly empty
@@ -297,9 +305,8 @@ queued call whose deadline elapsed or that was cancelled settled instead of
 sent — a classification that never arrives cannot strand the page's messages.
 A switch to a nonempty exact-origin rule keeps the hold until the
 classification settles it. A document with an opaque origin is allowed only by
-`AllowedOrigins.AnyOrigin`. The check applies where a message is sent: a message
-queued before the page's handshake completes is checked when the queue
-flushes, so an allowlist set later still covers it, and changing the allowlist
+`AllowedOrigins.AnyOrigin`. The check applies where a message is sent: a queued
+message is checked when the queue flushes, so an allowlist set later still covers it, and changing the allowlist
 applies to the next message sent. `RemoveDeliveryAllowedOrigins` closes
 delivery again, settling or dropping the messages the hold had left in the
 queue. A navigation starts a new page: the messages queued for the old page

@@ -16,7 +16,13 @@ public class BridgeCoreSendTests
     private sealed class Harness
     {
         public BridgeCore Core { get; }
+
+        /// <summary>Everything except the pings of the connection check.</summary>
         public List<string> Sent { get; } = new();
+
+        /// <summary>The ids of the pings (spec section 13.4) that the page has not answered yet.</summary>
+        private readonly Queue<string> _pings = new();
+
         public List<Diagnostic> Diagnostics { get; } = new();
 
         public Action<Diagnostic>? OnReported { get; set; }
@@ -48,6 +54,11 @@ public class BridgeCoreSendTests
 
         private void Send(string text)
         {
+            if (text.Contains("slimbridge.ping", StringComparison.Ordinal))
+            {
+                _pings.Enqueue(text.Split('"')[3]);
+                return;
+            }
             Sent.Add(text);
             if (FailFirstSend && Sent.Count == 1) throw new InvalidOperationException("The delivery failed");
             if (FailSendContaining != null && text.Contains(FailSendContaining, StringComparison.Ordinal))
@@ -59,8 +70,13 @@ public class BridgeCoreSendTests
 
         public void Receive(string? text) => ReceiveFrom(text, "https://app.example/index.html");
 
-        /// <summary>The page at <paramref name="sourceUrl"/> sends <paramref name="text"/>; <c>null</c> is a message without a source.</summary>
-        public void ReceiveFrom(string? text, string? sourceUrl) => Core.Receive(text, sourceUrl, Send);
+        /// <summary>The page at <paramref name="sourceUrl"/> sends <paramref name="text"/>; <c>null</c> is a message without a source. It answers the pings it gets, as a connected page does.</summary>
+        public void ReceiveFrom(string? text, string? sourceUrl)
+        {
+            Core.Receive(text, sourceUrl, Send);
+            while (_pings.TryDequeue(out string? id))
+                Core.Receive("{\"id\":\"" + id + "\",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}", sourceUrl, Send);
+        }
 
         /// <summary>The page at <paramref name="sourceUrl"/> sends the hello, and the handshake completes.</summary>
         public void ConnectFrom(string? sourceUrl) =>

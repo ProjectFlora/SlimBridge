@@ -33,12 +33,43 @@ public delegate Task<object?> MethodHandler(JsonElement parameters);
 /// </summary>
 internal sealed class BridgeCore
 {
+    /// <summary>
+    /// Whether a page is known to be connected (spec section 13.4, "Connection
+    /// check"). It decides only whether application messages go out: how the
+    /// page's requests are answered depends on the handshake alone.
+    /// </summary>
+    private enum Connection
+    {
+        /// <summary>No hello result was sent in this page yet.</summary>
+        Unchecked,
+
+        /// <summary>The answer to a ping is awaited, or the retry step waits.</summary>
+        Checking,
+
+        /// <summary>The page showed that it is connected.</summary>
+        Confirmed,
+
+        /// <summary>The check ended without a confirmation.</summary>
+        Failed,
+    }
 
     /// <summary>The handshake state of one page (spec section 13.4).</summary>
     private sealed class PageState
     {
         /// <summary>The version fixed by the first hello result, or <c>null</c> while the handshake is not complete.</summary>
         public int? Version;
+
+        /// <summary>Whether the page is known to be connected.</summary>
+        public Connection Connection = Connection.Unchecked;
+
+        /// <summary>
+        /// The id of the latest ping while its answer is awaited. An answer to
+        /// any other ping counts for nothing.
+        /// </summary>
+        public string? PingId;
+
+        /// <summary>The retries sent after a -32004 answer, until the page is confirmed: a hello does not reset them.</summary>
+        public int CheckRetries;
 
         /// <summary>
         /// The number of the next request id the native side generates. Ids
@@ -54,9 +85,8 @@ internal sealed class BridgeCore
         public Dictionary<string, PendingCall> Outstanding = new(StringComparer.Ordinal);
 
         /// <summary>
-        /// The calls and events made before the handshake completes, in order:
-        /// they are sent, in order, right after the hello result (spec section
-        /// 13.6).
+        /// The calls and events made before the page is confirmed, in order:
+        /// they are sent, in order, once it is (spec section 13.6).
         /// </summary>
         public List<QueuedMessage> Queue = new();
 
@@ -67,7 +97,7 @@ internal sealed class BridgeCore
         public long QueuedBytes;
 
         /// <summary>
-        /// Whether the queue is being flushed after the hello result: a message
+        /// Whether the queue is being flushed: a message
         /// made while the drain runs joins the queue instead of being sent
         /// ahead of the queued messages (spec section 13.6).
         /// </summary>
@@ -128,8 +158,20 @@ internal sealed class BridgeCore
         /// <summary>The total UTF-8 size of the waiting messages, in bytes.</summary>
         public long Bytes;
 
-        /// <summary>Whether the ready signal waits for the messages received before it.</summary>
+        /// <summary>
+        /// The number of the step that waits for the messages received before
+        /// it (<see cref="AfterWaitingMessages"/>), or 0.
+        /// </summary>
+        public int WaitingStep;
+
+        /// <summary>The number of the last such step.</summary>
+        public int LastStep;
+
+        /// <summary>Whether the waiting step sends the ready signal in any case.</summary>
         public bool ReadyWaiting;
+
+        /// <summary>Whether a message was dropped unread since the latest ping: it could have been the answer.</summary>
+        public bool DroppedMessage;
 
         /// <summary>
         /// Whether the page is gone: its messages are neither parsed nor
@@ -226,7 +268,7 @@ internal sealed class BridgeCore
         public bool QuietRefusal { get; init; }
     }
 
-    /// <summary>A call waiting for the handshake (spec section 13.6).</summary>
+    /// <summary>A call waiting until the page is confirmed (spec section 13.6).</summary>
     private sealed class QueuedCall : QueuedMessage
     {
         public QueuedCall(string id, PendingCall pending)
@@ -243,7 +285,7 @@ internal sealed class BridgeCore
         public override string Text => Pending.Text;
     }
 
-    /// <summary>An event waiting for the handshake (spec section 13.6).</summary>
+    /// <summary>An event waiting until the page is confirmed (spec section 13.6).</summary>
     private sealed class QueuedEvent : QueuedMessage
     {
         public QueuedEvent(string name, string text)
@@ -295,6 +337,15 @@ internal sealed class BridgeCore
     /// </summary>
     private bool _reportingQueueOverflow;
 
+    /// <summary>The same for an event dropped because the page is not connected.</summary>
+    private bool _reportingUnconnectedDrop;
+
+    /// <summary>
+    /// The number of the latest ping. It is never reset, so that a late answer
+    /// from an earlier page cannot match a ping to this one.
+    /// </summary>
+    private long _lastPingNumber;
+
     /// <summary>
     /// The page native-to-JS messages go to. A navigation or a reload replaces
     /// it with a fresh state (<see cref="PageStarted"/>): the handshake state
@@ -338,7 +389,7 @@ internal sealed class BridgeCore
     public int MaxMessageSize => _maxMessageSize;
 
     /// <summary>
-    /// The pre-handshake queue size bound (spec section 13.6): the larger of
+    /// The queue size bound (spec section 13.6): the larger of
     /// 16 MiB and <see cref="MaxMessageSize"/>, so a message within the size
     /// limit always fits in an empty queue. Tests lower it to fill a small
     /// queue; it is not a public option.
@@ -352,6 +403,12 @@ internal sealed class BridgeCore
     /// leave.
     /// </summary>
     internal long QueuedBytes => _page.QueuedBytes;
+
+    /// <summary>Whether the current page is known to be connected, for the tests.</summary>
+    internal bool IsPageConfirmed => _page.Connection == Connection.Confirmed;
+
+    /// <summary>Whether the connection check of the current page failed, for the tests.</summary>
+    internal bool HasCheckFailed => _page.Connection == Connection.Failed;
 
     /// <summary>
     /// The bound on the total size of the received messages that wait (spec
@@ -474,8 +531,8 @@ internal sealed class BridgeCore
         // queued call has its deadline and cancellation rechecked by the
         // flush like any queued message's — instead of stranding them until
         // a classification that may never arrive. A queue that is not held
-        // needs no flush: messages before the hello are flushed by the hello,
-        // a running flush rechecks every message against the new rule, and
+        // needs no flush: messages made before the page is confirmed are
+        // flushed when it is, a running flush rechecks every message against the new rule, and
         // otherwise the queue is empty.
         DrainReleasedQueue(send);
     }
@@ -500,8 +557,8 @@ internal sealed class BridgeCore
         // delivery eligible any more, so the held messages are refused like
         // the gate refuses any message of a closed delivery, in the order the
         // queue kept. A queue that is not held is empty where it matters: a
-        // message queued before the hello waits for the handshake, and the
-        // hello's flush gates it under the rule that stands then, so an
+        // message queued before the page is confirmed waits for that, and the
+        // flush then gates it under the rule that stands then, so an
         // allowlist set later still covers it; a running flush rechecks every
         // message against the closed allowlist itself.
         DrainReleasedQueue(send);
@@ -509,15 +566,16 @@ internal sealed class BridgeCore
     }
 
     /// <summary>
-    /// Drains the queue of a connected page after a change of the delivery
-    /// allowlist, unless the rule that stands now still holds it for the
+    /// Drains the queue of a confirmed page: when it is confirmed, when its
+    /// document is classified, and after a change of the delivery allowlist.
+    /// The queue stays while the rule that stands now holds it for the
     /// document's unknown CSP classification (issue #196). A running flush is
     /// left to finish: it rechecks every message against the new rule.
     /// </summary>
     private void DrainReleasedQueue(Action<string> send)
     {
         PageState page = _page;
-        if (_detached || page.Version == null || page.Flushing || DeliveryWaitsForClassification(page)) return;
+        if (_detached || page.Connection != Connection.Confirmed || page.Flushing || DeliveryWaitsForClassification(page)) return;
         page.Flushing = true;
         try
         {
@@ -556,7 +614,7 @@ internal sealed class BridgeCore
 
     /// <summary>
     /// Whether a message made now goes straight to the transport instead of
-    /// joining the page's queue: the handshake is complete, no flush is
+    /// joining the page's queue: the page is confirmed, no flush is
     /// running, nothing waits in the queue — a message never overtakes one
     /// that waits (spec section 13.6), even when the delivery allowlist
     /// changed while the page waited for its classification — and delivery
@@ -564,7 +622,7 @@ internal sealed class BridgeCore
     /// #196, <see cref="DeliveryWaitsForClassification"/>).
     /// </summary>
     private bool SendsImmediately(PageState page) =>
-        page.Version != null && !page.Flushing && page.Queue.Count == 0 && !DeliveryWaitsForClassification(page);
+        page.Connection == Connection.Confirmed && !page.Flushing && page.Queue.Count == 0 && !DeliveryWaitsForClassification(page);
 
     /// <summary>
     /// Reports a refused delivery of <paramref name="what"/> to
@@ -590,7 +648,7 @@ internal sealed class BridgeCore
 
     /// <summary>
     /// Reports the drop of <paramref name="eventName"/> because the
-    /// pre-handshake queue is full (spec section 13.6). The drop of a message
+    /// queue is full (spec section 13.6). The drop of a message
     /// the diagnostics hook made while an overflow report runs is not reported:
     /// the hook's event meets the same full queue, and reporting its drop too
     /// would reenter without end, as with the delivery refusal.
@@ -601,11 +659,31 @@ internal sealed class BridgeCore
         _reportingQueueOverflow = true;
         try
         {
-            Report(DiagnosticKind.EventDropped, $"Dropped the event {eventName}: the pre-handshake queue is full");
+            Report(DiagnosticKind.EventDropped, $"Dropped the event {eventName}: the queue is full");
         }
         finally
         {
             _reportingQueueOverflow = false;
+        }
+    }
+
+    /// <summary>
+    /// Reports the drop of <paramref name="eventName"/> because the page did
+    /// not turn out to be connected (spec section 13.4). The drop of an event
+    /// the diagnostics hook made while this report runs is not reported, for
+    /// the same reason as in <see cref="ReportQueueOverflow"/>.
+    /// </summary>
+    private void ReportUnconnectedDrop(string eventName)
+    {
+        if (_reportingUnconnectedDrop) return;
+        _reportingUnconnectedDrop = true;
+        try
+        {
+            Report(DiagnosticKind.EventDropped, $"Dropped the event {eventName}: the page is not connected");
+        }
+        finally
+        {
+            _reportingUnconnectedDrop = false;
         }
     }
 
@@ -728,22 +806,58 @@ internal sealed class BridgeCore
     /// </summary>
     public void SendReady(Action<string> send)
     {
-        Backlog backlog = _page.Backlog;
+        PageState page = _page;
+        Backlog backlog = page.Backlog;
+        // One signal is enough for the page, however often it is asked for.
+        if (backlog.WaitingStep != 0)
+        {
+            backlog.ReadyWaiting = true;
+            return;
+        }
         if (backlog.Count == 0)
         {
             Send(send, ProtocolRules.Event("slimbridge.ready"));
             return;
         }
-        // One signal is enough for the page, however often it is asked for.
-        if (backlog.ReadyWaiting) return;
         backlog.ReadyWaiting = true;
+        AfterWaitingMessages(page, send);
+    }
+
+    /// <summary>
+    /// Runs the waiting step once the messages received so far are applied:
+    /// the ready signal that was asked for, and the retry of the connection
+    /// check (spec section 13.4).
+    ///
+    /// A newer step replaces one that still waits, so that the page gets one
+    /// ready signal, behind everything that either of them waits for.
+    /// </summary>
+    private void AfterWaitingMessages(PageState page, Action<string> send)
+    {
+        Backlog backlog = page.Backlog;
+        int step = ++backlog.LastStep;
+        backlog.WaitingStep = step;
         _parse(() => _post(() =>
         {
-            if (backlog.Discarded) return;
+            if (backlog.Discarded || backlog.WaitingStep != step) return;
+            backlog.WaitingStep = 0;
+            bool sendsReady = backlog.ReadyWaiting;
             backlog.ReadyWaiting = false;
+            // A retry is due when no ping is awaited. A message that was
+            // applied meanwhile can have confirmed the page or, with a hello,
+            // started a newer check: the retry is off then.
+            bool retries = RetryIsDue(page);
+            if (!sendsReady && !retries) return;
+            // Counted here: a retry that is off was never made.
+            if (retries) page.CheckRetries++;
             Send(send, ProtocolRules.Event("slimbridge.ready"));
+            // The report of a failed delivery can have retired the page, or
+            // let a hello in.
+            if (!backlog.Discarded && RetryIsDue(page)) SendPing(page, send);
         }));
     }
+
+    /// <summary>Whether <paramref name="page"/> is being checked without a ping whose answer is awaited.</summary>
+    private static bool RetryIsDue(PageState page) => page.Connection == Connection.Checking && page.PingId == null;
 
     // Sending (native to JS)
 
@@ -752,9 +866,9 @@ internal sealed class BridgeCore
     ///
     /// The event is fire and forget: it is never answered, so this returns when
     /// the event is queued or handed to the transport, not when the page
-    /// received it. Events made before the handshake completes wait in the
-    /// queue and are sent, in order, right after the hello result (spec section
-    /// 13.6). Events made after a detach are dropped silently. An event to a
+    /// received it. Events made before the page is confirmed to be connected
+    /// wait in the queue and are sent, in order, once it is (spec sections 13.4
+    /// and 13.6). Events made after a detach are dropped silently. An event to a
     /// page whose origin the delivery allowlist does not allow is dropped and
     /// reported as <see cref="DiagnosticKind.DeliveryOriginNotAllowed"/> (spec
     /// section 12.1).
@@ -780,9 +894,14 @@ internal sealed class BridgeCore
         // protocol problem, so the event is dropped without a diagnostic.
         if (_detached) return;
         string text = BuildEvent(eventName, data);
+        if (_page.Connection == Connection.Failed)
+        {
+            ReportUnconnectedDrop(eventName);
+            return;
+        }
         // The immediate-send path, and the queue otherwise: a message made
-        // while the flush runs joins the queue (the comment on the hello's
-        // flush), and so does one made while delivery waits for the
+        // while the flush runs or before the page is confirmed joins the
+        // queue, and so does one made while delivery waits for the
         // document's unknown classification (issue #196, SendsImmediately) —
         // under an exact-origin allowlist the event then joins the messages
         // queued before it, instead of going out ahead of them or being
@@ -855,9 +974,9 @@ internal sealed class BridgeCore
     /// <summary>
     /// Runs a method the page registered (spec sections 4, 9.3).
     ///
-    /// The request is sent when the page's handshake is complete; calls made
-    /// before that wait in the queue and are sent, in order, right after the
-    /// hello result (spec section 13.6). Its timeout runs from when the call is
+    /// The request is sent when the page is confirmed to be connected; calls
+    /// made before that wait in the queue and are sent, in order, once it is
+    /// (spec sections 13.4 and 13.6). Its timeout runs from when the call is
     /// made, even while the request is still queued (spec section 9.3).
     /// </summary>
     /// <param name="method">A valid, non-reserved method name (spec section 8).</param>
@@ -880,9 +999,9 @@ internal sealed class BridgeCore
     /// error object when it answers with one (<see cref="BridgeException.ErrorData"/>
     /// carries its <c>data</c>), or -32003 (Message too large, spec section
     /// 10.1), -32001 (Timeout), -32002 (Cancelled), and -32004 (Not connected:
-    /// the page went away, the request was not delivered, the page's origin is
-    /// not on the delivery allowlist, or the bridge was detached; spec sections
-    /// 9.3, 12.1, 13.6).</remarks>
+    /// the page went away or did not turn out to be connected, the request was
+    /// not delivered, the page's origin is not on the delivery allowlist, or
+    /// the bridge was detached; spec sections 9.3, 12.1, 13.4, 13.6).</remarks>
     public Task<JsonValue> CallAsync(string method, JsonObject? parameters, TimeSpan? timeout, CancellationToken cancellationToken, Action<string> send)
     {
         // Everything runs synchronously on the calling thread: the returned
@@ -926,10 +1045,18 @@ internal sealed class BridgeCore
         string id = ProtocolRules.RequestIdPrefix + _page.NextRequestNumber;
         string text = BuildRequest(id, method, parameters);
 
+        // Nothing waits for a page that did not turn out to be connected. A
+        // caller that already cancelled gets -32002, as below.
+        if (_page.Connection == Connection.Failed)
+        {
+            if (cancellationToken.IsCancellationRequested) throw CancelledError();
+            throw NotConnected(PageNotConnected);
+        }
+
         // The delivery gate of spec section 12.1, on the immediate-send path:
         // a refused call is settled locally with -32004 before it is
         // registered, so no timeout starts and the request is never sent. A
-        // call queued before the handshake completes, or while delivery waits
+        // call queued before the page is confirmed, or while delivery waits
         // for the document's unknown classification (issue #196,
         // SendsImmediately), is checked when the queue flushes instead. A
         // caller that already cancelled gets -32002, as on an allowed page and
@@ -953,7 +1080,7 @@ internal sealed class BridgeCore
             if (_page.QueuedBytes + bytes > QueueSizeLimit)
             {
                 if (cancellationToken.IsCancellationRequested) throw CancelledError();
-                throw NotConnected("the pre-handshake queue is full");
+                throw NotConnected("the queue is full");
             }
         }
 
@@ -1082,11 +1209,11 @@ internal sealed class BridgeCore
         pending.Timeout?.Dispose();
     }
 
-    /// <summary>Sends the whole queue, in order (spec section 13.6). Runs synchronously on the thread that owns the web view. Every entry is rechecked before it is sent: if the delivery allowlist was tightened while the drain runs — by a diagnostic callback of a failed delivery — back to a rule that holds the page's unknown CSP classification (issue #196), the unsent entries go back to the head of the queue, ahead of the messages the callback made, and the drain ends: they wait for the classification, and its flush delivers them in order. Throughout the drain the total keeps the unsent entries' bytes counted, so a message a diagnostic callback makes cannot consume the capacity a re-hold puts back in the queue (spec section 13.6).</summary>
+    /// <summary>Sends the whole queue, in order (spec section 13.6). Runs synchronously on the thread that owns the web view. Every entry is rechecked before it is sent: if the delivery allowlist was tightened while the drain runs — by a diagnostic callback of a failed delivery — back to a rule that holds the page's unknown CSP classification (issue #196), the unsent entries go back to the head of the queue, ahead of the messages the callback made, and the drain ends: they wait for the classification, and its flush delivers them in order. Throughout the drain the total keeps the unsent entries' bytes counted, so a message a diagnostic callback makes cannot consume the capacity a re-hold puts back in the queue (spec section 13.6). The same happens when a hello starts a new connection check meanwhile, which a diagnostic callback with a nested loop can let in: the rest waits for that check.</summary>
     private void FlushQueue(Action<string> send)
     {
         PageState page = _page;
-        while (page.Queue.Count > 0)
+        while (page.Queue.Count > 0 && page.Connection == Connection.Confirmed && !page.Backlog.Discarded)
         {
             // Each batch leaves the queue in one step, so a message made while
             // the drain runs — by a diagnostic callback of a failed delivery —
@@ -1101,15 +1228,25 @@ internal sealed class BridgeCore
             page.Queue = new List<QueuedMessage>();
             for (int i = 0; i < batch.Count; i++)
             {
-                if (_detached)
+                if (page.Backlog.Discarded)
                 {
-                    // Detached while the drain runs (by a diagnostic callback):
-                    // the rest of the batch is settled as when the page went away.
-                    for (int j = i; j < batch.Count; j++) SettleQueued(batch[j], "the bridge was detached");
+                    // Detached, or the page went away, while the drain runs (by
+                    // a diagnostic callback): the rest of the batch is settled
+                    // like the page's queue.
+                    string reason = _detached ? "the bridge was detached" : "the page went away";
+                    for (int j = i; j < batch.Count; j++) SettleQueued(batch[j], reason);
                     return;
                 }
-                if (DeliveryWaitsForClassification(page))
+                if (page.Connection == Connection.Failed)
                 {
+                    // A new check started and failed meanwhile.
+                    batch.RemoveRange(0, i);
+                    SettleUnconnected(page, batch);
+                    return;
+                }
+                if (page.Connection != Connection.Confirmed || DeliveryWaitsForClassification(page))
+                {
+                    // A new check runs: the unsent entries wait for it. Or:
                     // The delivery allowlist was tightened while the drain runs —
                     // by the diagnostic callback of a failed delivery — back to a
                     // rule that does not allow the withheld origin, while the
@@ -1151,7 +1288,7 @@ internal sealed class BridgeCore
                     case QueuedCall call:
                         // A queued call is rechecked before it is sent (spec section
                         // 9.3): the caller may have cancelled it, or its deadline
-                        // may have elapsed, while it waited for the handshake. Such
+                        // may have elapsed, while it waited in the queue. Such
                         // a call is settled here instead, so the page does not run a
                         // request that is cancelled or expired.
                         if (SettleCancelledOrExpiredCall(call)) break;
@@ -1217,9 +1354,11 @@ internal sealed class BridgeCore
             Report(DiagnosticKind.MessageTooLarge, $"Dropped a message of {size} bytes; the limit is {_maxMessageSize}");
             return;
         }
-        Backlog backlog = _page.Backlog;
+        PageState page = _page;
+        Backlog backlog = page.Backlog;
         if (backlog.Bytes + size > BacklogSizeLimit || backlog.Count >= BacklogCountLimit)
         {
+            backlog.DroppedMessage = true;
             Report(DiagnosticKind.ParseQueueFull,
                 $"Dropped a message of {size} bytes: {backlog.Count} messages of {backlog.Bytes} bytes already wait to be handled");
             return;
@@ -1246,6 +1385,7 @@ internal sealed class BridgeCore
                     backlog.Count--;
                     backlog.Bytes -= size;
                 }
+                CheckAgainAfterDrop(page, send);
             });
         });
     }
@@ -1305,11 +1445,11 @@ internal sealed class BridgeCore
         }
         else if (hasEvent)
         {
-            ProcessEvent(message, hasOtherKinds: hasResponse);
+            ProcessEvent(message, hasOtherKinds: hasResponse, send);
         }
         else if (hasResponse)
         {
-            ProcessResponse(message);
+            ProcessResponse(message, send);
         }
         else
         {
@@ -1360,6 +1500,14 @@ internal sealed class BridgeCore
         bool isReserved = method.StartsWith(ProtocolRules.ReservedPrefix, StringComparison.Ordinal);
         if (!isReserved)
         {
+            // A page sends application requests only once it is connected, so
+            // this one confirms it, even when it is refused below (spec
+            // section 13.4).
+            PageState page = _page;
+            Confirm(page, send);
+            // A diagnostic callback may have retired the page while its queue
+            // was sent.
+            if (page.Backlog.Discarded) return;
             string module = ProtocolRules.ModuleOf(method);
             // While the document's CSP classification is unknown (issue
             // #196), its messages are not authorized by their URL's origin:
@@ -1409,7 +1557,7 @@ internal sealed class BridgeCore
         {
             if (offered.Contains(fixedVersion.Value))
             {
-                Send(send, ProtocolRules.SuccessResponse(id, $"{{\"version\":{fixedVersion.Value}}}"));
+                Accept(send, id, fixedVersion.Value, _page);
             }
             else
             {
@@ -1435,31 +1583,116 @@ internal sealed class BridgeCore
         // the hello's source cannot authorize delivery, the origin is
         // withheld, and the classification notification records it then.
         _page.Origin = DocumentOrigin(sourceUrl);
-        // The page must be connected before it receives queued application
-        // messages, or it would answer them with -32004 (spec sections 13.6,
-        // 13.7): the hello result goes out first, then the queue, in order.
-        // The flush is marked before the result is delivered: a synchronous
-        // delivery failure reports a diagnostic, and a message made by the
-        // diagnostic callback joins the queue instead of being sent ahead of
-        // the queued messages, so the FIFO order is kept. While delivery
-        // waits for the classification (issue #196, an exact-origin allowlist
-        // and an unknown classification), the flush waits for it instead: the
-        // queue keeps its place and is sent when the document is classified,
-        // in order, right after the hello result. Messages made after the
-        // hello join the same queue until then, so delivery follows one policy
-        // on both sides of it. A rule that allows an opaque origin does not
-        // wait: the hello flushes the queue like any other, and the document
-        // is delivered to as an opaque origin's from here on.
-        _page.Flushing = true;
-        try
+        Accept(send, id, version.Value, _page);
+    }
+
+    /// <summary>Answers a hello with a hello result, and checks the connection (spec section 13.4).</summary>
+    private void Accept(Action<string> send, string id, int version, PageState page)
+    {
+        // The check starts before the result is sent: a message that a
+        // diagnostic callback makes meanwhile joins the queue.
+        page.Connection = Connection.Checking;
+        page.PingId = null;
+        Send(send, ProtocolRules.SuccessResponse(id, $"{{\"version\":{version}}}"));
+        if (!page.Backlog.Discarded && RetryIsDue(page)) SendPing(page, send);
+    }
+
+    // The connection check (spec section 13.4)
+
+    private const string PingIdPrefix = "native-ping-";
+
+    /// <summary>
+    /// How often a page that answers a ping with -32004 is asked to start its
+    /// handshake again (spec section 13.4).
+    /// </summary>
+    private const int MaxCheckRetries = 3;
+
+    /// <summary>The reason of the -32004 error of a call to a page that did not turn out to be connected.</summary>
+    private const string PageNotConnected = "the page is not connected";
+
+    /// <summary>Sends a ping to <paramref name="page"/>. From now on, only the answer to this one counts.</summary>
+    private void SendPing(PageState page, Action<string> send)
+    {
+        string id = PingIdPrefix + ++_lastPingNumber;
+        // Recorded before the ping is sent: the delivery can fail at once.
+        page.Connection = Connection.Checking;
+        page.PingId = id;
+        page.Backlog.DroppedMessage = false;
+        bool delivered = TrySend(send, $"{{\"id\":\"{id}\",\"method\":\"slimbridge.ping\"}}");
+        if (!delivered && !page.Backlog.Discarded && page.PingId == id) FailCheck(page);
+    }
+
+    /// <summary>
+    /// Handles the answer to the latest ping of <paramref name="page"/>: the
+    /// <paramref name="code"/> of its error, or <c>null</c> for a result.
+    /// </summary>
+    private void PingAnswered(PageState page, int? code, Action<string> send)
+    {
+        page.PingId = null;
+        // Only -32004 says that the page is not connected. A connected page
+        // answers with another error, or a later version with a result.
+        if (code != ErrorCode.NotConnected)
         {
-            Send(send, ProtocolRules.SuccessResponse(id, $"{{\"version\":{version.Value}}}"));
-            if (!DeliveryWaitsForClassification(_page)) FlushQueue(send);
+            Confirm(page, send);
+            return;
         }
-        finally
+        if (page.CheckRetries >= MaxCheckRetries)
         {
-            _page.Flushing = false;
+            FailCheck(page);
+            return;
         }
+        // The page is asked to start its handshake again, and checked again.
+        // The messages received before now are applied first: a hello among
+        // them starts a newer check.
+        AfterWaitingMessages(page, send);
+    }
+
+    /// <summary><paramref name="page"/> showed that it is connected: sends its queue first, in order.</summary>
+    private void Confirm(PageState page, Action<string> send)
+    {
+        if (page.Connection is not (Connection.Checking or Connection.Failed)) return;
+        page.Connection = Connection.Confirmed;
+        page.PingId = null;
+        page.CheckRetries = 0;
+        // While delivery waits for the document's classification (issue #196),
+        // the queue keeps its place, and the classification flushes it.
+        DrainReleasedQueue(send);
+    }
+
+    /// <summary><paramref name="page"/> is not connected, or cannot be reached: nothing waits for it any more.</summary>
+    private void FailCheck(PageState page)
+    {
+        page.Connection = Connection.Failed;
+        page.PingId = null;
+        List<QueuedMessage> queue = page.Queue;
+        page.Queue = new List<QueuedMessage>();
+        SettleUnconnected(page, queue);
+    }
+
+    /// <summary>Settles messages that left the queue of <paramref name="page"/> because it did not turn out to be connected.</summary>
+    private void SettleUnconnected(PageState page, List<QueuedMessage> messages)
+    {
+        foreach (QueuedMessage message in messages) page.QueuedBytes -= message.Bytes;
+        foreach (QueuedMessage message in messages)
+        {
+            if (message is QueuedEvent queuedEvent) ReportUnconnectedDrop(queuedEvent.Name);
+            else if (message is QueuedCall call && !SettleCancelledOrExpiredCall(call))
+                Settle(call.Pending, NotConnected(PageNotConnected));
+        }
+    }
+
+    /// <summary>
+    /// Sends a new ping when a message of <paramref name="page"/> was dropped
+    /// unread while the answer to the latest one was awaited, and none waits
+    /// any more: the dropped one could have been that answer.
+    /// </summary>
+    private void CheckAgainAfterDrop(PageState page, Action<string> send)
+    {
+        Backlog backlog = page.Backlog;
+        if (!backlog.DroppedMessage || backlog.Count > 0 || backlog.Discarded) return;
+        backlog.DroppedMessage = false;
+        // Without a ping that is awaited, the retry step sends one anyway.
+        if (page.Connection == Connection.Checking && page.PingId != null) SendPing(page, send);
     }
 
     /// <summary>
@@ -1511,21 +1744,10 @@ internal sealed class BridgeCore
             // the classification was unknown: its origin is its URL's.
             _page.Origin = WebOrigin.FromDocumentUrl(documentUrl);
         }
-        if (wasPending && _page.Version != null)
-        {
-            // The withheld flush: the queue keeps its place from the hello and
-            // is sent now, in order, each message checked against the delivery
-            // allowlist like any flush (spec section 12.1).
-            _page.Flushing = true;
-            try
-            {
-                FlushQueue(send);
-            }
-            finally
-            {
-                _page.Flushing = false;
-            }
-        }
+        // The withheld flush of a confirmed page: the queue kept its place and
+        // is sent now, in order, each message checked against the delivery
+        // allowlist like any flush (spec section 12.1).
+        if (wasPending) DrainReleasedQueue(send);
     }
 
     /// <summary>The versions in a hello, or <c>null</c> unless they are a non-empty array of unique integers from 1 to 2147483647.</summary>
@@ -1545,7 +1767,7 @@ internal sealed class BridgeCore
     private static BridgeException VersionMismatch(int[] versions) =>
         new(ErrorCode.UnsupportedProtocolVersion, "Unsupported protocol version: no version in common", new { versions });
 
-    private void ProcessEvent(JsonObject message, bool hasOtherKinds)
+    private void ProcessEvent(JsonObject message, bool hasOtherKinds, Action<string> send)
     {
         string? name = message.Get("event") is JsonString nameValue ? nameValue.Value : null;
         if (hasOtherKinds || message.Contains("id") || name == null || !ProtocolRules.IsValidName(name))
@@ -1561,11 +1783,13 @@ internal sealed class BridgeCore
             Report(DiagnosticKind.ReceivedBeforeHandshake, $"Dropped the event {name}: the handshake is not complete");
             return;
         }
+        // As with a request: it confirms the page (spec section 13.4).
+        if (!name.StartsWith(ProtocolRules.ReservedPrefix, StringComparison.Ordinal)) Confirm(_page, send);
         // There are no native event listeners, and `slimbridge.*`
         // events never reach the application: dropped silently (spec section 6).
     }
 
-    private void ProcessResponse(JsonObject message)
+    private void ProcessResponse(JsonObject message, Action<string> send)
     {
         string? id = message.Get("id") is JsonString idValue ? idValue.Value : null;
         if (id == null || !ProtocolRules.IsValidId(id))
@@ -1587,6 +1811,14 @@ internal sealed class BridgeCore
                 || errorObject.Get("message") is not JsonString))
         {
             Report(DiagnosticKind.InvalidMessage, "Dropped a response with an invalid error object");
+            return;
+        }
+        // The answer to a ping. Only the latest one counts: an older answer, or
+        // one from before the page was confirmed, is dropped silently.
+        if (id.StartsWith(PingIdPrefix, StringComparison.Ordinal))
+        {
+            if (id == _page.PingId)
+                PingAnswered(_page, ((error as JsonObject)?.Get("code") as JsonNumber)?.ToInt32OrNull(), send);
             return;
         }
         // A response to one of the requests this side sent settles the call

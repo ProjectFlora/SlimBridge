@@ -41,13 +41,17 @@ class BridgeCoreBacklogTest {
 
     /** One page: what the core sent to it. */
     private class Page {
+        /** Everything except the pings of the connection check. */
         val sent = mutableListOf<String>()
+        val pings = mutableListOf<String>()
     }
 
     private val page = Page()
 
     private fun receive(text: String?, page: Page = this.page, isMainFrame: Boolean = true) =
-        core.receive(text, isMainFrame, ORIGIN, page) { page.sent.add(it) }
+        core.receive(text, isMainFrame, ORIGIN, page) {
+            (if ("slimbridge.ping" in it) page.pings else page.sent).add(it)
+        }
 
     private fun runParse() {
         while (parseQueue.isNotEmpty()) parseQueue.removeFirst().run()
@@ -66,6 +70,10 @@ class BridgeCoreBacklogTest {
         receive(HELLO, page)
         run()
         assertEquals(listOf(HELLO_RESULT, READY), page.sent)
+        val id = page.pings.single().split('"')[3]
+        receive("""{"id":"$id","error":{"code":-32601,"message":"Method not found"}}""", page)
+        run()
+        assertTrue(core.isPageConfirmed)
         page.sent.clear()
     }
 
@@ -301,8 +309,10 @@ class BridgeCoreBacklogTest {
                 val page = Any()
                 fun receive(text: String) = core.receive(text, true, ORIGIN, page) {
                     assertEquals("test-main", Thread.currentThread().name)
-                    sent.add(it)
-                    done.countDown()
+                    if ("slimbridge.ping" !in it) {
+                        sent.add(it)
+                        done.countDown()
+                    }
                 }
                 receive(HELLO)
                 for (id in 1..200) receive(request(id))

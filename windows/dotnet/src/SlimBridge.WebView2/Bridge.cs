@@ -260,9 +260,9 @@ public sealed class Bridge : IDisposable
     ///
     /// The event is fire and forget: it is never answered, so this returns when
     /// the event is queued or handed to the transport, not when the page
-    /// received it. Events made before the page's handshake completes wait in
-    /// the queue and are sent, in order, right after the hello result (spec
-    /// section 13.6). Events made after <see cref="Detach"/> are dropped
+    /// received it. Events made before the page is known to be connected
+    /// wait in the queue and are sent, in order, once it is (spec sections 13.4
+    /// and 13.6). Events made after <see cref="Detach"/> are dropped
     /// silently. An event to a page whose origin is not on the delivery
     /// allowlist (<see cref="SetDeliveryAllowedOrigins"/>, spec section 12.1)
     /// is dropped and reported to <see cref="Options.OnDiagnostic"/> as
@@ -292,9 +292,9 @@ public sealed class Bridge : IDisposable
     /// Runs a method the page registered (with <c>SlimBridge.bridge.handle</c>),
     /// and returns its result (spec sections 4, 9.3, 12).
     ///
-    /// The request is sent when the page's handshake is complete; calls made
-    /// before that wait in the queue and are sent, in order, right after the
-    /// hello result (spec section 13.6). Its timeout runs from when the call
+    /// The request is sent when the page is known to be connected; calls made
+    /// before that wait in the queue and are sent, in order, once it is (spec
+    /// sections 13.4 and 13.6). Its timeout runs from when the call
     /// was made, even while the request is still queued (spec section 9.3).
     ///
     /// Call it on the thread that owns the web view, like every bridge method.
@@ -322,10 +322,11 @@ public sealed class Bridge : IDisposable
     /// error object when it answers with one (its <c>data</c> arrives as
     /// <see cref="BridgeException.ErrorData"/>), or -32003 (Message too large,
     /// spec section 10.1), -32001 (Timeout), -32002 (Cancelled), and -32004
-    /// (Not connected: the page went away, the request was not delivered, the
-    /// page's origin is not on the delivery allowlist, or the bridge was
-    /// detached; spec sections 9.3, 12.1, 13.6). A call refused by the delivery
-    /// allowlist is never sent, and is reported to
+    /// (Not connected: the page went away or did not turn out to be connected,
+    /// the request was not delivered, the page's origin is not on the delivery
+    /// allowlist, or the bridge was detached; spec sections 9.3, 12.1, 13.4,
+    /// 13.6). A call refused by the delivery allowlist is never sent, and is
+    /// reported to
     /// <see cref="Options.OnDiagnostic"/> as
     /// <see cref="DiagnosticKind.DeliveryOriginNotAllowed"/>.</remarks>
     public Task<JsonValue> CallAsync(string method, JsonObject? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>

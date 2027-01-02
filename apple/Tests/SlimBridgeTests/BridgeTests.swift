@@ -40,6 +40,9 @@ final class BridgeTests: XCTestCase {
         try bridge.setDeliveryAllowedOrigins(.anyOrigin)
         let reply = await bridge.core.receive(#"{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"#, isMainFrame: true, origin: Self.origin)
         XCTAssertEqual(reply, #"{"id":"js-0","result":{"version":1}}"#)
+        // There is no page to answer the ping of the connection check, but
+        // an event from the page confirms it too (spec §13.4).
+        _ = await bridge.core.receive(#"{"event":"page.opened"}"#, isMainFrame: true, origin: Self.origin)
         return bridge
     }
 
@@ -472,6 +475,8 @@ final class BridgeTests: XCTestCase {
     @MainActor
     private final class PageStub {
         private(set) var delivered: [String] = []
+        /// The pings of the connection check, kept apart from `delivered`.
+        private(set) var pings: [String] = []
         /// The page's methods, by name. An absent method is answered -32601,
         /// like the JS bridge.
         var methods: [String: @MainActor (JSONValue?) -> PageAnswer] = [:]
@@ -481,6 +486,11 @@ final class BridgeTests: XCTestCase {
             self.bridge = bridge
             bridge.core.deliver = { [weak self, bridge] text, callId, failOnMissingReceiver, completion in
                 guard let self else { return }
+                if text.contains("slimbridge.ping") {
+                    self.pings.append(text)
+                    completion(true, nil)
+                    return
+                }
                 self.delivered.append(text)
                 // The stub cannot fail a delivery; the page received it.
                 // (A missing receive function is the real transport's concern;
@@ -541,6 +551,11 @@ final class BridgeTests: XCTestCase {
         // there is no reply: one response per request (spec §4).
         XCTAssertNil(reply)
         XCTAssertEqual(page.delivered, [#"{"id":"js-0","result":{"version":1}}"#])
+        // The page is connected, and answers the ping that follows.
+        XCTAssertEqual(page.pings, [#"{"id":"native-ping-1","method":"slimbridge.ping"}"#])
+        _ = await bridge.core.receive(
+            #"{"id":"native-ping-1","error":{"code":-32601,"message":"Method not found: slimbridge.ping"}}"#,
+            isMainFrame: true, origin: Self.origin)
         return (bridge, page)
     }
 

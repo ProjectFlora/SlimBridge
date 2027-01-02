@@ -101,7 +101,15 @@ The page uses the injected shim (`SlimBridge.bridge`, see
   change then
 - **Events** (`slim_bridge_bridge_emit()`): `NULL` data sends an event without
   `data`, `"null"` an explicit null (spec section 6). Events emitted before the
-  page's handshake completes wait, and are sent in order right after it
+  page is known to be connected wait, and are sent in order once it is. Calls
+  do the same. After every hello result, the bridge sends the page a
+  `slimbridge.ping` request (spec section 13.4). The page is known to be
+  connected when it answers with anything but -32004 (the page's bridge answers
+  -32601), or sends a request or an event of its own. After a -32004 answer, the
+  bridge asks the page to start its handshake again, at most 3 times; then
+  queued and new calls fail with -32004, and events are dropped and reported
+  (`SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED`), until the page shows that it is
+  connected
 - **Calls** (`slim_bridge_bridge_call()` and `_finish()`): `timeout_ms` -1 is
   the default of 30 seconds and 0 disables it; a `GCancellable` cancels the call
   (-32002). A failure is a `GError` in `SLIM_BRIDGE_PROTOCOL_ERROR` whose code is
@@ -169,6 +177,7 @@ document start:
   context and its connected shim. Its relay announces its old token again on
   `pageshow`, and the bridge gives the page back the protocol version of its
   handshake (it keeps those of the last 16 pages), so the page keeps working.
+  A page that was not yet known to be connected when it left is checked again.
   Calls that were waiting when it left were rejected then
 - **Web views sharing a user content manager** (for example views created
   with a related view): the scripts and the handler belong to the manager, so
@@ -242,8 +251,7 @@ the app does not control:
 - Both are reported (`SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED`)
 
 The page's origin is the one its relay announced with its token. The check
-applies where a message is sent: a message queued before the page's handshake
-completes is checked when the queue is sent, so an allowlist set later still
+applies where a message is sent: a queued message is checked when the queue is sent, so an allowlist set later still
 covers it, and a change to the allowlist applies to the next message. The
 handshake (`slimbridge.ready` and the hello result) and the answers to the
 page's own requests are not subject to it. Every delivery is bound to the

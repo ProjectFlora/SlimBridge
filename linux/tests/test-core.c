@@ -19,14 +19,25 @@
 static const char *const test_modules[] = { "math", "camera", "device", "big", "deep", "slow", "thread", "a" };
 static const char *const test_origins[] = { ORIGIN, NULL };
 
-typedef struct
+typedef struct _Fixture Fixture;
+
+struct _Fixture
 {
   SbCore    *core;
-  GPtrArray *sent;     /* char * */
+  GPtrArray *sent;     /* char *, without the pings unless raw_pings is set */
   GPtrArray *call_ids; /* char *, "" for none */
   GArray    *diagnostics;
   guint      last_generation;
-} Fixture;
+  /* The ids (char *) of the pings of the connection check (spec section
+   * 13.4) that receive() answers, as a connected page does. */
+  GPtrArray *pings;
+  /* The test handles the pings itself: they are recorded in sent. */
+  gboolean raw_pings;
+  /* A text that contains it is not delivered. */
+  const char *fails;
+  /* Runs once, on the next diagnostic. */
+  void (*on_report) (Fixture *f);
+};
 
 static void
 on_send (const char *text,
@@ -37,9 +48,16 @@ on_send (const char *text,
 {
   Fixture *f = user_data;
 
+  if (!f->raw_pings && call_id != NULL && g_str_has_prefix (call_id, "native-ping-"))
+    {
+      g_ptr_array_add (f->pings, g_strdup (call_id));
+      return;
+    }
   g_ptr_array_add (f->sent, g_strndup (text, len));
   g_ptr_array_add (f->call_ids, g_strdup (call_id != NULL ? call_id : ""));
   f->last_generation = generation;
+  if (f->fails != NULL && g_strstr_len (text, (gssize) len, f->fails) != NULL)
+    sb_core_delivery_failed (f->core, call_id, generation, "test");
 }
 
 static void
@@ -49,8 +67,13 @@ on_diagnostic (SlimBridgeDiagnosticKind kind,
 {
   Fixture *f = user_data;
 
+  void (*on_report) (Fixture *f) = f->on_report;
+
   g_test_message ("diagnostic %d: %s", kind, message);
   g_array_append_val (f->diagnostics, kind);
+  f->on_report = NULL;
+  if (on_report != NULL)
+    on_report (f);
 }
 
 static void
@@ -59,6 +82,7 @@ setup_core (Fixture *f,
 {
   f->sent = g_ptr_array_new_with_free_func (g_free);
   f->call_ids = g_ptr_array_new_with_free_func (g_free);
+  f->pings = g_ptr_array_new_with_free_func (g_free);
   f->diagnostics = g_array_new (FALSE, FALSE, sizeof (SlimBridgeDiagnosticKind));
   /* The test thread owns the main context, as the GTK main thread does while
    * it dispatches a message, so a handler's answer goes out at once. */
@@ -99,14 +123,38 @@ teardown (Fixture      *f,
   g_main_context_release (NULL);
   g_ptr_array_unref (f->sent);
   g_ptr_array_unref (f->call_ids);
+  g_ptr_array_unref (f->pings);
   g_array_unref (f->diagnostics);
+}
+
+static void
+answer_pings (Fixture    *f,
+              const char *origin)
+{
+  while (f->pings->len > 0)
+    {
+      g_autofree char *id = g_ptr_array_steal_index (f->pings, 0);
+      g_autofree char *answer =
+          g_strdup_printf ("{\"id\":\"%s\",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}", id);
+
+      sb_core_receive (f->core, answer, strlen (answer), origin);
+    }
+}
+
+static void
+receive_from (Fixture    *f,
+              const char *text,
+              const char *origin)
+{
+  sb_core_receive (f->core, text, strlen (text), origin);
+  answer_pings (f, origin);
 }
 
 static void
 receive (Fixture    *f,
          const char *text)
 {
-  sb_core_receive (f->core, text, strlen (text), ORIGIN);
+  receive_from (f, text, ORIGIN);
 }
 
 static const char *
@@ -154,19 +202,11 @@ connect_from (Fixture    *f,
   const char *hello = "{\"id\":\"js-1\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}";
   guint       index = f->sent->len;
 
-  sb_core_receive (f->core, hello, strlen (hello), origin);
+  receive_from (f, hello, origin);
   g_assert_cmpuint (f->sent->len, >, index);
   g_assert_cmpstr (g_ptr_array_index (f->sent, index), ==, "{\"id\":\"js-1\",\"result\":{\"version\":1}}");
   g_assert_cmpint (sb_core_get_version (f->core), ==, 1);
   return index;
-}
-
-static void
-receive_from (Fixture    *f,
-              const char *text,
-              const char *origin)
-{
-  sb_core_receive (f->core, text, strlen (text), origin);
 }
 
 /* Handlers */
@@ -533,7 +573,7 @@ test_emit (Fixture      *f,
   char   *big_string = g_strdup_printf ("\"%s\"", big);
   char   *deep = nested_arrays (SB_JSON_MAX_DEPTH);
 
-  /* Queued until the handshake, then sent right after the hello result. */
+  /* Queued until the page is confirmed, then sent in order. */
   g_assert_true (sb_core_emit (f->core, "network.statusChanged", "{\"online\":false}", &error));
   g_assert_true (sb_core_emit (f->core, "app.didBecomeActive", NULL, &error));
   g_assert_no_error (error);
@@ -997,7 +1037,7 @@ test_restore_version (Fixture      *f,
   sb_core_page_started (f->core);
   g_assert_true (sb_core_emit (f->core, "page.back", NULL, &error));
   assert_nothing_sent (f, 1);
-  sb_core_restore_version (f->core, 1);
+  sb_core_restore_version (f->core, 1, TRUE);
   g_assert_cmpint (sb_core_get_version (f->core), ==, 1);
   assert_sent (f, "{\"event\":\"page.back\"}");
 }
@@ -1017,7 +1057,7 @@ test_ids_across_restore (Fixture      *f,
   sb_core_page_started (f->core);
   wait_for (&before);
   g_assert_error (before.error, SLIM_BRIDGE_PROTOCOL_ERROR, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
-  sb_core_restore_version (f->core, 1);
+  sb_core_restore_version (f->core, 1, TRUE);
   sb_core_call (f->core, "page.b", NULL, 0, NULL, on_call_done, &after);
   assert_sent (f, "{\"id\":\"native-2\",\"method\":\"page.b\"}");
   receive (f, "{\"id\":\"native-1\",\"result\":\"late\"}");
@@ -1576,6 +1616,11 @@ connect_worker (Fixture *f)
   assert_nothing_sent (f, 0);
   wait_for_sent (f, 1);
   assert_sent (f, "{\"id\":\"js-0\",\"result\":{\"version\":1}}");
+  /* The ping went out with the hello result. */
+  g_assert_cmpuint (f->pings->len, ==, 1);
+  answer_pings (f, ORIGIN);
+  while (!sb_core_is_page_confirmed (f->core))
+    g_main_context_iteration (NULL, TRUE);
 }
 
 static void
@@ -1927,10 +1972,532 @@ test_flood_bench (Fixture      *f,
     }
 }
 
+/* Tests: the connection check (spec section 13.4, #347). The app's calls and
+ * events go out only to a page that showed it is connected. */
+
+#define HELLO(id) "{\"id\":\"" id "\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}"
+#define HELLO_RESULT(id) "{\"id\":\"" id "\",\"result\":{\"version\":1}}"
+#define PING(n) "{\"id\":\"native-ping-" n "\",\"method\":\"slimbridge.ping\"}"
+#define ANSWER(n, code) "{\"id\":\"native-ping-" n "\",\"error\":{\"code\":" code ",\"message\":\"m\"}}"
+#define EVENT(name) "{\"event\":\"" name "\"}"
+#define READY EVENT ("slimbridge.ready")
+
+static void
+setup_raw (Fixture      *f,
+           gconstpointer data)
+{
+  setup_core (f, TRUE);
+  f->raw_pings = TRUE;
+}
+
+static void
+setup_raw_worker (Fixture      *f,
+                  gconstpointer data)
+{
+  setup_raw (f, data);
+  sb_core_start_worker (f->core);
+}
+
+/* Checks everything that was sent since the last check, in order. */
+static void
+assert_wire (Fixture *f,
+             ...) G_GNUC_NULL_TERMINATED;
+
+static void
+assert_wire (Fixture *f,
+             ...)
+{
+  va_list     args;
+  const char *expected;
+  guint       i = 0;
+
+  va_start (args, f);
+  while ((expected = va_arg (args, const char *)) != NULL)
+    {
+      g_assert_cmpuint (f->sent->len, >, i);
+      g_assert_cmpstr (g_ptr_array_index (f->sent, i), ==, expected);
+      i++;
+    }
+  va_end (args);
+  g_assert_cmpuint (f->sent->len, ==, i);
+  g_ptr_array_set_size (f->sent, 0);
+}
+
+static void
+emit (Fixture    *f,
+      const char *event)
+{
+  GError *error = NULL;
+
+  g_assert_true (sb_core_emit (f->core, event, NULL, &error));
+  g_assert_no_error (error);
+}
+
+static void
+assert_call_failed (CallOutcome *outcome,
+                    gint         code)
+{
+  wait_for (outcome);
+  g_assert_error (outcome->error, SLIM_BRIDGE_PROTOCOL_ERROR, code);
+  outcome_clear (outcome);
+  memset (outcome, 0, sizeof *outcome);
+}
+
+static void
+test_check_holds_messages (Fixture      *f,
+                           gconstpointer data)
+{
+  CallOutcome outcome = { 0 };
+
+  emit (f, "page.first");
+  receive (f, HELLO ("js-1"));
+  emit (f, "page.second");
+  sb_core_call (f->core, "page.read", NULL, 0, NULL, on_call_done, &outcome);
+  assert_wire (f, HELLO_RESULT ("js-1"), PING ("1"), NULL);
+  g_assert_false (sb_core_is_page_confirmed (f->core));
+  receive (f, ANSWER ("1", "-32601"));
+  assert_wire (f, EVENT ("page.first"), EVENT ("page.second"), "{\"id\":\"native-1\",\"method\":\"page.read\"}", NULL);
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 0);
+  receive (f, "{\"id\":\"native-1\",\"result\":7}");
+  wait_for (&outcome);
+  g_assert_cmpstr (outcome.result, ==, "7");
+  outcome_clear (&outcome);
+  /* From now on, messages go out at once. */
+  emit (f, "page.third");
+  assert_wire (f, EVENT ("page.third"), NULL);
+  g_assert_cmpuint (f->diagnostics->len, ==, 0);
+}
+
+static void
+test_check_what_confirms (Fixture      *f,
+                          gconstpointer data)
+{
+  static const struct
+  {
+    /* The number of the page's ping goes between them. */
+    const char *before;
+    const char *after;
+    gboolean    confirms;
+  } texts[] = {
+    { "{\"id\":\"native-ping-", "\",\"error\":{\"code\":-32601,\"message\":\"m\"}}", TRUE },
+    { "{\"id\":\"native-ping-", "\",\"error\":{\"code\":-32603,\"message\":\"m\"}}", TRUE },
+    { "{\"id\":\"native-ping-", "\",\"result\":null}", TRUE },
+    /* No allowlist: refused with -32000. */
+    { "{\"id\":\"js-", "\",\"method\":\"other.read\"}", TRUE },
+    { "{\"event\":\"page.opened\",\"data\":", "}", TRUE },
+    { "{\"id\":\"js-", "\",\"method\":\"slimbridge.other\"}", FALSE },
+    { "{\"event\":\"slimbridge.other\",\"data\":", "}", FALSE },
+    { "{\"id\":\"native-ping-", "0\",\"result\":null}", FALSE },
+    { "{\"id\":\"native-ping-", "\"}", FALSE },
+  };
+
+  for (guint i = 0; i < G_N_ELEMENTS (texts); i++)
+    {
+      g_autofree char *text = g_strdup_printf ("%s%u%s", texts[i].before, i + 1, texts[i].after);
+
+      /* The ping number is never reset: page i + 1 gets ping i + 1. */
+      sb_core_page_started (f->core);
+      emit (f, "page.changed");
+      receive (f, HELLO ("js-1"));
+      g_ptr_array_set_size (f->sent, 0);
+      receive (f, text);
+      g_assert_true (sb_core_is_page_confirmed (f->core) == texts[i].confirms);
+      /* The queue goes out before the message is handled. */
+      if (texts[i].confirms)
+        g_assert_cmpstr (g_ptr_array_index (f->sent, 0), ==, EVENT ("page.changed"));
+    }
+}
+
+static void
+test_check_later_hello (Fixture      *f,
+                        gconstpointer data)
+{
+  CallOutcome outcome = { 0 };
+
+  receive (f, HELLO ("js-1"));
+  receive (f, ANSWER ("1", "-32601"));
+  sb_core_call (f->core, "page.read", NULL, 0, NULL, on_call_done, &outcome);
+  g_ptr_array_set_size (f->sent, 0);
+  /* The page has a new copy of the JS side. */
+  receive (f, HELLO ("b-1"));
+  emit (f, "page.changed");
+  assert_wire (f, HELLO_RESULT ("b-1"), PING ("2"), NULL);
+  /* A call that was sent before still settles. */
+  receive (f, "{\"id\":\"native-1\",\"result\":7}");
+  wait_for (&outcome);
+  g_assert_cmpstr (outcome.result, ==, "7");
+  outcome_clear (&outcome);
+  receive (f, ANSWER ("2", "-32601"));
+  assert_wire (f, EVENT ("page.changed"), NULL);
+  /* A version mismatch changes nothing. */
+  receive (f, "{\"id\":\"c-1\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[2]}}");
+  g_assert_true (sb_core_is_page_confirmed (f->core));
+}
+
+static void
+test_check_without_answer (Fixture      *f,
+                           gconstpointer data)
+{
+  CallOutcome timed = { 0 };
+  CallOutcome untimed = { 0 };
+
+  receive (f, HELLO ("js-1"));
+  emit (f, "page.changed");
+  sb_core_call (f->core, "page.read", NULL, 20, NULL, on_call_done, &timed);
+  sb_core_call (f->core, "page.read", NULL, 0, NULL, on_call_done, &untimed);
+  assert_call_failed (&timed, SLIM_BRIDGE_PROTOCOL_ERROR_TIMEOUT);
+  g_assert_false (untimed.done);
+  g_assert_cmpuint (f->diagnostics->len, ==, 0);
+  sb_core_page_started (f->core);
+  assert_call_failed (&untimed, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  g_assert_cmpuint (f->diagnostics->len, ==, 1);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED);
+  /* A late answer from the page that is gone confirms nothing. */
+  receive (f, HELLO ("js-1"));
+  receive (f, ANSWER ("1", "-32601"));
+  g_assert_false (sb_core_is_page_confirmed (f->core));
+}
+
+static void
+test_check_queue_bound (Fixture      *f,
+                        gconstpointer data)
+{
+  receive (f, HELLO ("js-1"));
+  sb_core_set_queue_size_limit_for_tests (f->core, strlen (EVENT ("page.changed")));
+  emit (f, "page.changed");
+  g_assert_cmpuint (f->diagnostics->len, ==, 0);
+  emit (f, "page.changed");
+  g_assert_cmpuint (f->diagnostics->len, ==, 1);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED);
+}
+
+/* The ping is not subject to the delivery allowlist. */
+static void
+test_check_delivery_closed (Fixture      *f,
+                            gconstpointer data)
+{
+  sb_core_remove_delivery_allowed_origins (f->core);
+  emit (f, "page.changed");
+  receive (f, HELLO ("js-1"));
+  assert_wire (f, HELLO_RESULT ("js-1"), PING ("1"), NULL);
+  receive (f, ANSWER ("1", "-32601"));
+  assert_wire (f, NULL);
+  g_assert_cmpuint (f->diagnostics->len, ==, 1);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED);
+}
+
+static void
+test_check_lost_hello_result (Fixture      *f,
+                              gconstpointer data)
+{
+  emit (f, "page.changed");
+  receive (f, HELLO ("js-1"));
+  assert_wire (f, HELLO_RESULT ("js-1"), PING ("1"), NULL);
+  receive (f, ANSWER ("1", "-32004"));
+  assert_wire (f, READY, PING ("2"), NULL);
+  /* The page sends a new hello, and then answers the second ping. */
+  receive (f, HELLO ("js-2"));
+  assert_wire (f, HELLO_RESULT ("js-2"), PING ("3"), NULL);
+  receive (f, ANSWER ("2", "-32004"));
+  assert_wire (f, NULL);
+  receive (f, ANSWER ("3", "-32601"));
+  assert_wire (f, EVENT ("page.changed"), NULL);
+  g_assert_cmpuint (f->diagnostics->len, ==, 0);
+}
+
+static void
+test_check_fails_after_retries (Fixture      *f,
+                                gconstpointer data)
+{
+  CallOutcome   outcome = { 0 };
+  GCancellable *cancellable = g_cancellable_new ();
+
+  emit (f, "page.changed");
+  sb_core_call (f->core, "page.read", NULL, 0, NULL, on_call_done, &outcome);
+  receive (f, HELLO ("js-1"));
+  receive (f, ANSWER ("1", "-32004"));
+  receive (f, ANSWER ("2", "-32004"));
+  receive (f, ANSWER ("3", "-32004"));
+  g_assert_false (sb_core_has_check_failed_for_tests (f->core));
+  g_ptr_array_set_size (f->sent, 0);
+  receive (f, ANSWER ("4", "-32004"));
+  g_assert_true (sb_core_has_check_failed_for_tests (f->core));
+  assert_wire (f, NULL);
+  g_assert_cmpuint (f->diagnostics->len, ==, 1);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED);
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 0);
+  assert_call_failed (&outcome, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  /* Nothing waits for this page any more. */
+  emit (f, "page.changed");
+  g_assert_cmpuint (f->diagnostics->len, ==, 2);
+  sb_core_call (f->core, "page.read", NULL, 1000, NULL, on_call_done, &outcome);
+  assert_call_failed (&outcome, SLIM_BRIDGE_PROTOCOL_ERROR_NOT_CONNECTED);
+  g_cancellable_cancel (cancellable);
+  sb_core_call (f->core, "page.read", NULL, 1000, cancellable, on_call_done, &outcome);
+  assert_call_failed (&outcome, SLIM_BRIDGE_PROTOCOL_ERROR_CANCELLED);
+  g_object_unref (cancellable);
+  /* A hello starts a new check, but does not give the retries back. */
+  receive (f, HELLO ("js-2"));
+  assert_wire (f, HELLO_RESULT ("js-2"), PING ("5"), NULL);
+  receive (f, ANSWER ("5", "-32004"));
+  g_assert_true (sb_core_has_check_failed_for_tests (f->core));
+  /* A request from the page shows that it is connected after all. */
+  receive (f, "{\"id\":\"js-3\",\"method\":\"other.read\"}");
+  g_assert_true (sb_core_is_page_confirmed (f->core));
+}
+
+static void
+test_check_ping_not_delivered (Fixture      *f,
+                               gconstpointer data)
+{
+  f->fails = "slimbridge.ping";
+  emit (f, "page.changed");
+  receive (f, HELLO ("js-1"));
+  g_assert_true (sb_core_has_check_failed_for_tests (f->core));
+  g_assert_cmpuint (f->diagnostics->len, ==, 2);
+  g_assert_cmpint (g_array_index (f->diagnostics, SlimBridgeDiagnosticKind, 0), ==, SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ERROR);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED);
+  g_ptr_array_set_size (f->sent, 0);
+  receive (f, EVENT ("page.opened"));
+  emit (f, "page.changed");
+  assert_wire (f, EVENT ("page.changed"), NULL);
+
+  /* The failure of an older ping, reported late, changes nothing. */
+  f->fails = NULL;
+  receive (f, HELLO ("js-2"));
+  sb_core_delivery_failed (f->core, "native-ping-1", f->last_generation, "test");
+  g_assert_false (sb_core_has_check_failed_for_tests (f->core));
+}
+
+static void
+emit_again (Fixture *f)
+{
+  /* The bound makes a regression fail the test instead of the stack. */
+  if (f->diagnostics->len < 10)
+    f->on_report = emit_again;
+  emit (f, "diagnostics.reported");
+}
+
+static void
+test_check_failed_page_report_does_not_reenter (Fixture      *f,
+                                                gconstpointer data)
+{
+  f->fails = "slimbridge.ping";
+  receive (f, HELLO ("js-1"));
+  g_assert_cmpuint (f->diagnostics->len, ==, 1);
+  f->on_report = emit_again;
+  emit (f, "page.changed");
+  g_assert_cmpuint (f->diagnostics->len, ==, 2);
+}
+
+static void
+hello_again (Fixture *f)
+{
+  receive (f, HELLO ("js-2"));
+}
+
+static void
+test_check_hello_during_flush (Fixture      *f,
+                               gconstpointer data)
+{
+  emit (f, "page.first");
+  emit (f, "page.second");
+  receive (f, HELLO ("js-1"));
+  g_ptr_array_set_size (f->sent, 0);
+  /* The delivery of the first event fails, and the callback runs a nested
+   * loop, in which a hello arrives. */
+  f->fails = "page.first";
+  f->on_report = hello_again;
+  receive (f, ANSWER ("1", "-32601"));
+  assert_wire (f, EVENT ("page.first"), HELLO_RESULT ("js-2"), PING ("2"), NULL);
+  receive (f, ANSWER ("2", "-32601"));
+  assert_wire (f, EVENT ("page.second"), NULL);
+  g_assert_true (sb_core_get_queued_bytes_for_tests (f->core) == 0);
+}
+
+static void
+start_page (Fixture *f)
+{
+  sb_core_page_started (f->core);
+}
+
+static void
+test_check_page_gone_during_flush (Fixture      *f,
+                                   gconstpointer data)
+{
+  emit (f, "page.first");
+  emit (f, "page.second");
+  receive (f, HELLO ("js-1"));
+  g_ptr_array_set_size (f->sent, 0);
+  f->fails = "page.first";
+  f->on_report = start_page;
+  /* The request that confirms the page belongs to the page that is gone: it
+   * is not answered. */
+  receive (f, "{\"id\":\"js-2\",\"method\":\"other.read\"}");
+  assert_wire (f, EVENT ("page.first"), NULL);
+  g_assert_cmpuint (f->diagnostics->len, ==, 2);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_EVENT_DROPPED);
+}
+
+static void
+test_check_restored_page (Fixture      *f,
+                          gconstpointer data)
+{
+  receive (f, HELLO ("js-1"));
+  receive (f, ANSWER ("1", "-32601"));
+  sb_core_page_started (f->core);
+  emit (f, "page.back");
+  g_ptr_array_set_size (f->sent, 0);
+  /* It was confirmed before it left, and it is the same document. */
+  sb_core_restore_version (f->core, 1, TRUE);
+  assert_wire (f, EVENT ("page.back"), NULL);
+
+  /* It was not: its connection is checked again. */
+  sb_core_page_started (f->core);
+  emit (f, "page.back");
+  sb_core_restore_version (f->core, 1, FALSE);
+  assert_wire (f, PING ("2"), NULL);
+  receive (f, ANSWER ("2", "-32601"));
+  assert_wire (f, EVENT ("page.back"), NULL);
+}
+
+/* Handles what waits, the jobs that it adds included. */
+static void
+run_worker (Fixture *f,
+            guint    count)
+{
+  gint64 end = g_get_monotonic_time () + 10 * G_TIME_SPAN_SECOND;
+
+  while (f->sent->len < count && g_get_monotonic_time () < end)
+    {
+      if (!g_main_context_iteration (NULL, FALSE))
+        g_usleep (100);
+    }
+  /* Nothing more may come. */
+  g_usleep (20 * 1000);
+  while (g_main_context_iteration (NULL, FALSE))
+    ;
+}
+
+static void
+check_nothing_sent (Fixture *f)
+{
+  /* The invalid event was handled before the retry step. */
+  g_assert_cmpuint (f->sent->len, ==, 0);
+}
+
+static void
+test_check_retry_waits (Fixture      *f,
+                        gconstpointer data)
+{
+  receive (f, HELLO ("js-1"));
+  run_worker (f, 2);
+  assert_wire (f, HELLO_RESULT ("js-1"), PING ("1"), NULL);
+  f->on_report = check_nothing_sent;
+  receive (f, ANSWER ("1", "-32004"));
+  receive (f, "{\"event\":\"bad\"}");
+  /* Both wait before the first is handled. */
+  wait_for_parsed ();
+  run_worker (f, 2);
+  g_assert_cmpuint (f->diagnostics->len, ==, 1);
+  assert_wire (f, READY, PING ("2"), NULL);
+}
+
+static void
+test_check_hello_cancels_retry (Fixture      *f,
+                                gconstpointer data)
+{
+  gint64 end = g_get_monotonic_time () + 10 * G_TIME_SPAN_SECOND;
+
+  receive (f, HELLO ("js-1"));
+  run_worker (f, 2);
+  assert_wire (f, HELLO_RESULT ("js-1"), PING ("1"), NULL);
+  receive (f, ANSWER ("1", "-32004"));
+  receive (f, HELLO ("js-2"));
+  run_worker (f, 2);
+  assert_wire (f, HELLO_RESULT ("js-2"), PING ("2"), NULL);
+  /* The retry that was off does not count: the new check has all three. */
+  receive (f, ANSWER ("2", "-32004"));
+  run_worker (f, 2);
+  assert_wire (f, READY, PING ("3"), NULL);
+  receive (f, ANSWER ("3", "-32004"));
+  run_worker (f, 2);
+  assert_wire (f, READY, PING ("4"), NULL);
+  receive (f, ANSWER ("4", "-32004"));
+  run_worker (f, 2);
+  assert_wire (f, READY, PING ("5"), NULL);
+  receive (f, ANSWER ("5", "-32004"));
+  while (!sb_core_has_check_failed_for_tests (f->core) && g_get_monotonic_time () < end)
+    g_main_context_iteration (NULL, FALSE);
+  g_assert_true (sb_core_has_check_failed_for_tests (f->core));
+  assert_wire (f, NULL);
+}
+
+static void
+ask_for_ready (Fixture *f)
+{
+  sb_core_send_ready (f->core);
+}
+
+/* A ready signal that is asked for while the page is checked again. */
+static void
+test_check_ready_is_merged (Fixture      *f,
+                            gconstpointer data)
+{
+  receive (f, HELLO ("js-1"));
+  run_worker (f, 2);
+  assert_wire (f, HELLO_RESULT ("js-1"), PING ("1"), NULL);
+  /* It waits before the retry does. */
+  receive (f, ANSWER ("1", "-32004"));
+  sb_core_send_ready (f->core);
+  run_worker (f, 2);
+  assert_wire (f, READY, PING ("2"), NULL);
+  /* The retry waits first. */
+  f->on_report = ask_for_ready;
+  receive (f, ANSWER ("2", "-32004"));
+  receive (f, "{\"event\":\"bad\"}");
+  run_worker (f, 2);
+  assert_wire (f, READY, PING ("3"), NULL);
+}
+
+static void
+test_check_dropped_message (Fixture      *f,
+                            gconstpointer data)
+{
+  receive (f, HELLO ("js-1"));
+  run_worker (f, 2);
+  assert_wire (f, HELLO_RESULT ("js-1"), PING ("1"), NULL);
+  sb_core_set_backlog_limits_for_tests (f->core, G_MAXSIZE / 2, 1);
+  receive (f, "{");
+  receive (f, ANSWER ("1", "-32601"));
+  receive (f, ANSWER ("1", "-32601"));
+  assert_wire (f, NULL);
+  run_worker (f, 1);
+  /* Two drops, and the invalid message. */
+  g_assert_cmpuint (f->diagnostics->len, ==, 3);
+  assert_wire (f, PING ("2"), NULL);
+}
+
+static void
+test_check_dropped_message_before_retry (Fixture      *f,
+                                         gconstpointer data)
+{
+  receive (f, HELLO ("js-1"));
+  run_worker (f, 2);
+  assert_wire (f, HELLO_RESULT ("js-1"), PING ("1"), NULL);
+  sb_core_set_backlog_limits_for_tests (f->core, G_MAXSIZE / 2, 1);
+  receive (f, ANSWER ("1", "-32004"));
+  receive (f, "{");
+  run_worker (f, 2);
+  assert_wire (f, READY, PING ("2"), NULL);
+}
+
 #define ADD(path, func) g_test_add (path, Fixture, NULL, setup, func, teardown)
 #define ADD_DEFAULT_DELIVERY(path, func) \
   g_test_add (path, Fixture, NULL, setup_default_delivery, func, teardown)
 #define ADD_WORKER(path, func) g_test_add (path, Fixture, NULL, setup_worker, func, teardown_worker)
+#define ADD_RAW(path, func) g_test_add (path, Fixture, NULL, setup_raw, func, teardown)
+#define ADD_RAW_WORKER(path, func) g_test_add (path, Fixture, NULL, setup_raw_worker, func, teardown_worker)
 
 int
 main (int    argc,
@@ -1986,6 +2553,24 @@ main (int    argc,
   ADD_WORKER ("/core/backlog-ready", test_backlog_ready);
   ADD_WORKER ("/core/backlog-page-gone", test_backlog_page_gone);
   ADD_WORKER ("/core/backlog-detach", test_backlog_detach);
+  ADD_RAW ("/core/check/holds-messages", test_check_holds_messages);
+  ADD_RAW ("/core/check/what-confirms", test_check_what_confirms);
+  ADD_RAW ("/core/check/later-hello", test_check_later_hello);
+  ADD_RAW ("/core/check/without-answer", test_check_without_answer);
+  ADD_RAW ("/core/check/queue-bound", test_check_queue_bound);
+  ADD_RAW ("/core/check/delivery-closed", test_check_delivery_closed);
+  ADD_RAW ("/core/check/lost-hello-result", test_check_lost_hello_result);
+  ADD_RAW ("/core/check/fails-after-retries", test_check_fails_after_retries);
+  ADD_RAW ("/core/check/ping-not-delivered", test_check_ping_not_delivered);
+  ADD_RAW ("/core/check/failed-page-report-does-not-reenter", test_check_failed_page_report_does_not_reenter);
+  ADD_RAW ("/core/check/hello-during-flush", test_check_hello_during_flush);
+  ADD_RAW ("/core/check/page-gone-during-flush", test_check_page_gone_during_flush);
+  ADD_RAW ("/core/check/restored-page", test_check_restored_page);
+  ADD_RAW_WORKER ("/core/check/retry-waits", test_check_retry_waits);
+  ADD_RAW_WORKER ("/core/check/hello-cancels-retry", test_check_hello_cancels_retry);
+  ADD_RAW_WORKER ("/core/check/ready-is-merged", test_check_ready_is_merged);
+  ADD_RAW_WORKER ("/core/check/dropped-message", test_check_dropped_message);
+  ADD_RAW_WORKER ("/core/check/dropped-message-before-retry", test_check_dropped_message_before_retry);
   g_test_add_func ("/core/backlog-released-without-loop", test_backlog_released_without_loop);
   ADD ("/core/backlog-fits-a-message-at-the-size-limit", test_backlog_fits_a_message_at_the_size_limit);
   g_test_add ("/core/flood-bench/in-place", Fixture, GINT_TO_POINTER (FALSE), setup, test_flood_bench, teardown);

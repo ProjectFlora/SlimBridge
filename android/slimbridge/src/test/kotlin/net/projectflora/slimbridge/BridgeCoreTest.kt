@@ -80,8 +80,14 @@ class BridgeCoreTest {
 
     /** One page: what the core sent to it. */
     private class Page {
+        /** Everything except the pings of the connection check. */
         val sent = mutableListOf<String>()
-        val reply = BridgeCore.Reply { sent.add(it) }
+
+        /** The ids of the pings (spec section 13.4) that the page has not answered yet. */
+        val pings = ArrayDeque<String>()
+        val reply = BridgeCore.Reply { text ->
+            if ("slimbridge.ping" in text) pings.addLast(text.split('"')[3]) else sent.add(text)
+        }
     }
 
     private val page = Page()
@@ -92,6 +98,17 @@ class BridgeCoreTest {
 
     private fun receive(text: String?, page: Page = this.page, isMainFrame: Boolean = true) {
         core.receive(text, isMainFrame, TEST_ORIGIN, page, page.reply)
+        runMain()
+        answerPings(page)
+    }
+
+    /** Answers the pings that [page] received, as a connected page does. */
+    private fun answerPings(page: Page = this.page, core: BridgeCore = this.core, origin: String? = TEST_ORIGIN) {
+        while (page.pings.isNotEmpty()) {
+            val id = page.pings.removeFirst()
+            val answer = """{"id":"$id","error":{"code":-32601,"message":"Method not found: slimbridge.ping"}}"""
+            core.receive(answer, true, origin, page, page.reply)
+        }
         runMain()
     }
 
@@ -708,7 +725,8 @@ class BridgeCoreTest {
     fun reportsDeliveryErrors() {
         val failing = BridgeCore.Reply { throw IllegalStateException("frame gone") }
         core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, null, Any(), failing)
-        assertEquals(List(2) { Diagnostic.Kind.DELIVERY_ERROR }, kinds())
+        // The hello result, the ping, and the ready signal.
+        assertEquals(List(3) { Diagnostic.Kind.DELIVERY_ERROR }, kinds())
     }
 
     @Test
@@ -787,16 +805,14 @@ class BridgeCoreTest {
     @Test
     fun queuesEventsUntilTheHandshakeCompletes() {
         core.emit("app.tick", JsonNumber.of(1)) // before any page: queued
-        val sent = mutableListOf<String>()
-        val reply = BridgeCore.Reply { sent.add(it) }
-        core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, Any(), reply)
-        runMain()
-        // Right after the hello result, in order, and before the ready signal.
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        val sent = page.sent
+        // Once the page has answered the ping that follows the hello result, in order.
         assertEquals(
             listOf(
                 """{"id":"js-1","result":{"version":1}}""",
-                """{"event":"app.tick","data":1}""",
                 READY,
+                """{"event":"app.tick","data":1}""",
             ),
             sent,
         )
@@ -876,12 +892,12 @@ class BridgeCoreTest {
         assertNull(call.result)
         val page = Page()
         receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", page)
-        // Right after the hello result, in order, and before the ready signal.
+        // Once the page has answered the ping that follows the hello result, in order.
         assertEquals(
             listOf(
                 """{"id":"js-1","result":{"version":1}}""",
-                """{"id":"native-1","method":"page.echo"}""",
                 READY,
+                """{"id":"native-1","method":"page.echo"}""",
             ),
             page.sent,
         )
@@ -902,10 +918,8 @@ class BridgeCoreTest {
         assertEquals(100L, core.queuedByteCount)
         assertEquals(listOf(Diagnostic.Kind.EVENT_DROPPED), kinds())
         // The event that fit is still sent at the flush; the dropped one never is.
-        val sent = mutableListOf<String>()
-        val reply = BridgeCore.Reply { sent.add(it) }
-        core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, Any(), reply)
-        runMain()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        val sent = page.sent
         assertEquals(0L, core.queuedByteCount)
         assertTrue(sent.any { it.startsWith("""{"event":"app.first"""") })
         assertTrue(sent.none { it.startsWith("""{"event":"app.over"""") })
@@ -928,10 +942,8 @@ class BridgeCoreTest {
         core.emit("app.a", paddedData("app.a", 100))
         core.emit("app.b", paddedData("app.b", 100))
         assertEquals(200L, core.queuedByteCount)
-        val sent = mutableListOf<String>()
-        val reply = BridgeCore.Reply { sent.add(it) }
-        core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, Any(), reply)
-        runMain()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        val sent = page.sent
         assertEquals(0L, core.queuedByteCount)
         assertTrue(sent.any { it.startsWith("""{"event":"app.a"""") })
         assertTrue(sent.any { it.startsWith("""{"event":"app.b"""") })
@@ -1090,15 +1102,13 @@ class BridgeCoreTest {
         // The hook fires for the first page too: nothing is seen yet, so it
         // settles nothing and the queue still waits for the first page.
         core.pageStarted(TEST_PAGE_URL)
-        val sent = mutableListOf<String>()
-        val reply = BridgeCore.Reply { sent.add(it) }
-        core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, Any(), reply)
-        runMain()
+        receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""")
+        val sent = page.sent
         assertEquals(
             listOf(
                 """{"id":"js-1","result":{"version":1}}""",
-                """{"event":"app.tick","data":1}""",
                 READY,
+                """{"event":"app.tick","data":1}""",
             ),
             sent,
         )
@@ -1119,14 +1129,14 @@ class BridgeCoreTest {
         receive("""{"id":"js-9","method":"slimbridge.hello","params":{"versions":[1]}}""")
         assertTrue(page.sent.isEmpty())
         // The next page runs its own handshake, and the queued call goes out
-        // right after its hello result (spec section 13.6).
+        // once it is confirmed (spec section 13.6).
         val next = Page()
         receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", next)
         assertEquals(
             listOf(
                 """{"id":"js-1","result":{"version":1}}""",
-                """{"id":"native-1","method":"page.echo"}""",
                 READY,
+                """{"id":"native-1","method":"page.echo"}""",
             ),
             next.sent,
         )
@@ -1281,6 +1291,7 @@ class BridgeCoreTest {
     private fun connectFrom(origin: String?, page: Page = this.page): List<String> {
         core.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, origin, page, page.reply)
         runMain()
+        answerPings(page, origin = origin)
         assertEquals("""{"id":"js-1","result":{"version":1}}""", page.sent.first())
         return page.sent.drop(1)
     }
@@ -1292,6 +1303,7 @@ class BridgeCoreTest {
         closed.register("math.one") { JsonNumber.of(1) }
         closed.emit("app.queued")
         closed.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, page, page.reply)
+        answerPings(core = closed)
         closed.emit("app.tick")
         // The handshake, the ready signal, and responses are not restricted.
         closed.receive("""{"id":"js-2","method":"math.one"}""", true, TEST_ORIGIN, page, page.reply)
@@ -1362,7 +1374,7 @@ class BridgeCoreTest {
     @Test
     fun queuedMessagesAreCheckedWhenTheQueueIsFlushed() {
         // Queued while delivery is allowed, refused by the allowlist in force
-        // when the handshake completes.
+        // when the page is confirmed.
         core.emit("app.tick")
         val call = startCall("page.echo")
         core.setDeliveryAllowedOrigins(otherOrigins)
@@ -1380,7 +1392,7 @@ class BridgeCoreTest {
         startCall("page.echo")
         core.setDeliveryAllowedOrigins(AllowedOrigins.Origins(setOf(TEST_ORIGIN)))
         assertEquals(
-            listOf("""{"event":"app.tick"}""", """{"id":"native-1","method":"page.echo"}""", READY),
+            listOf(READY, """{"event":"app.tick"}""", """{"id":"native-1","method":"page.echo"}"""),
             connectFrom(TEST_ORIGIN),
         )
         assertEquals(emptyList<Diagnostic.Kind>(), kinds())
@@ -1425,6 +1437,7 @@ class BridgeCoreTest {
         // Refused during the flush: the hook's own event joins the queue and
         // is refused without another report, so the flush ends.
         chatty.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, page, page.reply)
+        answerPings(core = chatty)
         assertEquals(1, reports)
         // Refused when it is sent.
         chatty.emit("app.tick")
@@ -1441,8 +1454,9 @@ class BridgeCoreTest {
             suspend { detaching.call("page.echo", null, null) }.startCoroutine(Continuation(EmptyCoroutineContext) { results.add(it) })
         }
         detaching.receive("""{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}""", true, TEST_ORIGIN, page, page.reply)
+        answerPings(core = detaching)
         assertEquals(List(2) { ErrorCode.NOT_CONNECTED }, results.map { (it.exceptionOrNull() as BridgeError).code })
-        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}"""), page.sent)
+        assertEquals(listOf("""{"id":"js-1","result":{"version":1}}""", READY), page.sent)
     }
 
     private companion object {

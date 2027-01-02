@@ -44,8 +44,9 @@ typedef enum
 
 typedef struct
 {
-  char *token;
-  gint  version;
+  char    *token;
+  gint     version;
+  gboolean confirmed; /* known to be connected */
 } SuspendedPage;
 
 struct _SlimBridgeBridge
@@ -286,6 +287,7 @@ suspend_page (SlimBridgeBridge *self)
 
       page->token = g_steal_pointer (&self->token);
       page->version = version;
+      page->confirmed = sb_core_is_page_confirmed (self->core);
       g_queue_push_head (&self->suspended, page);
       while (g_queue_get_length (&self->suspended) > SB_MAX_SUSPENDED)
         suspended_page_free (g_queue_pop_tail (&self->suspended));
@@ -319,11 +321,12 @@ adopt_token (SlimBridgeBridge *self,
 
       if (strcmp (page->token, token) == 0)
         {
-          gint version = page->version;
+          gint     version = page->version;
+          gboolean confirmed = page->confirmed;
 
           g_queue_delete_link (&self->suspended, link);
           suspended_page_free (page);
-          sb_core_restore_version (self->core, version);
+          sb_core_restore_version (self->core, version, confirmed);
           break;
         }
     }
@@ -1098,8 +1101,8 @@ slim_bridge_bridge_remove_delivery_allowed_origins (SlimBridgeBridge *bridge)
  *
  * Sends an event to the page. It is fire and forget: this returns when the
  * event is queued or handed to the web view. Events emitted before the
- * page's handshake completes wait, and are sent in order right after it
- * (spec section 13.6). Events emitted after a detach are dropped.
+ * page is known to be connected wait, and are sent in order once it is (spec
+ * sections 13.4 and 13.6). Events emitted after a detach are dropped.
  *
  * Returns: %FALSE with %SLIM_BRIDGE_ERROR_INVALID_NAME,
  *   %SLIM_BRIDGE_ERROR_RESERVED_NAME, %SLIM_BRIDGE_ERROR_INVALID_JSON, or
@@ -1129,7 +1132,8 @@ slim_bridge_bridge_emit (SlimBridgeBridge *bridge,
  * @user_data: data for @callback
  *
  * Runs a method the page registered (spec sections 4 and 9.3). The request
- * is sent once the page's handshake is complete; its timeout runs from now.
+ * is sent once the page is known to be connected (spec section 13.4); its
+ * timeout runs from now.
  */
 void
 slim_bridge_bridge_call (SlimBridgeBridge   *bridge,
@@ -1154,9 +1158,9 @@ slim_bridge_bridge_call (SlimBridgeBridge   *bridge,
  *
  * Finishes a call. A failure is an error in %SLIM_BRIDGE_PROTOCOL_ERROR whose
  * code is the page's error code, or -32003 (the request was over the limits),
- * -32001 (timeout), -32002 (cancelled), or -32004 (the page went away, the
- * request was not delivered, or the bridge was detached); or an error in
- * %SLIM_BRIDGE_ERROR for invalid arguments.
+ * -32001 (timeout), -32002 (cancelled), or -32004 (the page went away or did
+ * not turn out to be connected, the request was not delivered, or the bridge
+ * was detached); or an error in %SLIM_BRIDGE_ERROR for invalid arguments.
  *
  * Returns: (transfer full): the JSON text of the page's result, or %NULL
  */

@@ -1,0 +1,28 @@
+{
+  "$schema": "../../schema/case.schema.json",
+  "id": "handshake/connection-check",
+  "title": "The native side checks the connection after every hello result",
+  "description": "The native side sends slimbridge.ping right after the hello result, and the connected page answers it with -32601. The page then sends another hello itself: the native side answers it and sends a second ping. A native call to the page still works. Whether the native side holds its queue meanwhile cannot be seen from the page, because every request that could make it send a message also confirms the page.",
+  "spec": ["§13.3", "§13.4"],
+  "setup": { "page": "fresh", "native": { "attach": "afterLoad" }, "wire": { "includeHandshake": true, "includeChecks": true } },
+  "steps": [
+    { "op": "expectState", "state": "connected", "withinMs": 5000 },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "lost" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "second" }, "method": "slimbridge.hello", "params": { "versions": [1] } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "event": "slimbridge.ready" } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "second" }, "result": { "version": 1 } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$capture": "firstPing" }, "method": "slimbridge.ping" }, "note": "Right after the hello result, without params." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$ref": "firstPing" }, "error": { "code": -32601, "message": { "$type": "string" } } }, "note": "A connected page confirms the connection with -32601." },
+    { "op": "send", "message": { "id": "raw-hello", "method": "slimbridge.hello", "params": { "versions": [1] } }, "note": "A later hello: its result starts a new check." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": "raw-hello", "method": "slimbridge.hello", "params": { "versions": [1] } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": "raw-hello", "result": { "version": 1 } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$capture": "secondPing" }, "method": "slimbridge.ping" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$ref": "secondPing" }, "error": { "code": -32601, "message": { "$type": "string" } } } },
+    { "op": "handle", "method": "page.answer", "reply": { "result": 42 } },
+    { "op": "call", "method": "conformance.callJs", "params": { "method": "page.answer" }, "expect": { "result": { "result": 42 } }, "note": "The page is confirmed again, so a native call reaches it." },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$capture": "callJs" }, "method": "conformance.callJs", "params": { "method": "page.answer" } } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$capture": "native" }, "method": "page.answer" } },
+    { "op": "expectWire", "direction": "toNative", "message": { "id": { "$ref": "native" }, "result": 42 } },
+    { "op": "expectWire", "direction": "toJs", "message": { "id": { "$ref": "callJs" }, "result": { "result": 42 } } }
+  ]
+}

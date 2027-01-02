@@ -246,7 +246,12 @@ public class MessageFuzzTests
             failed++;
             throw new InvalidOperationException("secret detail");
         });
-        void Receive(string text, string origin) => core.Receive(text, origin + "/index.html", sent.Add);
+        void Receive(string text, string origin) => core.Receive(text, origin + "/index.html", Send);
+        void Send(string text)
+        {
+            // Every hello result is followed by a ping (spec section 13.4).
+            if (!text.StartsWith("{\"id\":\"native-ping-", StringComparison.Ordinal)) sent.Add(text);
+        }
         Receive("{\"id\":\"js-0\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}", "https://app.example");
         Assert.Single(sent);
 

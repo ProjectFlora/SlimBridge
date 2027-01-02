@@ -28,6 +28,9 @@ internal fun interface CallTimer {
 /** A [CallTimer] task that has not run yet, for cancelling it. */
 internal fun interface ScheduledCall {
     fun cancel()
+
+    /** Whether its time has come, although it has not run yet: the main thread was busy. */
+    fun isDue(): Boolean = false
 }
 
 /**
@@ -60,6 +63,25 @@ internal class BridgeCore(
         fun send(text: String)
     }
 
+    /**
+     * Whether a page is known to be connected (spec section 13.4, "Connection
+     * check"). It decides only whether application messages go out: how the
+     * page's requests are answered depends on the handshake alone.
+     */
+    private enum class Connection {
+        /** No hello result was sent in this page yet. */
+        UNCHECKED,
+
+        /** The answer to a ping is awaited, or the retry step waits. */
+        CHECKING,
+
+        /** The page showed that it is connected. */
+        CONFIRMED,
+
+        /** The check ended without a confirmation. */
+        FAILED,
+    }
+
     /** The handshake state of one page (spec section 13.4). */
     private class PageState {
         /** The version fixed by the first hello result, or `null` while the handshake is not complete. */
@@ -82,7 +104,19 @@ internal class BridgeCore(
          */
         var origin: WebOrigin? = null
 
-        /** The events and calls waiting for the handshake (spec section 13.6). */
+        /** Whether the page is known to be connected. */
+        var connection = Connection.UNCHECKED
+
+        /** The id of the latest ping while its answer is awaited. An answer to any other ping counts for nothing. */
+        var pingId: String? = null
+
+        /** The retries sent after a -32004 answer, until the page is confirmed: a hello does not reset them. */
+        var checkRetries = 0
+
+        /** The number of the latest retry step: an earlier one that still waits does nothing. */
+        var retryStep = 0
+
+        /** The events and calls waiting until the page is confirmed (spec section 13.6). */
         val queue = ArrayDeque<QueuedMessage>()
 
         /** The total UTF-8 size of the messages in [queue], in bytes, counted against the queue bound (spec section 13.6). */
@@ -120,6 +154,9 @@ internal class BridgeCore(
          */
         @Volatile
         var discarded = false
+
+        /** Whether a message was dropped unread since the latest ping: it could have been the answer. */
+        var droppedMessage = false
     }
 
     /**
@@ -160,6 +197,7 @@ internal class BridgeCore(
         val id: String,
         val method: String,
         val text: String,
+        val timeoutMillis: Long,
         val continuation: Continuation<JsonValue>,
     ) {
         var page: PageState? = null
@@ -195,7 +233,7 @@ internal class BridgeCore(
      * The page native-to-JS messages go to: the one whose latest main-frame
      * message arrived last. Before any page was seen, a state that waits for
      * the first page: events and calls made then queue in it and are sent, in
-     * order, right after that page's hello result (spec section 13.6).
+     * order, once that page is confirmed (spec sections 13.4 and 13.6).
      */
     private var currentPage = PageState()
 
@@ -244,7 +282,7 @@ internal class BridgeCore(
     }
 
     /**
-     * The pre-handshake queue size bound (spec section 13.6): the larger of
+     * The queue size bound (spec section 13.6): the larger of
      * 16 MiB and [maxMessageSize], so a message within the size limit always
      * fits in an empty queue. Tests lower it to fill a small queue; it is not a
      * public option.
@@ -282,6 +320,21 @@ internal class BridgeCore(
      * is not reported again.
      */
     private var reportingQueueOverflow = false
+
+    /** The same for an event dropped because the page is not connected. */
+    private var reportingUnconnectedDrop = false
+
+    /**
+     * The number of the latest ping. It is never reset, so that a late answer
+     * from an earlier page cannot match a ping to this one.
+     */
+    private var lastPingNumber = 0L
+
+    /** Whether the current page is known to be connected, for the tests. */
+    val isPageConfirmed: Boolean get() = currentPage.connection == Connection.CONFIRMED
+
+    /** Whether the connection check of the current page failed, for the tests. */
+    val hasCheckFailed: Boolean get() = currentPage.connection == Connection.FAILED
 
     /**
      * The total UTF-8 size of the current page's queued messages, in bytes
@@ -363,7 +416,7 @@ internal class BridgeCore(
     /**
      * Replaces the origin allowlist for native-to-JS delivery (spec section
      * 12.1). The check applies where a message is sent: a message queued
-     * before the page's handshake completes is checked when the queue is
+     * before the page is confirmed is checked when the queue is
      * flushed, so an allowlist set later still covers it.
      *
      * @throws BridgeRegistrationException with
@@ -549,6 +602,7 @@ internal class BridgeCore(
                     backlog.count--
                     backlog.bytes -= size
                 }
+                if (state != null) checkAgainAfterDrop(state)
                 if (isNewPage) sendFirstReady(reply, backlog)
             }
         } else if (isNewPage) {
@@ -590,6 +644,7 @@ internal class BridgeCore(
             return null
         }
         if (backlog.bytes + size > backlogSizeLimit || backlog.count >= backlogCountLimit) {
+            backlog.droppedMessage = true
             report(
                 Diagnostic.Kind.PARSE_QUEUE_FULL,
                 "Dropped a message of $size bytes: ${backlog.count} messages of ${backlog.bytes} bytes already wait to be handled",
@@ -756,6 +811,14 @@ internal class BridgeCore(
         // `slimbridge` module is not subject to the allowlist (spec section
         // 13.3); the reserved names are answered with -32601 below.
         val isReserved = method.startsWith(ProtocolRules.RESERVED_PREFIX)
+        // A page sends application requests only once it is connected, so this
+        // one confirms it, even when it is refused below (spec section 13.4).
+        if (!isReserved) {
+            confirm(page)
+            // A diagnostic callback may have retired the page while its queue
+            // was sent.
+            if (page.backlog.discarded) return
+        }
         val allowed = allowedOrigins[ProtocolRules.moduleOf(method)]?.allows(origin) == true
         if (!isReserved && !allowed) {
             val originText = origin?.describe() ?: "null"
@@ -790,7 +853,7 @@ internal class BridgeCore(
         val fixed = page.version
         if (fixed != null) {
             if (fixed in offered) {
-                send(reply, ProtocolRules.successResponse(id, "{\"version\":$fixed}"))
+                accept(reply, id, fixed, page)
             } else {
                 sendError(reply, id, versionMismatch(listOf(fixed)))
             }
@@ -802,12 +865,116 @@ internal class BridgeCore(
             return
         }
         page.version = version
-        send(reply, ProtocolRules.successResponse(id, "{\"version\":$version}"))
-        // The handshake is complete: the whole queue goes out, in order, right
-        // after the hello result and before any later message, including the
-        // ready signal (spec section 13.6).
-        flushQueue(page)
+        accept(reply, id, version, page)
     }
+
+    /** Answers a hello with a hello result, and checks the connection (spec section 13.4). */
+    private fun accept(reply: Reply, id: String, version: Int, page: PageState) {
+        // The check starts before the result is sent: a message that a
+        // diagnostic callback makes meanwhile joins the queue.
+        page.connection = Connection.CHECKING
+        page.pingId = null
+        send(reply, ProtocolRules.successResponse(id, "{\"version\":$version}"))
+        if (!page.backlog.discarded && page.connection == Connection.CHECKING && page.pingId == null) sendPing(page)
+    }
+
+    // The connection check (spec section 13.4)
+
+    /** Sends a ping to [page]. From now on, only the answer to this one counts. */
+    private fun sendPing(page: PageState) {
+        val id = PING_ID_PREFIX + ++lastPingNumber
+        // Recorded before the ping is sent: the delivery can fail at once.
+        page.connection = Connection.CHECKING
+        page.pingId = id
+        page.backlog.droppedMessage = false
+        val reply = page.reply
+        val delivered = reply != null && send(reply, "{\"id\":\"$id\",\"method\":\"slimbridge.ping\"}")
+        if (!delivered && page.pingId == id) failCheck(page)
+    }
+
+    /** Handles the answer to the latest ping of [page]: the [code] of its error, or `null` for a result. */
+    private fun pingAnswered(page: PageState, code: Int?) {
+        page.pingId = null
+        // Only -32004 says that the page is not connected. A connected page
+        // answers with another error, or a later version with a result.
+        if (code != ErrorCode.NOT_CONNECTED) {
+            confirm(page)
+            return
+        }
+        if (page.checkRetries >= MAX_CHECK_RETRIES) {
+            failCheck(page)
+            return
+        }
+        val step = ++page.retryStep
+        // The messages received before now are applied first: a hello among
+        // them starts a newer check.
+        if (parseExecutor == null) {
+            retryCheck(page, step)
+        } else {
+            parseExecutor.execute { mainExecutor.execute { retryCheck(page, step) } }
+        }
+    }
+
+    /**
+     * Asks [page] to start its handshake again, and checks it again. Nothing
+     * is sent when the page is gone or confirmed by now, or when a newer check
+     * has started.
+     */
+    private fun retryCheck(page: PageState, step: Int) {
+        if (page.backlog.discarded || step != page.retryStep) return
+        if (page.connection != Connection.CHECKING || page.pingId != null) return
+        // Counted here: a retry that is off was never made.
+        page.checkRetries++
+        page.reply?.let { send(it, ProtocolRules.event("slimbridge.ready")) }
+        // The report of a failed delivery can have retired the page, or let a
+        // hello in.
+        if (!page.backlog.discarded && page.connection == Connection.CHECKING && page.pingId == null) sendPing(page)
+    }
+
+    /** [page] showed that it is connected: sends its queue first, in order. */
+    private fun confirm(page: PageState) {
+        if (page.connection != Connection.CHECKING && page.connection != Connection.FAILED) return
+        page.connection = Connection.CONFIRMED
+        page.pingId = null
+        page.checkRetries = 0
+        // A flush that is running goes on with what is left.
+        if (!page.flushing) flushQueue(page)
+    }
+
+    /** [page] is not connected, or cannot be reached: nothing waits for it any more. */
+    private fun failCheck(page: PageState) {
+        page.connection = Connection.FAILED
+        page.pingId = null
+        val queue = page.queue.toList()
+        page.queue.clear()
+        page.queuedBytes = 0
+        for (message in queue) {
+            when (message) {
+                is QueuedMessage.Call ->
+                    if (!settleIfExpired(message.pending)) settle(message.pending, pageNotConnected())
+                is QueuedMessage.Event -> reportUnconnectedDrop(message.name)
+            }
+        }
+    }
+
+    /**
+     * Sends a new ping when a message of [page] was dropped unread while the
+     * answer to the latest one was awaited, and none waits any more: the
+     * dropped one could have been that answer.
+     */
+    private fun checkAgainAfterDrop(page: PageState) {
+        val backlog = page.backlog
+        if (!backlog.droppedMessage || backlog.count > 0 || backlog.discarded) return
+        backlog.droppedMessage = false
+        // Without a ping that is awaited, the retry step sends one anyway.
+        if (page.connection == Connection.CHECKING && page.pingId != null) sendPing(page)
+    }
+
+    /** The error of a call to a page that did not turn out to be connected. */
+    private fun pageNotConnected() = BridgeError(ErrorCode.NOT_CONNECTED, "Not connected: the page is not connected")
+
+    /** Whether an application message to [page] goes out now, instead of joining the queue (spec section 13.6). */
+    private fun sendsImmediately(page: PageState): Boolean = page.connection == Connection.CONFIRMED && !page.flushing
 
     /** The versions in a hello, or `null` unless they are a non-empty array of unique integers from 1 to 2147483647. */
     private fun versions(value: JsonValue?): Set<Int>? {
@@ -839,6 +1006,8 @@ internal class BridgeCore(
             report(Diagnostic.Kind.RECEIVED_BEFORE_HANDSHAKE, "Dropped the event $name: the handshake is not complete")
             return
         }
+        // As with a request: it confirms the page (spec section 13.4).
+        if (!name.startsWith(ProtocolRules.RESERVED_PREFIX)) confirm(page)
         // There are no native event listeners, and `slimbridge.*` events never
         // reach the application: dropped silently (spec section 6).
     }
@@ -862,6 +1031,14 @@ internal class BridgeCore(
                 report(Diagnostic.Kind.INVALID_MESSAGE, "Dropped a response with an invalid error object")
                 return
             }
+        }
+        // The answer to a ping. Only the latest one counts: an older answer, or
+        // one from before the page was confirmed, is dropped silently.
+        if (id.startsWith(PING_ID_PREFIX)) {
+            if (page != null && id == page.pingId) {
+                pingAnswered(page, ((error as? JsonObject)?.get("code") as? JsonNumber)?.toIntOrNull())
+            }
+            return
         }
         // A response settles the native call it matches, and only a call of the
         // page that sent it (spec section 12: each side matches responses only
@@ -965,14 +1142,17 @@ internal class BridgeCore(
         send(reply, ProtocolRules.errorResponse(id, replacement))
     }
 
-    private fun send(reply: Reply, text: String) {
+    /** Sends [text], and returns whether the transport took it. A failure is reported. */
+    private fun send(reply: Reply, text: String): Boolean {
         // A diagnostic callback may have detached the bridge while this
         // message was being processed: nothing goes out after a detach.
-        if (detached) return
+        if (detached) return false
         try {
             reply.send(text)
+            return true
         } catch (error: RuntimeException) {
             report(Diagnostic.Kind.DELIVERY_ERROR, "A message to the page could not be delivered", error)
+            return false
         }
     }
 
@@ -1002,7 +1182,7 @@ internal class BridgeCore(
     }
 
     /**
-     * Reports the drop of [event] because the pre-handshake queue is full (spec
+     * Reports the drop of [event] because the queue is full (spec
      * section 13.6). The drop of a message the diagnostics hook made while an
      * overflow report runs is not reported: the hook's event meets the same full
      * queue, and reporting its drop too would reenter without end, as with the
@@ -1014,10 +1194,26 @@ internal class BridgeCore(
         try {
             report(
                 Diagnostic.Kind.EVENT_DROPPED,
-                "Dropped the event $event: the pre-handshake queue is full",
+                "Dropped the event $event: the queue is full",
             )
         } finally {
             reportingQueueOverflow = false
+        }
+    }
+
+    /**
+     * Reports the drop of [event] because the page did not turn out to be
+     * connected (spec section 13.4). The drop of an event that the diagnostics
+     * hook made while this report runs is not reported, for the same reason as
+     * in [reportQueueOverflow].
+     */
+    private fun reportUnconnectedDrop(event: String) {
+        if (reportingUnconnectedDrop) return
+        reportingUnconnectedDrop = true
+        try {
+            report(Diagnostic.Kind.EVENT_DROPPED, "Dropped the event $event: the page is not connected")
+        } finally {
+            reportingUnconnectedDrop = false
         }
     }
 
@@ -1026,9 +1222,9 @@ internal class BridgeCore(
     /**
      * Sends an event to the page (spec section 6). It is fire and forget: it
      * returns when the event is queued or handed to the page's reply proxy,
-     * not when the page received it. An event made before the page's handshake
-     * completes waits in the queue and is sent, in order, right after the
-     * hello result (spec section 13.6). After a detach, the event is dropped
+     * not when the page received it. An event made before the page is confirmed
+     * to be connected waits in the queue and is sent, in order, once it is
+     * (spec sections 13.4 and 13.6). After a detach, the event is dropped
      * silently: an intentional detach is not a protocol problem. An event to
      * a page whose origin the delivery allowlist does not allow is dropped and
      * reported (spec section 12.1).
@@ -1054,7 +1250,11 @@ internal class BridgeCore(
             throw BridgeError(ErrorCode.MESSAGE_TOO_LARGE, "Message too large: the event exceeds $maxMessageSize bytes")
         }
         val page = currentPage
-        if (page.version != null && !page.flushing) {
+        if (page.connection == Connection.FAILED) {
+            reportUnconnectedDrop(event)
+            return
+        }
+        if (sendsImmediately(page)) {
             if (deliveryAllowed(page)) {
                 page.reply?.let { send(it, text) }
             } else {
@@ -1074,9 +1274,9 @@ internal class BridgeCore(
     /**
      * Runs a method the page registered (with `SlimBridge.bridge.handle`), and
      * returns its result (spec sections 4, 9.3, and 12). The request is sent
-     * when the page's handshake is complete; a call made before that waits in
-     * the queue and is sent, in order, right after the hello result (spec
-     * section 13.6). Its timeout runs from when the call was made, even while
+     * when the page is confirmed to be connected; a call made before that
+     * waits in the queue and is sent, in order, once it is (spec sections 13.4
+     * and 13.6). Its timeout runs from when the call was made, even while
      * it is still queued.
      *
      * @param method a valid, non-reserved method name (spec section 8).
@@ -1117,17 +1317,21 @@ internal class BridgeCore(
                 )
                 return@suspendCoroutine
             }
+            if (page.connection == Connection.FAILED) {
+                continuation.resumeWith(Result.failure(pageNotConnected()))
+                return@suspendCoroutine
+            }
             // The queue bound (spec section 13.6): a call that would join the
             // queue but does not fit rejects with -32004, before any timeout
             // task or queue entry is created for it.
-            val willQueue = page.version == null || page.flushing
+            val willQueue = !sendsImmediately(page)
             var queuedSize = 0L
             if (willQueue) {
                 queuedSize = ProtocolRules.utf8Size(text)
                 if (page.queuedBytes + queuedSize > queueSizeLimit) {
                     continuation.resumeWith(
                         Result.failure(
-                            BridgeError(ErrorCode.NOT_CONNECTED, "Not connected: the pre-handshake queue is full"),
+                            BridgeError(ErrorCode.NOT_CONNECTED, "Not connected: the queue is full"),
                         ),
                     )
                     return@suspendCoroutine
@@ -1141,12 +1345,10 @@ internal class BridgeCore(
                 continuation.resumeWith(Result.failure(deliveryRefused()))
                 return@suspendCoroutine
             }
-            val pending = PendingCall(id, method, text, continuation)
+            val pending = PendingCall(id, method, text, timeoutMillis, continuation)
             pending.page = page
             if (timeoutMillis > 0) {
-                pending.timer = callTimer.schedule(timeoutMillis) {
-                    settle(pending, BridgeError(ErrorCode.TIMEOUT, "Timeout: no response within ${timeoutMillis}ms"))
-                }
+                pending.timer = callTimer.schedule(timeoutMillis) { settle(pending, timeoutError(pending)) }
             }
             if (!willQueue) {
                 page.outstanding[id] = pending
@@ -1218,6 +1420,19 @@ internal class BridgeCore(
         pending.continuation.resumeWith(result)
     }
 
+    private fun timeoutError(pending: PendingCall) =
+        BridgeError(ErrorCode.TIMEOUT, "Timeout: no response within ${pending.timeoutMillis}ms")
+
+    /**
+     * Settles the queued call [pending] when its timeout has ended but has not
+     * run yet (spec section 9.3). Returns whether it did.
+     */
+    private fun settleIfExpired(pending: PendingCall): Boolean {
+        if (pending.timer?.isDue() != true) return false
+        settle(pending, timeoutError(pending))
+        return true
+    }
+
     /** Removes [pending] from its page's outstanding calls and queue. */
     private fun untrack(pending: PendingCall) {
         val page = pending.page ?: return
@@ -1227,17 +1442,20 @@ internal class BridgeCore(
     }
 
     /**
-     * Sends the whole queue of [page], in order, once its handshake is complete
+     * Sends the whole queue of [page], in order, once it is confirmed
      * (spec section 13.6). Each message is checked against the delivery
      * allowlist when it leaves the queue (spec section 12.1): a refused event
      * is dropped, a refused call is settled with -32004, and both are reported.
+     * What is left stays in the queue when a hello starts a new check
+     * meanwhile, which a diagnostic callback with a nested loop can let in.
      */
     private fun flushQueue(page: PageState) {
         page.flushing = true
         try {
-            while (page.queue.isNotEmpty()) {
+            while (page.connection == Connection.CONFIRMED && page.queue.isNotEmpty()) {
                 val message = page.queue.removeFirst()
                 page.queuedBytes -= message.bytes
+                if (message is QueuedMessage.Call && settleIfExpired(message.pending)) continue
                 val allowed = deliveryAllowed(page)
                 when (message) {
                     is QueuedMessage.Event -> if (allowed) {
@@ -1327,5 +1545,13 @@ internal class BridgeCore(
     private companion object {
         /** The method of the page's handshake request (spec section 13.3). */
         const val HELLO_METHOD = "slimbridge.hello"
+
+        const val PING_ID_PREFIX = "native-ping-"
+
+        /**
+         * How often a page that answers a ping with -32004 is asked to start
+         * its handshake again (spec section 13.4).
+         */
+        const val MAX_CHECK_RETRIES = 3
     }
 }

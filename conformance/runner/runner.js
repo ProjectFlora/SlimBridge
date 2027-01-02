@@ -150,13 +150,45 @@
    * request it must not drop), or undefined.
    */
   function answerableRequestId(entry) {
-    if (!entry.json || utf8Length(entry.text) > MAX_MESSAGE_SIZE) return undefined;
-    var scan = scanJson(entry.text);
-    if (scan.depth > MAX_NESTING_DEPTH || scan.duplicate) return undefined;
+    if (!isReadable(entry)) return undefined;
     var value = entry.value;
     if (!isObject(value) || !hasOwn(value, 'method')) return undefined;
-    var id = value.id;
-    return typeof id === 'string' && ID_PATTERN.test(id) ? id : undefined;
+    return isId(value.id) ? value.id : undefined;
+  }
+
+  /** Whether the receiver parses the message: it is JSON within the limits (spec §10). */
+  function isReadable(entry) {
+    if (!entry.json || utf8Length(entry.text) > MAX_MESSAGE_SIZE) return false;
+    var scan = scanJson(entry.text);
+    return scan.depth <= MAX_NESTING_DEPTH && !scan.duplicate;
+  }
+
+  function isId(value) {
+    return typeof value === 'string' && ID_PATTERN.test(value);
+  }
+
+  /** Whether the message is a valid request or event of the application (spec §4, §6, and §8). */
+  function isAppMessage(entry) {
+    if (!isReadable(entry) || !isObject(entry.value)) return false;
+    var value = entry.value;
+    if (hasOwn(value, 'result') || hasOwn(value, 'error')) return false;
+    var isRequest = hasOwn(value, 'method');
+    if (isRequest === hasOwn(value, 'event') || isRequest !== hasOwn(value, 'id')) return false;
+    if (isRequest && (!isId(value.id) || (hasOwn(value, 'params') && !isObject(value.params)))) return false;
+    var name = isRequest ? value.method : value.event;
+    return (
+      typeof name === 'string' && name.length <= 128 && NAME_PATTERN.test(name) && name.indexOf('slimbridge.') !== 0
+    );
+  }
+
+  /** Whether the message is a valid response (spec §5). */
+  function isValidResponse(entry) {
+    if (!isReadable(entry) || !isResponse(entry.value)) return false;
+    var value = entry.value;
+    if (!isId(value.id) || hasOwn(value, 'event') || hasOwn(value, 'result') === hasOwn(value, 'error')) return false;
+    if (hasOwn(value, 'result')) return true;
+    var error = value.error;
+    return isObject(error) && typeof error.message === 'string' && Number.isInteger(error.code) && (error.code | 0) === error.code;
   }
 
   function isResponse(value) {
@@ -284,7 +316,7 @@
   // ---------------------------------------------------------------------
   // The case transport and its wire log (conformance/README.md)
 
-  function createCaseTransport(includeHandshake) {
+  function createCaseTransport(includeHandshake, includeChecks) {
     var platform;
     var unsubscribePlatform;
     var listener;
@@ -292,8 +324,31 @@
     var timer;
     var helloIds = Object.create(null);
     var sentIds = Object.create(null);
+    var pingIds = Object.create(null);
+    /** The latest ping, until it is answered: no other answer counts. */
+    var latestPingId;
+    /** Whether the native side owes a ready signal for a -32004 answer to it. */
+    var checkReadyDue = false;
+    /** The retries since the page was last confirmed (at most 3, spec §13.4). */
+    var checkRetries = 0;
+    /** Whether the bridge is handling the ready signal of a check now. */
+    var checkAsksForHello = false;
+    /** The hellos the bridge sent meanwhile: the check caused them, not the case. */
+    var checkHelloIds = Object.create(null);
     var log = { toNative: [], toJs: [] };
     var all = { toNative: [], toJs: [] };
+
+    /** The page showed that it is connected, so no retry follows. */
+    function pageConfirmed() {
+      latestPingId = undefined;
+      checkReadyDue = false;
+      checkRetries = 0;
+    }
+
+    /** Whether there is anything for `pageConfirmed` to end. */
+    function checkPending() {
+      return latestPingId !== undefined || checkReadyDue || checkRetries > 0;
+    }
 
     function record(direction, text) {
       var entry = { text: text, json: false, value: undefined, consumed: false };
@@ -309,15 +364,49 @@
       var value = entry.value;
       var handshake = false;
       var foreign = false;
+      // The connection check (spec §13.4): a ping, its answer, and the ready
+      // signal that follows a -32004 answer.
+      var check = false;
       if (entry.json && isObject(value)) {
         if (direction === 'toNative') {
           if (typeof value.id === 'string') sentIds[value.id] = true;
           if (value.method === 'slimbridge.hello') {
             handshake = true;
-            if (typeof value.id === 'string') helloIds[value.id] = true;
+            if (typeof value.id === 'string') {
+              helloIds[value.id] = true;
+              if (checkAsksForHello) checkHelloIds[value.id] = true;
+            }
+          } else if (isResponse(value) && pingIds[value.id]) {
+            check = true;
+            if (value.id !== latestPingId || !isValidResponse(entry)) {
+              // The native side ignores it: the ping was answered already, a
+              // newer check has replaced it, or the answer is malformed.
+            } else if (hasOwn(value, 'error') && value.error.code === -32004) {
+              // Only the first answer to a ping counts.
+              latestPingId = undefined;
+              // The native side gives up after the last retry.
+              checkReadyDue = checkRetries < 3;
+            } else {
+              pageConfirmed();
+            }
+          } else if (checkPending() && isAppMessage(entry)) {
+            pageConfirmed();
           }
+        } else if (value.method === 'slimbridge.ping' && typeof value.id === 'string') {
+          check = true;
+          pingIds[value.id] = true;
+          latestPingId = value.id;
+          // A newer check: a retry that did not happen by now is off.
+          checkReadyDue = false;
         } else if (value.event === 'slimbridge.ready' && !hasOwn(value, 'id')) {
-          handshake = true;
+          if (checkReadyDue) {
+            checkReadyDue = false;
+            checkRetries++;
+            checkAsksForHello = true;
+            check = true;
+          } else {
+            handshake = true;
+          }
         } else if (isResponse(value) && typeof value.id === 'string') {
           if (helloIds[value.id]) {
             handshake = true;
@@ -332,12 +421,19 @@
         }
       }
       if (foreign) return;
-      if (!handshake || includeHandshake) log[direction].push(entry);
+      if (handshake && !includeHandshake) return;
+      if (check && !includeChecks) return;
+      log[direction].push(entry);
     }
 
     function deliver(text) {
       record('toJs', text);
-      if (listener) listener(text);
+      // The bridge answers a ready signal with its hello at once, if at all.
+      try {
+        if (listener) listener(text);
+      } finally {
+        checkAsksForHello = false;
+      }
     }
 
     function subscribe(found) {
@@ -398,6 +494,10 @@
       sendRaw: function (text) {
         transport.send(text);
       },
+      /** Whether the request `id` is a hello that the connection check caused. */
+      isCheckHello: function (id) {
+        return checkHelloIds[id] === true;
+      },
       /** The ids of the requests the native side still has to answer. */
       outstanding: function () {
         var answered = Object.create(null);
@@ -446,7 +546,7 @@
     var calls = Object.create(null);
     var listeners = Object.create(null);
     var settleCounter = 0;
-    var caseTransport = createCaseTransport(wire.includeHandshake === true);
+    var caseTransport = createCaseTransport(wire.includeHandshake === true, wire.includeChecks === true);
     var bridgeOptions = { transport: caseTransport.transport, idPrefix: 'c' + caseNumber + '-' };
     if (setup.bridge && setup.bridge.handshakeTimeoutMs !== undefined) {
       bridgeOptions.handshakeTimeout = setup.bridge.handshakeTimeoutMs;
@@ -741,7 +841,11 @@
           failure = { step: null, message: left.length + ' wire message(s) were left unconsumed', actual: left };
         }
       }
-      var outstanding = shared ? caseTransport.outstanding() : [];
+      // A hello that a connection check caused is no work of the case. The
+      // drain below still waits for its answer.
+      var outstanding = (shared ? caseTransport.outstanding() : []).filter(function (id) {
+        return !caseTransport.isCheckHello(id);
+      });
       if (!failure && outstanding.length > 0) {
         failure = {
           step: null,

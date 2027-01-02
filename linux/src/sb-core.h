@@ -19,7 +19,8 @@ typedef struct _SbCore SbCore;
 
 /*
  * Sends @len bytes of @text to the page. @call_id is the id of the request
- * when the message is one of this side's requests, and NULL otherwise; when
+ * when the message is one of this side's requests (a call, or a ping of the
+ * connection check), and NULL otherwise; when
  * the delivery fails, the transport reports it with sb_core_delivery_failed()
  * and the same @call_id and @generation.
  */
@@ -65,7 +66,7 @@ void sb_core_start_worker (SbCore *core);
 void  sb_core_set_backlog_limits_for_tests (SbCore *core, gsize bytes, guint count);
 gsize sb_core_get_backlog_bytes_for_tests (SbCore *core);
 
-/* Test-only seams for the pre-handshake queue bound (spec section 13.6): the
+/* Test-only seams for the queue bound (spec section 13.6): the
  * bound is fixed in production, these let the unit tests fill a small queue
  * and check the running total. Not part of the public API. */
 void  sb_core_set_queue_size_limit_for_tests (SbCore *core, gsize limit);
@@ -86,11 +87,20 @@ void sb_core_page_started (SbCore *core);
  * handshake completed. */
 gint sb_core_get_version (SbCore *core);
 
+/* Whether the current page is known to be connected (spec section 13.4,
+ * "Connection check"): the app's events and calls go out to it. */
+gboolean sb_core_is_page_confirmed (SbCore *core);
+
+/* Whether the connection check of the current page failed. Test only. */
+gboolean sb_core_has_check_failed_for_tests (SbCore *core);
+
 /* The current page turned out to be a page whose handshake completed with
  * @version before it was suspended (restored from the back/forward cache):
- * its handshake is complete again, and the queue is sent. */
-void sb_core_restore_version (SbCore *core,
-                              gint    version);
+ * its handshake is complete again. When it was @confirmed then, it still is,
+ * and the queue is sent; otherwise its connection is checked again. */
+void sb_core_restore_version (SbCore  *core,
+                              gint     version,
+                              gboolean confirmed);
 
 /* Sends slimbridge.ready to the current page (spec section 13.4). The signal
  * never overtakes the messages received before it: a page that gets it

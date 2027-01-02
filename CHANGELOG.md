@@ -8,6 +8,30 @@ package with no section under a version has no changes in it.
 This file starts at 1.0.0. For earlier versions, see the
 [releases](https://github.com/ProjectFlora/SlimBridge/releases).
 
+## Unreleased
+
+No breaking changes. The protocol version is still 1, and the JS side does not
+change: a page on 1.0.0 or later connects as before.
+
+### Native adapters: Swift, Android, .NET, and Linux
+
+- **Changed:** the app's calls and events go out only once the page has shown
+  that it is connected. After every handshake, the app's side sends the page a
+  `slimbridge.ping` request and waits for the answer, which costs one round
+  trip before the first call or event. The page's own requests do not wait.
+  Before, when only the result of the handshake was lost, the page refused the
+  app's calls and dropped its events; now the two sides connect again and the
+  calls and events arrive
+  ([#347](https://github.com/ProjectFlora/SlimBridge/issues/347))
+- **Changed:** a call to a page that does not turn out to be connected fails
+  with -32004, and an event to it is dropped and reported with the existing
+  "event dropped" diagnostic
+- **Changed:** a page with its own JS side, instead of the `slimbridge`
+  package, must answer `slimbridge.ping` as the protocol already asks for any
+  unknown request: with -32601 once it is connected, and with -32004 before.
+  Until such a page answers, or sends a request or an event of its own, the
+  app's calls and events to it wait
+
 ## 1.1.0
 
 No breaking changes. The protocol version is still 1, so a page and an app on

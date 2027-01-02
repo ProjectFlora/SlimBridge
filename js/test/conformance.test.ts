@@ -9,10 +9,13 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { describe, test } from 'node:test';
+import vm from 'node:vm';
 
 import { buildCasesJs, CASES_JS, readCases } from '../../conformance/reference/build-cases.ts';
 import { runSuite, type CaseResult, type Report } from '../../conformance/reference/harness.ts';
-import { exceedsNestingDepth, FAULTS, type Fault } from '../../conformance/reference/native.ts';
+import { exceedsNestingDepth, FAULTS, ReferenceNative, type Fault } from '../../conformance/reference/native.ts';
+
+import { createBridge } from '../src/index.ts';
 
 type Case = Record<string, unknown>;
 
@@ -111,6 +114,7 @@ describe('conformance suite', () => {
       eventsNotRecorded: ['event/js-to-native', 'event/js-to-native-null-payload', 'handshake/event-before-handshake'],
       callJsDropsParams: ['request/native-to-js-call', 'response/js-callee-errors'],
       reusesTimedOutId: ['timeout/native-id-not-reused-after-timeout'],
+      skipsConnectionCheck: ['handshake/connection-check'],
     };
     for (const fault of FAULTS) {
       test(fault, async () => {
@@ -288,6 +292,129 @@ describe('the runner page', () => {
     for (const result of report.results) assert.equal(result.status, 'pass', JSON.stringify(result));
   });
 
+  test('a page that answers a hello result at once confirms the reference native side', () => {
+    const sent: { id?: string; method?: string; event?: string }[] = [];
+    const native: ReferenceNative = new ReferenceNative({
+      send(text) {
+        const message = JSON.parse(text) as (typeof sent)[number] & { result?: unknown };
+        sent.push(message);
+        // Handled inside `send`, before the ping goes out. No ping is answered.
+        if (message.id === 'js-1') {
+          native.receive('{"id":"js-2","method":"conformance.emit","params":{"event":"test.first"}}');
+        }
+      },
+    });
+    native.receive('{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}');
+    assert.deepEqual(
+      sent.map((message) => message.method ?? message.event ?? message.id),
+      ['js-1', 'test.first', 'js-2', 'slimbridge.ping'],
+    );
+    // Still confirmed after the ping: an answer to it counts no more.
+    native.receive('{"id":"native-ping-1","error":{"code":-32004,"message":"Not connected"}}');
+    assert.equal(sent.some((message) => message.event === 'slimbridge.ready'), false);
+    assert.deepEqual(native.diagnostics, []);
+    native.close();
+  });
+
+  test('every hello result gets a ping, also when the next hello arrives at once', () => {
+    const sent: string[] = [];
+    const native: ReferenceNative = new ReferenceNative({
+      send(text) {
+        const message = JSON.parse(text) as { id?: string; method?: string; event?: string };
+        sent.push(message.event ?? message.id!);
+        // Handled inside `send`, before the first ping goes out.
+        if (message.id === 'js-1') {
+          native.receive('{"id":"js-2","method":"slimbridge.hello","params":{"versions":[1]}}');
+        }
+      },
+    });
+    native.receive('{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}');
+    assert.deepEqual(sent.splice(0), ['js-1', 'js-2', 'native-ping-1', 'native-ping-2']);
+    // Only the answer to the latest ping starts a retry, and only once.
+    const notConnected = (ping: number): void =>
+      native.receive(`{"id":"native-ping-${ping}","error":{"code":-32004,"message":"Not connected"}}`);
+    notConnected(1);
+    assert.deepEqual(sent, []);
+    notConnected(2);
+    notConnected(2);
+    assert.deepEqual(sent, ['slimbridge.ready', 'native-ping-3']);
+    assert.deepEqual(native.diagnostics, []);
+    native.close();
+  });
+
+  test('the ping of a retry follows a hello sent in answer to its ready signal', () => {
+    const pings: string[] = [];
+    let hellos = 1;
+    const native: ReferenceNative = new ReferenceNative({
+      send(text) {
+        const message = JSON.parse(text) as { id?: string; method?: string; event?: string };
+        if (message.method === 'slimbridge.ping') pings.push(message.id!);
+        if (message.event === 'slimbridge.ready') {
+          native.receive(`{"id":"js-${++hellos}","method":"slimbridge.hello","params":{"versions":[1]}}`);
+        }
+      },
+    });
+    native.receive('{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}');
+    native.receive('{"id":"native-ping-1","error":{"code":-32004,"message":"Not connected"}}');
+    // One for the hello, and the one of the retry, which is the latest.
+    assert.deepEqual(pings, ['native-ping-1', 'native-ping-2', 'native-ping-3']);
+    native.receive('{"id":"native-ping-2","error":{"code":-32004,"message":"Not connected"}}');
+    assert.equal(hellos, 2);
+    native.close();
+  });
+
+  test('only the first answer to a ping counts for the retry that follows', async () => {
+    // A scripted native side: the first hello result is lost, so the bridge
+    // answers the ping with -32004. The case then answers the same ping again,
+    // and only after that does the retry send its ready signal.
+    let listener: ((text: string) => void) | undefined;
+    let hellos = 0;
+    const deliver = (message: unknown): void => void setTimeout(() => listener?.(JSON.stringify(message)), 0);
+    const platform = {
+      send(text: string): void {
+        const message = JSON.parse(text) as { id: string; method?: string; result?: unknown };
+        if (message.method === 'slimbridge.hello') {
+          if (++hellos === 1) deliver({ id: 'native-ping-1', method: 'slimbridge.ping' });
+          else deliver({ id: message.id, result: { version: 1 } });
+        } else if (message.id === 'native-ping-1' && 'result' in message) {
+          deliver({ event: 'slimbridge.ready' });
+        }
+      },
+      onMessage(next: (text: string) => void): () => void {
+        listener = next;
+        return () => (listener = undefined);
+      },
+    };
+    const hello = { method: 'slimbridge.hello', params: { versions: [1] } };
+    const testCase = {
+      id: 'runner/second-answer',
+      title: 'Answers a ping twice',
+      spec: ['§13.4'],
+      setup: { page: 'fresh', native: { attach: 'afterLoad' }, wire: { includeHandshake: true } },
+      steps: [
+        { op: 'wait', ms: 50 },
+        { op: 'send', message: { id: 'native-ping-1', result: null } },
+        { op: 'expectState', state: 'connected', withinMs: 2000 },
+        { op: 'expectWire', direction: 'toNative', message: { id: { $type: 'string' }, ...hello } },
+        { op: 'expectWire', direction: 'toNative', message: { id: { $capture: 'hello' }, ...hello } },
+        // The ready signal of the retry is check traffic, so it is not here.
+        { op: 'expectWire', direction: 'toJs', message: { id: { $ref: 'hello' }, result: { version: 1 } } },
+      ],
+    };
+    const page = vm.createContext({
+      SlimBridge: { createBridge, detectTransport: () => platform },
+      __slimbridgeConformanceCases: [testCase],
+      location: { search: `?case=${encodeURIComponent(testCase.id)}` },
+      setTimeout,
+      clearTimeout,
+    });
+    vm.runInContext(await readFile(new URL('../../conformance/runner/runner.js', import.meta.url), 'utf8'), page);
+    const state = page['__slimbridgeConformance'] as { done: boolean; error?: string; report: Report };
+    for (const limit = Date.now() + 5000; !state.done && Date.now() < limit; ) await new Promise((done) => setTimeout(done, 10));
+    assert.equal(state.error, undefined);
+    assert.equal(state.report.results[0]?.status, 'pass', JSON.stringify(state.report));
+  });
+
   test('when the drain does not finish, the remaining shared cases run in fresh pages, in order', async () => {
     const report = await runSuite({
       cases: [slowReplyCase('runner/a-stuck', 3000), echoCase('runner/b-moved'), echoCase('runner/c-moved')],
@@ -362,5 +489,22 @@ describe('the reference native side', () => {
     assert.equal(exceedsNestingDepth('[[["[[[["]]]', 3), false);
     assert.equal(exceedsNestingDepth('[[[[]]]]', 3), true);
     assert.equal(exceedsNestingDepth('{"a\\"[[[[":1}', 1), false);
+  });
+
+  test('asks a page that is not connected three times, and a later request confirms it', () => {
+    const sent: { id?: string; method?: string; event?: string }[] = [];
+    const native = new ReferenceNative({ send: (text) => sent.push(JSON.parse(text) as (typeof sent)[number]) });
+    native.receive('{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}');
+    for (let n = 1; n <= 4; n++) {
+      native.receive(`{"id":"native-ping-${n}","error":{"code":-32004,"message":"Not connected"}}`);
+    }
+    assert.deepEqual(
+      sent.slice(1).map((message) => message.id ?? message.event),
+      ['native-ping-1', 'slimbridge.ready', 'native-ping-2', 'slimbridge.ready', 'native-ping-3', 'slimbridge.ready', 'native-ping-4'],
+    );
+    sent.length = 0;
+    native.receive('{"id":"js-2","method":"conformance.emit","params":{"event":"page.changed"}}');
+    assert.deepEqual(sent, [{ event: 'page.changed' }, { id: 'js-2', result: null }]);
+    native.close();
   });
 });

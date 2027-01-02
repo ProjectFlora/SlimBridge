@@ -140,6 +140,10 @@
               "description": "Keep handshake messages in the wire log. Default false.",
               "type": "boolean"
             },
+            "includeChecks": {
+              "description": "Keep the messages of the connection check (spec §13.4) in the wire log. Default false.",
+              "type": "boolean"
+            },
             "strict": {
               "description": "Fail the case if a wire message is left unconsumed at its end. Default true.",
               "type": "boolean"

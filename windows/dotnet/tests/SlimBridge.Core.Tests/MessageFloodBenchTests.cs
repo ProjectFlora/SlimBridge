@@ -63,7 +63,8 @@ public class MessageFloodBenchTests
             if (++answers == expected) done.SetResult();
         }
 
-        await Flood(["{\"id\":\"js-0\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}"], 1);
+        // The hello result and the ping.
+        await Flood(["{\"id\":\"js-0\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}"], 2);
         string[] warmUp = Enumerable.Range(0, WarmUp).Select(message).ToArray();
         string[] flood = Enumerable.Range(WarmUp, FloodCount).Select(message).ToArray();
         Assert.All(flood, text => Assert.InRange(Encoding.UTF8.GetByteCount(text), Limit - 200, Limit));

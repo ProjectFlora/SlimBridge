@@ -9,7 +9,8 @@
  * connected by a known-good hello. The second pass is what exercises the
  * validation that comes after the handshake: a non-hello request otherwise
  * returns at the handshake guard before the origin check and the method
- * lookup. The target covers the size limit (the corpus holds one message over
+ * lookup. The input can also be the answer to the ping that follows the hello
+ * result (spec section 13.4). The target covers the size limit (the corpus holds one message over
  * the 1 MiB limit), the JSON parse with its depth limit, and the validation
  * of each message kind: ids, method and event names, origins, and the hello
  * handshake. No handler is registered: the fuzzed path is the message
@@ -29,8 +30,8 @@
 static const char page_origin[] = "https://app.example";
 
 /* The known-good hello of the unit tests (tests/test-core.c): versions [1]
- * is supported, so the core answers with the hello result and the page is
- * connected. */
+ * is supported, so the core answers with the hello result and a ping, and the
+ * page's handshake is complete. */
 static const char hello[] =
     "{\"id\":\"fuzz-hello\",\"method\":\"slimbridge.hello\",\"params\":{\"versions\":[1]}}";
 

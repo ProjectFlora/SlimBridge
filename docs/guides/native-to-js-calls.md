@@ -48,9 +48,13 @@ JsonValue position = await bridge.CallAsync("page.getScrollPosition", timeout: T
   [delivery allowlist](origin-allowlist.md). A refused call fails with `-32004`
   (`Not connected`) and its request is never sent; both are reported to the
   diagnostics hook.
-- A call made before the page's handshake completes waits in one queue and is
-  sent, in order, right after the hello result (spec §13.6), so the connected
-  page answers it instead of `-32004`.
+- A call made before the page is known to be connected waits in one queue and
+  is sent, in order, once it is: after the handshake, the app's side sends a
+  `slimbridge.ping` request and waits for its answer (spec §13.4). A call to a
+  page that does not turn out to be connected fails with `-32004`.
+- A page with its own JS side, instead of this package, must answer that
+  request like any request for an unknown method: with `-32601` once it is
+  connected, and with `-32004` before.
 - The call's timeout runs from when the call was made, even while the request is
   still queued. It fails with `-32001` (`Timeout`) at the deadline (30 seconds by
   default), and with `-32002` (`Cancelled`) when cancelled. See

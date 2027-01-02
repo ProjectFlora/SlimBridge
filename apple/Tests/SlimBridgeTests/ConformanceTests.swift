@@ -110,10 +110,27 @@ final class ConformanceTests: XCTestCase {    /// The environment variable that 
             _ = harness
             page.attach(sendsReady: false)
             try await connect(page)
+            // Printed on success too, so that a slow run can be told from a
+            // handshake that stopped, and at which step.
+            let trace = ReadyTrace()
+            defer { trace.print() }
+            guard let deliver = page.bridge.core.deliver else { return XCTFail("The attached bridge has no delivery") }
+            page.bridge.core.deliver = { text, callId, failOnMissingReceiver, completion in
+                trace.add("sent \(text)")
+                deliver(text, callId, failOnMissingReceiver) { succeeded, error in
+                    trace.add("\(succeeded ? "delivered" : "not delivered") \(text)")
+                    completion(succeeded, error)
+                }
+            }
+            trace.add("ready is released")
             page.bridge.sendReady()
-            try await waitUntil("the page's bridge connects", within: .seconds(2)) { deadline in
-                try await ConformanceHarness.evaluate(
-                    "return window.readyHoldBridge.state", in: page.webView, until: deadline) == "connected"
+            // Without ready the page never connects, however long this waits:
+            // the limit only has to allow for a slow simulator.
+            try await waitUntil("the page's bridge connects", within: .seconds(10)) { deadline in
+                let state = try await ConformanceHarness.evaluate(
+                    "return window.readyHoldBridge.state", in: page.webView, until: deadline)
+                trace.add("the page is \(state ?? "nil")")
+                return state == "connected"
             }
         }
     }
@@ -198,6 +215,25 @@ final class ConformanceTests: XCTestCase {    /// The environment variable that 
             }
             try await Task.sleep(for: .milliseconds(20))
         }
+    }
+}
+
+/// What happened in the held branch of `testReadyHold`, with the time since
+/// the trace began. A step that repeats is kept once.
+@MainActor
+private final class ReadyTrace {
+    private let start = ContinuousClock().now
+    private var lines: [String] = []
+    private var last = ""
+
+    func add(_ step: String) {
+        guard step != last else { return }
+        last = step
+        lines.append("  \(ContinuousClock().now - start): \(step)")
+    }
+
+    func print() {
+        Swift.print("testReadyHold, ready held back:\n" + lines.joined(separator: "\n"))
     }
 }
 
