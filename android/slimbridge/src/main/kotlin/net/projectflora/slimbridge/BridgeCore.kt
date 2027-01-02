@@ -921,8 +921,9 @@ internal class BridgeCore(
         if (page.backlog.discarded || step != page.retryStep) return
         if (page.connection != Connection.CHECKING || page.pingId != null) return
         page.reply?.let { send(it, ProtocolRules.event("slimbridge.ready")) }
-        // The report of a failed delivery can have retired the page.
-        if (!page.backlog.discarded) sendPing(page)
+        // The report of a failed delivery can have retired the page, or let a
+        // hello in.
+        if (!page.backlog.discarded && page.connection == Connection.CHECKING && page.pingId == null) sendPing(page)
     }
 
     /** [page] showed that it is connected: sends its queue first, in order. */

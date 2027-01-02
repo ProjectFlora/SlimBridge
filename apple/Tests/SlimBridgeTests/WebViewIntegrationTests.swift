@@ -321,8 +321,8 @@ final class WebViewIntegrationTests: XCTestCase {
         XCTAssertEqual(state, "connecting")
 
         // The call is made before the page's handshake completes: it waits in
-        // the queue, and is sent in order right after the hello result, so
-        // that the connected page answers it instead of -32004.
+        // the queue, and is sent once the page is known to be connected, so
+        // that the page answers it instead of -32004.
         let params: JSONValue = ["a": 1, "b": 2]
         let call = Task { @MainActor in
             // `as JSONValue` picks the `JSONValue` overload: the void and

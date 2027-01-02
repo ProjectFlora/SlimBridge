@@ -174,9 +174,9 @@ final class BridgeCore {
         case drop
         case reply(String)
         case dispatch(id: String, handler: Handler, params: JSONValue?)
-        /// A hello result, sent over the
-        /// delivery channel: the reply is `nil` when that delivery reached
-        /// the page, and the result otherwise (spec §4, §13.6).
+        /// A hello result, sent over the delivery channel: the reply is `nil`
+        /// when that delivery reached the page, and the result otherwise
+        /// (spec §4, §13.6).
         case helloDelivered(OneShot<Bool>, result: String)
     }
 
@@ -854,8 +854,9 @@ final class BridgeCore {
                 let generation = self.pageGeneration
                 self.deliverReady()
                 // The ready signal can fail at once, and the report of that
-                // can end the page.
-                guard retries, generation == self.pageGeneration else { return }
+                // can end the page, or let a hello in.
+                guard generation == self.pageGeneration, self.page.connection == .checking,
+                      self.page.pingId == nil else { return }
                 self.sendPing()
             }
         }
@@ -1393,7 +1394,13 @@ final class BridgeCore {
         let isReserved = method.hasPrefix(ProtocolRules.reservedPrefix)
         // A page sends application requests only once it is connected, so this
         // one confirms it, even when it is refused below (spec §13.4).
-        if !isReserved { confirmPage() }
+        if !isReserved {
+            let generation = pageGeneration
+            confirmPage()
+            // A callback that ran while the queue was sent can have ended the
+            // page: its request is not answered any more.
+            guard generation == pageGeneration else { return .drop }
+        }
         let module = String(ProtocolRules.module(of: method))
         // The origin check comes before the method lookup (spec §9.2, §11),
         // so that a disallowed origin cannot learn which methods exist.

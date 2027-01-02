@@ -378,6 +378,24 @@ final class BridgeCoreConnectionTests: XCTestCase {
         XCTAssertEqual(harness.log.kinds, [.deliveryError, .eventDropped])
     }
 
+    @MainActor
+    func testARequestOfAPageThatGoesAwayDuringTheFlushIsNotHandled() async throws {
+        let harness = try Harness()
+        try harness.core.emit("page.first", data: nil)
+        await harness.receive(Self.hello("js-1"))
+        harness.log.fails = "page.first"
+        let core = harness.core
+        let log = harness.log
+        log.onDiagnostic = {
+            log.onDiagnostic = nil
+            core.startPage(token: "page-2", origin: BridgeCoreConnectionTests.origin)
+        }
+        await harness.receive(#"{"id":"js-2","method":"device.read"}"#)
+        // Handled, the request would be refused and reported.
+        XCTAssertEqual(harness.log.kinds, [.deliveryError])
+        XCTAssertFalse(harness.core.isPageConfirmed)
+    }
+
     // MARK: - Dropped messages
 
     @MainActor

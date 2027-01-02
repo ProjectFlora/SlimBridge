@@ -41,7 +41,7 @@ export type Fault =
   | 'callJsDropsParams'
   /** The next call to the page reuses the ID of a call that timed out. */
   | 'reusesTimedOutId'
-  /** The queue goes out right after the hello result, without a ping (spec §13.4, "Connection check"). */
+  /** The queue goes out with the hello result, without a ping (spec §13.4, "Connection check"). */
   | 'skipsConnectionCheck';
 
 export const FAULTS: readonly Fault[] = [

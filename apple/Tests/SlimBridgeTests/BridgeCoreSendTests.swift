@@ -1250,7 +1250,7 @@ final class BridgeCoreSendTests: XCTestCase {
         }
         harness.core.startPage(token: nil)
         // The follow-up messages belong to the new page: they wait in its
-        // queue and are sent, in order, right after the hello result, instead
+        // queue and are sent, in order, once that page is confirmed, instead
         // of being discarded with the old state (or, for the call, never
         // settling). Observed explicitly before the handshake: a bare
         // `Task.yield()` does not guarantee that the callback's call has

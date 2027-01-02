@@ -327,6 +327,24 @@ class BridgeCoreConnectionTest {
         assertEquals(0L, harness.core.queuedByteCount)
     }
 
+    @Test
+    fun aRequestOfAPageThatGoesAwayDuringTheFlushIsNotHandled() {
+        val harness = Harness()
+        harness.core.emit("page.first")
+        harness.receive(hello("js-1"))
+        harness.takeWire()
+        harness.fails = "page.first"
+        harness.onReport = {
+            harness.onReport = {}
+            harness.receive(hello("b-1"), page = Any())
+        }
+        harness.receive("""{"id":"js-2","method":"device.read"}""")
+        // Handled, the request would be refused and reported.
+        assertEquals(listOf(Diagnostic.Kind.DELIVERY_ERROR), harness.kinds)
+        assertEquals(listOf(event("page.first"), helloResult("b-1"), ping(2), READY), harness.takeWire())
+        assertFalse(harness.core.isPageConfirmed)
+    }
+
     // Dropped messages
 
     @Test
