@@ -65,8 +65,8 @@ class MessageFloodBenchTest {
             main.runAndWait { }
         }
 
-        // The hello result and the ready signal.
-        flood(listOf("""{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"""), 2)
+        // The hello result, the ping, and the ready signal.
+        flood(listOf("""{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}"""), 3)
         val warmUp = List(WARM_UP) { message(it) }
         val messages = List(FLOOD_COUNT) { message(WARM_UP + it) }
         for (text in messages) assertTrue(text.length in LIMIT - 200..LIMIT)

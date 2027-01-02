@@ -128,7 +128,10 @@ class MessageFuzzTest {
         val frame = Any()
         fun receive(text: String, origin: String, isMainFrame: Boolean = true) {
             sent.clear()
-            core.receive(text, isMainFrame, origin, if (isMainFrame) page else frame) { sent.add(it) }
+            core.receive(text, isMainFrame, origin, if (isMainFrame) page else frame) {
+                // Every hello result is followed by a ping (spec section 13.4).
+                if (!it.startsWith("{\"id\":\"native-ping-")) sent.add(it)
+            }
         }
         receive("""{"id":"js-0","method":"slimbridge.hello","params":{"versions":[1]}}""", ALLOWED)
         assertEquals(2, sent.size)
