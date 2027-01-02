@@ -13,6 +13,7 @@ pull request. What may change in which version is defined in
 | `SlimBridge.Core`, `SlimBridge.WebView2`, `SlimBridge.WinUI` (NuGet) | `windows/dotnet/src/*/PublicAPI.Shipped.txt` | every `dotnet build` (errors `RS0016` and `RS0017`) | Edit the file: the error message contains the line to add or remove |
 | `SlimBridge` (Swift, with its macros) | `apple/api/slimbridge.api.txt` | the `apple` job on the latest supported Xcode | The CI artifact (below) |
 | `slimbridge` (Linux) | `linux/api/slimbridge.api.txt` | `linux/ci/build-and-test.sh`, for both WebKitGTK APIs | The CI artifact (below) |
+| Native C++ for Windows (in progress, not released yet) | `windows/cpp/api/slimbridge.api.txt` | the `cpp-format` job in `ci-windows.yml` | The command below, on any OS |
 
 ## Changing public API
 
@@ -41,6 +42,19 @@ With a local build, `scripts/api_listing.py` writes the file directly. The
 commands are in `.github/workflows/ci-platform.yml` (Swift) and
 `linux/ci/build-and-test.sh` (Linux); add `--update` to them.
 
+### C++: the listing from the headers
+
+The listing is read from the text of the headers in `windows/cpp/include/`, so
+it needs Python and no compiler. From the repository root:
+
+```sh
+python3 scripts/api_listing.py cpp windows/cpp/api/slimbridge.api.txt --include windows/cpp/include --update
+```
+
+Without `--update`, the command checks the listing. It leaves out private
+members and the namespace `Detail`, which is internal, and fails on a
+declaration it cannot read.
+
 ### .NET: one listing
 
 The analyzer supports two files, for shipped and unshipped API. This
@@ -64,5 +78,9 @@ Review these by hand:
   of `slimbridge-generate` is listed as its usage text
 - **Linux**: function-like macros of the public header, such as the type casts,
   are not part of the GIR
+- **C++**: the listing keeps the order of the headers, because the order of
+  enumerators and of the members of a struct is API, so moving a declaration
+  shows up as a change. It does not show the members the compiler adds by
+  itself, the bodies of inline functions, or which headers a header includes
 - **Generated code** (the Swift macros, the annotation processor, and
   `slimbridge-generate`): the golden tests of each generator cover it

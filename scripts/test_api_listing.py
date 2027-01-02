@@ -185,6 +185,120 @@ class SwiftListingTest(unittest.TestCase):
             api_listing.swift_module_lines(self.directory, "Lib")
 
 
+class CppListingTest(unittest.TestCase):
+    def lines(self, source):
+        return api_listing.CppHeader(source).list()
+
+    def test_lists_types_members_and_enumerators_in_order(self):
+        self.assertEqual(
+            self.lines("""
+#pragma once
+#include <string>
+#define LIB_LIMIT \\
+    512 // The limit
+namespace Lib
+{
+class Forward;
+/// A kind; { not a brace }
+enum class Kind : int
+{
+    Zulu, // the first
+    Alpha = Value(1, 2),
+};
+/* public: */
+class Bridge final : public Base
+{
+    int hidden;
+    friend class Forward;
+    friend bool operator==(const Bridge &a, const Bridge &b)
+    {
+        return true;
+    }
+
+  public:
+    Bridge(Kind kind, int x = 1) : kind_(kind), x_{x}
+    {
+        if (x) { Run(); }
+    }
+    Bridge() noexcept : kind_(Kind::Zulu)
+    {
+    }
+    ~Bridge() = default;
+    struct Options
+    {
+        std::wstring text = L"a;{//";
+        std::vector<int> values{1, 2};
+    };
+    template <typename T, std::enable_if_t<(sizeof(T) > 2), int> = 0> auto Get(
+        const T &value) const -> T
+    {
+        return value;
+    }
+    void Close() noexcept;
+
+  protected:
+    virtual void OnClose();
+
+  private:
+    struct Secret { int value; };
+    Kind kind_;
+};
+namespace Detail { void Internal(); }
+using Handler = std::function<void(int)>;
+inline constexpr int Max = 1'000;
+} // namespace Lib
+"""),
+            [
+                "#define LIB_LIMIT 512",
+                "Lib: enum class Kind : int",
+                "Lib::Kind: Zulu",
+                "Lib::Kind: Alpha = Value(1, 2)",
+                "Lib: class Bridge final : public Base",
+                "Lib::Bridge: friend bool operator==(const Bridge &a, const Bridge &b)",
+                "Lib::Bridge: Bridge(Kind kind, int x = 1)",
+                "Lib::Bridge: Bridge() noexcept",
+                "Lib::Bridge: ~Bridge() = default",
+                "Lib::Bridge: struct Options",
+                'Lib::Bridge::Options: std::wstring text = L"a;{//"',
+                "Lib::Bridge::Options: std::vector<int> values{1, 2}",
+                "Lib::Bridge: template <typename T, std::enable_if_t<(sizeof(T) > 2), int> = 0> "
+                "auto Get(const T &value) const -> T",
+                "Lib::Bridge: void Close() noexcept",
+                "Lib::Bridge: protected virtual void OnClose()",
+                "Lib: using Handler = std::function<void(int)>",
+                "Lib: inline constexpr int Max = 1'000",
+            ],
+        )
+
+    def test_ignores_line_breaks_and_comments(self):
+        self.assertEqual(
+            self.lines("void Run(int a, int b);"),
+            self.lines("void Run( // first\r\n    int a, /* x */\r\n    int b);"),
+        )
+
+    def test_refuses_what_it_cannot_list(self):
+        for source in (
+            "class A {",
+            "class A { }; }",
+            "void Run(int a;",
+            'extern "C" { void Run(); }',
+            "struct A { } a;",
+            "void Run(\n#if X\nint a);",
+        ):
+            with self.subTest(source), self.assertRaises(api_listing.ListingError):
+                self.lines(source)
+
+    def test_lists_every_header(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(api_listing.ListingError, "no headers"):
+                api_listing.cpp_listing(directory)
+            Path(directory, "lib").mkdir()
+            Path(directory, "lib", "b.h").write_text("void B();", encoding="utf-8")
+            Path(directory, "lib", "a.h").write_text("void A();", encoding="utf-8")
+            self.assertTrue(api_listing.cpp_listing(directory).endswith(
+                "\n// ---- lib/a.h ----\n\nvoid A()\n\n// ---- lib/b.h ----\n\nvoid B()\n"))
+
+
 class CompareTest(unittest.TestCase):
     def test_checks_updates_and_saves(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()) as output:

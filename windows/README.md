@@ -557,6 +557,7 @@ windows/
 ├── README.md
 ├── cpp/                            # the native C++ adapter (#359, in progress)
 │   ├── include/slimbridge/         # the public headers
+│   ├── api/                        # the public API listing (docs/public-api.md)
 │   ├── src/
 │   ├── tests/
 │   └── fuzz/
@@ -601,6 +602,9 @@ ctest --test-dir windows/cpp/build -C Debug --output-on-failure
   `--config RelWithDebInfo`
 - [`ci/fuzz.sh`](cpp/ci/fuzz.sh) fuzzes the JSON parser, and
   [`ci/check-format.sh`](cpp/ci/check-format.sh) checks the format
+- After a change to the public headers, update
+  [`api/slimbridge.api.txt`](cpp/api/slimbridge.api.txt)
+  ([docs/public-api.md](../docs/public-api.md#c-the-listing-from-the-headers))
 
 ## JS shim
 

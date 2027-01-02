@@ -10,6 +10,8 @@ on:
       - 'examples/windows/**'
       - 'spec/**'
       - 'js/**'
+      # The cpp-format job checks the C++ public API listing with it
+      - 'scripts/api_listing.py'
       # The publish dry-run reads the PDB verification script
       - 'scripts/verify-sourcelink.cs'
       # The publish dry-run compares the packed license with it (#241)
@@ -23,6 +25,8 @@ on:
       - 'examples/windows/**'
       - 'spec/**'
       - 'js/**'
+      # The cpp-format job checks the C++ public API listing with it
+      - 'scripts/api_listing.py'
       # The publish dry-run reads the PDB verification script
       - 'scripts/verify-sourcelink.cs'
       # The publish dry-run compares the packed license with it (#241)
@@ -264,7 +268,7 @@ jobs:
           if-no-files-found: ignore
 
   cpp-format:
-    name: cpp (format)
+    name: cpp (format, API listing)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -280,3 +284,9 @@ jobs:
         run: |
           python3 -m pip install clang-format==19.1.7
           bash windows/cpp/ci/check-format.sh
+
+      # docs/public-api.md. It reads the headers as text, so it needs no MSVC.
+      - name: Check the public API listing
+        run: |
+          python3 scripts/api_listing.py cpp windows/cpp/api/slimbridge.api.txt \
+            --include windows/cpp/include
