@@ -196,3 +196,87 @@ jobs:
             fi
           done
           echo "The dry-run publish landed every package in $feed"
+
+  # The native C++ adapter (#359, windows/README.md, "Building the C++
+  # adapter"), with each supported toolset. The windows-latest image (Visual
+  # Studio 2026) has both. ARM64 is built only: the runner is x64.
+  cpp:
+    name: cpp (${{ matrix.toolset }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        toolset: [v143, v145]
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build and test
+        shell: bash
+        env:
+          TOOLSET: ${{ matrix.toolset }}
+        run: |
+          set -euo pipefail
+          for platform in x64 Win32 ARM64; do
+            build="windows/cpp/build/$platform"
+            cmake -S windows/cpp -B "$build" -A "$platform" -T "$TOOLSET"
+            for config in Debug Release; do
+              cmake --build "$build" --config "$config"
+              if [ "$platform" != ARM64 ]; then
+                ctest --test-dir "$build" -C "$config" --output-on-failure --no-tests=error
+              fi
+            done
+          done
+
+  # The C++ unit tests under AddressSanitizer, and the fuzz run of the JSON
+  # parser, like the fuzz job in ci-linux.yml. MSVC has no UBSan.
+  cpp-sanitizers:
+    name: cpp (ASan, fuzz)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test with AddressSanitizer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S windows/cpp -B windows/cpp/build/asan -A x64 -DSLIMBRIDGE_ASAN=ON
+          cmake --build windows/cpp/build/asan --config RelWithDebInfo
+          ctest --test-dir windows/cpp/build/asan -C RelWithDebInfo --output-on-failure --no-tests=error
+
+      - name: Fuzz the JSON parser
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S windows/cpp -B windows/cpp/build/fuzz -A x64 -DSLIMBRIDGE_BUILD_FUZZERS=ON -DSLIMBRIDGE_BUILD_TESTS=OFF
+          cmake --build windows/cpp/build/fuzz --config RelWithDebInfo
+          bash windows/cpp/ci/fuzz.sh
+
+      - name: Upload the fuzz artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-windows
+          path: fuzz-artifacts
+          if-no-files-found: ignore
+
+  cpp-format:
+    name: cpp (format)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Check the C++ formatting
+        run: |
+          python3 -m pip install clang-format==19.1.7
+          bash windows/cpp/ci/check-format.sh
