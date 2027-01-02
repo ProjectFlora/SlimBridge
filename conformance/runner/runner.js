@@ -150,13 +150,45 @@
    * request it must not drop), or undefined.
    */
   function answerableRequestId(entry) {
-    if (!entry.json || utf8Length(entry.text) > MAX_MESSAGE_SIZE) return undefined;
-    var scan = scanJson(entry.text);
-    if (scan.depth > MAX_NESTING_DEPTH || scan.duplicate) return undefined;
+    if (!isReadable(entry)) return undefined;
     var value = entry.value;
     if (!isObject(value) || !hasOwn(value, 'method')) return undefined;
-    var id = value.id;
-    return typeof id === 'string' && ID_PATTERN.test(id) ? id : undefined;
+    return isId(value.id) ? value.id : undefined;
+  }
+
+  /** Whether the receiver parses the message: it is JSON within the limits (spec §10). */
+  function isReadable(entry) {
+    if (!entry.json || utf8Length(entry.text) > MAX_MESSAGE_SIZE) return false;
+    var scan = scanJson(entry.text);
+    return scan.depth <= MAX_NESTING_DEPTH && !scan.duplicate;
+  }
+
+  function isId(value) {
+    return typeof value === 'string' && ID_PATTERN.test(value);
+  }
+
+  /** Whether the message is a valid request or event of the application (spec §4, §6, and §8). */
+  function isAppMessage(entry) {
+    if (!isReadable(entry) || !isObject(entry.value)) return false;
+    var value = entry.value;
+    if (hasOwn(value, 'result') || hasOwn(value, 'error')) return false;
+    var isRequest = hasOwn(value, 'method');
+    if (isRequest === hasOwn(value, 'event') || isRequest !== hasOwn(value, 'id')) return false;
+    if (isRequest && (!isId(value.id) || (hasOwn(value, 'params') && !isObject(value.params)))) return false;
+    var name = isRequest ? value.method : value.event;
+    return (
+      typeof name === 'string' && name.length <= 128 && NAME_PATTERN.test(name) && name.indexOf('slimbridge.') !== 0
+    );
+  }
+
+  /** Whether the message is a valid response (spec §5). */
+  function isValidResponse(entry) {
+    if (!isReadable(entry) || !isResponse(entry.value)) return false;
+    var value = entry.value;
+    if (!isId(value.id) || hasOwn(value, 'event') || hasOwn(value, 'result') === hasOwn(value, 'error')) return false;
+    if (hasOwn(value, 'result')) return true;
+    var error = value.error;
+    return isObject(error) && typeof error.message === 'string' && Number.isInteger(error.code) && (error.code | 0) === error.code;
   }
 
   function isResponse(value) {
@@ -313,10 +345,9 @@
       checkRetries = 0;
     }
 
-    /** Whether `value` is a request or an event of the application, which confirms the page too. */
-    function isAppMessage(value) {
-      var name = typeof value.id === 'string' ? value.method : value.event;
-      return typeof name === 'string' && name.indexOf('slimbridge.') !== 0;
+    /** Whether there is anything for `pageConfirmed` to end. */
+    function checkPending() {
+      return latestPingId !== undefined || checkReadyDue || checkRetries > 0;
     }
 
     function record(direction, text) {
@@ -347,16 +378,17 @@
             }
           } else if (isResponse(value) && pingIds[value.id]) {
             check = true;
-            if (value.id !== latestPingId) {
-              // A newer check has replaced the one it answers.
-            } else if (isObject(value.error) && value.error.code === -32004) {
+            if (value.id !== latestPingId || !isValidResponse(entry)) {
+              // The native side ignores it: a newer check has replaced the
+              // one it answers, or it is malformed.
+            } else if (hasOwn(value, 'error') && value.error.code === -32004) {
               // The native side gives up after the last retry.
               checkReadyDue = checkRetries < 3;
               if (checkReadyDue) checkRetries++;
             } else {
               pageConfirmed();
             }
-          } else if (isAppMessage(value)) {
+          } else if (checkPending() && isAppMessage(entry)) {
             pageConfirmed();
           }
         } else if (value.method === 'slimbridge.ping' && typeof value.id === 'string') {
