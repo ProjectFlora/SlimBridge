@@ -200,8 +200,9 @@ to allowlists: the top-level document of any origin connects, and then gets
 
 The bridge parses the page's messages on a background thread of its own, and
 then handles them, in order, on the thread that owns the WebView2 control.
-For that it needs the thread's `SynchronizationContext`, which WinForms and
-WPF install; without one, it parses on the owning thread. If more messages
+For that it needs the thread's `SynchronizationContext`, which every supported
+[host](#hosts) has (a WinUI 3 app's template installs it); without one, it
+parses on the owning thread. If more messages
 wait than the limit allows (16 MiB in total, or `MaxMessageSize` if that is
 larger, and 65,536 messages), the next message is dropped and reported to
 `OnDiagnostic` (`ParseQueueFull`, spec section 10.2).
