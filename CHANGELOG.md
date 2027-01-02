@@ -15,7 +15,8 @@ This file starts at 1.0.0. For earlier versions, see the
 - **Changed:** messages from the page are parsed on a background thread, so a
   page that sends many large messages no longer blocks the app's UI thread for
   the time it takes to parse them. Messages are still handled in order, and
-  handlers and callbacks run where they did
+  handlers and callbacks run where they did. On Windows this needs the UI
+  thread's `SynchronizationContext`, which WinForms, WPF, and WinUI 3 install
   ([#330](https://github.com/ProjectFlora/SlimBridge/issues/330))
 - **Changed:** the messages that wait to be handled are limited, for each page,
   to 16 MiB in total (or to the message size limit if that is larger) and to

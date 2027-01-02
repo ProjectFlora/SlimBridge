@@ -108,7 +108,9 @@ A page sends many or large messages to slow the app down or use its memory.
   parser sorts object-member names when checking for duplicates
 - Each native adapter checks a message's size on the app's UI thread, parses
   the message on one background thread, and handles it back on the UI thread,
-  in the order the messages arrived. A page of any origin can make the adapter
+  in the order the messages arrived. One exception: on Windows, a UI thread
+  without a `SynchronizationContext` parses them itself. WinForms, WPF, and
+  WinUI 3 install one. A page of any origin can make the adapter
   parse, because the origin check needs the parsed message
   ([#330](https://github.com/ProjectFlora/SlimBridge/issues/330))
 - The messages that wait to be handled are bounded: 16 MiB in total (or the
