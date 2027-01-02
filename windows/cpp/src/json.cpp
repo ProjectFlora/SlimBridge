@@ -428,6 +428,15 @@ JsonObject::JsonObject(std::initializer_list<JsonMember> members)
         Set(member.name, member.value);
 }
 
+// By value: the copy is complete before anything here is replaced, so other may
+// be a part of this object, and a failed copy leaves this object unchanged.
+JsonObject &JsonObject::operator=(JsonObject other) noexcept
+{
+    members_.swap(other.members_);
+    sorted_.swap(other.sorted_);
+    return *this;
+}
+
 std::vector<std::size_t>::const_iterator JsonObject::LowerBound(std::wstring_view name) const noexcept
 {
     return std::lower_bound(sorted_.begin(), sorted_.end(), name, [this](std::size_t index, std::wstring_view wanted) {

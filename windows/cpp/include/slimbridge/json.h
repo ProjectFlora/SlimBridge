@@ -241,6 +241,18 @@ class JsonObject
     /// and its last value.
     JsonObject(std::initializer_list<JsonMember> members);
 
+    /// A copy.
+    JsonObject(const JsonObject &other) = default;
+
+    /// Takes over the members of other, which becomes empty.
+    JsonObject(JsonObject &&other) noexcept = default;
+
+    /// Replaces the members. The new ones may come from inside this object.
+    JsonObject &operator=(JsonObject other) noexcept;
+
+    /// Destroys the object.
+    ~JsonObject() = default;
+
     /// Adds a member, or replaces the value of the one with this name.
     void Set(std::wstring name, JsonValue value);
 

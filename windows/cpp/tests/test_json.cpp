@@ -365,6 +365,21 @@ TEST(MovingLeavesNull)
     CHECK(nested.ToJsonText() == L"[\"inner\"]");
 }
 
+TEST(AnObjectCanBeReplacedWithAPartOfItself)
+{
+    JsonObject object{{L"z", JsonObject{{L"b", 1}, {L"a", L"a string too long to be stored inline"}}}, {L"y", 2}};
+    object = object.Find(L"z")->AsObject();
+    CHECK(JsonValue(object).ToJsonText() == L"{\"b\":1,\"a\":\"a string too long to be stored inline\"}");
+    CHECK(object.Find(L"a") != nullptr);
+    CHECK(object.Find(L"b") != nullptr);
+    CHECK(object.Find(L"z") == nullptr);
+
+    const JsonObject moved = std::move(object);
+    CHECK(moved.Size() == 2);
+    CHECK(object.Size() == 0);
+    CHECK(object.Find(L"a") == nullptr);
+}
+
 TEST(NestingTakesNoStack)
 {
     const auto build = [] {
