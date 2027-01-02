@@ -64,6 +64,8 @@ type Connection = 'unchecked' | 'checking' | 'confirmed' | 'failed';
 /** How often a page that answers -32004 is asked to start its handshake again (spec §13.4). */
 const MAX_CHECK_RETRIES = 3;
 
+const PING_ID_PREFIX = 'native-ping-';
+
 export interface ReferenceNativeOptions {
   /** Delivers the JSON text of one message to the page. */
   send: (text: string) => void;
@@ -230,6 +232,8 @@ export class ReferenceNative {
         if (message.id === this.#pingId) {
           return this.#pingAnswered(message.kind === 'error' ? message.error['code'] : undefined);
         }
+        // A late or repeated answer to a ping is dropped silently (spec §13.4).
+        if (message.id.startsWith(PING_ID_PREFIX)) return;
         const call = this.#outstanding.get(message.id);
         if (call === undefined) return this.#diagnose(`unknown response ${message.id}`);
         this.#outstanding.delete(message.id);
@@ -300,20 +304,20 @@ export class ReferenceNative {
 
   /**
    * Starts a connection check: sends the message it follows, then a ping. Only
-   * the answer to this ping counts from now on (spec §13.4).
+   * the answer to the latest ping counts (spec §13.4).
    *
    * The check starts before the first message goes out: `send` can hand it to
-   * the page at once, and what the page sends in return can already confirm it.
+   * the page at once, and what the page sends in return can already confirm
+   * the page, or be another hello. The ping goes out in any case. It counts
+   * only if the page is still being checked, and then replaces the ping of
+   * that other hello.
    */
   #check(sendFirst: () => void): void {
-    const number = this.#nextPing++;
-    const id = `native-ping-${number}`;
     this.#connection = 'checking';
-    this.#pingId = id;
+    this.#pingId = undefined;
     sendFirst();
-    // The page sent another hello in return: the ping of that newer check
-    // went out after both hello results.
-    if (this.#nextPing !== number + 1) return;
+    const id = `${PING_ID_PREFIX}${this.#nextPing++}`;
+    if (this.#connection === 'checking') this.#pingId = id;
     this.#write(JSON.stringify({ id, method: 'slimbridge.ping' }));
   }
 

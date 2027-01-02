@@ -312,10 +312,37 @@ describe('the runner page', () => {
     // Still confirmed after the ping: an answer to it counts no more.
     native.receive('{"id":"native-ping-1","error":{"code":-32004,"message":"Not connected"}}');
     assert.equal(sent.some((message) => message.event === 'slimbridge.ready'), false);
+    assert.deepEqual(native.diagnostics, []);
     native.close();
   });
 
-  test('a hello sent in answer to the ready signal starts the latest check', () => {
+  test('every hello result gets a ping, also when the next hello arrives at once', () => {
+    const sent: string[] = [];
+    const native: ReferenceNative = new ReferenceNative({
+      send(text) {
+        const message = JSON.parse(text) as { id?: string; method?: string; event?: string };
+        sent.push(message.event ?? message.id!);
+        // Handled inside `send`, before the first ping goes out.
+        if (message.id === 'js-1') {
+          native.receive('{"id":"js-2","method":"slimbridge.hello","params":{"versions":[1]}}');
+        }
+      },
+    });
+    native.receive('{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}');
+    assert.deepEqual(sent.splice(0), ['js-1', 'js-2', 'native-ping-1', 'native-ping-2']);
+    // Only the answer to the latest ping starts a retry, and only once.
+    const notConnected = (ping: number): void =>
+      native.receive(`{"id":"native-ping-${ping}","error":{"code":-32004,"message":"Not connected"}}`);
+    notConnected(1);
+    assert.deepEqual(sent, []);
+    notConnected(2);
+    notConnected(2);
+    assert.deepEqual(sent, ['slimbridge.ready', 'native-ping-3']);
+    assert.deepEqual(native.diagnostics, []);
+    native.close();
+  });
+
+  test('the ping of a retry follows a hello sent in answer to its ready signal', () => {
     const pings: string[] = [];
     let hellos = 1;
     const native: ReferenceNative = new ReferenceNative({
@@ -329,8 +356,10 @@ describe('the runner page', () => {
     });
     native.receive('{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}');
     native.receive('{"id":"native-ping-1","error":{"code":-32004,"message":"Not connected"}}');
-    // One ping for the hello, not a second one for the retry behind it.
-    assert.deepEqual(pings, ['native-ping-1', 'native-ping-3']);
+    // One for the hello, and the one of the retry, which is the latest.
+    assert.deepEqual(pings, ['native-ping-1', 'native-ping-2', 'native-ping-3']);
+    native.receive('{"id":"native-ping-2","error":{"code":-32004,"message":"Not connected"}}');
+    assert.equal(hellos, 2);
     native.close();
   });
 
