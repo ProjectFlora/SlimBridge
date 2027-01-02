@@ -2417,6 +2417,33 @@ test_check_hello_cancels_retry (Fixture      *f,
 }
 
 static void
+ask_for_ready (Fixture *f)
+{
+  sb_core_send_ready (f->core);
+}
+
+/* A ready signal that is asked for while the page is checked again. */
+static void
+test_check_ready_is_merged (Fixture      *f,
+                            gconstpointer data)
+{
+  receive (f, HELLO ("js-1"));
+  run_worker (f, 2);
+  assert_wire (f, HELLO_RESULT ("js-1"), PING ("1"), NULL);
+  /* It waits before the retry does. */
+  receive (f, ANSWER ("1", "-32004"));
+  sb_core_send_ready (f->core);
+  run_worker (f, 2);
+  assert_wire (f, READY, PING ("2"), NULL);
+  /* The retry waits first. */
+  f->on_report = ask_for_ready;
+  receive (f, ANSWER ("2", "-32004"));
+  receive (f, "{\"event\":\"bad\"}");
+  run_worker (f, 2);
+  assert_wire (f, READY, PING ("3"), NULL);
+}
+
+static void
 test_check_dropped_message (Fixture      *f,
                             gconstpointer data)
 {
@@ -2524,6 +2551,7 @@ main (int    argc,
   ADD_RAW ("/core/check/restored-page", test_check_restored_page);
   ADD_RAW_WORKER ("/core/check/retry-waits", test_check_retry_waits);
   ADD_RAW_WORKER ("/core/check/hello-cancels-retry", test_check_hello_cancels_retry);
+  ADD_RAW_WORKER ("/core/check/ready-is-merged", test_check_ready_is_merged);
   ADD_RAW_WORKER ("/core/check/dropped-message", test_check_dropped_message);
   ADD_RAW_WORKER ("/core/check/dropped-message-before-retry", test_check_dropped_message_before_retry);
   g_test_add_func ("/core/backlog-released-without-loop", test_backlog_released_without_loop);

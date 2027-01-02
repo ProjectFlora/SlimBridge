@@ -106,7 +106,11 @@ typedef struct
   gatomicrefcount ref_count; /* the page, and each waiting job */
   guint           count;
   gsize           bytes;
-  gboolean        ready_waiting; /* a ready signal waits among them */
+  /* The number of the step that waits for the messages before it (see
+   * after_waiting_messages()), or 0, and of the last such step. */
+  guint    waiting_step;
+  guint    last_step;
+  gboolean ready_waiting; /* the waiting step sends the ready signal in any case */
   /* A message was dropped unread since the latest ping: it could have been
    * the answer. */
   gboolean dropped_message;
@@ -121,16 +125,15 @@ typedef struct
   GQueue sources;
 } Backlog;
 
-/* One waiting message, or a ready signal or a retry step of the connection
- * check that waits for the messages before it. It belongs to one thread at a
- * time: the main one, the worker, the main one again, and the worker to free
- * it. */
+/* One waiting message, or a step that waits for the messages before it. It
+ * belongs to one thread at a time: the main one, the worker, the main one
+ * again, and the worker to free it. */
 typedef struct
 {
   SbCore  *core;
   Backlog *backlog;
-  GBytes  *text;       /* NULL for the ready signal and a retry step */
-  guint    retry_step; /* the number of a retry step, or 0 */
+  GBytes  *text; /* NULL for a step */
+  guint    step; /* the number of the step */
   char    *origin;
   gboolean handled;
   /* What the worker read from the text. */
@@ -146,7 +149,6 @@ typedef struct
   Connection  connection;
   guint64     ping;          /* the number of the latest ping while its answer is awaited, or 0 */
   guint       check_retries; /* until the page is confirmed: a hello does not reset them */
-  guint       retry_step;    /* the number of the latest retry step: an earlier one does nothing */
   GHashTable *outstanding;   /* id -> PendingCall *, owned */
   GQueue     *queue;         /* Queued *, owned */
   gboolean    flushing;
@@ -212,9 +214,7 @@ struct _SbCore
 
 static const gint supported_versions[] = { 1 };
 
-static Job *job_new (SbCore     *core,
-                     GBytes     *text,
-                     const char *origin);
+static void after_waiting_messages (SbCore *core);
 
 /* Diagnostics and errors */
 
@@ -971,19 +971,35 @@ fail_check (SbCore *core)
   g_queue_free (queue);
 }
 
-/* Asks the page to start its handshake again, and checks it again. Nothing
- * is sent when the page is confirmed by now, or when a newer check has
- * started. */
-static void
-retry_check (SbCore *core,
-             guint   step)
+/* Whether the page is being checked without a ping whose answer is awaited. */
+static gboolean
+retry_is_due (SbCore *core)
 {
-  guint generation = core->generation;
+  return core->page->connection == CONNECTION_CHECKING && core->page->ping == 0;
+}
 
-  if (core->detached || step != core->page->retry_step || core->page->connection != CONNECTION_CHECKING || core->page->ping != 0)
+/* The step that waited for the messages before it: the ready signal that was
+ * asked for, and the retry of the connection check. */
+static void
+run_waiting_step (SbCore *core,
+                  guint   step)
+{
+  Backlog *backlog = core->page->backlog;
+  guint    generation = core->generation;
+  gboolean sends_ready;
+
+  if (backlog->waiting_step != step)
+    return;
+  backlog->waiting_step = 0;
+  sends_ready = backlog->ready_waiting;
+  backlog->ready_waiting = FALSE;
+  /* A retry is due when no ping is awaited. A message that was handled
+   * meanwhile can have confirmed the page or, with a hello, started a newer
+   * check: the retry is off then. */
+  if (!sends_ready && !retry_is_due (core))
     return;
   send_ready_now (core);
-  if (page_is_current (core, generation) && core->page->connection == CONNECTION_CHECKING && core->page->ping == 0)
+  if (page_is_current (core, generation) && retry_is_due (core))
     send_ping (core);
 }
 
@@ -994,7 +1010,6 @@ ping_answered (SbCore *core,
                gint32  code)
 {
   PageState *page = core->page;
-  Job       *job;
 
   page->ping = 0;
   /* Only -32004 says that the page is not connected. A connected page
@@ -1010,17 +1025,10 @@ ping_answered (SbCore *core,
       return;
     }
   page->check_retries++;
-  page->retry_step++;
-  /* The messages received before now are handled first: a hello among them
-   * starts a newer check. */
-  if (core->worker == NULL)
-    {
-      retry_check (core, page->retry_step);
-      return;
-    }
-  job = job_new (core, NULL, NULL);
-  job->retry_step = page->retry_step;
-  sb_worker_push (core->worker, job);
+  /* The page is asked to start its handshake again, and checked again. The
+   * messages received before now are handled first: a hello among them starts
+   * a newer check. */
+  after_waiting_messages (core);
 }
 
 /* Sends a new ping when a message of the page was dropped unread while the
@@ -1397,7 +1405,7 @@ accept_hello (SbCore     *core,
   core->page->connection = CONNECTION_CHECKING;
   core->page->ping = 0;
   send_hello_result (core, id, version);
-  if (page_is_current (core, generation) && core->page->connection == CONNECTION_CHECKING && core->page->ping == 0)
+  if (page_is_current (core, generation) && retry_is_due (core))
     send_ping (core);
 }
 
@@ -1799,14 +1807,9 @@ handle_job (Job *job)
     return;
   /* A handler may release the bridge while it runs. */
   owner = core->owner != NULL ? g_object_ref (core->owner) : NULL;
-  if (job->retry_step != 0)
+  if (job->text == NULL)
     {
-      retry_check (core, job->retry_step);
-    }
-  else if (job->text == NULL)
-    {
-      backlog->ready_waiting = FALSE;
-      send_ready_now (core);
+      run_waiting_step (core, job->step);
     }
   else
     {
@@ -1898,17 +1901,40 @@ sb_core_send_ready (SbCore *core)
 {
   Backlog *backlog = core->page->backlog;
 
+  /* One signal is enough for the page, however often it is asked for. */
+  if (backlog->waiting_step != 0)
+    {
+      backlog->ready_waiting = TRUE;
+      return;
+    }
   /* Without a worker nothing waits, except a message that is being handled. */
   if (backlog->count == 0 || core->worker == NULL)
     {
       send_ready_now (core);
       return;
     }
-  /* One signal is enough for the page, however often it is asked for. */
-  if (backlog->ready_waiting)
-    return;
   backlog->ready_waiting = TRUE;
-  sb_worker_push (core->worker, job_new (core, NULL, NULL));
+  after_waiting_messages (core);
+}
+
+/* Runs the waiting step once the messages received so far are handled. A
+ * newer step replaces one that still waits, so that the page gets one ready
+ * signal, behind everything that either of them waits for. */
+static void
+after_waiting_messages (SbCore *core)
+{
+  Backlog *backlog = core->page->backlog;
+  Job     *job;
+
+  backlog->waiting_step = ++backlog->last_step;
+  if (core->worker == NULL)
+    {
+      run_waiting_step (core, backlog->waiting_step);
+      return;
+    }
+  job = job_new (core, NULL, NULL);
+  job->step = backlog->waiting_step;
+  sb_worker_push (core->worker, job);
 }
 
 void
