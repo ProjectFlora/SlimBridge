@@ -298,11 +298,23 @@ export class ReferenceNative {
     return !exceedsUtf8Limit(text, MAX_MESSAGE_SIZE) && !exceedsNestingDepth(text, MAX_NESTING_DEPTH);
   }
 
-  /** Starts a connection check: only the answer to this ping counts from now on (spec §13.4). */
-  #check(): void {
+  /**
+   * Starts a connection check: sends the message it follows, then a ping. Only
+   * the answer to this ping counts from now on (spec §13.4).
+   *
+   * The check starts before the first message goes out: `send` can hand it to
+   * the page at once, and what the page sends in return can already confirm it.
+   */
+  #check(sendFirst: () => void): void {
+    const number = this.#nextPing++;
+    const id = `native-ping-${number}`;
     this.#connection = 'checking';
-    this.#pingId = `native-ping-${this.#nextPing++}`;
-    this.#write(JSON.stringify({ id: this.#pingId, method: 'slimbridge.ping' }));
+    this.#pingId = id;
+    sendFirst();
+    // The page sent another hello in return: the ping of that newer check
+    // went out after both hello results.
+    if (this.#nextPing !== number + 1) return;
+    this.#write(JSON.stringify({ id, method: 'slimbridge.ping' }));
   }
 
   #pingAnswered(code: unknown): void {
@@ -311,8 +323,7 @@ export class ReferenceNative {
     if (this.#checkRetries >= MAX_CHECK_RETRIES) return this.#failCheck();
     // Every message is handled as it arrives, so none waits ahead of the retry.
     this.#checkRetries++;
-    this.sendReady();
-    this.#check();
+    this.#check(() => this.sendReady());
   }
 
   /** The page showed that it is connected: sends the queue first, in order. */
@@ -386,8 +397,9 @@ export class ReferenceNative {
 
   /** Sends a hello result. Each one starts a new connection check (spec §13.4). */
   #accept(id: string, version: number): void {
-    this.#respond(id, { result: { version } });
-    if (!this.#faults.has('skipsConnectionCheck')) return this.#check();
+    const respond = (): void => this.#respond(id, { result: { version } });
+    if (!this.#faults.has('skipsConnectionCheck')) return this.#check(respond);
+    respond();
     this.#connection = 'checking';
     this.#confirm();
   }

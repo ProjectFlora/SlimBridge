@@ -292,6 +292,48 @@ describe('the runner page', () => {
     for (const result of report.results) assert.equal(result.status, 'pass', JSON.stringify(result));
   });
 
+  test('a page that answers a hello result at once confirms the reference native side', () => {
+    const sent: { id?: string; method?: string; event?: string }[] = [];
+    const native: ReferenceNative = new ReferenceNative({
+      send(text) {
+        const message = JSON.parse(text) as (typeof sent)[number] & { result?: unknown };
+        sent.push(message);
+        // Handled inside `send`, before the ping goes out. No ping is answered.
+        if (message.id === 'js-1') {
+          native.receive('{"id":"js-2","method":"conformance.emit","params":{"event":"test.first"}}');
+        }
+      },
+    });
+    native.receive('{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}');
+    assert.deepEqual(
+      sent.map((message) => message.method ?? message.event ?? message.id),
+      ['js-1', 'test.first', 'js-2', 'slimbridge.ping'],
+    );
+    // Still confirmed after the ping: an answer to it counts no more.
+    native.receive('{"id":"native-ping-1","error":{"code":-32004,"message":"Not connected"}}');
+    assert.equal(sent.some((message) => message.event === 'slimbridge.ready'), false);
+    native.close();
+  });
+
+  test('a hello sent in answer to the ready signal starts the latest check', () => {
+    const pings: string[] = [];
+    let hellos = 1;
+    const native: ReferenceNative = new ReferenceNative({
+      send(text) {
+        const message = JSON.parse(text) as { id?: string; method?: string; event?: string };
+        if (message.method === 'slimbridge.ping') pings.push(message.id!);
+        if (message.event === 'slimbridge.ready') {
+          native.receive(`{"id":"js-${++hellos}","method":"slimbridge.hello","params":{"versions":[1]}}`);
+        }
+      },
+    });
+    native.receive('{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}');
+    native.receive('{"id":"native-ping-1","error":{"code":-32004,"message":"Not connected"}}');
+    // One ping for the hello, not a second one for the retry behind it.
+    assert.deepEqual(pings, ['native-ping-1', 'native-ping-3']);
+    native.close();
+  });
+
   test('only the first answer to a ping counts for the retry that follows', async () => {
     // A scripted native side: the first hello result is lost, so the bridge
     // answers the ping with -32004. The case then answers the same ping again,
