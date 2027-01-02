@@ -12,7 +12,6 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
-#include <new>
 #include <set>
 #include <utility>
 
@@ -91,6 +90,19 @@ Decimal ToDecimal(std::wstring_view text)
 
 } // namespace
 
+struct JsonValue::ArrayNode
+{
+    JsonArray content;
+    // The next container to destroy, while ~JsonValue runs.
+    Storage next;
+};
+
+struct JsonValue::ObjectNode
+{
+    JsonObject content;
+    Storage next;
+};
+
 bool Detail::IsJsonNumber(std::wstring_view text) noexcept
 {
     std::size_t index = 0;
@@ -151,12 +163,14 @@ JsonValue::JsonValue(const wchar_t *value) : storage_(std::wstring(value))
 {
 }
 
-JsonValue::JsonValue(JsonArray elements) : storage_(std::make_shared<JsonArray>(std::move(elements)))
+JsonValue::JsonValue(JsonArray elements) : storage_(std::make_shared<ArrayNode>())
 {
+    std::get<std::shared_ptr<ArrayNode>>(storage_)->content = std::move(elements);
 }
 
-JsonValue::JsonValue(JsonObject members) : storage_(std::make_shared<JsonObject>(std::move(members)))
+JsonValue::JsonValue(JsonObject members) : storage_(std::make_shared<ObjectNode>())
 {
+    std::get<std::shared_ptr<ObjectNode>>(storage_)->content = std::move(members);
 }
 
 JsonValue::JsonValue(JsonValue &&other) noexcept : storage_(std::exchange(other.storage_, Storage()))
@@ -174,21 +188,18 @@ JsonValue::~JsonValue()
     if (!IsContainer())
         return;
     // An app can build a value nested deeper than the stack allows, so nested
-    // containers are moved to a list and destroyed from there.
-    try
+    // containers are linked into a list and destroyed one by one. The links
+    // are in the nodes: this allocates nothing, so it cannot fail.
+    Storage pending;
+    LinkNested(storage_, pending);
+    while (pending.index() != 0)
     {
-        std::vector<Storage> pending;
-        TakeNested(storage_, pending);
-        while (!pending.empty())
-        {
-            Storage next = std::move(pending.back());
-            pending.pop_back();
-            TakeNested(next, pending);
-        }
-    }
-    catch (const std::bad_alloc &)
-    {
-        // What is left is destroyed recursively.
+        Storage current = std::exchange(pending, Storage());
+        if (auto *array = std::get_if<std::shared_ptr<ArrayNode>>(&current))
+            pending = std::exchange((*array)->next, Storage());
+        else
+            pending = std::exchange(std::get<std::shared_ptr<ObjectNode>>(current)->next, Storage());
+        LinkNested(current, pending);
     }
 }
 
@@ -197,33 +208,40 @@ bool JsonValue::IsContainer() const noexcept
     return Type() == JsonType::Array || Type() == JsonType::Object;
 }
 
-// Moves the containers inside container to pending, when nothing else shares
-// it. A shared one stays as it is: its last owner does this.
-void JsonValue::TakeNested(Storage &container, std::vector<Storage> &pending)
+// Moves the containers inside container to the front of the list pending, when
+// nothing else shares them. A shared one is left to its last owner.
+void JsonValue::LinkNested(Storage &container, Storage &pending) noexcept
 {
-    const auto take = [&](JsonValue &value) {
-        if (!value.IsContainer())
-            return;
-        pending.push_back(std::move(value.storage_));
-        value.storage_ = Storage();
+    const auto link = [&pending](JsonValue &value) {
+        const auto linkNode = [&](auto &node) {
+            if (node.use_count() != 1)
+                return;
+            // Pairs with the release of the other owners, which may have been
+            // reading on other threads.
+            std::atomic_thread_fence(std::memory_order_acquire);
+            node->next = std::move(pending);
+            pending = std::exchange(value.storage_, Storage());
+        };
+        if (auto *array = std::get_if<std::shared_ptr<ArrayNode>>(&value.storage_))
+            linkNode(*array);
+        else if (auto *object = std::get_if<std::shared_ptr<ObjectNode>>(&value.storage_))
+            linkNode(*object);
     };
-    if (auto *array = std::get_if<std::shared_ptr<JsonArray>>(&container))
+    if (auto *array = std::get_if<std::shared_ptr<ArrayNode>>(&container))
     {
         if (array->use_count() != 1)
             return;
-        // Pairs with the release of the other owners, which may have been
-        // reading on other threads.
         std::atomic_thread_fence(std::memory_order_acquire);
-        for (JsonValue &element : **array)
-            take(element);
+        for (JsonValue &element : (*array)->content)
+            link(element);
     }
-    else if (auto *object = std::get_if<std::shared_ptr<JsonObject>>(&container))
+    else if (auto *object = std::get_if<std::shared_ptr<ObjectNode>>(&container))
     {
         if (object->use_count() != 1)
             return;
         std::atomic_thread_fence(std::memory_order_acquire);
-        for (JsonMember &member : (*object)->members_)
-            take(member.value);
+        for (JsonMember &member : (*object)->content.members_)
+            link(member.value);
     }
 }
 
@@ -262,15 +280,15 @@ const std::wstring &JsonValue::AsString() const
 
 const JsonArray &JsonValue::AsArray() const
 {
-    if (const auto *value = std::get_if<std::shared_ptr<JsonArray>>(&storage_))
-        return **value;
+    if (const auto *value = std::get_if<std::shared_ptr<ArrayNode>>(&storage_))
+        return (*value)->content;
     ThrowTypeError("an array");
 }
 
 const JsonObject &JsonValue::AsObject() const
 {
-    if (const auto *value = std::get_if<std::shared_ptr<JsonObject>>(&storage_))
-        return **value;
+    if (const auto *value = std::get_if<std::shared_ptr<ObjectNode>>(&storage_))
+        return (*value)->content;
     ThrowTypeError("an object");
 }
 
@@ -373,8 +391,8 @@ bool operator==(const JsonValue &left, const JsonValue &right)
         case JsonType::Array: {
             const JsonArray &x = a->AsArray();
             const JsonArray &y = b->AsArray();
-            if (&x == &y || !isNew(std::get<std::shared_ptr<JsonArray>>(a->storage_),
-                                   std::get<std::shared_ptr<JsonArray>>(b->storage_)))
+            if (&x == &y || !isNew(std::get<std::shared_ptr<JsonValue::ArrayNode>>(a->storage_),
+                                   std::get<std::shared_ptr<JsonValue::ArrayNode>>(b->storage_)))
                 break;
             if (x.size() != y.size())
                 return false;
@@ -385,8 +403,8 @@ bool operator==(const JsonValue &left, const JsonValue &right)
         case JsonType::Object: {
             const JsonObject &x = a->AsObject();
             const JsonObject &y = b->AsObject();
-            if (&x == &y || !isNew(std::get<std::shared_ptr<JsonObject>>(a->storage_),
-                                   std::get<std::shared_ptr<JsonObject>>(b->storage_)))
+            if (&x == &y || !isNew(std::get<std::shared_ptr<JsonValue::ObjectNode>>(a->storage_),
+                                   std::get<std::shared_ptr<JsonValue::ObjectNode>>(b->storage_)))
                 break;
             if (x.Size() != y.Size())
                 return false;

@@ -10,9 +10,19 @@ if(NOT MSVC)
   message(FATAL_ERROR "SlimBridge for Windows needs MSVC (toolset v143 or v145).")
 endif()
 
-option(SLIMBRIDGE_BUILD_TESTS "Build the unit tests" ${PROJECT_IS_TOP_LEVEL})
 option(SLIMBRIDGE_BUILD_FUZZERS "Build the libFuzzer targets (implies SLIMBRIDGE_ASAN)" OFF)
+if(PROJECT_IS_TOP_LEVEL AND NOT SLIMBRIDGE_BUILD_FUZZERS)
+  set(build_tests ON)
+else()
+  set(build_tests OFF)
+endif()
+option(SLIMBRIDGE_BUILD_TESTS "Build the unit tests" ${build_tests})
 option(SLIMBRIDGE_ASAN "Build with AddressSanitizer" OFF)
+
+# libFuzzer brings its own main, and the instrumented library links it in.
+if(SLIMBRIDGE_BUILD_FUZZERS AND SLIMBRIDGE_BUILD_TESTS)
+  message(FATAL_ERROR "Build the fuzzers and the tests in separate build directories.")
+endif()
 
 if(SLIMBRIDGE_ASAN OR SLIMBRIDGE_BUILD_FUZZERS)
   # Before every target: the STL's ASan annotations must match in all of them.

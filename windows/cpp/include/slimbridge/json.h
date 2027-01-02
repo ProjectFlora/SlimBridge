@@ -215,13 +215,17 @@ class JsonValue
         std::wstring text;
     };
 
+    // A shared array or object.
+    struct ArrayNode;
+    struct ObjectNode;
+
     // The alternatives are in the order of JsonType.
-    using Storage = std::variant<std::monostate, bool, Number, std::wstring, std::shared_ptr<JsonArray>,
-                                 std::shared_ptr<JsonObject>>;
+    using Storage = std::variant<std::monostate, bool, Number, std::wstring, std::shared_ptr<ArrayNode>,
+                                 std::shared_ptr<ObjectNode>>;
 
     static std::wstring DoubleText(double value);
     bool IsContainer() const noexcept;
-    static void TakeNested(Storage &container, std::vector<Storage> &pending);
+    static void LinkNested(Storage &container, Storage &pending) noexcept;
 
     Storage storage_;
 };
