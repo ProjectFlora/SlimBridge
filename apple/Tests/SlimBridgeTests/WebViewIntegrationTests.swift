@@ -572,19 +572,23 @@ final class WebViewIntegrationTests: XCTestCase {
     /// Page A of the back/forward tests: it handles `page.echo`, and marks
     /// its JavaScript context, so that a test can tell a page restored from
     /// the back/forward cache from a page loaded again. It records the IDs
-    /// of the requests it receives in `window.__requestIds`. `script` runs
-    /// first (for example, the shim, for a page that bundles it).
+    /// of the app's requests that it receives in `window.__requestIds`: the
+    /// pings of the connection check are left out, since a page gets one for
+    /// each of its hellos, and how many it sends depends on timing. `script`
+    /// runs first (for example, the shim, for a page that bundles it).
     private static func restorablePage(script: String = "") -> String {
         """
         <!doctype html><html><head><title>A</title><script>\(script)</script><script>
         window.__restoredMarker = 'kept';
         window.__requestIds = [];
         SlimBridge.bridge.handle('page.echo', (params) => params.text);
-        // Records the ID of each request the page receives.
+        // Records the ID of each request of the app that the page receives.
         const receive = window.__slimbridgeReceive;
         window.__slimbridgeReceive = (message) => {
           const parsed = JSON.parse(message);
-          if (typeof parsed.method === 'string') window.__requestIds.push(parsed.id);
+          if (typeof parsed.method === 'string' && parsed.method !== 'slimbridge.ping') {
+            window.__requestIds.push(parsed.id);
+          }
           receive(message);
         };
         </script></head><body></body></html>
