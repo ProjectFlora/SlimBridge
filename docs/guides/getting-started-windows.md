@@ -205,8 +205,7 @@ tree, and the mapped URL has no page to load.
 ## WinUI 3
 
 `SlimBridge.WinUI` has the same `Bridge` in the namespace
-`ProjectFlora.SlimBridge.WinUI`. It is on NuGet from the first release after
-1.0.0:
+`ProjectFlora.SlimBridge.WinUI`. It is on NuGet from 1.1.0:
 
 ```sh
 dotnet add package SlimBridge.WinUI

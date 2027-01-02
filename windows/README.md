@@ -26,7 +26,7 @@ on both transports (see [Conformance](#conformance)). The [example
 app](../examples/windows/) shows the adapter at work. The packages are on NuGet
 as [`SlimBridge.Core`](https://www.nuget.org/packages/SlimBridge.Core) and
 [`SlimBridge.WebView2`](https://www.nuget.org/packages/SlimBridge.WebView2)
-from 0.5.0, and `SlimBridge.WinUI` joins them in the first release after 1.0.0
+from 0.5.0, and as `SlimBridge.WinUI` from 1.1.0
 ([Publishing](#publishing)).
 
 ## Protocol versions
@@ -588,8 +588,8 @@ The three projects publish to NuGet as `SlimBridge.Core`,
 (`net10.0`, no dependencies), the WebView2 transport
 (`net10.0-windows`), and the WinUI 3 transport
 (`net10.0-windows10.0.19041.0`). The first two are on NuGet from 0.5.0
-(milestone M5), the third from the first release after 1.0.0, and every release publishes them with the repository
-version, per
+(milestone M5), the third from 1.1.0, and every release publishes them with
+the repository version, per
 [Versioning and releases](../CONTRIBUTING.md#versioning-and-releases). For
 this package:
 

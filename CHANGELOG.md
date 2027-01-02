@@ -8,7 +8,10 @@ package with no section under a version has no changes in it.
 This file starts at 1.0.0. For earlier versions, see the
 [releases](https://github.com/ProjectFlora/SlimBridge/releases).
 
-## Unreleased
+## 1.1.0
+
+No breaking changes. The protocol version is still 1, so a page and an app on
+1.0.0 and 1.1.0 connect.
 
 ### Native adapters: Swift, Android, .NET, and Linux
 
