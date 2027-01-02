@@ -1,0 +1,5 @@
+# The C++ code of the Windows adapter follows Microsoft's C++ conventions
+# (CONTRIBUTING.md, "Code style"). clang-format's output differs between
+# versions, so ci/check-format.sh pins the version: 19.1.7.
+BasedOnStyle: Microsoft
+ColumnLimit: 120

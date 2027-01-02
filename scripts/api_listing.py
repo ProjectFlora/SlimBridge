@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Writes or checks the public API listing of the Swift and Linux packages.
+"""Writes or checks the public API listing of the Swift, Linux, and C++ packages.
 
     python3 scripts/api_listing.py swift apple/api/slimbridge.api.txt \\
         --symbol-graphs DIR --module SlimBridge --module SlimBridgeMacros
     python3 scripts/api_listing.py linux linux/api/slimbridge.api.txt \\
         --gir SlimBridge-6.0.gir --library libslimbridge-webkitgtk-6.0.so
+    python3 scripts/api_listing.py cpp windows/cpp/api/slimbridge.api.txt \\
+        --include windows/cpp/include
 
 The first path is the committed listing. The script fails when the current API
 differs from it, and prints the difference. --update writes the listing
@@ -15,6 +17,7 @@ that CI can offer it for download (docs/public-api.md).
 import argparse
 import difflib
 import json
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
@@ -243,6 +246,234 @@ def linux_listing(gir, exported):
     return "".join(parts)
 
 
+# --- Windows C++: the public headers -----------------------------------------
+
+CPP_TOKEN = re.compile(
+    r"""(?P<comment>//[^\n]*|/\*.*?\*/)
+    |(?P<directive>(?:(?<=\n)|\A)[ \t]*\#(?:\\\n|[^\n])*)
+    |(?P<space>\s+)
+    |(?P<text>(?:u8|[uUL])?R"(?P<mark>[^()\s\\]*)\(.*?\)(?P=mark)"|(?:u8|[uUL])?(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))
+    |(?P<word>[0-9](?:[\w.]|'\w)*|\w+)
+    |(?P<symbol>::|->|.)""",
+    re.DOTALL | re.VERBOSE,
+)
+CPP_CLOSING = {"(": ")", "[": "]", "{": "}"}
+CPP_ACCESS = ("public", "protected", "private")
+# What a function's declarator can end with, before its body.
+CPP_BEFORE_BODY = (")", "const", "noexcept", "override", "final", "&")
+
+
+def cpp_tokens(source):
+    """The tokens of a header. Whitespace is a token too, so that a declaration
+    can be written as in the header; line breaks and comments become spaces."""
+    tokens = []
+    for match in CPP_TOKEN.finditer(source.replace("\r\n", "\n")):
+        kind, text = match.lastgroup, match.group()
+        if kind == "directive":
+            text = " ".join(re.sub(r"//.*|/\*.*?\*/", " ", text.replace("\\\n", " ")).split())
+        elif kind in ("comment", "space"):
+            # After an opening bracket, it is the layout of a long line.
+            if not tokens or tokens[-1] in (" ", "(", "[", "::"):
+                continue
+            text = " "
+        tokens.append(text)
+    return tokens
+
+
+def cpp_text(tokens):
+    return "".join(tokens).strip()
+
+
+class CppHeader:
+    """Lists the public declarations of a header, in their order: the order of
+    enumerators and of the members of an aggregate is API as well."""
+
+    def __init__(self, source):
+        self.tokens = cpp_tokens(source)
+        self.index = 0
+        self.lines = []
+
+    def list(self):
+        self.scope("", "namespace", True)
+        if self.index < len(self.tokens):
+            raise ListingError("The header has a } without a {")
+        return self.lines
+
+    def next(self):
+        if self.index >= len(self.tokens):
+            raise ListingError("The header ends inside a declaration")
+        self.index += 1
+        return self.tokens[self.index - 1]
+
+    def balanced(self, opening):
+        """The tokens up to the bracket that closes `opening`, with both."""
+        taken = [opening]
+        while taken[-1] != CPP_CLOSING[opening] or len(taken) == 1:
+            token = self.next()
+            if token.startswith("#") and opening != "{":
+                raise ListingError(f"Unsupported: {token} inside a declaration")
+            if token in CPP_CLOSING:
+                taken.append("".join(self.balanced(token)))
+            else:
+                taken.append(token)
+        return taken
+
+    def add(self, owner, text, listed):
+        if listed:
+            self.lines.append(f"{owner}: {text}" if owner else text)
+
+    def scope(self, owner, kind, listed):
+        """The declarations of a namespace or a class, up to its }."""
+        visible = kind != "class"
+        access = "" if visible else "private"
+        conditions = 0  # The #if directives of this scope that are still open.
+        while self.index < len(self.tokens):
+            token = self.tokens[self.index]
+            if token == "}":
+                break
+            self.index += 1
+            if token in (" ", ";"):
+                continue
+            if token.startswith("#"):
+                conditions += bool(re.match(r"#\s*if", token)) - bool(re.match(r"#\s*endif", token))
+                if conditions < 0:
+                    raise ListingError(f"Unsupported: an #if that is not in the same scope as its {token}")
+                if not re.match(r"#\s*(include|pragma)\b", token):
+                    self.add("", token, listed)
+                continue
+            if token in CPP_ACCESS and kind != "namespace":
+                end = self.index + (self.tokens[self.index:self.index + 1] == [" "])
+                if self.tokens[end:end + 1] == [":"]:
+                    if conditions:
+                        raise ListingError(f"Unsupported: {token}: inside an #if, in {owner}")
+                    self.index = end + 1
+                    access = token
+                    continue
+            self.index -= 1
+            self.declaration(owner, access, listed)
+        if conditions:
+            raise ListingError(f"Unsupported: an #if without its #endif in {owner or 'the header'}")
+
+    def member(self, owner, access, text, listed):
+        # A friend is no member, so the access of its place does not matter.
+        if not cpp_without_template(text).startswith("friend "):
+            listed = listed and access != "private"
+            text = f"protected {text}" if access == "protected" else text
+        self.add(owner, text, listed)
+
+    def declaration(self, owner, access, listed):
+        head = []
+        initializers = None  # Where the member initializers of a constructor start.
+        while True:
+            token = self.next()
+            previous = next((text for text in reversed(head) if text != " "), "")
+            if token == ";":
+                text = cpp_text(head)
+                # Declares nothing by itself: a forward declaration, or a friend class.
+                if not re.fullmatch(r"(friend )?(class|struct|union) [\w:]+", text):
+                    self.member(owner, access, text, listed)
+                return
+            if token.startswith("#") or token == "}":
+                raise ListingError(f"Unexpected {token} in: {cpp_text(head)}")
+            if token == ":" and previous in (")", "noexcept") and initializers is None:
+                initializers = len(head)
+            if token == "{":
+                if initializers is None and self.block(owner, access, head, previous, listed):
+                    return
+                if initializers is not None and previous in (")", "}") or (
+                    initializers is None and (previous in CPP_BEFORE_BODY or "->" in head)
+                ):
+                    self.balanced(token)
+                    self.member(owner, access, cpp_text(head[:initializers]), listed)
+                    return
+                if not re.match(r"[\w=>\]]", previous) or head[0] == "extern":
+                    raise ListingError(f"Unsupported declaration: {cpp_text(head)} {{")
+                # The braces of an initializer.
+                head += ["".join(self.balanced(token))[:-1], "}"]
+            elif token in CPP_CLOSING:
+                group = self.balanced(token)
+                head += ["".join(group)[:-1], group[-1]]
+            else:
+                head.append(token)
+
+    def block(self, owner, access, head, previous, listed):
+        """Lists a namespace or a type with its members, if `head` starts one."""
+        text = cpp_text(head)
+        namespace = re.fullmatch(r"(?:inline )?namespace ([\w:]+)", text)
+        declared = re.match(r"(class|struct|union|enum(?: class| struct)?) (?:final )?(\w+)", cpp_without_template(text))
+        if namespace:
+            name, kind = namespace.group(1), "namespace"
+            # Code of the library that its headers need, and no app may use.
+            listed = listed and "Detail" not in name.split("::")
+        elif declared and "(" not in cpp_without_template(text):
+            name, kind = declared.group(2), declared.group(1).split()[0]
+            self.member(owner, access, text, listed)
+            listed = listed and access != "private"
+        else:
+            return False
+        inner = f"{owner}::{name}" if owner else name
+        if kind == "enum":
+            self.enumerators(inner, listed)
+        else:
+            self.scope(inner, kind, listed)
+            if self.next() != "}":
+                raise ListingError(f"{inner} has no end")
+        if kind != "namespace":
+            while (token := self.next()) != ";":
+                if token != " ":
+                    raise ListingError(f"Unsupported: a declaration after the }} of {inner}")
+        return True
+
+    def enumerators(self, owner, listed):
+        item = []
+        while True:
+            token = self.next()
+            if token in (",", "}"):
+                if cpp_text(item):
+                    self.add(owner, cpp_text(item), listed)
+                if token == "}":
+                    return
+                item = []
+            elif token in CPP_CLOSING:
+                item += self.balanced(token)
+            else:
+                item.append(token)
+
+
+def cpp_without_template(text):
+    """A declaration without its template<...> in front."""
+    while text.startswith("template"):
+        depth = parentheses = 0
+        for index, character in enumerate(text):
+            parentheses += (character == "(") - (character == ")")
+            if parentheses == 0:  # Inside them, < and > can compare.
+                depth += (character == "<") - (character == ">")
+            if character == ">" and depth == parentheses == 0:
+                break
+        else:
+            raise ListingError(f"Unsupported template: {text}")
+        text = text[index + 1:].strip()
+    return text
+
+
+def cpp_listing(include):
+    """The public API of every header under an include directory."""
+    headers = [path for path in Path(include).rglob("*") if path.is_file()]
+    headers.sort(key=lambda path: path.relative_to(include).as_posix())
+    if not headers:
+        raise ListingError(f"{include} has no headers")
+    parts = [HEADER.format(name="the Windows C++ library")]
+    for path in headers:
+        name = path.relative_to(include).as_posix()
+        try:
+            lines = CppHeader(path.read_text(encoding="utf-8")).list()
+        except ListingError as error:
+            raise ListingError(f"{name}: {error}") from error
+        parts.append(f"\n// ---- {name} ----\n\n")
+        parts.extend(line + "\n" for line in lines)
+    return "".join(parts)
+
+
 # --- The check ---------------------------------------------------------------
 
 
@@ -277,7 +508,9 @@ def main(argv=None):
     linux = commands.add_parser("linux")
     linux.add_argument("--gir", required=True)
     linux.add_argument("--library", required=True)
-    for command in (swift, linux):
+    cpp = commands.add_parser("cpp")
+    cpp.add_argument("--include", required=True)
+    for command in (swift, linux, cpp):
         command.add_argument("listing")
         command.add_argument("--update", action="store_true")
         command.add_argument("--save")
@@ -285,6 +518,8 @@ def main(argv=None):
     try:
         if options.command == "swift":
             current = swift_listing(options.symbol_graphs, options.module)
+        elif options.command == "cpp":
+            current = cpp_listing(options.include)
         else:
             current = linux_listing(options.gir, exported_symbols(options.library))
     except ListingError as error:

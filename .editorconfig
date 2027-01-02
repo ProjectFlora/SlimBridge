@@ -14,6 +14,11 @@ trim_trailing_whitespace = true
 [*.{swift,kt,kts,cs,py}]
 indent_size = 4
 
+# The C++ of the Windows adapter (Microsoft's conventions): 4 spaces. The C of
+# the Linux adapter keeps the 2 spaces above
+[windows/cpp/**.{h,cpp}]
+indent_size = 4
+
 # project.pbxproj is written by Xcode: tabs, never hand-formatted
 [*.pbxproj]
 indent_style = tab
