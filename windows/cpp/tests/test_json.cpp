@@ -397,6 +397,15 @@ TEST(NestingTakesNoStack)
     CHECK(shared == right);
 }
 
+TEST(DestroyingSharedSiblingsTakesNoStack)
+{
+    JsonValue value;
+    for (int i = 0; i < 100'000; i++)
+        value = i % 2 == 0 ? JsonValue(JsonArray{value, value}) : JsonValue(JsonObject{{L"a", value}, {L"b", value}});
+    value = nullptr;
+    CHECK(value.IsNull());
+}
+
 TEST(CopiesAreReleasedOnAnyThread)
 {
     for (int round = 0; round < 50; round++)

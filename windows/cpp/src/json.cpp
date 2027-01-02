@@ -209,13 +209,18 @@ bool JsonValue::IsContainer() const noexcept
 }
 
 // Moves the containers inside container to the front of the list pending, when
-// nothing else shares them. A shared one is left to its last owner.
+// nothing else shares them, and releases the others.
 void JsonValue::LinkNested(Storage &container, Storage &pending) noexcept
 {
     const auto link = [&pending](JsonValue &value) {
         const auto linkNode = [&](auto &node) {
             if (node.use_count() != 1)
+            {
+                // Released now, not with the container: when a sibling shares
+                // it, the last of them finds it unshared and links it.
+                value.storage_ = Storage();
                 return;
+            }
             // Pairs with the release of the other owners, which may have been
             // reading on other threads.
             std::atomic_thread_fence(std::memory_order_acquire);
