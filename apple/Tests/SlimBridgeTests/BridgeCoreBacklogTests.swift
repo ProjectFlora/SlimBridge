@@ -236,6 +236,20 @@ final class BridgeCoreBacklogTests: XCTestCase {
     }
 
     @MainActor
+    func testReadyWaitsForTheMessagesOfSubframesToo() async throws {
+        let harness = try Harness()
+        _ = await harness.receive("{", isMainFrame: false)
+        harness.core.sendReady()
+        XCTAssertEqual(harness.sent, [])
+        harness.worker.runAll()
+        XCTAssertTrue(harness.main.runNext())
+        XCTAssertEqual(harness.kinds, [.parseError])
+        XCTAssertEqual(harness.sent, [])
+        harness.run()
+        XCTAssertEqual(harness.sent, [Self.ready])
+    }
+
+    @MainActor
     func testReadyGoesOutWhenTheMessageBeforeItIsDropped() async throws {
         let harness = try Harness()
         _ = await harness.receive("{")
@@ -285,6 +299,32 @@ final class BridgeCoreBacklogTests: XCTestCase {
             harness.run()
             XCTAssertEqual(harness.sent, [])
             XCTAssertEqual(harness.kinds, [])
+        }
+    }
+
+    /// The handler starts in the task that waited for the message, which
+    /// resumes after the message was applied: the page can go away in between.
+    @MainActor
+    func testAnAppliedRequestDoesNotStartItsHandlerAfterThePageWentAway() async throws {
+        for detaches in [false, true] {
+            let harness = try Harness()
+            let started = SettledFlag()
+            try harness.core.register("device.start") { _ in
+                started.markSettled()
+                return "1"
+            }
+            try await harness.connect()
+            let request = await harness.receive(#"{"id":"js-1","method":"device.start"}"#)
+            harness.run()
+            // In the same turn, before the waiting task can resume.
+            if detaches {
+                harness.core.detach()
+            } else {
+                harness.core.startPage(token: "page-2", origin: Self.origin)
+            }
+            let reply = try await awaitSettled(request, "the request of the page that is gone")
+            XCTAssertNil(reply)
+            XCTAssertFalse(started.isSettled)
         }
     }
 

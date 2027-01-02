@@ -99,6 +99,20 @@ class BridgeCoreBacklogTest {
     }
 
     @Test
+    fun readyOfADroppedFirstMessageWaitsForEarlierSubframeMessages() {
+        receive("{", isMainFrame = false)
+        receive(null)
+        assertEquals(listOf(Diagnostic.Kind.INVALID_MESSAGE), kinds)
+        assertEquals(emptyList<String>(), page.sent)
+        runParse()
+        mainQueue.removeFirst().run()
+        assertEquals(listOf(Diagnostic.Kind.INVALID_MESSAGE, Diagnostic.Kind.PARSE_ERROR), kinds)
+        assertEquals(emptyList<String>(), page.sent)
+        run()
+        assertEquals(listOf(READY), page.sent)
+    }
+
+    @Test
     fun countsAMessageUntilItIsApplied() {
         connect()
         core.backlogCountLimit = 1

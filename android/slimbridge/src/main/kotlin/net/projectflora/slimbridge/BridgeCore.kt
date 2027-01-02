@@ -552,9 +552,13 @@ internal class BridgeCore(
                 if (isNewPage) sendFirstReady(reply, backlog)
             }
         } else if (isNewPage) {
-            // Dropped, and no message of the new page's main frame waits before
-            // it. Subframe messages do not matter: they are never a hello.
-            sendFirstReady(reply, backlog)
+            // Dropped. Nothing of the new page waits before it, but messages of
+            // subframes can: the signal does not overtake them.
+            if (parseExecutor == null || subframeBacklog.count == 0) {
+                sendFirstReady(reply, backlog)
+            } else {
+                parseExecutor.execute { mainExecutor.execute { sendFirstReady(reply, backlog) } }
+            }
         }
     }
 

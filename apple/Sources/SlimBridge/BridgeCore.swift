@@ -355,7 +355,7 @@ final class BridgeCore {
     var queuedByteCount: Int { page.queuedBytes }
 
     /// The number and the total UTF-8 size of the current page's received
-    /// messages that wait (spec §10.2), for the tests.
+    /// messages that wait (spec §10.2), from all its frames.
     var backlogCount: Int { page.backlog.count + page.subframeBacklog.count }
     var backlogByteCount: Int { page.backlog.bytes + page.subframeBacklog.bytes }
 
@@ -741,13 +741,11 @@ final class BridgeCore {
     /// Sends `slimbridge.ready` (spec §13.3, §13.4): the page's bridge
     /// starts its handshake wait, or sends a new hello.
     ///
-    /// The signal never overtakes the main frame's messages received before
-    /// it: a page that gets it before the result of its hello would send a
-    /// second hello. Messages of other frames do not matter: they are never a
-    /// hello.
+    /// The signal never overtakes the messages received before it: a page
+    /// that gets it before the result of its hello would send a second hello.
     func sendReady() {
         let backlog = page.backlog
-        guard backlog.count > 0 else {
+        guard backlogCount > 0 else {
             deliverReady()
             return
         }
@@ -1012,6 +1010,7 @@ final class BridgeCore {
     ///   - origin: the security origin of the frame it came from, or `nil`
     ///     for an opaque origin.
     func receive(_ body: Any?, isMainFrame: Bool, origin: WebOrigin?) async -> String? {
+        let generation = pageGeneration
         guard let outcome = enqueue(body, isMainFrame: isMainFrame, origin: origin) else { return nil }
         switch await outcome.wait() {
         case .drop:
@@ -1025,6 +1024,10 @@ final class BridgeCore {
             // the result only when the delivery did not reach the page.
             return await delivery.wait() ? nil : result
         case .dispatch(let id, let handler, let params):
+            // This task resumes some time after the message was applied. When
+            // the page went away in between, its request must not start work
+            // in the app any more.
+            guard generation == pageGeneration else { return nil }
             do {
                 let resultText = try await handler(params)
                 return finish(ProtocolRules.successResponse(id: id, resultText: resultText), id: id, isError: false)
