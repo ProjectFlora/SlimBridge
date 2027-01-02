@@ -28,6 +28,9 @@ internal fun interface CallTimer {
 /** A [CallTimer] task that has not run yet, for cancelling it. */
 internal fun interface ScheduledCall {
     fun cancel()
+
+    /** Whether its time has come, although it has not run yet: the main thread was busy. */
+    fun isDue(): Boolean = false
 }
 
 /**
@@ -194,6 +197,7 @@ internal class BridgeCore(
         val id: String,
         val method: String,
         val text: String,
+        val timeoutMillis: Long,
         val continuation: Continuation<JsonValue>,
     ) {
         var page: PageState? = null
@@ -945,7 +949,8 @@ internal class BridgeCore(
         page.queuedBytes = 0
         for (message in queue) {
             when (message) {
-                is QueuedMessage.Call -> settle(message.pending, pageNotConnected())
+                is QueuedMessage.Call ->
+                    if (!settleIfExpired(message.pending)) settle(message.pending, pageNotConnected())
                 is QueuedMessage.Event -> reportUnconnectedDrop(message.name)
             }
         }
@@ -1339,12 +1344,10 @@ internal class BridgeCore(
                 continuation.resumeWith(Result.failure(deliveryRefused()))
                 return@suspendCoroutine
             }
-            val pending = PendingCall(id, method, text, continuation)
+            val pending = PendingCall(id, method, text, timeoutMillis, continuation)
             pending.page = page
             if (timeoutMillis > 0) {
-                pending.timer = callTimer.schedule(timeoutMillis) {
-                    settle(pending, BridgeError(ErrorCode.TIMEOUT, "Timeout: no response within ${timeoutMillis}ms"))
-                }
+                pending.timer = callTimer.schedule(timeoutMillis) { settle(pending, timeoutError(pending)) }
             }
             if (!willQueue) {
                 page.outstanding[id] = pending
@@ -1416,6 +1419,19 @@ internal class BridgeCore(
         pending.continuation.resumeWith(result)
     }
 
+    private fun timeoutError(pending: PendingCall) =
+        BridgeError(ErrorCode.TIMEOUT, "Timeout: no response within ${pending.timeoutMillis}ms")
+
+    /**
+     * Settles the queued call [pending] when its timeout has ended but has not
+     * run yet (spec section 9.3). Returns whether it did.
+     */
+    private fun settleIfExpired(pending: PendingCall): Boolean {
+        if (pending.timer?.isDue() != true) return false
+        settle(pending, timeoutError(pending))
+        return true
+    }
+
     /** Removes [pending] from its page's outstanding calls and queue. */
     private fun untrack(pending: PendingCall) {
         val page = pending.page ?: return
@@ -1438,6 +1454,7 @@ internal class BridgeCore(
             while (page.connection == Connection.CONFIRMED && page.queue.isNotEmpty()) {
                 val message = page.queue.removeFirst()
                 page.queuedBytes -= message.bytes
+                if (message is QueuedMessage.Call && settleIfExpired(message.pending)) continue
                 val allowed = deliveryAllowed(page)
                 when (message) {
                     is QueuedMessage.Event -> if (allowed) {

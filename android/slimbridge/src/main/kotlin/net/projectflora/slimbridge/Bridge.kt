@@ -8,6 +8,7 @@ import android.annotation.SuppressLint
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
@@ -133,8 +134,13 @@ public class Bridge(options: Options = Options.Builder().build()) {
     // action, so a timeout settles the call on the thread that owns the core.
     private val callTimer = CallTimer { delayMillis, onTimeout ->
         val task = Runnable { onTimeout() }
+        // The clock that the handler uses.
+        val deadline = SystemClock.uptimeMillis() + delayMillis
         mainHandler.postDelayed(task, delayMillis)
-        ScheduledCall { mainHandler.removeCallbacks(task) }
+        object : ScheduledCall {
+            override fun cancel() = mainHandler.removeCallbacks(task)
+            override fun isDue() = SystemClock.uptimeMillis() >= deadline
+        }
     }
 
     // The page's messages are parsed on one thread of their own, in order, so

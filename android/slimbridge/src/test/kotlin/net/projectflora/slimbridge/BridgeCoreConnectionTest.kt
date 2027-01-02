@@ -19,6 +19,9 @@ class BridgeCoreConnectionTest {
     /** The timeouts that are due when the test says so. */
     private val timeouts = mutableListOf<() -> Unit>()
 
+    /** Whether the time of every timeout has come, although none has run. */
+    private var timeoutsAreDue = false
+
     /** A core with one page. With [onWorker], messages wait until [run]. */
     private inner class Harness(onWorker: Boolean = false, delivery: Boolean = true) {
         private val parseQueue = ArrayDeque<Runnable>()
@@ -40,7 +43,13 @@ class BridgeCoreConnectionTest {
             mainExecutor = { mainQueue.addLast(it) },
             callTimer = { _, onTimeout ->
                 timeouts.add(onTimeout)
-                ScheduledCall { timeouts.remove(onTimeout) }
+                object : ScheduledCall {
+                    override fun cancel() {
+                        timeouts.remove(onTimeout)
+                    }
+
+                    override fun isDue() = timeoutsAreDue
+                }
             },
             parseExecutor = if (onWorker) Executor { parseQueue.addLast(it) } else null,
         ).apply {
@@ -325,6 +334,27 @@ class BridgeCoreConnectionTest {
         harness.receive(answer(2, -32601))
         assertEquals(listOf(event("page.second")), harness.takeWire())
         assertEquals(0L, harness.core.queuedByteCount)
+    }
+
+    @Test
+    fun aQueuedCallWhoseTimeoutIsDueEndsWithTimeout() {
+        for (confirms in listOf(true, false)) {
+            timeoutsAreDue = false
+            val harness = Harness()
+            harness.receive(hello("js-1"))
+            val call = harness.call(Duration.ofMillis(50))
+            harness.takeWire()
+            timeoutsAreDue = true
+            if (confirms) {
+                harness.receive(answer(1, -32601))
+                assertEquals("it is not sent", emptyList<String>(), harness.takeWire())
+            } else {
+                harness.fails = "slimbridge.ping"
+                harness.receive(hello("js-2"))
+            }
+            assertEquals(ErrorCode.TIMEOUT, call.errorCode)
+            assertTrue(timeouts.isEmpty())
+        }
     }
 
     @Test
