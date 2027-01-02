@@ -339,6 +339,33 @@ TEST(ComparesSharedPartsOnce)
     CHECK(build(1) != build(2));
 }
 
+TEST(ComparesDifferentlySharedPartsOnce)
+{
+    // Equal values that share their children on alternating levels. One starts
+    // with a shared level and the other with a separate one, so that in every
+    // pair of containers one side has a single owner.
+    const auto build = [](int leaf, int first, bool objects) {
+        const auto clone = [](const JsonValue &value) {
+            return value.Type() == JsonType::Array ? JsonValue(JsonArray(value.AsArray()))
+                                                   : JsonValue(JsonObject(value.AsObject()));
+        };
+        JsonValue value = JsonArray{leaf};
+        for (int i = 0; i < 60; i++)
+        {
+            const bool shared = (i + first) % 2 == 0;
+            const JsonValue a = shared ? value : clone(value);
+            const JsonValue b = shared ? value : clone(value);
+            value = objects ? JsonValue(JsonObject{{L"a", a}, {L"b", b}}) : JsonValue(JsonArray{a, b});
+        }
+        return value;
+    };
+    for (const bool objects : {false, true})
+    {
+        CHECK(build(1, 0, objects) == build(1, 1, objects));
+        CHECK(build(1, 0, objects) != build(2, 1, objects));
+    }
+}
+
 TEST(ReadingAnotherTypeThrows)
 {
     const JsonValue value;

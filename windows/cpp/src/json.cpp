@@ -344,11 +344,12 @@ bool operator==(const JsonValue &left, const JsonValue &right)
     std::vector<std::pair<const JsonValue *, const JsonValue *>> pending{{&left, &right}};
     // The pairs of shared containers already compared, or about to be. Without
     // it, a small value that shares its parts on many levels would take
-    // exponential time. Only a pair shared on both sides can come up twice
-    // within one pair of parents.
+    // exponential time. A pair in which neither side is shared needs no entry:
+    // each has one parent, so it comes up only with that pair of parents, which
+    // is itself compared once.
     std::set<std::pair<const void *, const void *>> seen;
     const auto isNew = [&seen](const auto &x, const auto &y) {
-        return x.use_count() == 1 || y.use_count() == 1 || seen.emplace(x.get(), y.get()).second;
+        return (x.use_count() == 1 && y.use_count() == 1) || seen.emplace(x.get(), y.get()).second;
     };
     while (!pending.empty())
     {
