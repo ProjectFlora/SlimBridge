@@ -40,7 +40,9 @@ export type Fault =
   /** `conformance.callJs` calls the JS method without its params. */
   | 'callJsDropsParams'
   /** The next call to the page reuses the ID of a call that timed out. */
-  | 'reusesTimedOutId';
+  | 'reusesTimedOutId'
+  /** The queue goes out right after the hello result, without a ping (spec §13.4, "Connection check"). */
+  | 'skipsConnectionCheck';
 
 export const FAULTS: readonly Fault[] = [
   'echoWithoutEmptyParams',
@@ -50,7 +52,17 @@ export const FAULTS: readonly Fault[] = [
   'eventsNotRecorded',
   'callJsDropsParams',
   'reusesTimedOutId',
+  'skipsConnectionCheck',
 ];
+
+/**
+ * Whether the page is known to be connected (spec §13.4, "Connection check").
+ * It decides only whether application messages go out.
+ */
+type Connection = 'unchecked' | 'checking' | 'confirmed' | 'failed';
+
+/** How often a page that answers -32004 is asked to start its handshake again (spec §13.4). */
+const MAX_CHECK_RETRIES = 3;
 
 export interface ReferenceNativeOptions {
   /** Delivers the JSON text of one message to the page. */
@@ -139,8 +151,14 @@ export class ReferenceNative {
   readonly #helloResponseDelayMs: number;
   /** The version fixed by the first hello result in this page (spec §13.4). */
   #fixedVersion: number | undefined;
-  /** Requests and events waiting for the handshake (spec §13.6). */
-  readonly #queue: string[] = [];
+  #connection: Connection = 'unchecked';
+  /** The ID of the latest ping, while its answer counts. */
+  #pingId: string | undefined;
+  /** Never reset, so that an old answer cannot match a later ping. */
+  #nextPing = 1;
+  #checkRetries = 0;
+  /** Requests and events waiting until the page is confirmed (spec §13.6). */
+  readonly #queue: { text: string; callId?: string }[] = [];
   /** Native → JS requests waiting for their responses. */
   readonly #outstanding = new Map<string, { settle: (outcome: JsonObject) => void; timer: NodeJS.Timeout }>();
   readonly #timers = new Set<NodeJS.Timeout>();
@@ -209,6 +227,9 @@ export class ReferenceNative {
         return this.#handleRequest(message.id, message.method, message.params ?? {});
       case 'result':
       case 'error': {
+        if (message.id === this.#pingId) {
+          return this.#pingAnswered(message.kind === 'error' ? message.error['code'] : undefined);
+        }
         const call = this.#outstanding.get(message.id);
         if (call === undefined) return this.#diagnose(`unknown response ${message.id}`);
         this.#outstanding.delete(message.id);
@@ -220,6 +241,7 @@ export class ReferenceNative {
       case 'event':
         if (message.event === 'slimbridge.ready') return;
         if (!this.handshakeComplete) return this.#diagnose(`event ${message.event} before the handshake`);
+        if (!message.event.startsWith('slimbridge.')) this.#confirm();
         if (this.#faults.has('eventsNotRecorded')) return;
         this.#events.push(message.hasData ? { event: message.event, data: message.data } : { event: message.event });
         return;
@@ -271,13 +293,58 @@ export class ReferenceNative {
     );
   }
 
-  /** Sends a request or an event, or queues it until the handshake completes (spec §13.6). */
-  #sendOrQueue(text: string): boolean {
-    if (exceedsUtf8Limit(text, MAX_MESSAGE_SIZE)) return false;
-    if (exceedsNestingDepth(text, MAX_NESTING_DEPTH)) return false;
-    if (this.handshakeComplete) this.#write(text);
-    else this.#queue.push(text);
-    return true;
+  /** Whether a message is within the limits of a sender (spec §10.1). */
+  #fits(text: string): boolean {
+    return !exceedsUtf8Limit(text, MAX_MESSAGE_SIZE) && !exceedsNestingDepth(text, MAX_NESTING_DEPTH);
+  }
+
+  /** Sends a request or an event, or queues it until the page is confirmed (spec §13.6). */
+  #sendOrQueue(text: string, callId?: string): void {
+    if (this.#connection === 'confirmed') this.#write(text);
+    else this.#queue.push(callId === undefined ? { text } : { text, callId });
+  }
+
+  /** Starts a connection check: only the answer to this ping counts from now on (spec §13.4). */
+  #check(): void {
+    this.#connection = 'checking';
+    this.#pingId = `native-ping-${this.#nextPing++}`;
+    this.#write(JSON.stringify({ id: this.#pingId, method: 'slimbridge.ping' }));
+  }
+
+  #pingAnswered(code: unknown): void {
+    this.#pingId = undefined;
+    if (code !== ErrorCode.NotConnected) return this.#confirm();
+    if (this.#checkRetries >= MAX_CHECK_RETRIES) return this.#failCheck();
+    // Every message is handled as it arrives, so none waits ahead of the retry.
+    this.#checkRetries++;
+    this.sendReady();
+    this.#check();
+  }
+
+  /** The page showed that it is connected: sends the queue first, in order. */
+  #confirm(): void {
+    if (this.#connection !== 'checking' && this.#connection !== 'failed') return;
+    this.#connection = 'confirmed';
+    this.#pingId = undefined;
+    this.#checkRetries = 0;
+    for (const { text } of this.#queue.splice(0)) this.#write(text);
+  }
+
+  #failCheck(): void {
+    this.#connection = 'failed';
+    for (const { callId } of this.#queue.splice(0)) {
+      if (callId === undefined) this.#diagnose('event dropped: the page is not connected');
+      else this.#settleNotConnected(callId);
+    }
+  }
+
+  #settleNotConnected(callId: string): void {
+    const call = this.#outstanding.get(callId);
+    if (call === undefined) return;
+    this.#outstanding.delete(callId);
+    clearTimeout(call.timer);
+    this.#timers.delete(call.timer);
+    call.settle({ error: { code: ErrorCode.NotConnected, message: 'Not connected: the page is not connected' } });
   }
 
   #handleRequest(id: string, method: string, params: JsonObject): void {
@@ -285,6 +352,7 @@ export class ReferenceNative {
     if (!this.handshakeComplete) {
       return this.#respond(id, { error: { code: ErrorCode.NotConnected, message: 'Not connected: the handshake is not complete' } });
     }
+    if (!method.startsWith('slimbridge.')) this.#confirm();
     const run = this.#methods[method];
     if (run === undefined) {
       return this.#respond(id, { error: { code: ErrorCode.MethodNotFound, message: `Method not found: ${method}` } });
@@ -315,7 +383,7 @@ export class ReferenceNative {
     }
     const offered = versions as number[];
     if (this.#fixedVersion !== undefined) {
-      if (offered.includes(this.#fixedVersion)) return this.#respond(id, { result: { version: this.#fixedVersion } });
+      if (offered.includes(this.#fixedVersion)) return this.#accept(id, this.#fixedVersion);
       return this.#respond(id, {
         error: {
           code: ErrorCode.UnsupportedVersion,
@@ -331,14 +399,23 @@ export class ReferenceNative {
       });
     }
     this.#fixedVersion = Math.max(...common);
-    this.#respond(id, { result: { version: this.#fixedVersion } });
-    // The handshake is complete: send the queue first, in order (spec §13.6).
-    for (const text of this.#queue.splice(0)) this.#write(text);
+    this.#accept(id, this.#fixedVersion);
+  }
+
+  /** Sends a hello result. Each one starts a new connection check (spec §13.4). */
+  #accept(id: string, version: number): void {
+    this.#respond(id, { result: { version } });
+    if (!this.#faults.has('skipsConnectionCheck')) return this.#check();
+    this.#connection = 'checking';
+    this.#confirm();
   }
 
   /** Sends an event to the page. */
   #emit(event: string, data: unknown, hasData: boolean): void {
-    this.#sendOrQueue(JSON.stringify(hasData ? { event, data } : { event }));
+    const text = JSON.stringify(hasData ? { event, data } : { event });
+    if (!this.#fits(text)) return;
+    if (this.#connection === 'failed') return this.#diagnose('event dropped: the page is not connected');
+    this.#sendOrQueue(text);
   }
 
   /** Calls a JS method, and settles with `{ result }` or `{ error }`. */
@@ -347,16 +424,21 @@ export class ReferenceNative {
     this.#timedOutId = undefined;
     const id = reused ?? `native-${this.#nextId++}`;
     const text = JSON.stringify(params === undefined ? { id, method } : { id, method, params });
-    if (!this.#sendOrQueue(text)) {
+    if (!this.#fits(text)) {
       settle({ error: { code: ErrorCode.MessageTooLarge, message: 'Message too large: the request exceeds the limit' } });
       return;
     }
+    if (this.#connection === 'failed') {
+      settle({ error: { code: ErrorCode.NotConnected, message: 'Not connected: the page is not connected' } });
+      return;
+    }
+    this.#sendOrQueue(text, id);
     const timer = setTimeout(() => {
       this.#timers.delete(timer);
       this.#outstanding.delete(id);
       if (this.#faults.has('reusesTimedOutId')) this.#timedOutId = id;
       // A call that times out while queued is never sent (spec §13.6).
-      const queued = this.#queue.indexOf(text);
+      const queued = this.#queue.findIndex((message) => message.callId === id);
       if (queued >= 0) this.#queue.splice(queued, 1);
       settle({ error: { code: ErrorCode.Timeout, message: `Timeout: ${method} did not answer within ${timeoutMs} ms` } });
     }, timeoutMs);

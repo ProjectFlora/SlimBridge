@@ -284,7 +284,7 @@
   // ---------------------------------------------------------------------
   // The case transport and its wire log (conformance/README.md)
 
-  function createCaseTransport(includeHandshake) {
+  function createCaseTransport(includeHandshake, includeChecks) {
     var platform;
     var unsubscribePlatform;
     var listener;
@@ -292,6 +292,13 @@
     var timer;
     var helloIds = Object.create(null);
     var sentIds = Object.create(null);
+    var pingIds = Object.create(null);
+    /** The ready signals the native side owes for -32004 answers to its pings. */
+    var checkReadies = 0;
+    /** Whether a check has asked the page to start its handshake again. */
+    var checkAskedForHello = false;
+    /** The hellos the bridge sent since then: the check caused them, not the case. */
+    var checkHelloIds = Object.create(null);
     var log = { toNative: [], toJs: [] };
     var all = { toNative: [], toJs: [] };
 
@@ -309,15 +316,33 @@
       var value = entry.value;
       var handshake = false;
       var foreign = false;
+      // The connection check (spec §13.4): a ping, its answer, and the ready
+      // signal that follows a -32004 answer.
+      var check = false;
       if (entry.json && isObject(value)) {
         if (direction === 'toNative') {
           if (typeof value.id === 'string') sentIds[value.id] = true;
           if (value.method === 'slimbridge.hello') {
             handshake = true;
-            if (typeof value.id === 'string') helloIds[value.id] = true;
+            if (typeof value.id === 'string') {
+              helloIds[value.id] = true;
+              if (checkAskedForHello) checkHelloIds[value.id] = true;
+            }
+          } else if (isResponse(value) && pingIds[value.id]) {
+            check = true;
+            if (isObject(value.error) && value.error.code === -32004) checkReadies++;
           }
+        } else if (value.method === 'slimbridge.ping' && typeof value.id === 'string') {
+          check = true;
+          pingIds[value.id] = true;
         } else if (value.event === 'slimbridge.ready' && !hasOwn(value, 'id')) {
-          handshake = true;
+          if (checkReadies > 0) {
+            checkReadies--;
+            checkAskedForHello = true;
+            check = true;
+          } else {
+            handshake = true;
+          }
         } else if (isResponse(value) && typeof value.id === 'string') {
           if (helloIds[value.id]) {
             handshake = true;
@@ -332,7 +357,9 @@
         }
       }
       if (foreign) return;
-      if (!handshake || includeHandshake) log[direction].push(entry);
+      if (handshake && !includeHandshake) return;
+      if (check && !includeChecks) return;
+      log[direction].push(entry);
     }
 
     function deliver(text) {
@@ -398,6 +425,10 @@
       sendRaw: function (text) {
         transport.send(text);
       },
+      /** Whether the request `id` is a hello that the connection check caused. */
+      isCheckHello: function (id) {
+        return checkHelloIds[id] === true;
+      },
       /** The ids of the requests the native side still has to answer. */
       outstanding: function () {
         var answered = Object.create(null);
@@ -446,7 +477,7 @@
     var calls = Object.create(null);
     var listeners = Object.create(null);
     var settleCounter = 0;
-    var caseTransport = createCaseTransport(wire.includeHandshake === true);
+    var caseTransport = createCaseTransport(wire.includeHandshake === true, wire.includeChecks === true);
     var bridgeOptions = { transport: caseTransport.transport, idPrefix: 'c' + caseNumber + '-' };
     if (setup.bridge && setup.bridge.handshakeTimeoutMs !== undefined) {
       bridgeOptions.handshakeTimeout = setup.bridge.handshakeTimeoutMs;
@@ -741,7 +772,11 @@
           failure = { step: null, message: left.length + ' wire message(s) were left unconsumed', actual: left };
         }
       }
-      var outstanding = shared ? caseTransport.outstanding() : [];
+      // A hello that a connection check caused is no work of the case. The
+      // drain below still waits for its answer.
+      var outstanding = (shared ? caseTransport.outstanding() : []).filter(function (id) {
+        return !caseTransport.isCheckHello(id);
+      });
       if (!failure && outstanding.length > 0) {
         failure = {
           step: null,

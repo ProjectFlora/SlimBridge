@@ -1,0 +1,262 @@
+{
+  "format": 1,
+  "platform": "node-reference",
+  "implementation": {
+    "name": "SlimBridge Node reference native side"
+  },
+  "protocolVersions": [
+    1
+  ],
+  "capabilities": [
+    "nativeEvents",
+    "nativeVersions"
+  ],
+  "startedAt": "2027-01-02T14:03:18Z",
+  "results": [
+    {
+      "id": "event/invalid-event-dropped",
+      "status": "pass",
+      "durationMs": 313
+    },
+    {
+      "id": "event/js-to-native",
+      "status": "pass",
+      "durationMs": 201
+    },
+    {
+      "id": "event/js-to-native-null-payload",
+      "status": "pass",
+      "durationMs": 1
+    },
+    {
+      "id": "event/native-to-js",
+      "status": "pass",
+      "durationMs": 1
+    },
+    {
+      "id": "event/no-listener-dropped",
+      "status": "pass",
+      "durationMs": 309
+    },
+    {
+      "id": "ids/id-copied-unchanged",
+      "status": "pass",
+      "durationMs": 47
+    },
+    {
+      "id": "ids/invalid-id-dropped",
+      "status": "pass",
+      "durationMs": 311
+    },
+    {
+      "id": "malformed/duplicate-members",
+      "status": "pass",
+      "durationMs": 311
+    },
+    {
+      "id": "malformed/invalid-json",
+      "status": "pass",
+      "durationMs": 311
+    },
+    {
+      "id": "malformed/no-kind",
+      "status": "pass",
+      "durationMs": 313
+    },
+    {
+      "id": "malformed/not-an-object",
+      "status": "pass",
+      "durationMs": 310
+    },
+    {
+      "id": "malformed/request-without-valid-id",
+      "status": "pass",
+      "durationMs": 311
+    },
+    {
+      "id": "names/invalid-method-name",
+      "status": "pass",
+      "durationMs": 124
+    },
+    {
+      "id": "names/longest-name",
+      "status": "pass",
+      "durationMs": 16
+    },
+    {
+      "id": "names/reserved-module",
+      "status": "pass",
+      "durationMs": 343
+    },
+    {
+      "id": "request/js-to-native-echo",
+      "status": "pass",
+      "durationMs": 0
+    },
+    {
+      "id": "request/native-caller-out-of-order",
+      "status": "pass",
+      "durationMs": 312
+    },
+    {
+      "id": "request/native-to-js-call",
+      "status": "pass",
+      "durationMs": 15
+    },
+    {
+      "id": "request/out-of-order-responses",
+      "status": "pass",
+      "durationMs": 311
+    },
+    {
+      "id": "request/params-not-object",
+      "status": "pass",
+      "durationMs": 63
+    },
+    {
+      "id": "request/several-kinds",
+      "status": "pass",
+      "durationMs": 46
+    },
+    {
+      "id": "request/unknown-members-ignored",
+      "status": "pass",
+      "durationMs": 16
+    },
+    {
+      "id": "response/error-response",
+      "status": "pass",
+      "durationMs": 0
+    },
+    {
+      "id": "response/js-callee-errors",
+      "status": "pass",
+      "durationMs": 32
+    },
+    {
+      "id": "response/reserved-code-passthrough",
+      "status": "pass",
+      "durationMs": 15
+    },
+    {
+      "id": "response/result-values",
+      "status": "pass",
+      "durationMs": 77
+    },
+    {
+      "id": "response/unmatched-response-dropped",
+      "status": "pass",
+      "durationMs": 311
+    },
+    {
+      "id": "size/native-accepts-limit",
+      "status": "pass",
+      "durationMs": 34
+    },
+    {
+      "id": "size/native-drops-oversized",
+      "status": "pass",
+      "durationMs": 509
+    },
+    {
+      "id": "size/native-response-too-deep",
+      "status": "pass",
+      "durationMs": 14
+    },
+    {
+      "id": "size/nesting-at-limit",
+      "status": "pass",
+      "durationMs": 15
+    },
+    {
+      "id": "size/nesting-over-limit",
+      "status": "pass",
+      "durationMs": 514
+    },
+    {
+      "id": "size/request-too-large",
+      "status": "pass",
+      "durationMs": 310
+    },
+    {
+      "id": "size/result-too-large-from-js",
+      "status": "pass",
+      "durationMs": 19
+    },
+    {
+      "id": "size/round-trip-near-limit",
+      "status": "pass",
+      "durationMs": 49
+    },
+    {
+      "id": "timeout/js-call-timeout",
+      "status": "pass",
+      "durationMs": 1357
+    },
+    {
+      "id": "timeout/js-id-not-reused-after-timeout",
+      "status": "pass",
+      "durationMs": 1726
+    },
+    {
+      "id": "timeout/native-call-timeout",
+      "status": "pass",
+      "durationMs": 1323
+    },
+    {
+      "id": "timeout/native-id-not-reused-after-timeout",
+      "status": "pass",
+      "durationMs": 1711
+    },
+    {
+      "id": "handshake/connection-check",
+      "status": "pass",
+      "durationMs": 76
+    },
+    {
+      "id": "handshake/event-before-handshake",
+      "status": "pass",
+      "durationMs": 387
+    },
+    {
+      "id": "handshake/native-first",
+      "status": "pass",
+      "durationMs": 16
+    },
+    {
+      "id": "handshake/native-late",
+      "status": "pass",
+      "durationMs": 232
+    },
+    {
+      "id": "handshake/native-missing",
+      "status": "pass",
+      "durationMs": 621
+    },
+    {
+      "id": "handshake/queue-bound",
+      "status": "pass",
+      "durationMs": 541
+    },
+    {
+      "id": "handshake/timeout-while-queued",
+      "status": "pass",
+      "durationMs": 853
+    },
+    {
+      "id": "handshake/unavailable-then-attached",
+      "status": "pass",
+      "durationMs": 1038
+    },
+    {
+      "id": "handshake/version-fixed",
+      "status": "pass",
+      "durationMs": 76
+    },
+    {
+      "id": "handshake/version-mismatch",
+      "status": "pass",
+      "durationMs": 387
+    }
+  ]
+}

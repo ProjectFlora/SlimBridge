@@ -119,6 +119,7 @@ A case may also have `"$schema": "../../schema/case.schema.json"` for editors.
 | `bridge.handshakeTimeoutMs` | the bridge's default (10000) | The `handshakeTimeout` of the case's bridge, so that cases about a missing native side finish quickly |
 | `bridge.queueLimitBytes` | the package's default bound | The JS side's pre-handshake queue size bound (spec §13.6), in UTF-8 bytes, set through the shim's internal test factory `__createBridgeForTesting` so a case can fill a small queue. Not a public package option; `createBridge` always uses the default bound |
 | `wire.includeHandshake` | `false` | Keep handshake messages in the wire log. See [The wire log](#the-wire-log) |
+| `wire.includeChecks` | `false` | Keep the messages of the connection check in the wire log. See [The wire log](#the-wire-log) |
 | `wire.strict` | `true` | Fail the case if a wire message is left unconsumed at its end |
 
 Any `native` setting other than the defaults needs `"page": "fresh"`, so
@@ -177,6 +178,12 @@ parsed value.
   whose `id` equals the page's hello `id` (for example, the page's reply to
   a native request) is an ordinary message and stays in the log. A case's
   new bridge sends a hello of its own, so most cases leave them out.
+- **Connection check messages** ([protocol §13.4](../spec/protocol.md#connection-check))
+  are left out of the queues unless `setup.wire.includeChecks` is true: a
+  `toJs` `slimbridge.ping` request, the `toNative` response with its `id`, and
+  one `toJs` `slimbridge.ready` for each of those responses whose error code is
+  -32004. Any other `slimbridge.ready` is a handshake message. When a check
+  ends depends on timing, so most cases leave these messages out.
 - **A response to no request of the case** is left out of the queues as well:
   a `toJs` response whose `id` matches no message the case sent on `toNative`
   answers a request of another bridge on the same channel — the shim's own
@@ -369,6 +376,10 @@ from settling a call of the next case, but not out of its wire log.
   text over the limits) are never outstanding. This covers every call the
   case started, including `conformance.callJs`, whose native side answers
   only after its own call to the page has settled.
+- **Hellos of the connection check.** A `slimbridge.ready` that follows a
+  -32004 answer to a ping ([The wire log](#the-wire-log)) can make the case's
+  bridge send another hello. The case did not cause the hellos sent from then
+  on, so they do not fail it. The drain below still waits for their answers.
 - **Rule for cases.** A shared case must end with no outstanding request. A
   case that lets native work outlive it on purpose, such as a JS-side
   timeout of `conformance.slowReply`, sets `"page": "fresh"`.
@@ -583,9 +594,10 @@ that are not written as MUST:
 | 11 | A response that matches no outstanding request: dropped silently | `response/unmatched-response-dropped`, `timeout/js-call-timeout`, `timeout/native-call-timeout` |
 | 11 | An event before the handshake completes: dropped | `handshake/version-mismatch`, `handshake/event-before-handshake` (a raw hello then completes the handshake, and the event log holds only a later event) |
 | 11 | An event with no listener: dropped silently | `event/no-listener-dropped`, `names/reserved-module` |
+| 13.4 | The native side sends `slimbridge.ping` after every hello result, and a `connected` JS side answers it with -32601 | `handshake/connection-check`. That the native side holds its queue until the page is confirmed, its retries after -32004, and the `failed` state: not testable, because every request that could make the native side send a message also confirms the page. Each adapter's unit tests cover them |
 | 13.4 | Native side first, or attached late | `handshake/native-first`, `handshake/native-late`, `handshake/unavailable-then-attached` |
 | 13.5 | JS side states: `connected`, `unavailable`, `incompatible` | `handshake/native-late`, `handshake/native-missing`, `handshake/unavailable-then-attached`, `handshake/version-mismatch`. A hello result with a version the page did not offer, or a -32005 without `error.data.versions`: not testable (no raw send) |
-| 13.6 | Queued calls and events are sent after the handshake, in one first-in, first-out order; a queued call that times out is never sent | `handshake/native-late` (a call, an event, and a second call), `handshake/timeout-while-queued`. The native side's queue: not testable, because the native test API cannot make the native side call the page before its handshake completes |
+| 13.6 | Queued calls and events are sent after the handshake, in one first-in, first-out order; a queued call that times out is never sent | `handshake/native-late` (a call, an event, and a second call), `handshake/timeout-while-queued`. The native side's queue: not testable, because the native test API cannot make the native side call the page before its handshake completes, and every request to it confirms the page |
 | 13.6 | The queue is bounded by total size; a call that does not fit rejects with -32004, an event that does not fit is dropped | JS side: `handshake/queue-bound` (a small bound through the runner's use of the shim's internal test factory: two events fill the queue to the bound, a third is dropped, a call rejects with -32004, and the queued events are sent at the flush). The bound's exact value, the `maxMessageSize` interaction, and the total going down on flush, timeout, cancellation, and page gone: not testable from the page, each implementation's own unit tests cover them. The native side's bound: not testable, for the same reason as the row above |
 | 13.7 | Receiving before the handshake completes | Native side: `handshake/version-mismatch` (-32004 for requests, `slimbridge.other` included, and dropped events), `handshake/event-before-handshake` (the dropped event is not recorded). JS side: not testable (no raw send) |
 ## Running the suite

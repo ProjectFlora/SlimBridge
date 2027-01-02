@@ -12,7 +12,7 @@ import { describe, test } from 'node:test';
 
 import { buildCasesJs, CASES_JS, readCases } from '../../conformance/reference/build-cases.ts';
 import { runSuite, type CaseResult, type Report } from '../../conformance/reference/harness.ts';
-import { exceedsNestingDepth, FAULTS, type Fault } from '../../conformance/reference/native.ts';
+import { exceedsNestingDepth, FAULTS, ReferenceNative, type Fault } from '../../conformance/reference/native.ts';
 
 type Case = Record<string, unknown>;
 
@@ -111,6 +111,7 @@ describe('conformance suite', () => {
       eventsNotRecorded: ['event/js-to-native', 'event/js-to-native-null-payload', 'handshake/event-before-handshake'],
       callJsDropsParams: ['request/native-to-js-call', 'response/js-callee-errors'],
       reusesTimedOutId: ['timeout/native-id-not-reused-after-timeout'],
+      skipsConnectionCheck: ['handshake/connection-check'],
     };
     for (const fault of FAULTS) {
       test(fault, async () => {
@@ -362,5 +363,22 @@ describe('the reference native side', () => {
     assert.equal(exceedsNestingDepth('[[["[[[["]]]', 3), false);
     assert.equal(exceedsNestingDepth('[[[[]]]]', 3), true);
     assert.equal(exceedsNestingDepth('{"a\\"[[[[":1}', 1), false);
+  });
+
+  test('asks a page that is not connected three times, and a later request confirms it', () => {
+    const sent: { id?: string; method?: string; event?: string }[] = [];
+    const native = new ReferenceNative({ send: (text) => sent.push(JSON.parse(text) as (typeof sent)[number]) });
+    native.receive('{"id":"js-1","method":"slimbridge.hello","params":{"versions":[1]}}');
+    for (let n = 1; n <= 4; n++) {
+      native.receive(`{"id":"native-ping-${n}","error":{"code":-32004,"message":"Not connected"}}`);
+    }
+    assert.deepEqual(
+      sent.slice(1).map((message) => message.id ?? message.event),
+      ['native-ping-1', 'slimbridge.ready', 'native-ping-2', 'slimbridge.ready', 'native-ping-3', 'slimbridge.ready', 'native-ping-4'],
+    );
+    sent.length = 0;
+    native.receive('{"id":"js-2","method":"conformance.emit","params":{"event":"page.changed"}}');
+    assert.deepEqual(sent, [{ event: 'page.changed' }, { id: 'js-2', result: null }]);
+    native.close();
   });
 });
