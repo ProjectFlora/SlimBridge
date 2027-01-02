@@ -126,6 +126,11 @@ enum ProtocolRules {
     /// message within the size limit always fits in an empty queue.
     static let defaultQueueSizeLimit = 16 * 1_048_576
 
+    /// How many received messages may wait to be handled (spec §10.2). Their
+    /// total size has a bound too, but small messages take more memory than
+    /// their size says.
+    static let backlogCountLimit = 65_536
+
     /// The reserved module prefix (spec §8).
     static let reservedPrefix = "slimbridge."
 

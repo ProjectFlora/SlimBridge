@@ -29,6 +29,7 @@ endif
 glib_dep = dependency('glib-2.0', version: '>= 2.70')
 gobject_dep = dependency('gobject-2.0', version: '>= 2.70')
 gio_dep = dependency('gio-2.0', version: '>= 2.70')
+threads_dep = dependency('threads')
 glib_deps = [glib_dep, gobject_dep, gio_dep]
 
 cc = meson.get_compiler('c')
@@ -54,10 +55,11 @@ core_lib = static_library('sbcore',
   'src/sb-protocol.c',
   'src/sb-origin.c',
   'src/sb-core.c',
+  'src/sb-worker.c',
   'src/slimbridge-invocation.c',
   'src/slimbridge-types.c',
   include_directories: [public_inc, src_inc],
-  dependencies: glib_deps,
+  dependencies: glib_deps + [threads_dep],
   pic: true)
 
 gnome = import('gnome')

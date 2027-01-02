@@ -234,6 +234,12 @@ support; the minimum Xcode this package builds with (26) has it.
   served web view's state. This holds also after the served web view is
   released: the bridge never serves another web view. Give each web view its
   own `WKWebViewConfiguration` and its own bridge.
+
+  The bridge parses the page's messages on a background thread of its own, and
+  then handles them, in order, on the main actor. If more wait than the limit
+  allows (16 MiB in total, or `maxMessageSize` if that is larger, and 65,536
+  messages), the next message is dropped and reported to `onDiagnostic`
+  (`parseQueueFull`, spec §10.2).
   - `maxMessageSize`: the size limit in UTF-8 bytes, at least 1 MiB (the
     default). Use the same limit on the page's bridge.
   - `injectsShim`: `true` (the default) injects the JS shim into every page.

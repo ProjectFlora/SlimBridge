@@ -83,6 +83,7 @@ Diagnostic.Kind.notAnObject: case notAnObject
 Diagnostic.Kind.notMainFrame: case notMainFrame
 Diagnostic.Kind.originNotAllowed: case originNotAllowed
 Diagnostic.Kind.parseError: case parseError
+Diagnostic.Kind.parseQueueFull: case parseQueueFull
 Diagnostic.Kind.receivedBeforeHandshake: case receivedBeforeHandshake
 Diagnostic.Kind.responseTooLarge: case responseTooLarge
 Diagnostic.Kind.tooDeep: case tooDeep

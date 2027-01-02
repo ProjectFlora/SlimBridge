@@ -8,6 +8,7 @@
 // (WinUI 3). The two types have the same members.
 //
 
+using System.ComponentModel;
 using System.Text.Json;
 using System.Runtime.InteropServices;
 using Microsoft.Web.WebView2.Core;
@@ -99,6 +100,7 @@ public sealed class Bridge : IDisposable
 
     private readonly bool _injectsShim;
     private readonly BridgeCore _core;
+    private readonly SerialWorker _parseWorker = new();
     private State _state = State.New;
     private CoreWebView2? _webView;
     private string? _shimScriptId;
@@ -137,7 +139,7 @@ public sealed class Bridge : IDisposable
             throw new ArgumentOutOfRangeException(nameof(options), options.MaxMessageSize,
                 $"MaxMessageSize must be at least {ProtocolRules.MinimumMaxMessageSize} bytes (spec section 10)");
         _injectsShim = options.InjectsShim;
-        _core = new BridgeCore(options.MaxMessageSize, options.OnDiagnostic, Post);
+        _core = new BridgeCore(options.MaxMessageSize, options.OnDiagnostic, Post, RunParse);
     }
 
     /// <summary>
@@ -585,12 +587,32 @@ public sealed class Bridge : IDisposable
         SynchronizationContext? context = _syncContext;
         if (context != null)
         {
-            context.Post(_ => action(), null);
+            try
+            {
+                context.Post(_ => action(), null);
+            }
+            catch (Exception error) when (error is InvalidOperationException or InvalidAsynchronousStateException)
+            {
+                // The UI thread has ended, as Windows Forms reports it: there
+                // is no web view left to act on. The parse worker posts from a
+                // pool thread, where the exception would end the process.
+            }
         }
         else
         {
             action();
         }
+    }
+
+    /// <summary>
+    /// Runs the parsing of a message off the thread that owns the web view.
+    /// Without a synchronization context there is no way back to that thread,
+    /// so the message is parsed in place then.
+    /// </summary>
+    private void RunParse(Action action)
+    {
+        if (_syncContext != null) _parseWorker.Run(action);
+        else action();
     }
 
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)

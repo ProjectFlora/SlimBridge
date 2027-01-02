@@ -122,6 +122,12 @@ callbacks run there. The only exception is the answer of an invocation:
 `slim_bridge_invocation_return_result()` and `_return_error()` may be called
 from any thread, and the answer is sent from the bridge's main context.
 
+The bridge parses the page's messages on a background thread of its own, and
+then handles them, in order, on its main context. If more wait than the limit
+allows (16 MiB in total, or `max-message-size` if that is larger, and 65,536
+messages), the next message is dropped and reported
+(`SLIM_BRIDGE_DIAGNOSTIC_PARSE_QUEUE_FULL`, spec section 10.2).
+
 ## Transport
 
 WebKitGTK's script message API passes only the message's value: it does not

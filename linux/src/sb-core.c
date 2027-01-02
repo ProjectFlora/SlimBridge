@@ -13,6 +13,7 @@
 #include "sb-json.h"
 #include "sb-origin.h"
 #include "sb-protocol.h"
+#include "sb-worker.h"
 
 #include <string.h>
 
@@ -26,6 +27,14 @@
  * effective bound is the larger of this and the message size limit, so a
  * message within the size limit always fits in an empty queue. */
 #define SLIM_BRIDGE_QUEUE_SIZE_LIMIT ((gsize) (16 * 1024 * 1024))
+
+/* How many received messages may wait to be handled (spec section 10.2).
+ * Their total size has a bound too (the same as the queue's), but small
+ * messages take more memory than their size says. */
+#define BACKLOG_COUNT_LIMIT 65536
+
+/* The method of the page's handshake request (spec section 13.3). */
+#define HELLO_METHOD "slimbridge.hello"
 
 typedef struct
 {
@@ -70,6 +79,44 @@ typedef struct
   gsize        len;
 } Queued;
 
+/* The messages of one page that wait to be parsed and handled (spec section
+ * 10.2). A message counts from when it is received until it is handled,
+ * parsed or not, so that parsed messages cannot pile up while the main
+ * thread is busy. */
+typedef struct
+{
+  gatomicrefcount ref_count; /* the page, and each waiting job */
+  guint           count;
+  gsize           bytes;
+  gboolean        ready_waiting; /* a ready signal waits among them */
+  /* Atomic: the page is gone, and its messages are neither parsed nor
+   * handled any more. The worker reads it. */
+  gint discarded;
+  /* The sources that hand the parsed messages back to the main context:
+   * GSource *, one reference each, in order. Destroyed when the page is gone,
+   * so that their jobs go even when nothing runs the context any more. The
+   * mutex guards the list, and that none is attached after that. */
+  GMutex mutex;
+  GQueue sources;
+} Backlog;
+
+/* One waiting message, or a ready signal that waits for the messages before
+ * it. It belongs to one thread at a time: the main one, the worker, the main
+ * one again, and the worker to free it. */
+typedef struct
+{
+  SbCore  *core;
+  Backlog *backlog;
+  GBytes  *text; /* NULL for the ready signal */
+  char    *origin;
+  gboolean handled;
+  /* What the worker read from the text. */
+  SbJsonNode *message;
+  SbJsonError problem;
+  GArray     *offered; /* the versions of a hello, NULL when not valid */
+  SbJsonNode *error;   /* the error object of a response */
+} Job;
+
 typedef struct
 {
   gint        version;     /* 0 until the handshake completes */
@@ -81,7 +128,8 @@ typedef struct
   gsize queued_bytes;
   /* The origin of the page's document, in normal form, for the delivery
    * allowlist; NULL while unknown or opaque. */
-  char *origin;
+  char    *origin;
+  Backlog *backlog;
 } PageState;
 
 struct _SbCore
@@ -91,7 +139,13 @@ struct _SbCore
   /* The pre-handshake queue size bound (spec section 13.6): the larger of
    * SLIM_BRIDGE_QUEUE_SIZE_LIMIT and max_message_size. Fixed in v1; the
    * tests lower it to fill a small queue. */
-  gsize                queue_size_limit;
+  gsize queue_size_limit;
+  /* The bounds on the messages that wait to be handled (spec section 10.2);
+   * the tests lower them. */
+  gsize backlog_size_limit;
+  guint backlog_count_limit;
+  /* Parses the messages; NULL to parse in place. */
+  SbWorker            *worker;
   gpointer             owner;
   GMainContext        *context;
   SbCoreSendFunc       send;
@@ -381,7 +435,41 @@ page_state_new (void)
 
   page->outstanding = g_hash_table_new (g_str_hash, g_str_equal);
   page->queue = g_queue_new ();
+  page->backlog = g_new0 (Backlog, 1);
+  g_atomic_ref_count_init (&page->backlog->ref_count);
+  g_mutex_init (&page->backlog->mutex);
+  g_queue_init (&page->backlog->sources);
   return page;
+}
+
+static void
+backlog_unref (Backlog *backlog)
+{
+  if (!g_atomic_ref_count_dec (&backlog->ref_count))
+    return;
+  g_mutex_clear (&backlog->mutex);
+  g_free (backlog);
+}
+
+/* The page is gone, or the bridge was detached: nothing that waits is
+ * handled any more. */
+static void
+backlog_discard (Backlog *backlog)
+{
+  GQueue   sources;
+  GSource *source;
+
+  g_mutex_lock (&backlog->mutex);
+  g_atomic_int_set (&backlog->discarded, TRUE);
+  sources = backlog->sources;
+  g_queue_init (&backlog->sources);
+  g_mutex_unlock (&backlog->mutex);
+  while ((source = g_queue_pop_head (&sources)) != NULL)
+    {
+      /* Releases the job: see on_job_done(). */
+      g_source_destroy (source);
+      g_source_unref (source);
+    }
 }
 
 /* Settles what a page left behind: its calls are rejected with -32004 and
@@ -395,6 +483,7 @@ settle_page_gone (SbCore     *core,
   gpointer       value;
   Queued        *queued;
 
+  backlog_discard (page->backlog);
   g_hash_table_iter_init (&iter, page->outstanding);
   while (g_hash_table_iter_next (&iter, NULL, &value))
     {
@@ -418,6 +507,7 @@ settle_page_gone (SbCore     *core,
     }
   g_hash_table_unref (page->outstanding);
   g_queue_free (page->queue);
+  backlog_unref (page->backlog);
   g_free (page->origin);
   g_free (page);
 }
@@ -457,6 +547,8 @@ sb_core_new (guint                max_message_size,
   core->max_message_size = max_message_size;
   core->queue_size_limit =
       max_message_size > SLIM_BRIDGE_QUEUE_SIZE_LIMIT ? (gsize) max_message_size : SLIM_BRIDGE_QUEUE_SIZE_LIMIT;
+  core->backlog_size_limit = core->queue_size_limit;
+  core->backlog_count_limit = BACKLOG_COUNT_LIMIT;
   core->owner = owner;
   core->context = context != NULL ? g_main_context_ref (context) : g_main_context_ref_thread_default ();
   core->send = send;
@@ -494,6 +586,19 @@ guint
 sb_core_get_max_message_size (SbCore *core)
 {
   return core->max_message_size;
+}
+
+void
+sb_core_set_backlog_limits_for_tests (SbCore *core, gsize bytes, guint count)
+{
+  core->backlog_size_limit = bytes;
+  core->backlog_count_limit = count;
+}
+
+gsize
+sb_core_get_backlog_bytes_for_tests (SbCore *core)
+{
+  return core->page->backlog->bytes;
 }
 
 /* Test-only seams for the pre-handshake queue bound (spec section 13.6). The
@@ -539,6 +644,8 @@ sb_core_detach (SbCore *core)
   gone = core->page;
   core->page = page_state_new ();
   settle_page_gone (core, gone, "the bridge was detached");
+  /* The waiting messages are discarded now: the worker only frees them. */
+  g_clear_pointer (&core->worker, sb_worker_free);
   g_hash_table_remove_all (core->handlers);
 }
 
@@ -694,8 +801,8 @@ sb_core_restore_version (SbCore *core,
     core->page->flushing = FALSE;
 }
 
-void
-sb_core_send_ready (SbCore *core)
+static void
+send_ready_now (SbCore *core)
 {
   static const char ready[] = "{\"event\":\"slimbridge.ready\"}";
 
@@ -1025,19 +1132,14 @@ reparse (const SbJsonNode *node,
   return sb_json_parse (text + node->start, node->end - node->start, SB_JSON_MAX_DEPTH, levels, NULL, NULL);
 }
 
-/* Answers slimbridge.hello (spec sections 13.3 and 13.4). */
+/* Answers slimbridge.hello (spec sections 13.3 and 13.4). @offered: the
+ * versions in it, or NULL when they are not valid. */
 static void
-hello (SbCore           *core,
-       const char       *id,
-       const SbJsonNode *params_node,
-       const char       *text)
+hello (SbCore     *core,
+       const char *id,
+       GArray     *offered)
 {
-  /* params (1), versions (2), its elements (3). */
-  SbJsonNode *params = params_node != NULL ? reparse (params_node, text, 3) : NULL;
-  GArray     *offered = offered_versions (params, params_node != NULL ? text + params_node->start : NULL);
-  gint        version = 0;
-
-  sb_json_node_free (params);
+  gint version = 0;
 
   if (offered == NULL)
     {
@@ -1053,7 +1155,6 @@ hello (SbCore           *core,
         send_hello_result (core, id, fixed);
       else
         send_version_mismatch (core, id, &fixed, 1);
-      g_array_unref (offered);
       return;
     }
   for (gsize i = 0; i < G_N_ELEMENTS (supported_versions); i++)
@@ -1061,7 +1162,6 @@ hello (SbCore           *core,
       if (offers_version (offered, supported_versions[i]) && supported_versions[i] > version)
         version = supported_versions[i];
     }
-  g_array_unref (offered);
   if (version == 0)
     {
       send_version_mismatch (core, id, supported_versions, G_N_ELEMENTS (supported_versions));
@@ -1107,6 +1207,7 @@ static void
 process_request (SbCore           *core,
                  const SbJsonNode *message,
                  gboolean          has_other_kinds,
+                 GArray           *offered,
                  const char       *text,
                  const char       *origin)
 {
@@ -1139,9 +1240,9 @@ process_request (SbCore           *core,
       send_error (core, id, SLIM_BRIDGE_PROTOCOL_ERROR_INVALID_PARAMS, "Invalid params: params must be an object");
       return;
     }
-  if (strcmp (method, "slimbridge.hello") == 0)
+  if (strcmp (method, HELLO_METHOD) == 0)
     {
-      hello (core, id, params, text);
+      hello (core, id, offered);
       return;
     }
   if (core->page->version == 0)
@@ -1210,12 +1311,12 @@ process_event (SbCore           *core,
 static void
 process_response (SbCore           *core,
                   const SbJsonNode *message,
+                  const SbJsonNode *error,
                   const char       *text)
 {
   const SbJsonNode *id_node = sb_json_object_get (message, "id");
   const SbJsonNode *result = sb_json_object_get (message, "result");
   const SbJsonNode *error_node = sb_json_object_get (message, "error");
-  SbJsonNode       *error = NULL;
   const char       *error_text = NULL;
   const SbJsonNode *code_node = NULL;
   const char       *error_message = NULL;
@@ -1236,15 +1337,12 @@ process_response (SbCore           *core,
    * section 9.1); one that does not matches no kind. */
   if (error_node != NULL)
     {
-      /* The error object (1) and its members (2). */
-      error = reparse (error_node, text, 2);
       error_text = text + error_node->start;
       code_node = sb_json_object_get (error, "code");
       error_message = string_of (sb_json_object_get (error, "message"));
       if (error->type != SB_JSON_OBJECT || code_node == NULL || code_node->type != SB_JSON_NUMBER || !sb_json_number_to_int32 (error_text + code_node->start, code_node->end - code_node->start, &code) || error_message == NULL)
         {
           report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped a response with an invalid error object");
-          sb_json_node_free (error);
           return;
         }
     }
@@ -1255,7 +1353,6 @@ process_response (SbCore           *core,
        * the page made on its own (spec section 9.3). */
       report (core, SLIM_BRIDGE_DIAGNOSTIC_UNKNOWN_RESPONSE,
               "Dropped a response that matches no outstanding request: %s", id_node->string);
-      sb_json_node_free (error);
       return;
     }
   g_hash_table_steal (core->page->outstanding, id_node->string);
@@ -1282,35 +1379,66 @@ process_response (SbCore           *core,
       settle_error (call, protocol_error (code, valid_message), error_data);
       g_free (valid_message);
     }
-  sb_json_node_free (error);
 }
 
-void
-sb_core_receive (SbCore     *core,
-                 const char *text,
-                 gsize       len,
-                 const char *origin)
-{
-  SbJsonNode *message;
-  SbJsonError problem;
-  gboolean    has_event, has_response;
+/* What a job is for */
 
-  if (core->detached)
+static const char *
+job_text (const Job *job,
+          gsize     *len)
+{
+  const char *text = g_bytes_get_data (job->text, len);
+
+  /* An empty GBytes has no data. */
+  return text != NULL ? text : "";
+}
+
+/* Reads the message of @job. It runs on the worker, so it uses no state of
+ * the core. The nested values the core needs are read here too: a page of
+ * any origin may send a hello with a list of versions, or an error object,
+ * as long as the size limit allows. */
+static void
+parse_job (Job *job)
+{
+  gsize             len;
+  const char       *text = job_text (job, &len);
+  const SbJsonNode *method;
+  const SbJsonNode *params;
+  const SbJsonNode *error;
+
+  job->message = sb_json_parse (text, len, SB_JSON_MAX_DEPTH, MESSAGE_LEVELS, &job->problem, NULL);
+  if (job->problem != SB_JSON_ERROR_NONE || job->message->type != SB_JSON_OBJECT)
     return;
-  if (text == NULL)
+  method = sb_json_object_get (job->message, "method");
+  if (method != NULL)
     {
-      report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped a message that is not a string");
+      params = sb_json_object_get (job->message, "params");
+      if (params != NULL && g_strcmp0 (string_of (method), HELLO_METHOD) == 0)
+        {
+          /* params (1), versions (2), its elements (3). */
+          SbJsonNode *members = reparse (params, text, 3);
+
+          job->offered = offered_versions (members, text + params->start);
+          sb_json_node_free (members);
+        }
       return;
     }
-  /* The size limit comes before parsing (spec section 10.2). */
-  if (len > core->max_message_size)
-    {
-      report (core, SLIM_BRIDGE_DIAGNOSTIC_MESSAGE_TOO_LARGE,
-              "Dropped a message of %" G_GSIZE_FORMAT " bytes; the limit is %u", len, core->max_message_size);
-      return;
-    }
-  message = sb_json_parse (text, len, SB_JSON_MAX_DEPTH, MESSAGE_LEVELS, &problem, NULL);
-  switch (problem)
+  /* The error object (1) and its members (2). */
+  error = sb_json_object_get (job->message, "error");
+  if (error != NULL)
+    job->error = reparse (error, text, 2);
+}
+
+/* Applies the rows of spec section 11, in order, to one message. */
+static void
+handle_message (SbCore *core,
+                Job    *job)
+{
+  const SbJsonNode *message = job->message;
+  const char       *text = job_text (job, NULL);
+  gboolean          has_event, has_response;
+
+  switch (job->problem)
     {
     case SB_JSON_ERROR_NONE:
       break;
@@ -1330,21 +1458,230 @@ sb_core_receive (SbCore     *core,
   if (message->type != SB_JSON_OBJECT)
     {
       report (core, SLIM_BRIDGE_DIAGNOSTIC_NOT_AN_OBJECT, "Dropped a message whose top-level value is not an object");
-      sb_json_node_free (message);
       return;
     }
 
   has_event = sb_json_object_has (message, "event");
   has_response = sb_json_object_has (message, "result") || sb_json_object_has (message, "error");
   if (sb_json_object_has (message, "method"))
-    process_request (core, message, has_event || has_response, text, origin != NULL ? origin : "null");
+    process_request (core, message, has_event || has_response, job->offered, text, job->origin);
   else if (has_event)
     process_event (core, message, has_response);
   else if (has_response)
-    process_response (core, message, text);
+    process_response (core, message, job->error, text);
   else
     report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped a message that matches no kind");
-  sb_json_node_free (message);
+}
+
+/* Jobs: a message goes through parse_job() and handle_job(), in place or
+ * through the worker and back. */
+
+static Job *
+job_new (SbCore     *core,
+         GBytes     *text,
+         const char *origin)
+{
+  Job *job = g_new0 (Job, 1);
+
+  job->core = sb_core_ref (core);
+  job->backlog = core->page->backlog;
+  g_atomic_ref_count_inc (&job->backlog->ref_count);
+  if (text != NULL)
+    job->text = g_bytes_ref (text);
+  job->origin = g_strdup (origin);
+  return job;
+}
+
+/* May run on the worker. The reference to the core can then be the last one,
+ * as an invocation's can: the core was detached, so nothing of the app is
+ * left in it. */
+static void
+job_free (Job *job)
+{
+  g_clear_pointer (&job->message, sb_json_node_free);
+  g_clear_pointer (&job->error, sb_json_node_free);
+  g_clear_pointer (&job->offered, g_array_unref);
+  g_clear_pointer (&job->text, g_bytes_unref);
+  g_free (job->origin);
+  backlog_unref (job->backlog);
+  sb_core_unref (job->core);
+  g_free (job);
+}
+
+static void
+handle_job (Job *job)
+{
+  SbCore  *core = job->core;
+  Backlog *backlog = job->backlog;
+  GObject *owner;
+
+  /* When the page went away, or the bridge was detached, while the message
+   * waited, it belongs to no page any more. */
+  if (g_atomic_int_get (&backlog->discarded))
+    return;
+  /* A handler may release the bridge while it runs. */
+  owner = core->owner != NULL ? g_object_ref (core->owner) : NULL;
+  if (job->text == NULL)
+    {
+      backlog->ready_waiting = FALSE;
+      send_ready_now (core);
+    }
+  else
+    {
+      /* It counts until it is handled: a callback that runs a nested loop can
+       * let more messages in meanwhile. */
+      handle_message (core, job);
+      backlog->count--;
+      backlog->bytes -= g_bytes_get_size (job->text);
+    }
+  g_clear_object (&owner);
+}
+
+static gboolean
+on_job_parsed (gpointer data)
+{
+  Job     *job = data;
+  Backlog *backlog = job->backlog;
+  GSource *source = g_main_current_source ();
+  gboolean listed;
+
+  g_mutex_lock (&backlog->mutex);
+  listed = g_queue_remove (&backlog->sources, source);
+  g_mutex_unlock (&backlog->mutex);
+  /* The context still holds the source while it runs. */
+  if (listed)
+    g_source_unref (source);
+  handle_job (job);
+  return G_SOURCE_REMOVE;
+}
+
+/* The source of @data is gone, after it ran or without. It runs on the
+ * context's thread, once for each job that got a source. */
+static void
+on_job_done (gpointer data)
+{
+  Job *job = data;
+
+  /* A parsed message can take a while to free, so the worker does it. */
+  job->handled = TRUE;
+  if (job->core->worker != NULL)
+    sb_worker_push (job->core->worker, job);
+  else
+    job_free (job);
+}
+
+/* Runs on the worker. */
+static void
+work_on_job (gpointer data,
+             gpointer user_data)
+{
+  Job     *job = data;
+  Backlog *backlog = job->backlog;
+  GSource *source;
+
+  if (job->handled || g_atomic_int_get (&backlog->discarded))
+    {
+      job_free (job);
+      return;
+    }
+  if (job->text != NULL)
+    parse_job (job);
+  /* The context runs sources of one priority in the order they were
+   * attached, which keeps the messages in order. */
+  g_mutex_lock (&backlog->mutex);
+  if (g_atomic_int_get (&backlog->discarded))
+    {
+      g_mutex_unlock (&backlog->mutex);
+      job_free (job);
+      return;
+    }
+  source = g_idle_source_new ();
+  g_source_set_priority (source, G_PRIORITY_DEFAULT);
+  g_source_set_callback (source, on_job_parsed, job, on_job_done);
+  g_queue_push_tail (&backlog->sources, source);
+  g_source_attach (source, job->core->context);
+  g_mutex_unlock (&backlog->mutex);
+}
+
+void
+sb_core_start_worker (SbCore *core)
+{
+  if (core->worker == NULL && !core->detached)
+    core->worker = sb_worker_new (work_on_job, NULL);
+}
+
+void
+sb_core_send_ready (SbCore *core)
+{
+  Backlog *backlog = core->page->backlog;
+
+  /* Without a worker nothing waits, except a message that is being handled. */
+  if (backlog->count == 0 || core->worker == NULL)
+    {
+      send_ready_now (core);
+      return;
+    }
+  /* One signal is enough for the page, however often it is asked for. */
+  if (backlog->ready_waiting)
+    return;
+  backlog->ready_waiting = TRUE;
+  sb_worker_push (core->worker, job_new (core, NULL, NULL));
+}
+
+void
+sb_core_receive_bytes (SbCore     *core,
+                       GBytes     *text,
+                       const char *origin)
+{
+  Backlog *backlog = core->page->backlog;
+  gsize    len;
+  Job     *job;
+
+  if (core->detached)
+    return;
+  if (text == NULL)
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_INVALID_MESSAGE, "Dropped a message that is not a string");
+      return;
+    }
+  /* The size limit comes before parsing (spec section 10.2). */
+  len = g_bytes_get_size (text);
+  if (len > core->max_message_size)
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_MESSAGE_TOO_LARGE,
+              "Dropped a message of %" G_GSIZE_FORMAT " bytes; the limit is %u", len, core->max_message_size);
+      return;
+    }
+  if (backlog->bytes + len > core->backlog_size_limit || backlog->count >= core->backlog_count_limit)
+    {
+      report (core, SLIM_BRIDGE_DIAGNOSTIC_PARSE_QUEUE_FULL,
+              "Dropped a message of %" G_GSIZE_FORMAT " bytes: %u messages of %" G_GSIZE_FORMAT " bytes already wait to be handled",
+              len, backlog->count, backlog->bytes);
+      return;
+    }
+  job = job_new (core, text, origin != NULL ? origin : "null");
+  backlog->count++;
+  backlog->bytes += len;
+  if (core->worker != NULL)
+    {
+      sb_worker_push (core->worker, job);
+      return;
+    }
+  parse_job (job);
+  handle_job (job);
+  job_free (job);
+}
+
+void
+sb_core_receive (SbCore     *core,
+                 const char *text,
+                 gsize       len,
+                 const char *origin)
+{
+  GBytes *bytes = text != NULL ? g_bytes_new (text, len) : NULL;
+
+  sb_core_receive_bytes (core, bytes, origin);
+  g_clear_pointer (&bytes, g_bytes_unref);
 }
 
 /* Registration */

@@ -139,6 +139,9 @@ typedef enum
  *   the application was not delivered, because the page's origin is not on
  *   the delivery allowlist; the event was dropped, the call failed with
  *   -32004.
+ * @SLIM_BRIDGE_DIAGNOSTIC_PARSE_QUEUE_FULL: A received message was dropped,
+ *   without an answer, because too many messages already wait to be parsed
+ *   and handled (spec section 10.2).
  *
  * What a #SlimBridgeBridge::diagnostic signal reports. New values are added
  * at the end.
@@ -162,6 +165,7 @@ typedef enum
   SLIM_BRIDGE_DIAGNOSTIC_STALE_DOCUMENT,
   SLIM_BRIDGE_DIAGNOSTIC_ORIGIN_NOT_ALLOWED,
   SLIM_BRIDGE_DIAGNOSTIC_DELIVERY_ORIGIN_NOT_ALLOWED,
+  SLIM_BRIDGE_DIAGNOSTIC_PARSE_QUEUE_FULL,
 } SlimBridgeDiagnosticKind;
 
 #define SLIM_BRIDGE_ERROR (slim_bridge_error_quark ())

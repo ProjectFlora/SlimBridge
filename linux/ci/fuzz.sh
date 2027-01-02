@@ -143,13 +143,14 @@ clang "${cflags[@]}" $glib_cflags \
 # The inbound message path needs the protocol core (the same sources as
 # core_lib in linux/meson.build).
 # shellcheck disable=SC2086  # The pkg-config flags are words for the compiler.
-clang "${cflags[@]}" $glib_cflags \
+clang "${cflags[@]}" -pthread $glib_cflags \
   -I"$root/linux/include" -I"$root/linux/src" \
   "$root/linux/fuzz/fuzz-receive.c" \
   "$root/linux/src/sb-json.c" \
   "$root/linux/src/sb-protocol.c" \
   "$root/linux/src/sb-origin.c" \
   "$root/linux/src/sb-core.c" \
+  "$root/linux/src/sb-worker.c" \
   "$root/linux/src/slimbridge-invocation.c" \
   "$root/linux/src/slimbridge-types.c" \
   -o "$build/fuzz-receive" $glib_libs

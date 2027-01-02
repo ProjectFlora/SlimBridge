@@ -329,24 +329,6 @@ adopt_token (SlimBridgeBridge *self,
     }
 }
 
-static void
-receive_text (SlimBridgeBridge *self,
-              GBytes           *text,
-              const char       *origin)
-{
-  if (text != NULL)
-    {
-      gsize       len;
-      const char *data = g_bytes_get_data (text, &len);
-
-      sb_core_receive (self->core, data != NULL ? data : "", len, origin != NULL ? origin : "null");
-    }
-  else
-    {
-      sb_core_receive (self->core, NULL, 0, origin);
-    }
-}
-
 typedef struct
 {
   SlimBridgeBridge *bridge;
@@ -379,7 +361,7 @@ on_token_checked (GObject      *source,
               HeldMessage *message = g_ptr_array_index (held, i);
 
               if (!self->ready_held)
-                receive_text (self, message->text, message->origin);
+                sb_core_receive_bytes (self->core, message->text, message->origin);
             }
           /* The page can receive a hello now, and be sent to (spec section
            * 13.4). After the held messages: a hello among them has been
@@ -476,7 +458,7 @@ on_script_message (WebKitUserContentManager *manager,
            * unprocessed, like Android's hold drops it: the page's first hello
            * stays unanswered until the harness releases the ready. */
           if (!self->ready_held)
-            receive_text (self, bytes, origin);
+            sb_core_receive_bytes (self->core, bytes, origin);
         }
       else if ((held = g_hash_table_lookup (self->unverified, token)) != NULL)
         {
@@ -755,6 +737,7 @@ slim_bridge_bridge_constructed (GObject *object)
 
   G_OBJECT_CLASS (slim_bridge_bridge_parent_class)->constructed (object);
   self->core = sb_core_new (self->max_message_size, self, NULL, on_core_send, on_core_diagnostic, self);
+  sb_core_start_worker (self->core);
 }
 
 static void

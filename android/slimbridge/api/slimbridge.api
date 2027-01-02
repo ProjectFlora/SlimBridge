@@ -105,6 +105,7 @@ public final class net/projectflora/slimbridge/Diagnostic$Kind : java/lang/Enum 
 	public static final field NOT_MAIN_FRAME Lnet/projectflora/slimbridge/Diagnostic$Kind;
 	public static final field ORIGIN_NOT_ALLOWED Lnet/projectflora/slimbridge/Diagnostic$Kind;
 	public static final field PARSE_ERROR Lnet/projectflora/slimbridge/Diagnostic$Kind;
+	public static final field PARSE_QUEUE_FULL Lnet/projectflora/slimbridge/Diagnostic$Kind;
 	public static final field RECEIVED_BEFORE_HANDSHAKE Lnet/projectflora/slimbridge/Diagnostic$Kind;
 	public static final field RESPONSE_TOO_LARGE Lnet/projectflora/slimbridge/Diagnostic$Kind;
 	public static final field TOO_DEEP Lnet/projectflora/slimbridge/Diagnostic$Kind;

@@ -24,6 +24,9 @@ public struct Diagnostic: Sendable {
         case missingId
         /// A received message is larger than the size limit.
         case messageTooLarge
+        /// A received message was dropped because too many messages already
+        /// wait to be parsed and handled (spec §10.2). No answer is sent.
+        case parseQueueFull
         /// An application event arrived before the page's handshake completed.
         case receivedBeforeHandshake
         /// A response matches no outstanding request.

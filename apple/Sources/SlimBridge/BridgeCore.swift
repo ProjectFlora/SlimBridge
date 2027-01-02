@@ -5,6 +5,7 @@
 //
 
 import Foundation
+import os
 
 /// A clock the core uses for call deadlines (spec §9.3).
 ///
@@ -78,9 +79,15 @@ final class BridgeCore {
         /// FIFO order of spec §13.6 is preserved).
         var flushing = false
         /// The delivery of the hello result that completed this page's
-        /// handshake, while `receive` may still wait for it. Leaving the page
-        /// ends that wait (see ``HelloDelivery/abandon()``).
-        var helloDelivery: HelloDelivery?
+        /// handshake, while `receive` may still wait for it: `true` when the
+        /// result reached the page. Leaving the page ends that wait.
+        var helloDelivery: OneShot<Bool>?
+        /// The messages received from the main frame and not handled yet
+        /// (spec §10.2).
+        let backlog = Backlog()
+        /// The same for the other frames. They have a backlog of their own, so
+        /// that a frame the app does not trust cannot use up the main frame's.
+        let subframeBacklog = Backlog()
     }
 
     /// A thread-safe signal that a call's task was cancelled (spec §9.3).
@@ -136,58 +143,130 @@ final class BridgeCore {
         case event(name: String, text: String)
     }
 
-    /// What `process` decided for a message.
-    private enum Outcome {
+    /// What `apply` decided for a message.
+    private enum Outcome: Sendable {
         case drop
         case reply(String)
         case dispatch(id: String, handler: Handler, params: JSONValue?)
         /// The hello result that completed the handshake, sent over the
         /// delivery channel: the reply is `nil` when that delivery reached
         /// the page, and the result otherwise (spec §4, §13.6).
-        case helloDelivered(HelloDelivery, result: String)
+        case helloDelivered(OneShot<Bool>, result: String)
     }
 
-    /// The delivery of the hello result that completes a page's handshake,
-    /// which `receive` waits for before it decides on the reply.
+    /// A value that `receive` waits for: the outcome of a message, or whether
+    /// the hello result reached the page.
     ///
-    /// The delivery can finish before `receive` waits for it (a transport
-    /// that completes synchronously), or after; either way the outcome is
-    /// read once.
+    /// It can arrive before `receive` waits for it (a message handled in
+    /// place, or a transport that completes synchronously), or after. Only the
+    /// first one counts: a later one is ignored.
     @MainActor
-    private final class HelloDelivery {
-        private var delivered: Bool?
-        private var continuation: CheckedContinuation<Bool, Never>?
+    private final class OneShot<Value: Sendable> {
+        private var value: Value?
+        private var continuation: CheckedContinuation<Value, Never>?
 
-        func finish(delivered: Bool) {
-            guard self.delivered == nil else { return }
-            self.delivered = delivered
-            continuation?.resume(returning: delivered)
+        func finish(_ value: Value) {
+            guard self.value == nil else { return }
+            self.value = value
+            continuation?.resume(returning: value)
             continuation = nil
         }
 
-        /// Ends the wait without a reply, because the page left (navigation,
-        /// a restore, or `detach()`) before the delivery finished: no reply
-        /// can reach that page any more. A delivery that stalls, such as in
-        /// an unresponsive web content process, may never call its
-        /// completion, and the waiting message-handler task, with the bridge
-        /// it retains, would otherwise stay pending. A later completion is
-        /// ignored.
-        func abandon() {
-            finish(delivered: true)
-        }
-
-        /// Whether the hello result reached the page.
-        func wait() async -> Bool {
-            if let delivered { return delivered }
-            return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+        func wait() async -> Value {
+            if let value { return value }
+            return await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
                 MainActor.assumeIsolated {
-                    if let delivered = self.delivered {
-                        continuation.resume(returning: delivered)
+                    if let value = self.value {
+                        continuation.resume(returning: value)
                     } else {
                         self.continuation = continuation
                     }
                 }
             }
+        }
+    }
+
+    /// The messages of one page that wait to be parsed and applied (spec
+    /// §10.2).
+    ///
+    /// A message counts from when it is received until it is applied, parsed
+    /// or not, so that parsed messages cannot pile up while the main thread is
+    /// busy.
+    @MainActor
+    private final class Backlog {
+        /// The total UTF-8 size of the waiting messages, in bytes.
+        private(set) var bytes = 0
+        /// The outcomes that `receive` waits for, by the number of the message.
+        private var waiting: [Int: OneShot<Outcome>] = [:]
+        private var nextNumber = 0
+        /// Whether the ready signal waits for the messages received before it.
+        var readyWaiting = false
+        /// Whether the page is gone: its messages are neither parsed nor
+        /// applied any more. The parse worker reads it.
+        private nonisolated let discarded = OSAllocatedUnfairLock(initialState: false)
+
+        nonisolated init() {}
+
+        /// The number of waiting messages.
+        var count: Int { waiting.count }
+
+        nonisolated var isDiscarded: Bool { discarded.withLock { $0 } }
+
+        /// Adds a message of `size` bytes, and returns its number.
+        func add(_ outcome: OneShot<Outcome>, size: Int) -> Int {
+            nextNumber += 1
+            waiting[nextNumber] = outcome
+            bytes += size
+            return nextNumber
+        }
+
+        func remove(_ number: Int, size: Int) {
+            waiting.removeValue(forKey: number)
+            bytes -= size
+        }
+
+        /// Discards every waiting message, because the page went away or the
+        /// bridge was detached. No reply can reach that page any more, so the
+        /// waits end now: the message-handler tasks, with the bridge they
+        /// retain, must not stay pending until the worker gets to them.
+        func discard() {
+            discarded.withLock { $0 = true }
+            for outcome in waiting.values { outcome.finish(.drop) }
+            waiting.removeAll()
+            bytes = 0
+        }
+    }
+
+    /// What the parse worker read from one message.
+    ///
+    /// The worker makes it, the main actor reads it, and the worker releases
+    /// its content, one after the other: the order of their queues makes the
+    /// access safe.
+    private final class ParsedMessage: @unchecked Sendable {
+        /// The message, or why it could not be parsed.
+        private(set) var content: Result<JSONValue, any Error>
+        /// The versions a `slimbridge.hello` offers, or `nil` when they are
+        /// not valid or the message is another one. The worker reads them: a
+        /// page of any origin may send a hello, with a list as long as the
+        /// size limit allows.
+        let offeredVersions: Set<Int>?
+
+        init(_ text: String) {
+            content = Result { try JSONParser.parse(text) }
+            if case .success(.object(let message)) = content,
+               case .string(BridgeCore.helloMethod)? = message["method"],
+               case .object(let params)? = message["params"],
+               case .array(let elements)? = params["versions"] {
+                offeredVersions = BridgeCore.versions(elements)
+            } else {
+                offeredVersions = nil
+            }
+        }
+
+        /// Releases the content. A large value takes a while to release, so
+        /// this runs on the worker, not where the last reference goes away.
+        func release() {
+            content = .success(.null)
         }
     }
 
@@ -197,8 +276,15 @@ final class BridgeCore {
     /// message within the size limit always fits in an empty queue. Tests lower
     /// it to fill a small queue; it is not a public option.
     var queueSizeLimit: Int
+    /// The bounds on the received messages that wait, for each backlog (spec
+    /// §10.2): their total UTF-8 size, the larger of
+    /// ``ProtocolRules/defaultQueueSizeLimit`` and `maxMessageSize`, and their
+    /// number. Tests lower them; they are not public options.
+    var backlogSizeLimit: Int
+    var backlogCountLimit = ProtocolRules.backlogCountLimit
     private let onDiagnostic: (@MainActor (Diagnostic) -> Void)?
     private let clock: any SlimBridgeClock
+    private let scheduler: MessageScheduler
     private var handlers: [String: Handler] = [:]
     /// The origin allowlist of each module. A module without one is not
     /// callable from any origin.
@@ -239,12 +325,15 @@ final class BridgeCore {
     init(
         maxMessageSize: Int,
         onDiagnostic: (@MainActor (Diagnostic) -> Void)?,
-        clock: any SlimBridgeClock = ContinuousClock()
+        clock: any SlimBridgeClock = ContinuousClock(),
+        scheduler: MessageScheduler = .inPlace
     ) {
         self.maxMessageSize = maxMessageSize
         self.queueSizeLimit = max(ProtocolRules.defaultQueueSizeLimit, maxMessageSize)
+        self.backlogSizeLimit = max(ProtocolRules.defaultQueueSizeLimit, maxMessageSize)
         self.onDiagnostic = onDiagnostic
         self.clock = clock
+        self.scheduler = scheduler
     }
 
     /// Whether the current page's handshake is complete.
@@ -264,6 +353,11 @@ final class BridgeCore {
     /// (spec §13.6). The tests read this to check the queue bound's accounting:
     /// that the total goes up as messages join and down as they leave.
     var queuedByteCount: Int { page.queuedBytes }
+
+    /// The number and the total UTF-8 size of the current page's received
+    /// messages that wait (spec §10.2), from all its frames.
+    var backlogCount: Int { page.backlog.count + page.subframeBacklog.count }
+    var backlogByteCount: Int { page.backlog.bytes + page.subframeBacklog.bytes }
 
     /// The number of the current page's calls the page has not answered yet.
     ///
@@ -431,6 +525,8 @@ final class BridgeCore {
         pageGeneration += 1
         let goneState = page
         page = next
+        goneState.backlog.discard()
+        goneState.subframeBacklog.discard()
         if savesLeftPage, let token = goneState.token {
             savePage(token: token, SavedPage(version: goneState.version, nextRequestNumber: goneState.nextRequestNumber))
         }
@@ -445,7 +541,11 @@ final class BridgeCore {
                 report(.eventDropped, "Dropped the event \(name): \(reason)")
             }
         }
-        goneState.helloDelivery?.abandon()
+        // No reply can reach the page that is gone any more. A delivery that
+        // stalls, such as in an unresponsive web content process, may never
+        // call its completion, and the waiting message-handler task, with the
+        // bridge it retains, would otherwise stay pending.
+        goneState.helloDelivery?.finish(true)
     }
 
     private func savePage(token: String, _ saved: SavedPage) {
@@ -640,7 +740,28 @@ final class BridgeCore {
 
     /// Sends `slimbridge.ready` (spec §13.3, §13.4): the page's bridge
     /// starts its handshake wait, or sends a new hello.
+    ///
+    /// The signal never overtakes the messages received before it: a page
+    /// that gets it before the result of its hello would send a second hello.
     func sendReady() {
+        let backlog = page.backlog
+        guard backlogCount > 0 else {
+            deliverReady()
+            return
+        }
+        // One signal is enough for the page, however often it is asked for.
+        guard !backlog.readyWaiting else { return }
+        backlog.readyWaiting = true
+        scheduler.parse { [weak self, scheduler] in
+            scheduler.post { [weak self] in
+                guard let self, !backlog.isDiscarded else { return }
+                backlog.readyWaiting = false
+                self.deliverReady()
+            }
+        }
+    }
+
+    private func deliverReady() {
         // The page's own hello completes the handshake without the delivery
         // channel, and a page that bundles its own shim defines its receive
         // function after document start: a missing receiver is not a failed
@@ -877,9 +998,11 @@ final class BridgeCore {
     /// Handles one message from the page and returns the JSON text of the
     /// response to send back, or `nil` when the message is not answered.
     ///
-    /// Everything up to the handler call runs synchronously, so state changes
-    /// (such as a hello completing the handshake) follow the order in which
-    /// messages arrive.
+    /// The size is checked here, the message is parsed on the parse worker,
+    /// and it is applied back on the main actor, all in the order in which
+    /// messages arrive (spec §10.2). Applying it runs synchronously up to the
+    /// handler call, so state changes (such as a hello completing the
+    /// handshake) follow that order too.
     ///
     /// - Parameters:
     ///   - body: the message as WebKit delivers it; only a `String` is valid.
@@ -887,7 +1010,9 @@ final class BridgeCore {
     ///   - origin: the security origin of the frame it came from, or `nil`
     ///     for an opaque origin.
     func receive(_ body: Any?, isMainFrame: Bool, origin: WebOrigin?) async -> String? {
-        switch process(body, isMainFrame: isMainFrame, origin: origin) {
+        let generation = pageGeneration
+        guard let outcome = enqueue(body, isMainFrame: isMainFrame, origin: origin) else { return nil }
+        switch await outcome.wait() {
         case .drop:
             return nil
         case .reply(let text):
@@ -899,6 +1024,10 @@ final class BridgeCore {
             // the result only when the delivery did not reach the page.
             return await delivery.wait() ? nil : result
         case .dispatch(let id, let handler, let params):
+            // This task resumes some time after the message was applied. When
+            // the page went away in between, its request must not start work
+            // in the app any more.
+            guard generation == pageGeneration else { return nil }
             do {
                 let resultText = try await handler(params)
                 return finish(ProtocolRules.successResponse(id: id, resultText: resultText), id: id, isError: false)
@@ -920,22 +1049,53 @@ final class BridgeCore {
         }
     }
 
-    /// Applies the rows of spec §11, in order, to one message.
-    private func process(_ body: Any?, isMainFrame: Bool, origin: WebOrigin?) -> Outcome {
+    /// Checks the size of one message and the bound of the backlog, and
+    /// hands the message to the parse worker. Returns what its outcome arrives
+    /// in, or `nil` when the message was dropped.
+    private func enqueue(_ body: Any?, isMainFrame: Bool, origin: WebOrigin?) -> OneShot<Outcome>? {
         guard let text = body as? String else {
             report(.invalidMessage, "Dropped a message that is not a string")
-            return .drop
+            return nil
         }
         // Size limit before parsing (spec §10.2).
         let size = text.utf8.count
         guard size <= maxMessageSize else {
             report(.messageTooLarge, "Dropped a message of \(size) bytes; the limit is \(maxMessageSize)")
-            return .drop
+            return nil
         }
+        let backlog = isMainFrame ? page.backlog : page.subframeBacklog
+        guard backlog.bytes + size <= backlogSizeLimit, backlog.count < backlogCountLimit else {
+            report(.parseQueueFull, "Dropped a message of \(size) bytes: \(backlog.count) messages of \(backlog.bytes) bytes already wait to be handled")
+            return nil
+        }
+        let outcome = OneShot<Outcome>()
+        let number = backlog.add(outcome, size: size)
+        scheduler.parse { [weak self, scheduler] in
+            guard !backlog.isDiscarded else { return }
+            let parsed = ParsedMessage(text)
+            scheduler.post { [weak self] in
+                // When the page went away, or the bridge was detached, while
+                // the message waited, it belongs to no page any more.
+                if let self, !backlog.isDiscarded {
+                    let result = self.apply(parsed, isMainFrame: isMainFrame, origin: origin)
+                    // It counts until it is applied: a callback that runs a
+                    // nested run loop can let more messages in meanwhile.
+                    // When a callback ended the page, the backlog is empty and
+                    // the wait is over already.
+                    if !backlog.isDiscarded { backlog.remove(number, size: size) }
+                    outcome.finish(result)
+                }
+                scheduler.parse { parsed.release() }
+            }
+        }
+        return outcome
+    }
 
+    /// Applies the rows of spec §11, in order, to one message.
+    private func apply(_ parsed: ParsedMessage, isMainFrame: Bool, origin: WebOrigin?) -> Outcome {
         let value: JSONValue
         do {
-            value = try JSONParser.parse(text)
+            value = try parsed.content.get()
         } catch JSONParseError.duplicateMember(let name) {
             report(.duplicateMember, "Dropped a message with a duplicate member name: \(name)")
             return .drop
@@ -959,7 +1119,8 @@ final class BridgeCore {
 
         if hasRequestMember {
             return processRequest(
-                message, hasOtherKinds: hasEventMember || hasResponseMember, isMainFrame: isMainFrame, origin: origin)
+                message, hasOtherKinds: hasEventMember || hasResponseMember,
+                offeredVersions: parsed.offeredVersions, isMainFrame: isMainFrame, origin: origin)
         }
         if !isMainFrame {
             report(.notMainFrame, "Dropped a message from a frame other than the main frame")
@@ -978,7 +1139,8 @@ final class BridgeCore {
     }
 
     private func processRequest(
-        _ message: [JSONValue.Key: JSONValue], hasOtherKinds: Bool, isMainFrame: Bool, origin: WebOrigin?
+        _ message: [JSONValue.Key: JSONValue], hasOtherKinds: Bool, offeredVersions: Set<Int>?,
+        isMainFrame: Bool, origin: WebOrigin?
     ) -> Outcome {
         guard case .string(let id)? = message["id"], ProtocolRules.isValidId(id) else {
             report(.missingId, "Dropped a request without a valid id")
@@ -1008,8 +1170,8 @@ final class BridgeCore {
                 code: ErrorCode.originNotAllowed, message: "Origin not allowed: only the main frame may use the bridge")))
         }
         // The `slimbridge` module is not subject to the allowlist (spec §13.3).
-        if method == "slimbridge.hello" {
-            return hello(id: id, params: params)
+        if method == Self.helloMethod {
+            return hello(id: id, offered: offeredVersions)
         }
         guard isHandshakeComplete else {
             return .reply(errorResponse(id: id, BridgeError(
@@ -1032,11 +1194,12 @@ final class BridgeCore {
         return .dispatch(id: id, handler: handler, params: params)
     }
 
+    /// The method of the page's handshake request (spec §13.3).
+    private nonisolated static let helloMethod = "slimbridge.hello"
+
     /// Answers `slimbridge.hello` (spec §13.3, §13.4).
-    private func hello(id: String, params: JSONValue?) -> Outcome {
-        guard case .object(let members)? = params,
-              case .array(let elements)? = members["versions"],
-              let offered = Self.versions(elements) else {
+    private func hello(id: String, offered: Set<Int>?) -> Outcome {
+        guard let offered else {
             return .reply(errorResponse(id: id, BridgeError(
                 code: ErrorCode.invalidParams,
                 message: "Invalid params: versions must be a non-empty array of unique positive integers")))
@@ -1066,11 +1229,11 @@ final class BridgeCore {
         // made by the diagnostic callback joins the queue instead of being
         // sent ahead of the queued messages, so the FIFO order of spec §13.6
         // is kept.
-        let delivery = HelloDelivery()
+        let delivery = OneShot<Bool>()
         page.helloDelivery = delivery
         page.flushing = true
         send(result, callId: nil, failOnMissingReceiver: true) { delivered in
-            delivery.finish(delivered: delivered)
+            delivery.finish(delivered)
         }
         flushQueue()
         page.flushing = false
@@ -1079,7 +1242,7 @@ final class BridgeCore {
 
     /// The versions in a hello, or `nil` when they are not a non-empty array of
     /// unique integers from 1 to 2147483647.
-    private static func versions(_ elements: [JSONValue]) -> Set<Int>? {
+    private nonisolated static func versions(_ elements: [JSONValue]) -> Set<Int>? {
         guard !elements.isEmpty else { return nil }
         var versions = Set<Int>()
         for element in elements {

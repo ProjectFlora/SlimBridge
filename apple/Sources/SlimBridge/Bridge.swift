@@ -113,7 +113,9 @@ public final class Bridge {
             options.maxMessageSize >= ProtocolRules.minimumMaxMessageSize,
             "SlimBridge: maxMessageSize must be at least \(ProtocolRules.minimumMaxMessageSize) bytes (spec section 10)")
         self.options = options
-        core = BridgeCore(maxMessageSize: options.maxMessageSize, onDiagnostic: options.onDiagnostic)
+        core = BridgeCore(
+            maxMessageSize: options.maxMessageSize, onDiagnostic: options.onDiagnostic,
+            scheduler: .background())
     }
 
     // MARK: - Handlers

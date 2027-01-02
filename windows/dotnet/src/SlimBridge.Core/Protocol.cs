@@ -141,6 +141,13 @@ internal static class ProtocolRules
     public const long QueueSizeLimit = 16L * 1024 * 1024;
 
     /// <summary>
+    /// How many received messages of a page may wait to be handled (spec
+    /// section 10.2). Their total size has a bound too, but small messages
+    /// take more memory than their size says.
+    /// </summary>
+    public const int BacklogCountLimit = 65_536;
+
+    /// <summary>
     /// The default timeout of a call the native side makes: how long it waits
     /// for the page's response (spec section 9.3).
     /// </summary>
