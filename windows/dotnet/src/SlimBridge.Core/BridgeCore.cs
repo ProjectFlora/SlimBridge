@@ -71,9 +71,6 @@ internal sealed class BridgeCore
         /// <summary>The retries after a -32004 answer, until the page is confirmed: a hello does not reset them.</summary>
         public int CheckRetries;
 
-        /// <summary>The number of the latest retry step: an earlier one that still waits does nothing.</summary>
-        public int RetryStep;
-
         /// <summary>
         /// The number of the next request id the native side generates. Ids
         /// start over with each new page, and are never reused within one
@@ -161,7 +158,16 @@ internal sealed class BridgeCore
         /// <summary>The total UTF-8 size of the waiting messages, in bytes.</summary>
         public long Bytes;
 
-        /// <summary>Whether the ready signal waits for the messages received before it.</summary>
+        /// <summary>
+        /// The number of the step that waits for the messages received before
+        /// it (<see cref="AfterWaitingMessages"/>), or 0.
+        /// </summary>
+        public int WaitingStep;
+
+        /// <summary>The number of the last such step.</summary>
+        public int LastStep;
+
+        /// <summary>Whether the waiting step sends the ready signal in any case.</summary>
         public bool ReadyWaiting;
 
         /// <summary>Whether a message was dropped unread since the latest ping: it could have been the answer.</summary>
@@ -800,22 +806,55 @@ internal sealed class BridgeCore
     /// </summary>
     public void SendReady(Action<string> send)
     {
-        Backlog backlog = _page.Backlog;
+        PageState page = _page;
+        Backlog backlog = page.Backlog;
+        // One signal is enough for the page, however often it is asked for.
+        if (backlog.WaitingStep != 0)
+        {
+            backlog.ReadyWaiting = true;
+            return;
+        }
         if (backlog.Count == 0)
         {
             Send(send, ProtocolRules.Event("slimbridge.ready"));
             return;
         }
-        // One signal is enough for the page, however often it is asked for.
-        if (backlog.ReadyWaiting) return;
         backlog.ReadyWaiting = true;
+        AfterWaitingMessages(page, send);
+    }
+
+    /// <summary>
+    /// Runs the waiting step once the messages received so far are applied:
+    /// the ready signal that was asked for, and the retry of the connection
+    /// check (spec section 13.4).
+    ///
+    /// A newer step replaces one that still waits, so that the page gets one
+    /// ready signal, behind everything that either of them waits for.
+    /// </summary>
+    private void AfterWaitingMessages(PageState page, Action<string> send)
+    {
+        Backlog backlog = page.Backlog;
+        int step = ++backlog.LastStep;
+        backlog.WaitingStep = step;
         _parse(() => _post(() =>
         {
-            if (backlog.Discarded) return;
+            if (backlog.Discarded || backlog.WaitingStep != step) return;
+            backlog.WaitingStep = 0;
+            bool sendsReady = backlog.ReadyWaiting;
             backlog.ReadyWaiting = false;
+            // A retry is due when no ping is awaited. A message that was
+            // applied meanwhile can have confirmed the page or, with a hello,
+            // started a newer check: the retry is off then.
+            if (!sendsReady && !RetryIsDue(page)) return;
             Send(send, ProtocolRules.Event("slimbridge.ready"));
+            // The report of a failed delivery can have retired the page, or
+            // let a hello in.
+            if (!backlog.Discarded && RetryIsDue(page)) SendPing(page, send);
         }));
     }
+
+    /// <summary>Whether <paramref name="page"/> is being checked without a ping whose answer is awaited.</summary>
+    private static bool RetryIsDue(PageState page) => page.Connection == Connection.Checking && page.PingId == null;
 
     // Sending (native to JS)
 
@@ -1552,8 +1591,7 @@ internal sealed class BridgeCore
         page.Connection = Connection.Checking;
         page.PingId = null;
         Send(send, ProtocolRules.SuccessResponse(id, $"{{\"version\":{version}}}"));
-        if (!page.Backlog.Discarded && page.Connection == Connection.Checking && page.PingId == null)
-            SendPing(page, send);
+        if (!page.Backlog.Discarded && RetryIsDue(page)) SendPing(page, send);
     }
 
     // The connection check (spec section 13.4)
@@ -1601,26 +1639,10 @@ internal sealed class BridgeCore
             return;
         }
         page.CheckRetries++;
-        int step = ++page.RetryStep;
+        // The page is asked to start its handshake again, and checked again.
         // The messages received before now are applied first: a hello among
         // them starts a newer check.
-        _parse(() => _post(() => RetryCheck(page, step, send)));
-    }
-
-    /// <summary>
-    /// Asks <paramref name="page"/> to start its handshake again, and checks it
-    /// again. Nothing is sent when the page is gone or confirmed by now, or
-    /// when a newer check has started.
-    /// </summary>
-    private void RetryCheck(PageState page, int step, Action<string> send)
-    {
-        if (page.Backlog.Discarded || step != page.RetryStep) return;
-        if (page.Connection != Connection.Checking || page.PingId != null) return;
-        Send(send, ProtocolRules.Event("slimbridge.ready"));
-        // The report of a failed delivery can have retired the page, or let a
-        // hello in.
-        if (!page.Backlog.Discarded && page.Connection == Connection.Checking && page.PingId == null)
-            SendPing(page, send);
+        AfterWaitingMessages(page, send);
     }
 
     /// <summary><paramref name="page"/> showed that it is connected: sends its queue first, in order.</summary>

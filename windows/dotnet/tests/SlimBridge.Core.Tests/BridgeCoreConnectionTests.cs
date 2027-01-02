@@ -284,6 +284,30 @@ public class BridgeCoreConnectionTests
         Assert.Equal(new[] { HelloResult("js-2"), Ping(2) }, harness.TakeWire());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheRetryAndAWaitingReadySignalAreMerged(bool readyFirst)
+    {
+        var harness = new Harness(onWorker: true);
+        harness.Receive(Hello("js-1"));
+        harness.Run();
+        harness.TakeWire();
+        harness.Receive(Answer(1, -32004));
+        if (readyFirst)
+        {
+            harness.Core.SendReady(harness.Send);
+        }
+        else
+        {
+            // Asked for while the retry step waits.
+            harness.Receive("{\"event\":\"bad\"}");
+            harness.OnReport = () => harness.Core.SendReady(harness.Send);
+        }
+        harness.Run();
+        Assert.Equal(new[] { Ready, Ping(2) }, harness.TakeWire());
+    }
+
     [Fact]
     public async Task ThePageFailsAfterThreeRetries()
     {
