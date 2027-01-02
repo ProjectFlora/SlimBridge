@@ -19,7 +19,10 @@ public class BridgeCoreBacklogTests
     private sealed class Harness
     {
         public BridgeCore Core { get; }
+
+        /// <summary>Everything except the pings of the connection check.</summary>
         public List<string> Sent { get; } = new();
+        public List<string> Pings { get; } = new();
         public List<DiagnosticKind> Kinds { get; } = new();
         public Queue<Action> Worker { get; } = new();
         public Queue<Action> Owner { get; } = new();
@@ -32,7 +35,9 @@ public class BridgeCoreBacklogTests
             Core.Register("device.echo", parameters => Task.FromResult<object?>(parameters));
         }
 
-        public void Receive(string text) => Core.Receive(text, PageUrl, Sent.Add);
+        public void Receive(string text) => Core.Receive(text, PageUrl, Send);
+
+        private void Send(string text) => (IsPing(text) ? Pings : Sent).Add(text);
 
         public void Parse()
         {
@@ -55,9 +60,15 @@ public class BridgeCoreBacklogTests
             Receive(Hello);
             Run();
             Assert.Equal(new[] { HelloResult }, Sent);
+            Assert.Equal(new[] { "{\"id\":\"native-ping-1\",\"method\":\"slimbridge.ping\"}" }, Pings);
+            Receive("{\"id\":\"native-ping-1\",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}");
+            Run();
+            Assert.True(Core.IsPageConfirmed);
             Sent.Clear();
         }
     }
+
+    private static bool IsPing(string text) => text.Contains("slimbridge.ping", StringComparison.Ordinal);
 
     private static string Request(int id) => $"{{\"id\":\"js-{id}\",\"method\":\"device.none\"}}";
 
@@ -254,6 +265,7 @@ public class BridgeCoreBacklogTests
             void Send(string text)
             {
                 Assert.Equal(owner.Id, Environment.CurrentManagedThreadId);
+                if (IsPing(text)) return;
                 sent.Add(text);
                 if (sent.Count == 202) done.SetResult();
             }
