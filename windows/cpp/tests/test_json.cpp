@@ -423,6 +423,22 @@ TEST(CopiesAreReleasedOnAnyThread)
     }
 }
 
+TEST(DeepCopiesAreReleasedOnAnyThread)
+{
+    for (int round = 0; round < 5; round++)
+    {
+        JsonValue value;
+        for (int i = 0; i < 50'000; i++)
+            value = JsonArray{value, value};
+        std::vector<std::thread> threads;
+        for (int i = 0; i < 4; i++)
+            threads.emplace_back([copy = value]() mutable { copy = nullptr; });
+        value = nullptr;
+        for (std::thread &thread : threads)
+            thread.join();
+    }
+}
+
 int main()
 {
     return SlimBridge::Tests::RunAll();

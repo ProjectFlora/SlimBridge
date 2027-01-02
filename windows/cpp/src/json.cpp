@@ -8,7 +8,6 @@
 #include "json_internal.h"
 
 #include <algorithm>
-#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <limits>
@@ -90,17 +89,64 @@ Decimal ToDecimal(std::wstring_view text)
 
 } // namespace
 
-struct JsonValue::ArrayNode
+namespace
 {
-    JsonArray content;
-    // The next container to destroy, while ~JsonValue runs.
-    Storage next;
+
+// What copies of an array or object share.
+struct Node
+{
+    Node() = default;
+    Node(const Node &) = delete;
+    Node &operator=(const Node &) = delete;
+    virtual ~Node() = default;
+
+    // The next node to destroy, while DestroyNode runs.
+    Node *next = nullptr;
 };
 
-struct JsonValue::ObjectNode
+// Destroys a node whose last owner is gone. An app can build a value nested
+// deeper than the stack allows, so the nodes this releases in turn are not
+// destroyed inside it: they join a list that the outermost call works off.
+// shared_ptr calls this exactly once per node, whichever thread is last, and
+// nothing here allocates.
+void DestroyNode(Node *node) noexcept
 {
+    thread_local Node **active = nullptr;
+    if (active)
+    {
+        node->next = *active;
+        *active = node;
+        return;
+    }
+    Node *pending = node;
+    active = &pending;
+    while (pending)
+    {
+        Node *current = pending;
+        pending = current->next;
+        delete current;
+    }
+    active = nullptr;
+}
+
+} // namespace
+
+struct JsonValue::ArrayNode : Node
+{
+    explicit ArrayNode(JsonArray elements) noexcept : content(std::move(elements))
+    {
+    }
+
+    JsonArray content;
+};
+
+struct JsonValue::ObjectNode : Node
+{
+    explicit ObjectNode(JsonObject members) noexcept : content(std::move(members))
+    {
+    }
+
     JsonObject content;
-    Storage next;
 };
 
 bool Detail::IsJsonNumber(std::wstring_view text) noexcept
@@ -163,14 +209,14 @@ JsonValue::JsonValue(const wchar_t *value) : storage_(std::wstring(value))
 {
 }
 
-JsonValue::JsonValue(JsonArray elements) : storage_(std::make_shared<ArrayNode>())
+JsonValue::JsonValue(JsonArray elements)
+    : storage_(std::shared_ptr<ArrayNode>(new ArrayNode(std::move(elements)), DestroyNode))
 {
-    std::get<std::shared_ptr<ArrayNode>>(storage_)->content = std::move(elements);
 }
 
-JsonValue::JsonValue(JsonObject members) : storage_(std::make_shared<ObjectNode>())
+JsonValue::JsonValue(JsonObject members)
+    : storage_(std::shared_ptr<ObjectNode>(new ObjectNode(std::move(members)), DestroyNode))
 {
-    std::get<std::shared_ptr<ObjectNode>>(storage_)->content = std::move(members);
 }
 
 JsonValue::JsonValue(JsonValue &&other) noexcept : storage_(std::exchange(other.storage_, Storage()))
@@ -181,73 +227,6 @@ JsonValue &JsonValue::operator=(JsonValue other) noexcept
 {
     storage_.swap(other.storage_);
     return *this;
-}
-
-JsonValue::~JsonValue()
-{
-    if (!IsContainer())
-        return;
-    // An app can build a value nested deeper than the stack allows, so nested
-    // containers are linked into a list and destroyed one by one. The links
-    // are in the nodes: this allocates nothing, so it cannot fail.
-    Storage pending;
-    LinkNested(storage_, pending);
-    while (pending.index() != 0)
-    {
-        Storage current = std::exchange(pending, Storage());
-        if (auto *array = std::get_if<std::shared_ptr<ArrayNode>>(&current))
-            pending = std::exchange((*array)->next, Storage());
-        else
-            pending = std::exchange(std::get<std::shared_ptr<ObjectNode>>(current)->next, Storage());
-        LinkNested(current, pending);
-    }
-}
-
-bool JsonValue::IsContainer() const noexcept
-{
-    return Type() == JsonType::Array || Type() == JsonType::Object;
-}
-
-// Moves the containers inside container to the front of the list pending, when
-// nothing else shares them, and releases the others.
-void JsonValue::LinkNested(Storage &container, Storage &pending) noexcept
-{
-    const auto link = [&pending](JsonValue &value) {
-        const auto linkNode = [&](auto &node) {
-            if (node.use_count() != 1)
-            {
-                // Released now, not with the container: when a sibling shares
-                // it, the last of them finds it unshared and links it.
-                value.storage_ = Storage();
-                return;
-            }
-            // Pairs with the release of the other owners, which may have been
-            // reading on other threads.
-            std::atomic_thread_fence(std::memory_order_acquire);
-            node->next = std::move(pending);
-            pending = std::exchange(value.storage_, Storage());
-        };
-        if (auto *array = std::get_if<std::shared_ptr<ArrayNode>>(&value.storage_))
-            linkNode(*array);
-        else if (auto *object = std::get_if<std::shared_ptr<ObjectNode>>(&value.storage_))
-            linkNode(*object);
-    };
-    if (auto *array = std::get_if<std::shared_ptr<ArrayNode>>(&container))
-    {
-        if (array->use_count() != 1)
-            return;
-        std::atomic_thread_fence(std::memory_order_acquire);
-        for (JsonValue &element : (*array)->content)
-            link(element);
-    }
-    else if (auto *object = std::get_if<std::shared_ptr<ObjectNode>>(&container))
-    {
-        if (object->use_count() != 1)
-            return;
-        std::atomic_thread_fence(std::memory_order_acquire);
-        for (JsonMember &member : (*object)->content.members_)
-            link(member.value);
-    }
 }
 
 JsonValue JsonValue::FromNumberText(std::wstring text)
@@ -361,7 +340,7 @@ std::wstring JsonValue::ToJsonText() const
 
 bool operator==(const JsonValue &left, const JsonValue &right)
 {
-    // A list instead of recursion, as in the destructor.
+    // A list instead of recursion, as in DestroyNode.
     std::vector<std::pair<const JsonValue *, const JsonValue *>> pending{{&left, &right}};
     // The pairs of shared containers already compared, or about to be. Without
     // it, a small value that shares its parts on many levels would take

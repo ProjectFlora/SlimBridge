@@ -151,7 +151,7 @@ class JsonValue
     JsonValue &operator=(JsonValue other) noexcept;
 
     /// Destroys the value, without recursion into nested ones.
-    ~JsonValue();
+    ~JsonValue() = default;
 
     /// The number with this JSON text (for example "1e3"). Throws
     /// std::invalid_argument when it is not a JSON number.
@@ -224,8 +224,6 @@ class JsonValue
                                  std::shared_ptr<ObjectNode>>;
 
     static std::wstring DoubleText(double value);
-    bool IsContainer() const noexcept;
-    static void LinkNested(Storage &container, Storage &pending) noexcept;
 
     Storage storage_;
 };
