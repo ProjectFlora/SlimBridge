@@ -9,10 +9,13 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { describe, test } from 'node:test';
+import vm from 'node:vm';
 
 import { buildCasesJs, CASES_JS, readCases } from '../../conformance/reference/build-cases.ts';
 import { runSuite, type CaseResult, type Report } from '../../conformance/reference/harness.ts';
 import { exceedsNestingDepth, FAULTS, ReferenceNative, type Fault } from '../../conformance/reference/native.ts';
+
+import { createBridge } from '../src/index.ts';
 
 type Case = Record<string, unknown>;
 
@@ -287,6 +290,58 @@ describe('the runner page', () => {
       cases: [echoCase('runner/late-hello-a'), echoCase('runner/late-hello-b')],
     });
     for (const result of report.results) assert.equal(result.status, 'pass', JSON.stringify(result));
+  });
+
+  test('only the first answer to a ping counts for the retry that follows', async () => {
+    // A scripted native side: the first hello result is lost, so the bridge
+    // answers the ping with -32004. The case then answers the same ping again,
+    // and only after that does the retry send its ready signal.
+    let listener: ((text: string) => void) | undefined;
+    let hellos = 0;
+    const deliver = (message: unknown): void => void setTimeout(() => listener?.(JSON.stringify(message)), 0);
+    const platform = {
+      send(text: string): void {
+        const message = JSON.parse(text) as { id: string; method?: string; result?: unknown };
+        if (message.method === 'slimbridge.hello') {
+          if (++hellos === 1) deliver({ id: 'native-ping-1', method: 'slimbridge.ping' });
+          else deliver({ id: message.id, result: { version: 1 } });
+        } else if (message.id === 'native-ping-1' && 'result' in message) {
+          deliver({ event: 'slimbridge.ready' });
+        }
+      },
+      onMessage(next: (text: string) => void): () => void {
+        listener = next;
+        return () => (listener = undefined);
+      },
+    };
+    const hello = { method: 'slimbridge.hello', params: { versions: [1] } };
+    const testCase = {
+      id: 'runner/second-answer',
+      title: 'Answers a ping twice',
+      spec: ['§13.4'],
+      setup: { page: 'fresh', native: { attach: 'afterLoad' }, wire: { includeHandshake: true } },
+      steps: [
+        { op: 'wait', ms: 50 },
+        { op: 'send', message: { id: 'native-ping-1', result: null } },
+        { op: 'expectState', state: 'connected', withinMs: 2000 },
+        { op: 'expectWire', direction: 'toNative', message: { id: { $type: 'string' }, ...hello } },
+        { op: 'expectWire', direction: 'toNative', message: { id: { $capture: 'hello' }, ...hello } },
+        // The ready signal of the retry is check traffic, so it is not here.
+        { op: 'expectWire', direction: 'toJs', message: { id: { $ref: 'hello' }, result: { version: 1 } } },
+      ],
+    };
+    const page = vm.createContext({
+      SlimBridge: { createBridge, detectTransport: () => platform },
+      __slimbridgeConformanceCases: [testCase],
+      location: { search: `?case=${encodeURIComponent(testCase.id)}` },
+      setTimeout,
+      clearTimeout,
+    });
+    vm.runInContext(await readFile(new URL('../../conformance/runner/runner.js', import.meta.url), 'utf8'), page);
+    const state = page['__slimbridgeConformance'] as { done: boolean; error?: string; report: Report };
+    for (const limit = Date.now() + 5000; !state.done && Date.now() < limit; ) await new Promise((done) => setTimeout(done, 10));
+    assert.equal(state.error, undefined);
+    assert.equal(state.report.results[0]?.status, 'pass', JSON.stringify(state.report));
   });
 
   test('when the drain does not finish, the remaining shared cases run in fresh pages, in order', async () => {

@@ -325,7 +325,7 @@
     var helloIds = Object.create(null);
     var sentIds = Object.create(null);
     var pingIds = Object.create(null);
-    /** The latest ping: only its answer counts. */
+    /** The latest ping, until it is answered: no other answer counts. */
     var latestPingId;
     /** Whether the native side owes a ready signal for a -32004 answer to it. */
     var checkReadyDue = false;
@@ -379,9 +379,11 @@
           } else if (isResponse(value) && pingIds[value.id]) {
             check = true;
             if (value.id !== latestPingId || !isValidResponse(entry)) {
-              // The native side ignores it: a newer check has replaced the
-              // one it answers, or it is malformed.
+              // The native side ignores it: the ping was answered already, a
+              // newer check has replaced it, or the answer is malformed.
             } else if (hasOwn(value, 'error') && value.error.code === -32004) {
+              // Only the first answer to a ping counts.
+              latestPingId = undefined;
               // The native side gives up after the last retry.
               checkReadyDue = checkRetries < 3;
               if (checkReadyDue) checkRetries++;
