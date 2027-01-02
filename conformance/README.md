@@ -181,8 +181,10 @@ parsed value.
 - **Connection check messages** ([protocol §13.4](../spec/protocol.md#connection-check))
   are left out of the queues unless `setup.wire.includeChecks` is true: a
   `toJs` `slimbridge.ping` request, the `toNative` response with its `id`, and
-  one `toJs` `slimbridge.ready` for each of those responses whose error code is
-  -32004. Any other `slimbridge.ready` is a handshake message. When a check
+  the `toJs` `slimbridge.ready` of the retry that follows a response whose
+  error code is -32004. No such signal is expected any more once a newer ping
+  arrives, or after the third retry. Any other `slimbridge.ready` is a
+  handshake message. When a check
   ends depends on timing, so most cases leave these messages out.
 - **A response to no request of the case** is left out of the queues as well:
   a `toJs` response whose `id` matches no message the case sent on `toNative`

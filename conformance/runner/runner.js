@@ -293,11 +293,13 @@
     var helloIds = Object.create(null);
     var sentIds = Object.create(null);
     var pingIds = Object.create(null);
-    /** The ready signals the native side owes for -32004 answers to its pings. */
-    var checkReadies = 0;
-    /** Whether a check has asked the page to start its handshake again. */
-    var checkAskedForHello = false;
-    /** The hellos the bridge sent since then: the check caused them, not the case. */
+    /** Whether the native side owes a ready signal for a -32004 answer to its latest ping. */
+    var checkReadyDue = false;
+    /** The retries since the page last answered otherwise (at most 3, spec §13.4). */
+    var checkRetries = 0;
+    /** Whether the bridge is handling the ready signal of a check now. */
+    var checkAsksForHello = false;
+    /** The hellos the bridge sent meanwhile: the check caused them, not the case. */
     var checkHelloIds = Object.create(null);
     var log = { toNative: [], toJs: [] };
     var all = { toNative: [], toJs: [] };
@@ -326,19 +328,28 @@
             handshake = true;
             if (typeof value.id === 'string') {
               helloIds[value.id] = true;
-              if (checkAskedForHello) checkHelloIds[value.id] = true;
+              if (checkAsksForHello) checkHelloIds[value.id] = true;
             }
           } else if (isResponse(value) && pingIds[value.id]) {
             check = true;
-            if (isObject(value.error) && value.error.code === -32004) checkReadies++;
+            if (isObject(value.error) && value.error.code === -32004) {
+              // The native side gives up after the last retry.
+              checkReadyDue = checkRetries < 3;
+              if (checkReadyDue) checkRetries++;
+            } else {
+              checkReadyDue = false;
+              checkRetries = 0;
+            }
           }
         } else if (value.method === 'slimbridge.ping' && typeof value.id === 'string') {
           check = true;
           pingIds[value.id] = true;
+          // A newer check: a retry that did not happen by now is off.
+          checkReadyDue = false;
         } else if (value.event === 'slimbridge.ready' && !hasOwn(value, 'id')) {
-          if (checkReadies > 0) {
-            checkReadies--;
-            checkAskedForHello = true;
+          if (checkReadyDue) {
+            checkReadyDue = false;
+            checkAsksForHello = true;
             check = true;
           } else {
             handshake = true;
@@ -364,7 +375,12 @@
 
     function deliver(text) {
       record('toJs', text);
-      if (listener) listener(text);
+      // The bridge answers a ready signal with its hello at once, if at all.
+      try {
+        if (listener) listener(text);
+      } finally {
+        checkAsksForHello = false;
+      }
     }
 
     function subscribe(found) {
