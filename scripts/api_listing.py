@@ -326,30 +326,42 @@ class CppHeader:
         """The declarations of a namespace or a class, up to its }."""
         visible = kind != "class"
         access = "" if visible else "private"
+        conditions = 0  # The #if directives of this scope that are still open.
         while self.index < len(self.tokens):
             token = self.tokens[self.index]
             if token == "}":
-                return
+                break
             self.index += 1
             if token in (" ", ";"):
                 continue
             if token.startswith("#"):
+                conditions += bool(re.match(r"#\s*if", token)) - bool(re.match(r"#\s*endif", token))
+                if conditions < 0:
+                    raise ListingError(f"Unsupported: an #if that is not in the same scope as its {token}")
                 if not re.match(r"#\s*(include|pragma)\b", token):
                     self.add("", token, listed)
                 continue
             if token in CPP_ACCESS and kind != "namespace":
                 end = self.index + (self.tokens[self.index:self.index + 1] == [" "])
                 if self.tokens[end:end + 1] == [":"]:
+                    if conditions:
+                        raise ListingError(f"Unsupported: {token}: inside an #if, in {owner}")
                     self.index = end + 1
                     access = token
                     continue
-            # A friend is no member, so the access of its place does not matter.
-            shown = listed and (access != "private" or token == "friend")
-            prefix = "protected " if access == "protected" and token != "friend" else ""
             self.index -= 1
-            self.declaration(owner, prefix, shown)
+            self.declaration(owner, access, listed)
+        if conditions:
+            raise ListingError(f"Unsupported: an #if without its #endif in {owner or 'the header'}")
 
-    def declaration(self, owner, prefix, listed):
+    def member(self, owner, access, text, listed):
+        # A friend is no member, so the access of its place does not matter.
+        if not cpp_without_template(text).startswith("friend "):
+            listed = listed and access != "private"
+            text = f"protected {text}" if access == "protected" else text
+        self.add(owner, text, listed)
+
+    def declaration(self, owner, access, listed):
         head = []
         initializers = None  # Where the member initializers of a constructor start.
         while True:
@@ -359,20 +371,20 @@ class CppHeader:
                 text = cpp_text(head)
                 # Declares nothing by itself: a forward declaration, or a friend class.
                 if not re.fullmatch(r"(friend )?(class|struct|union) [\w:]+", text):
-                    self.add(owner, prefix + text, listed)
+                    self.member(owner, access, text, listed)
                 return
             if token.startswith("#") or token == "}":
                 raise ListingError(f"Unexpected {token} in: {cpp_text(head)}")
             if token == ":" and previous in (")", "noexcept") and initializers is None:
                 initializers = len(head)
             if token == "{":
-                if initializers is None and self.block(owner, prefix, head, previous, listed):
+                if initializers is None and self.block(owner, access, head, previous, listed):
                     return
                 if initializers is not None and previous in (")", "}") or (
                     initializers is None and (previous in CPP_BEFORE_BODY or "->" in head)
                 ):
                     self.balanced(token)
-                    self.add(owner, prefix + cpp_text(head[:initializers]), listed)
+                    self.member(owner, access, cpp_text(head[:initializers]), listed)
                     return
                 if not re.match(r"[\w=>\]]", previous) or head[0] == "extern":
                     raise ListingError(f"Unsupported declaration: {cpp_text(head)} {{")
@@ -384,7 +396,7 @@ class CppHeader:
             else:
                 head.append(token)
 
-    def block(self, owner, prefix, head, previous, listed):
+    def block(self, owner, access, head, previous, listed):
         """Lists a namespace or a type with its members, if `head` starts one."""
         text = cpp_text(head)
         namespace = re.fullmatch(r"(?:inline )?namespace ([\w:]+)", text)
@@ -395,7 +407,8 @@ class CppHeader:
             listed = listed and "Detail" not in name.split("::")
         elif declared and "(" not in cpp_without_template(text):
             name, kind = declared.group(2), declared.group(1).split()[0]
-            self.add(owner, prefix + text, listed)
+            self.member(owner, access, text, listed)
+            listed = listed and access != "private"
         else:
             return False
         inner = f"{owner}::{name}" if owner else name
@@ -430,10 +443,12 @@ class CppHeader:
 def cpp_without_template(text):
     """A declaration without its template<...> in front."""
     while text.startswith("template"):
-        depth = 0
+        depth = parentheses = 0
         for index, character in enumerate(text):
-            depth += (character == "<") - (character == ">")
-            if character == ">" and depth == 0:
+            parentheses += (character == "(") - (character == ")")
+            if parentheses == 0:  # Inside them, < and > can compare.
+                depth += (character == "<") - (character == ">")
+            if character == ">" and depth == parentheses == 0:
                 break
         else:
             raise ListingError(f"Unsupported template: {text}")

@@ -284,9 +284,28 @@ inline constexpr int Max = 1'000;
             'extern "C" { void Run(); }',
             "struct A { } a;",
             "void Run(\n#if X\nint a);",
+            # What is public after these depends on the build.
+            "class A {\n#if X\npublic:\n#else\nprivate:\n#endif\nvoid Run(); };",
+            "class A {\n#if X\npublic:\n#endif\nvoid Run(); };",
+            "class A { public:\n#if X\n};\n#endif",
+            "#if X\nnamespace Detail {\n#endif\nvoid Run();\n}",
+            "#if X\nvoid Run();",
+            "#endif",
         ):
             with self.subTest(source), self.assertRaises(api_listing.ListingError):
                 self.lines(source)
+
+    def test_lists_conditional_declarations_with_their_conditions(self):
+        self.assertEqual(
+            self.lines("#if X\nclass A { public: void Run();\n#ifdef Y\nvoid Stop();\n#endif\n};\n#endif"),
+            ["#if X", "class A", "A: void Run()", "#ifdef Y", "A: void Stop()", "#endif", "#endif"],
+        )
+
+    def test_lists_friends_among_private_members(self):
+        self.assertEqual(
+            self.lines("class A { int x; friend void Run(A &a); template <int N, A<(N > 2)> M> friend void Use(A &a, T t) { } };"),
+            ["class A", "A: friend void Run(A &a)", "A: template <int N, A<(N > 2)> M> friend void Use(A &a, T t)"],
+        )
 
     def test_lists_every_header(self):
         with tempfile.TemporaryDirectory() as directory:
