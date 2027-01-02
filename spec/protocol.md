@@ -531,6 +531,10 @@ These messages are not application-level, and are not subject to the rule:
 - The result of `slimbridge.hello` and `slimbridge.ready`, which complete the
   handshake ([Handshake and versioning](#13-handshake-and-versioning)). The
   handshake itself is not restricted by the delivery configuration.
+- `slimbridge.ping`, which checks that the page is connected
+  ([Connection check](#connection-check)). It carries nothing of the
+  application. The queue that its answer releases is application-level, so the
+  rule applies to each message of it.
 - A response to a request from the page, which goes back to the frame that
   sent it.
 
@@ -620,6 +624,7 @@ so it needs no new top-level members.
 | Hello result | Success response to `slimbridge.hello` | The native side | `result.version`: the version chosen for the page |
 | Hello version mismatch | Error response to `slimbridge.hello`, code -32005 | The native side | `error.data.versions`: the versions the native side supports, or only the page's fixed version once its handshake is complete ([Starting the handshake](#134-starting-the-handshake)) |
 | `slimbridge.ready` | Event | The native side | No `data` |
+| `slimbridge.ping` | Request | The native side | No `params`. Checks that the JS side is connected ([Connection check](#connection-check)) |
 
 - `versions` is a non-empty array of unique positive integers (at most
   2147483647), in any order.
@@ -634,8 +639,14 @@ so it needs no new top-level members.
   `slimbridge.ready`.
 - A hello request follows [IDs](#7-ids) like any other request: its `id`
   comes from the JS side's usual ID sequence.
+- The JS side MUST answer every `slimbridge.ping`: with Not connected (-32004)
+  while it is not `connected`, and with any other response once it is. In v1 a
+  `connected` JS side answers with Method not found (-32601), as it does for
+  every other request in the `slimbridge` module, so a JS side needs nothing
+  new to be checked. A later version MAY answer with a result. The `id`
+  follows [IDs](#7-ids) like that of any other request.
 - Only the JS side sends `slimbridge.hello`, and only the native side sends
-  `slimbridge.ready`. A JS side that receives a `slimbridge.hello` request
+  `slimbridge.ready` and `slimbridge.ping`. A JS side that receives a `slimbridge.hello` request
   answers it with Method not found (-32601); a native side that receives a
   `slimbridge.ready` event drops it silently, as an event with no listener.
 - Other names in the `slimbridge` module are not defined by v1: a request for
@@ -698,10 +709,10 @@ The ready event:
 - A hello result counts as **sent** once the native side has handed it to its
   transport, even if the transport then reports, at once or later, that it
   could not deliver it. After such a failure the native side's handshake
-  stays complete and its version stays fixed: it sends its queue and later
-  application messages as usual, and answers a later hello as described
-  below. See the known limitation in
-  [Receiving before the handshake completes](#137-receiving-before-the-handshake-completes).
+  stays complete and its version stays fixed: it handles the page's requests,
+  and answers a later hello as described below. Whether it sends the
+  application's own messages is decided by the
+  [connection check](#connection-check), not by the handshake.
 - **The first hello result fixes the version for the page.** The version in
   the first hello result the native side sends in a page is the page's
   version, and the native side MUST NOT change it until the page is gone, even
@@ -740,6 +751,85 @@ hello: its handshake wait ends in `unavailable` and stays there. An
 application in that situation creates a new bridge once the platform API is
 present; the native side answers its hello as it answers any other, so the
 new bridge completes the handshake without another `slimbridge.ready`.
+
+#### Connection check
+
+A hello result can be lost, and a transport that reports no failure does not
+prove that it arrived. The native side therefore asks the page before it sends
+the application's calls and events. For each page it keeps one of these
+states, next to its handshake state. The state decides only whether
+application-level messages go out. The handshake state alone decides how the
+page's requests are answered: the native side MUST NOT refuse a request because
+the page is not confirmed.
+
+| State | Application calls and events | Entered when |
+|---|---|---|
+| `unchecked` | Queued ([Sending before the handshake completes](#136-sending-before-the-handshake-completes)) | The page starts |
+| `checking` | Queued, under the same bound | The native side sent a hello result, or a page that was not confirmed is restored after its handshake completed |
+| `confirmed` | Sent. The queue is sent first, in order | The page showed that it is connected (rules 3 and 4) |
+| `failed` | Not sent. Queued and new calls reject locally with Not connected (-32004); queued and new events are dropped and reported to the diagnostics hook | The check ended without a confirmation (rules 5 and 6) |
+
+1. Right after **every** hello result, also one for a later hello, the native
+   side enters `checking` and sends a new `slimbridge.ping`. A conforming JS
+   side sends no hello once `connected`, so a later hello means that the page
+   now has a JS side that is not connected. A hello version mismatch (-32005)
+   does not change the state.
+2. Only the response to the **latest** ping counts. A response to an earlier
+   one is dropped silently, like any response that matches no outstanding
+   request.
+3. A response with an error whose `code` is -32004 says that the JS side is not
+   connected (rule 5). Any other valid response, a result included, confirms
+   the page.
+4. A valid request or event from the page's main frame, whose name is not in
+   the `slimbridge` module, also confirms the page, from `checking` or
+   `failed`: a conforming JS side sends one only once it is `connected`. This
+   holds whether or not the request is then refused, for example with -32000.
+   The native side sends its queue first and then handles the message. The
+   [origin rules for delivery](#121-origin-rules-for-delivery) still apply to
+   every message of the queue.
+5. On a -32004 answer, the native side sends `slimbridge.ready` and then a new
+   ping, after it has handled the messages that it had already received by
+   then. It sends neither if one of those messages confirmed the page or
+   started a newer check. It does this at most **3 times**, counted until the
+   page is confirmed or gone; a hello does not reset the count. The next -32004
+   answer makes the page `failed`.
+6. If the transport reports that it could not deliver the latest ping, the page
+   becomes `failed` at once.
+7. There is no time limit for the answer. While none comes, calls end with
+   their own timeout, and what is still queued is settled when the page is
+   gone.
+8. A receiver that bounds its waiting messages
+   ([Receiving](#102-receiving)) can drop the answer to a ping unread. A native
+   side that drops a message which the page's main frame may have sent, while
+   the page is `checking`, sends one new ping once no message of the page
+   waits. This is not one of the 3 retries of rule 5.
+
+- The ready signal and the ping of rule 5 belong together. A JS side that is
+  `connecting` or `unavailable` sends a new hello when it receives the ready
+  signal, and the result of that hello starts a new check. A JS side that
+  connected in the meantime ignores the ready signal, and its answer to the
+  ping confirms it. An `incompatible` JS side ignores the ready signal and
+  answers -32004 until the limit.
+- A page that is restored with its JavaScript context, for example from the
+  back/forward cache, sends no new hello. An implementation that recognizes
+  such a page keeps whether the page was confirmed: a confirmed page stays
+  confirmed, and any other page whose handshake was complete starts a new
+  check with a new count.
+- The check assumes that one JS side at a time answers on a transport. When
+  several copies of the JS side share one transport and all answer, the first
+  response to the latest ping decides, and v1 does not say which copy that is.
+- The check costs one round trip before the native side's queue is sent.
+  Responses never wait for it.
+
+The ping, and the answer of a `connected` JS side:
+
+```json
+{ "id": "native-ping-1", "method": "slimbridge.ping" }
+```
+
+```json
+{ "id": "native-ping-1", "error": { "code": -32601, "message": "Method not found: slimbridge.ping" } }
+```
 
 ### 13.5 JS side states
 
@@ -794,9 +884,12 @@ queues them instead. These rules apply to both sides:
   is kept. Responses are never queued.
 - The size check of [Sending](#101-sending) happens when the application makes
   the call or emits the event, before the message is queued.
-- When the handshake completes, the side sends the whole queue, in order,
-  before any later message: the JS side right after it receives the hello
-  result, and the native side right after it sends the hello result.
+- The native side also queues its requests and events after its handshake is
+  complete, until the page is confirmed
+  ([Connection check](#connection-check)).
+- Each side sends the whole queue, in order, before any later request or event:
+  the JS side right after it receives the hello result, and the native side
+  when the page is confirmed.
 - A queued call's own timeout
   ([Call timeout and cancellation](#93-call-timeout-and-cancellation)) runs
   from when the application made the call, so it can end while the call is
@@ -816,6 +909,8 @@ queues them instead. These rules apply to both sides:
 - The JS side empties its queue as the table in
   [JS side states](#135-js-side-states) says when it becomes `unavailable` or
   `incompatible`.
+- The native side empties its queue when the connection check fails, as the
+  table in [Connection check](#connection-check) says.
 - The native side has no handshake wait, because it cannot tell whether a
   page will ever start a handshake. When the page is gone (a navigation, a
   reload, or the WebView is destroyed), it rejects its queued calls, and its
@@ -824,15 +919,16 @@ queues them instead. These rules apply to both sides:
 
 ### 13.7 Receiving before the handshake completes
 
-As long as the hello result is delivered, a side that follows
+A side that follows
 [Sending before the handshake completes](#136-sending-before-the-handshake-completes)
-never sends an application message to a side whose handshake is not complete,
-because messages in one direction arrive in order: the JS side receives the
-hello result before anything the native side sent after it. These rules,
-which are also rows of the table in
+does not normally send an application message to a side whose handshake is not
+complete. The native side completes its handshake before it sends the hello
+result, so it is ready for everything that a `connected` JS side sends. The
+native side sends its own application messages only to a page that is confirmed.
+These rules, which are also rows of the table in
 [Malformed and unexpected messages](#11-malformed-and-unexpected-messages),
-keep a receiver safe when the hello result was not delivered, and from a side
-that does not follow the sending rules:
+keep a receiver safe in the cases that remain, and from a side that does not
+follow the sending rules:
 
 - A valid request other than `slimbridge.hello` is answered with Not
   connected (-32004). It is checked before Method not found, so the answer
@@ -842,26 +938,22 @@ that does not follow the sending rules:
 - Responses are handled as usual: a hello response settles its hello, and any
   other response matches no outstanding request and is dropped silently.
 
-**Known limitation: a hello result that is not delivered.** The native side's
-handshake is complete even when the delivery of its hello result fails
-([Starting the handshake](#134-starting-the-handshake)). If the transport
-delivers later messages, the native side's application messages can then reach
-a JS side that is still `connecting`, or already `unavailable`. By the rules
-above, that JS side answers the requests with Not connected (-32004), and drops
-the events and reports them to its diagnostics hook.
+**A hello result that is not delivered.** The native side's handshake is
+complete even when its hello result is lost
+([Starting the handshake](#134-starting-the-handshake)), but the JS side is
+then still `connecting`, or already `unavailable`. The
+[connection check](#connection-check) finds this out and starts the handshake
+again, and no application message reaches the page meanwhile. What remains:
 
-This is the decided behavior of v1
-([#334](https://github.com/ProjectFlora/SlimBridge/issues/334)):
-
-- A transport that fails to deliver the hello result normally fails to deliver
-  the messages after it too, for example because the page is gone. Holding the
-  queue back would then change nothing.
-- Some transports report a failure only later. Waiting for their result would
-  delay the queue in every normal start, and refusing the page's requests
-  meanwhile could refuse a page that is already `connected`.
-- A transport that reports no failure does not prove that the page is
-  connected. Only a confirmation from the page would, and v1 defines none
-  ([Open questions](#15-open-questions)).
+- A page that never answers a ping, for example because its JS side was closed
+  or its answers are lost, stays `checking`. The application's calls then end
+  with their timeout, and its events are dropped and reported only when the
+  page is gone.
+- A confirmed page can start a new copy of the JS side. Until the native side
+  handles the hello of that copy, it sends application messages as before, and
+  they can reach a copy that is not connected yet. That copy answers the
+  requests with Not connected (-32004), and drops the events and reports them
+  to its diagnostics hook.
 
 ### 13.8 Sequence examples
 
@@ -879,11 +971,14 @@ sequenceDiagram
     Note over N: App calls page.getScrollPosition (queued)
     JS->>N: slimbridge.hello, id js-1, versions [1]
     N->>JS: result for js-1, version 1
-    Note over N: Handshake complete, sends its queue
-    N->>JS: page.getScrollPosition, id native-1
+    N->>JS: slimbridge.ping, id native-ping-1
+    Note over N: Handshake complete, checking the connection
     Note over JS: connected on the js-1 result, sends its queue first
     JS->>N: device.getInfo, id js-2
+    Note over N: The request confirms the page, sends its queue
+    N->>JS: page.getScrollPosition, id native-1
     N->>JS: result for js-2
+    JS->>N: error -32601 for native-ping-1 (dropped: already confirmed)
     JS->>N: result for native-1
 ```
 
@@ -897,6 +992,36 @@ as ordinary requests:
 
 ```json
 { "id": "js-2", "method": "device.getInfo" }
+```
+
+In a page that sends nothing of its own, the -32601 answer to the ping confirms
+the page, and the native side sends its queue then.
+
+**Lost hello result.** The transport loses the hello result and delivers the
+messages after it. The application on the native side has made a call.
+
+```mermaid
+sequenceDiagram
+    participant JS as JS side
+    participant N as Native side
+    Note over JS: connecting
+    Note over N: App calls page.getScrollPosition (queued)
+    JS->>N: slimbridge.hello, id js-1, versions [1]
+    N-xJS: result for js-1, version 1 (lost)
+    N->>JS: slimbridge.ping, id native-ping-1
+    JS->>N: error -32004 for native-ping-1
+    Note over N: Not connected: first retry
+    N->>JS: slimbridge.ready
+    N->>JS: slimbridge.ping, id native-ping-2
+    JS->>N: slimbridge.hello, id js-2, versions [1]
+    JS->>N: error -32004 for native-ping-2
+    N->>JS: result for js-2, version 1
+    N->>JS: slimbridge.ping, id native-ping-3
+    Note over N: The answer to native-ping-2 is ignored: it is not the latest ping
+    Note over JS: connected
+    JS->>N: error -32601 for native-ping-3
+    Note over N: Confirmed, sends its queue
+    N->>JS: page.getScrollPosition, id native-1
 ```
 
 **Native side attaches late.** The first hello is lost because no native
@@ -1036,9 +1161,3 @@ These are not decided by v1 and are left for later issues or versions:
 3. **Exposing JS → native events**: the wire allows events in both
    directions. Whether the JS package exposes an API to emit them is decided
    with the TypeScript core ([#7](https://github.com/ProjectFlora/SlimBridge/issues/7)).
-4. **Confirming the connection to the native side**: v1 has no message that
-   tells the native side that the JS side is `connected`, so a lost hello
-   result leaves the known limitation in
-   [Receiving before the handshake completes](#137-receiving-before-the-handshake-completes).
-   Whether a later version adds one is tracked in
-   [#347](https://github.com/ProjectFlora/SlimBridge/issues/347).

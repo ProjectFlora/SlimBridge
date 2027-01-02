@@ -1,0 +1,1 @@
+{ "id": "native-ping-1", "error": { "code": -32601, "message": "Method not found: slimbridge.ping" } }
