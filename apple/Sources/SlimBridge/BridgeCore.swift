@@ -710,7 +710,10 @@ final class BridgeCore {
         // The page did not turn out to be connected (spec §13.4): nothing is
         // sent to it, and nothing waits for it.
         guard page.connection != .failed else {
-            continuation.resume(throwing: Self.pageNotConnected)
+            // The caller can have cancelled since `call` looked.
+            continuation.resume(throwing: signal.isCancelled
+                ? BridgeError(code: ErrorCode.cancelled, message: "Cancelled")
+                : Self.pageNotConnected)
             return
         }
         // The immediate-send path refuses a delivery the page's origin does
@@ -948,11 +951,30 @@ final class BridgeCore {
         for message in queue {
             switch message {
             case .call(_, let pending):
+                if settleIfCancelledOrExpired(pending) { continue }
                 settle(pending, with: .failure(Self.pageNotConnected))
             case .event(let name, _):
                 reportUnconnectedDrop(name)
             }
         }
+    }
+
+    /// Settles a queued call whose caller cancelled it or whose deadline
+    /// passed, when the settlement job of that has not run yet (spec §9.3).
+    ///
+    /// - Returns: whether the call was settled.
+    private func settleIfCancelledOrExpired(_ pending: PendingCall) -> Bool {
+        if pending.signal.isCancelled {
+            settle(pending, with: .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
+            return true
+        }
+        if let deadline = pending.deadline, clock.now >= deadline {
+            settle(pending, with: .failure(BridgeError(
+                code: ErrorCode.timeout,
+                message: "Timeout: no response within \(pending.timeout)")))
+            return true
+        }
+        return false
     }
 
     /// Sends a new ping when a message of the page was dropped unread while it
@@ -1085,16 +1107,7 @@ final class BridgeCore {
                 switch message {
                 case .call(let id, let pending):
                     page.queuedBytes -= pending.text.utf8.count
-                    if pending.signal.isCancelled {
-                        settle(pending, with: .failure(BridgeError(code: ErrorCode.cancelled, message: "Cancelled")))
-                        continue
-                    }
-                    if let deadline = pending.deadline, clock.now >= deadline {
-                        settle(pending, with: .failure(BridgeError(
-                            code: ErrorCode.timeout,
-                            message: "Timeout: no response within \(pending.timeout)")))
-                        continue
-                    }
+                    if settleIfCancelledOrExpired(pending) { continue }
                     guard deliveryAllows(page.origin) else {
                         report(.deliveryOriginNotAllowed, "Did not deliver the request \(id) to the page: its origin (\(pageOriginText)) is not allowed for delivery")
                         settle(pending, with: .failure(BridgeError(

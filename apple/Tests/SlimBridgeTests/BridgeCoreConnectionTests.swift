@@ -367,6 +367,24 @@ final class BridgeCoreConnectionTests: XCTestCase {
     }
 
     @MainActor
+    func testACallCancelledBeforeTheCheckFailsEndsWithCancelled() async throws {
+        let harness = try Harness()
+        await harness.receive(Self.hello("js-1"))
+        let call = await harness.call()
+        harness.log.fails = "slimbridge.ping"
+        // The cancellation schedules a settlement that can only run after this
+        // turn. The check fails in the same turn, while the call is queued.
+        call.cancel()
+        _ = await harness.core.receive(Self.hello("js-2"), isMainFrame: true, origin: Self.origin)
+        do {
+            let result = try await awaitSettled(call, "the cancelled call")
+            XCTFail("The call settled with \(result)")
+        } catch let error as BridgeError {
+            XCTAssertEqual(error.code, ErrorCode.cancelled)
+        }
+    }
+
+    @MainActor
     func testADiagnosticsHookThatEmitsDoesNotRecurseOnAFailedPage() async throws {
         let harness = try Harness()
         harness.log.fails = "slimbridge.ping"
