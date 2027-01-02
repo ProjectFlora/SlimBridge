@@ -1497,9 +1497,11 @@ handle_job (Job *job)
     }
   else
     {
+      /* It counts until it is handled: a callback that runs a nested loop can
+       * let more messages in meanwhile. */
+      handle_message (core, job);
       backlog->count--;
       backlog->bytes -= g_bytes_get_size (job->text);
-      handle_message (core, job);
     }
   g_clear_object (&owner);
 }
@@ -1555,7 +1557,8 @@ sb_core_send_ready (SbCore *core)
 {
   Backlog *backlog = core->page->backlog;
 
-  if (backlog->count == 0)
+  /* Without a worker nothing waits, except a message that is being handled. */
+  if (backlog->count == 0 || core->worker == NULL)
     {
       send_ready_now (core);
       return;

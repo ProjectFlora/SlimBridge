@@ -541,13 +541,19 @@ internal class BridgeCore(
             backlog.count++
             backlog.bytes += size
             parse(text, backlog) { parsed ->
-                backlog.count--
-                backlog.bytes -= size
-                apply(parsed, state, senderOrigin, reply)
+                // It counts until it is applied: a callback that runs a nested
+                // loop can let more messages in meanwhile.
+                try {
+                    apply(parsed, state, senderOrigin, reply)
+                } finally {
+                    backlog.count--
+                    backlog.bytes -= size
+                }
                 if (isNewPage) sendFirstReady(reply, backlog)
             }
         } else if (isNewPage) {
-            // Dropped, and nothing of this new page waits before it.
+            // Dropped, and no message of the new page's main frame waits before
+            // it. Subframe messages do not matter: they are never a hello.
             sendFirstReady(reply, backlog)
         }
     }

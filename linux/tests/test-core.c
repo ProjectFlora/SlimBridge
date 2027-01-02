@@ -1642,6 +1642,35 @@ test_backlog_count_bound (Fixture      *f,
 }
 
 static void
+on_nested_diagnostic (SlimBridgeDiagnosticKind kind,
+                      const char              *message,
+                      gpointer                 user_data)
+{
+  Fixture *f = user_data;
+
+  g_array_append_val (f->diagnostics, kind);
+  /* The callback runs a nested loop, in which a message arrives. */
+  if (f->diagnostics->len == 1)
+    receive (f, "[]");
+}
+
+static void
+test_backlog_counts_until_handled (Fixture      *f,
+                                   gconstpointer data)
+{
+  sb_core_detach (f->core);
+  sb_core_unref (f->core);
+  f->core = sb_core_new (SLIM_BRIDGE_DEFAULT_MAX_MESSAGE_SIZE, NULL, NULL, on_send, on_nested_diagnostic, f);
+  sb_core_start_worker (f->core);
+  sb_core_set_backlog_limits_for_tests (f->core, G_MAXSIZE / 2, 1);
+  receive (f, "{");
+  wait_for_diagnostics (f, 2);
+  g_assert_cmpint (g_array_index (f->diagnostics, SlimBridgeDiagnosticKind, 0), ==, SLIM_BRIDGE_DIAGNOSTIC_PARSE_ERROR);
+  g_assert_cmpint (last_diagnostic (f), ==, SLIM_BRIDGE_DIAGNOSTIC_PARSE_QUEUE_FULL);
+  g_assert_cmpuint (sb_core_get_backlog_bytes_for_tests (f->core), ==, 0);
+}
+
+static void
 test_backlog_order (Fixture      *f,
                     gconstpointer data)
 {
@@ -1912,6 +1941,7 @@ main (int    argc,
   ADD ("/core/delivery-queued", test_delivery_queued);
   ADD_WORKER ("/core/backlog-bound", test_backlog_bound);
   ADD_WORKER ("/core/backlog-count-bound", test_backlog_count_bound);
+  ADD_WORKER ("/core/backlog-counts-until-handled", test_backlog_counts_until_handled);
   ADD_WORKER ("/core/backlog-order", test_backlog_order);
   ADD_WORKER ("/core/backlog-response", test_backlog_response);
   ADD_WORKER ("/core/backlog-ready", test_backlog_ready);

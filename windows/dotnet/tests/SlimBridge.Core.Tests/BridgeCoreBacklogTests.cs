@@ -111,6 +111,25 @@ public class BridgeCoreBacklogTests
     }
 
     [Fact]
+    public void AMessageCountsUntilItIsApplied()
+    {
+        var owner = new Queue<Action>();
+        var kinds = new List<DiagnosticKind>();
+        BridgeCore? core = null;
+        core = new BridgeCore(ProtocolRules.MinimumMaxMessageSize, d =>
+        {
+            kinds.Add(d.Kind);
+            // The callback runs a nested loop, in which a message arrives.
+            if (kinds.Count == 1) core!.Receive("[]", PageUrl, _ => { });
+        }, owner.Enqueue)
+        { BacklogCountLimit = 1 };
+        core.Receive("{", PageUrl, _ => { });
+        while (owner.TryDequeue(out Action? action)) action();
+        Assert.Equal(new[] { DiagnosticKind.ParseError, DiagnosticKind.ParseQueueFull }, kinds);
+        Assert.Equal(0, core.BacklogBytes);
+    }
+
+    [Fact]
     public void AMessageAtTheSizeLimitFitsInAnEmptyBacklog()
     {
         const int Limit = 20 * 1024 * 1024;

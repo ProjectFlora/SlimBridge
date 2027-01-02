@@ -21,9 +21,15 @@ class BridgeCoreBacklogTest {
     private val mainQueue = ArrayDeque<Runnable>()
     private val kinds = mutableListOf<Diagnostic.Kind>()
 
+    /** Runs in the diagnostics callback, after the kind was recorded. */
+    private var onReport: () -> Unit = {}
+
     private val core = BridgeCore(
         maxMessageSize = ProtocolRules.MINIMUM_MAX_MESSAGE_SIZE,
-        onDiagnostic = { kinds.add(it.kind) },
+        onDiagnostic = {
+            kinds.add(it.kind)
+            onReport()
+        },
         mainExecutor = { mainQueue.addLast(it) },
         callTimer = { _, _ -> ScheduledCall { } },
         parseExecutor = { parseQueue.addLast(it) },
@@ -90,6 +96,18 @@ class BridgeCoreBacklogTest {
             listOf(Diagnostic.Kind.PARSE_QUEUE_FULL, Diagnostic.Kind.PARSE_ERROR, Diagnostic.Kind.PARSE_ERROR),
             kinds,
         )
+    }
+
+    @Test
+    fun countsAMessageUntilItIsApplied() {
+        connect()
+        core.backlogCountLimit = 1
+        // The callback runs a nested loop, in which a message arrives.
+        onReport = { if (kinds.size == 1) receive("[]") }
+        receive("{")
+        run()
+        assertEquals(listOf(Diagnostic.Kind.PARSE_ERROR, Diagnostic.Kind.PARSE_QUEUE_FULL), kinds)
+        assertEquals(0L, core.backlogByteCount)
     }
 
     @Test

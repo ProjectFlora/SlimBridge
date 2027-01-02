@@ -1235,9 +1235,17 @@ internal sealed class BridgeCore
                 // The page went away, or the bridge was detached, while the
                 // message waited: it belongs to no page any more.
                 if (backlog.Discarded) return;
-                backlog.Count--;
-                backlog.Bytes -= size;
-                Apply(parsed, sourceUrl, send);
+                // It counts until it is applied: a callback that runs a nested
+                // loop can let more messages in meanwhile.
+                try
+                {
+                    Apply(parsed, sourceUrl, send);
+                }
+                finally
+                {
+                    backlog.Count--;
+                    backlog.Bytes -= size;
+                }
             });
         });
     }

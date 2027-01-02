@@ -741,8 +741,10 @@ final class BridgeCore {
     /// Sends `slimbridge.ready` (spec §13.3, §13.4): the page's bridge
     /// starts its handshake wait, or sends a new hello.
     ///
-    /// The signal never overtakes the messages received before it: a page
-    /// that gets it before the result of its hello would send a second hello.
+    /// The signal never overtakes the main frame's messages received before
+    /// it: a page that gets it before the result of its hello would send a
+    /// second hello. Messages of other frames do not matter: they are never a
+    /// hello.
     func sendReady() {
         let backlog = page.backlog
         guard backlog.count > 0 else {
@@ -1072,8 +1074,13 @@ final class BridgeCore {
                 // When the page went away, or the bridge was detached, while
                 // the message waited, it belongs to no page any more.
                 if let self, !backlog.isDiscarded {
-                    backlog.remove(number, size: size)
-                    outcome.finish(self.apply(parsed, isMainFrame: isMainFrame, origin: origin))
+                    let result = self.apply(parsed, isMainFrame: isMainFrame, origin: origin)
+                    // It counts until it is applied: a callback that runs a
+                    // nested run loop can let more messages in meanwhile.
+                    // When a callback ended the page, the backlog is empty and
+                    // the wait is over already.
+                    if !backlog.isDiscarded { backlog.remove(number, size: size) }
+                    outcome.finish(result)
                 }
                 scheduler.parse { parsed.release() }
             }

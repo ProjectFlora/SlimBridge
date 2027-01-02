@@ -162,6 +162,24 @@ final class BridgeCoreBacklogTests: XCTestCase {
     }
 
     @MainActor
+    func testAMessageCountsUntilItIsApplied() async {
+        let observed = Observed()
+        let core = BridgeCore(maxMessageSize: 1_048_576, onDiagnostic: { _ in
+            observed.count = observed.core?.backlogCount
+        })
+        observed.core = core
+        _ = await core.receive("{", isMainFrame: true, origin: Self.origin)
+        XCTAssertEqual(observed.count, 1)
+        XCTAssertEqual(core.backlogCount, 0)
+    }
+
+    @MainActor
+    private final class Observed {
+        weak var core: BridgeCore?
+        var count: Int?
+    }
+
+    @MainActor
     func testAMessageAtTheSizeLimitFitsInAnEmptyBacklog() async {
         let limit = 20 * 1_048_576
         let log = Log()
