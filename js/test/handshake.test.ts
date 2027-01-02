@@ -1126,6 +1126,39 @@ describe('slimbridge.* messages', () => {
     bridge.close();
   });
 
+  // The native side's connection check relies on these answers (spec §13.4).
+  test('answers slimbridge.ping with -32601 when connected, and with -32004 in every other state', () => {
+    const ping = '{"id":"native-ping-1","method":"slimbridge.ping"}';
+    const answerCode = (transport: MockTransport): unknown => {
+      const count = transport.sent.length;
+      transport.deliver(ping);
+      assert.equal(transport.sent.length, count + 1);
+      const answer = JSON.parse(transport.sent[count] as string) as { id: string; error: { code: number } };
+      assert.equal(answer.id, 'native-ping-1');
+      return answer.error.code;
+    };
+
+    const first = setup();
+    assert.equal(first.bridge.state, 'connecting');
+    assert.equal(answerCode(first.transport), -32004);
+    mock.timers.tick(DEFAULT_HANDSHAKE_TIMEOUT);
+    assert.equal(first.bridge.state, 'unavailable');
+    assert.equal(answerCode(first.transport), -32004);
+    first.bridge.close();
+
+    const second = setup();
+    second.transport.answerHello(MISMATCH);
+    assert.equal(second.bridge.state, 'incompatible');
+    assert.equal(answerCode(second.transport), -32004);
+    second.bridge.close();
+
+    const third = setup();
+    third.transport.answerHello();
+    assert.equal(third.bridge.state, 'connected');
+    assert.equal(answerCode(third.transport), -32601);
+    third.bridge.close();
+  });
+
   test('applications cannot listen to or handle slimbridge.* names', () => {
     const { bridge } = setup();
     assert.throws(() => bridge.on('slimbridge.ready', () => {}), TypeError);
