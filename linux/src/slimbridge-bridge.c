@@ -1158,9 +1158,9 @@ slim_bridge_bridge_call (SlimBridgeBridge   *bridge,
  *
  * Finishes a call. A failure is an error in %SLIM_BRIDGE_PROTOCOL_ERROR whose
  * code is the page's error code, or -32003 (the request was over the limits),
- * -32001 (timeout), -32002 (cancelled), or -32004 (the page went away, the
- * request was not delivered, or the bridge was detached); or an error in
- * %SLIM_BRIDGE_ERROR for invalid arguments.
+ * -32001 (timeout), -32002 (cancelled), or -32004 (the page went away or did
+ * not turn out to be connected, the request was not delivered, or the bridge
+ * was detached); or an error in %SLIM_BRIDGE_ERROR for invalid arguments.
  *
  * Returns: (transfer full): the JSON text of the page's result, or %NULL
  */

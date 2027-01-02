@@ -322,10 +322,11 @@ public sealed class Bridge : IDisposable
     /// error object when it answers with one (its <c>data</c> arrives as
     /// <see cref="BridgeException.ErrorData"/>), or -32003 (Message too large,
     /// spec section 10.1), -32001 (Timeout), -32002 (Cancelled), and -32004
-    /// (Not connected: the page went away, the request was not delivered, the
-    /// page's origin is not on the delivery allowlist, or the bridge was
-    /// detached; spec sections 9.3, 12.1, 13.6). A call refused by the delivery
-    /// allowlist is never sent, and is reported to
+    /// (Not connected: the page went away or did not turn out to be connected,
+    /// the request was not delivered, the page's origin is not on the delivery
+    /// allowlist, or the bridge was detached; spec sections 9.3, 12.1, 13.4,
+    /// 13.6). A call refused by the delivery allowlist is never sent, and is
+    /// reported to
     /// <see cref="Options.OnDiagnostic"/> as
     /// <see cref="DiagnosticKind.DeliveryOriginNotAllowed"/>.</remarks>
     public Task<JsonValue> CallAsync(string method, JsonObject? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>

@@ -996,9 +996,9 @@ internal sealed class BridgeCore
     /// error object when it answers with one (<see cref="BridgeException.ErrorData"/>
     /// carries its <c>data</c>), or -32003 (Message too large, spec section
     /// 10.1), -32001 (Timeout), -32002 (Cancelled), and -32004 (Not connected:
-    /// the page went away, the request was not delivered, the page's origin is
-    /// not on the delivery allowlist, or the bridge was detached; spec sections
-    /// 9.3, 12.1, 13.6).</remarks>
+    /// the page went away or did not turn out to be connected, the request was
+    /// not delivered, the page's origin is not on the delivery allowlist, or
+    /// the bridge was detached; spec sections 9.3, 12.1, 13.4, 13.6).</remarks>
     public Task<JsonValue> CallAsync(string method, JsonObject? parameters, TimeSpan? timeout, CancellationToken cancellationToken, Action<string> send)
     {
         // Everything runs synchronously on the calling thread: the returned

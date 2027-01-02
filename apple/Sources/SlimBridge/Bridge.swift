@@ -316,8 +316,9 @@ public final class Bridge {
     ///   nests deeper than the depth limit (spec §10.1), -32001 (Timeout) when
     ///   the timeout ends, -32002 (Cancelled) when the
     ///   calling task is cancelled, and -32004 (Not connected) when the page
-    ///   goes away, the request was not delivered (spec §9.3, §13.6), the
-    ///   page's origin is not on the delivery allowlist
+    ///   goes away or does not turn out to be connected (spec §13.4), the
+    ///   request was not delivered (spec §9.3, §13.6), the page's origin is
+    ///   not on the delivery allowlist
     ///   (``setDeliveryAllowedOrigins(_:)``, spec §12.1), or the bridge is
     ///   detached (``detach()``).
     public func call(

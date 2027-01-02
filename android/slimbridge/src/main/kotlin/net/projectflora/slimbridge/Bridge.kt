@@ -239,8 +239,9 @@ public class Bridge(options: Options = Options.Builder().build()) {
      * @throws BridgeError with -32003 (Message too large) when the request is
      *   over the size limit or nests too deep, with -32001 (Timeout) when the
      *   timeout ends, with the page's error object when it answers with one,
-     *   and with -32004 (Not connected) when the page goes away, the request
-     *   was not delivered, the page's origin is not on the delivery allowlist
+     *   and with -32004 (Not connected) when the page goes away or does not
+     *   turn out to be connected, the request was not delivered, the page's
+     *   origin is not on the delivery allowlist
      *   ([setDeliveryAllowedOrigins], closed by default), or the bridge is
      *   detached. A call the allowlist refuses is never sent, and is reported
      *   to [Options.onDiagnostic] as
