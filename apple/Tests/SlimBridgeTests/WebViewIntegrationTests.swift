@@ -1093,6 +1093,14 @@ final class WebViewIntegrationTests: XCTestCase {
             released = first
             try await load(first)
             _ = try await evaluate("await SlimBridge.bridge.whenConnected(); return 'connected';", in: first)
+            // The page can have sent a second hello, for the ready signal, and
+            // its result and ping can still be on their way: released now, the
+            // web view would make them fail, which is reported. The bridge
+            // handles this call after every hello, and WebKit runs the
+            // evaluation after every delivery made by then.
+            let added = try await callFromPage("math.add", "{ a: 1, b: 2 }", in: first)
+            XCTAssertEqual(added, ["result": 3])
+            _ = try await evaluate("return 'settled';", in: first)
         }
         guard try await waitUntil("the served web view is released", { released == nil }) else { return }
 
