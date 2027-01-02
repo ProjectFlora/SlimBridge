@@ -520,14 +520,24 @@ Rejected:
 Native C++ apps use the COM `ICoreWebView2` and cannot use the .NET core
 directly. They get a separate C++ implementation under `windows/cpp/`
 (decided in [#183](https://github.com/ProjectFlora/SlimBridge/issues/183),
-planned in [#359](https://github.com/ProjectFlora/SlimBridge/issues/359)).
-Until it lands, native C++ is not supported.
+in progress in [#359](https://github.com/ProjectFlora/SlimBridge/issues/359)).
+Until it is complete, native C++ is not supported. So far, `windows/cpp/` has
+the JSON value type, parser, and writer
+([#364](https://github.com/ProjectFlora/SlimBridge/issues/364)).
 
 - It works in pure native apps: they do not need the .NET runtime or `/clr`
 - The accepted cost is a second implementation of the protocol on Windows,
   with its own JSON parsing and its own conformance runner. It must pass the
   same conformance suite and keep the same security behavior as the .NET
   adapter
+- The API is C++17 and is compiled in the app's own build, so it promises
+  source compatibility only. The toolsets are v143 (Visual Studio 2022) and
+  v145 (Visual Studio 2026), for x86, x64, and ARM64
+- The JSON parser is our own. `Windows.Data.Json` keeps the last of two members
+  with the same name without an error, and the spec requires receivers to
+  detect them ([section 2](../spec/protocol.md#2-framing))
+- C++ apps on WinUI 3 are a separate issue
+  ([#369](https://github.com/ProjectFlora/SlimBridge/issues/369))
 
 Rejected:
 
@@ -545,6 +555,11 @@ Rejected:
 ```
 windows/
 ├── README.md
+├── cpp/                            # the native C++ adapter (#359, in progress)
+│   ├── include/slimbridge/         # the public headers
+│   ├── src/
+│   ├── tests/
+│   └── fuzz/
 └── dotnet/                         # every .NET project
     ├── SlimBridge.slnx
     ├── src/
@@ -555,9 +570,8 @@ windows/
     └── tests/
 ```
 
-- `windows/dotnet/` holds the .NET solution and its projects, so the native
-  implementation (#359) can sit beside it in `windows/cpp/` without
-  restructuring
+- `windows/dotnet/` holds the .NET solution and its projects, and
+  `windows/cpp/` the native implementation (#359)
 - The root namespaces are `ProjectFlora.SlimBridge` (core),
   `ProjectFlora.SlimBridge.WebView2`, and `ProjectFlora.SlimBridge.WinUI`
   (adapters), following the .NET
@@ -569,6 +583,24 @@ windows/
 - Each package lists its public API in `PublicAPI.Shipped.txt`, and
   `dotnet build` fails when the two differ
   ([docs/public-api.md](../docs/public-api.md))
+
+## Building the C++ adapter
+
+It needs Visual Studio with the "Desktop development with C++" workload, and
+CMake, which the workload includes. From the repository root:
+
+```sh
+cmake -S windows/cpp -B windows/cpp/build
+cmake --build windows/cpp/build --config Debug
+ctest --test-dir windows/cpp/build -C Debug --output-on-failure
+```
+
+- `-A x64`, `Win32`, or `ARM64` selects the architecture, and `-T v143` the
+  Visual Studio 2022 toolset
+- `-DSLIMBRIDGE_ASAN=ON` builds with AddressSanitizer. Use it with
+  `--config RelWithDebInfo`
+- [`ci/fuzz.sh`](cpp/ci/fuzz.sh) fuzzes the JSON parser, and
+  [`ci/check-format.sh`](cpp/ci/check-format.sh) checks the format
 
 ## JS shim
 

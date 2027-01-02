@@ -37,7 +37,8 @@ cd js && npm ci && npm run check:cases && npm run conformance   # spec/ or confo
 .venv/bin/python conformance/tools/validate_cases.py   # conformance case changes (setup: conformance/README.md)
 swift test                                         # apple/ changes (macOS)
 cd android && ./gradlew build                     # android/ changes
-cd windows/dotnet && dotnet build SlimBridge.slnx && dotnet test tests/SlimBridge.Core.Tests && dotnet test tests/SlimBridge.WebView2.Tests && dotnet test tests/SlimBridge.WinUI.Tests   # windows/ changes (Windows)
+cd windows/dotnet && dotnet build SlimBridge.slnx && dotnet test tests/SlimBridge.Core.Tests && dotnet test tests/SlimBridge.WebView2.Tests && dotnet test tests/SlimBridge.WinUI.Tests   # windows/dotnet/ changes (Windows)
+cmake -S windows/cpp -B windows/cpp/build && cmake --build windows/cpp/build && ctest --test-dir windows/cpp/build -C Debug && bash windows/cpp/ci/check-format.sh   # windows/cpp/ changes (Windows with MSVC)
 cd linux && meson setup build && meson compile -C build && xvfb-run -a meson test -C build   # linux/ changes (Linux with WebKitGTK; else rely on CI)
 ```
 

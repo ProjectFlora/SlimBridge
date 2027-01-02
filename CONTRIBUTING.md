@@ -94,6 +94,7 @@ as brace placement.
 | C# | .NET conventions (Allman braces) | 4 spaces | 1 |
 | Python | PEP 8 | 4 spaces | 1 |
 | C (`linux/`) | GLib/GTK coding style | 2 spaces | 2: the adapter is a GObject library. WebKitGTK's public C headers use the GTK style too. Its C++ implementation uses the WebKit style, which does not apply to C |
+| C++ (`windows/cpp/`) | Microsoft's C++ conventions (Allman braces, PascalCase) | 4 spaces | 2: the COM, MFC, and WebView2 APIs the code is built on use them. `windows/cpp/.clang-format` encodes the layout |
 | TypeScript / JavaScript | Current style | 2 spaces | 3 |
 | Shell, YAML, JSON, XML / `.csproj` | Current style | 2 spaces | 3 |
 | `project.pbxproj` | Written by Xcode | tabs | Generated, never hand-formatted |
